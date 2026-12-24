@@ -38,23 +38,6 @@ use zeroize::{Zeroize as _, Zeroizing};
 use local::{LocalStores, Paths};
 use terminal::Terminal;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Scopes {
-    Operator,
-    Worker,
-    Both,
-}
-
-impl Scopes {
-    fn operator(self) -> bool {
-        self != Self::Worker
-    }
-
-    fn worker(self) -> bool {
-        self != Self::Operator
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -102,7 +85,7 @@ impl Error {
                 next_command: "azami setup --help",
             },
             Self::Local(error) => Failure::Enrollment { error, next },
-            Self::CredentialSave(error) => Failure::OperatorCredentialSave {
+            Self::CredentialSave(error) => Failure::NodeCredentialSave {
                 error,
                 resume: Some(next),
             },
@@ -129,16 +112,6 @@ fn require_terminal(json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn lock_operator_store(
-    store: &CredentialStore,
-    origin: &str,
-    next: &str,
-) -> std::result::Result<Option<PendingEnrollmentSlot>, Failure> {
-    store
-        .lock_manual_operator(origin)
-        .map_err(|error| Error::from(error).failure(next.to_owned()))
-}
-
 fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
     #[cfg(windows)]
@@ -157,14 +130,12 @@ pub(crate) async fn register_node(
     json: bool,
     language: Language,
 ) -> std::result::Result<std::fs::File, Failure> {
-    Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     Failure::require_local_protected_state("azami setup --help")?;
     let next = canonical_hint(server).as_deref().map_or_else(
         || "azami setup --help".into(),
         |origin| azami_cli::node_registration_command(origin, replace),
     );
-    let scopes = Scopes::Worker;
     let run = async {
         let paths = Paths::capture()?;
         azami_client::Client::validate_endpoint(server)?;
@@ -175,11 +146,9 @@ pub(crate) async fn register_node(
             store: &store,
             paths: &paths,
             origin,
-            scopes,
         };
-        let needs_enrollment = replace
-            || local.active(CredentialScope::Worker)?.is_none()
-            || store.pending_enrollment(origin)?.is_some();
+        let needs_enrollment =
+            replace || local.active()?.is_none() || store.pending_enrollment(origin)?.is_some();
         if needs_enrollment {
             require_terminal(json)?;
         }
@@ -245,7 +214,7 @@ pub(crate) async fn register_node(
         #[cfg(not(windows))]
         let client = registry_client(server, paths.budget)?;
         let mut pending = match saved {
-            Some(pending) if pending.scopes == scopes && pending.replace == replace => {
+            Some(pending) if pending.replace == replace => {
                 if !pending.may_have_completed() {
                     local.check_origin()?;
                 }
@@ -259,15 +228,13 @@ pub(crate) async fn register_node(
                 } else {
                     local.replacement(replace).await?
                 };
-                let pending = Pending::new(scopes, replace, replacement)?;
+                let pending = Pending::new(replace, replacement)?;
                 pending.save(&slot)?;
                 pending
             }
         };
         let current_worker = if pending.replace_node.is_some() && !pending.complete_started {
-            local
-                .active(CredentialScope::Worker)?
-                .map(|credential| credential.secret)
+            local.active()?.map(|credential| credential.secret)
         } else {
             None
         };
@@ -308,11 +275,9 @@ pub(crate) async fn register_node(
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
-    scopes: Scopes,
     replace: bool,
     start_id: String,
     proof: Option<[u8; 32]>,
-    operator: Option<String>,
     worker: Option<String>,
     replace_node: Option<String>,
     attempt_id: Option<String>,
@@ -324,28 +289,24 @@ struct Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         self.proof.zeroize();
-        self.operator.zeroize();
         self.worker.zeroize();
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Effect {
-    worker: bool,
     node_id: Option<String>,
     credential_id: Option<String>,
 }
 
 impl Pending {
-    fn new(scopes: Scopes, replace: bool, replace_node: Option<String>) -> Result<Self> {
+    fn new(replace: bool, replace_node: Option<String>) -> Result<Self> {
         Ok(Self {
-            scopes,
             replace,
             replace_node,
             start_id: hex::encode(random()?),
             proof: Some(random()?),
-            operator: scopes.operator().then(candidate).transpose()?,
-            worker: scopes.worker().then(candidate).transpose()?,
+            worker: Some(candidate()?),
             attempt_id: None,
             effects: Vec::new(),
             complete_started: false,
@@ -362,13 +323,11 @@ impl Pending {
         Ok(slot.save(&SecretString::from(encoded.as_str()))?)
     }
 
-    fn bearers(&self) -> impl Iterator<Item = (EnrollmentScope, SecretString)> + '_ {
-        [
-            (EnrollmentScope::Client, self.operator.as_deref()),
-            (EnrollmentScope::Worker, self.worker.as_deref()),
-        ]
-        .into_iter()
-        .filter_map(|(scope, bearer)| Some((scope, SecretString::from(bearer?))))
+    fn bearer(&self) -> Result<SecretString> {
+        self.worker
+            .as_deref()
+            .map(SecretString::from)
+            .ok_or_else(|| LocalError::Store.into())
     }
 
     fn proof(&self) -> Result<CodeEnrollmentProofRequest> {
@@ -386,14 +345,11 @@ impl Pending {
         Ok(StartCodeEnrollmentRequest {
             start_id: self.start_id.clone(),
             requester_proof: self.proof.ok_or(LocalError::Store)?.to_vec(),
-            candidates: self
-                .bearers()
-                .map(|(scope, bearer)| CodeEnrollmentCandidate {
-                    scope: scope.into(),
-                    bearer_digest: Sha256::digest(bearer.expose_secret().as_bytes()).to_vec(),
-                    ..Default::default()
-                })
-                .collect(),
+            candidates: vec![CodeEnrollmentCandidate {
+                scope: EnrollmentScope::Worker.into(),
+                bearer_digest: Sha256::digest(self.bearer()?.expose_secret().as_bytes()).to_vec(),
+                ..Default::default()
+            }],
             replace_node_id: self.replace_node.clone(),
             ..Default::default()
         })
@@ -402,26 +358,19 @@ impl Pending {
     fn complete(&self) -> Result<CompleteCodeEnrollmentRequest> {
         Ok(CompleteCodeEnrollmentRequest {
             proof: self.proof()?.into(),
-            candidates: self
-                .bearers()
-                .map(|(scope, bearer)| CodeEnrollmentBearerProof {
-                    scope: scope.into(),
-                    bearer: bearer.expose_secret().as_bytes().to_vec(),
-                    ..Default::default()
-                })
-                .collect(),
+            candidates: vec![CodeEnrollmentBearerProof {
+                scope: EnrollmentScope::Worker.into(),
+                bearer: self.bearer()?.expose_secret().as_bytes().to_vec(),
+                ..Default::default()
+            }],
             ..Default::default()
         })
     }
 
     fn record(&mut self, attempt: &CodeEnrollmentAttempt, origin: &str) -> Result<State> {
         let state = state(attempt)?;
-        let contains = |scope| {
-            attempt
-                .effects
-                .iter()
-                .filter(|effect| effect.scope.as_known() == Some(scope))
-                .count()
+        let [effect] = attempt.effects.as_slice() else {
+            return Err(ClientError::ProtocolIncompatible.into());
         };
         if attempt.origin != origin
             || attempt.attempt_id.is_empty()
@@ -429,52 +378,32 @@ impl Pending {
                 .attempt_id
                 .as_ref()
                 .is_some_and(|id| id != &attempt.attempt_id)
-            || contains(EnrollmentScope::Client) != usize::from(self.scopes.operator())
-            || contains(EnrollmentScope::Worker) != usize::from(self.scopes.worker())
-            || attempt.effects.len()
-                != usize::from(self.scopes.operator()) + usize::from(self.scopes.worker())
+            || effect.scope.as_known() != Some(EnrollmentScope::Worker)
             || (state == State::Active
-                && attempt.effects.iter().any(|effect| {
-                    effect.credential_id.as_deref().is_none_or(str::is_empty)
-                        || (effect.scope.as_known() == Some(EnrollmentScope::Worker)
-                            && effect.node_id.as_deref().is_none_or(str::is_empty))
-                }))
-            || (state == State::Active
-                && self.effects.iter().any(|previous| {
-                    !attempt.effects.iter().any(|effect| {
-                        previous.worker
-                            == (effect.scope.as_known() == Some(EnrollmentScope::Worker))
-                            && previous
-                                .credential_id
-                                .as_ref()
-                                .is_none_or(|id| effect.credential_id.as_ref() == Some(id))
-                            && previous
+                && (effect.credential_id.as_deref().is_none_or(str::is_empty)
+                    || effect.node_id.as_deref().is_none_or(str::is_empty)
+                    || self.effects.iter().any(|previous| {
+                        previous
+                            .credential_id
+                            .as_ref()
+                            .is_some_and(|id| effect.credential_id.as_ref() != Some(id))
+                            || previous
                                 .node_id
                                 .as_ref()
-                                .is_none_or(|id| effect.node_id.as_ref() == Some(id))
-                    })
-                }))
+                                .is_some_and(|id| effect.node_id.as_ref() != Some(id))
+                    })))
             || self.replace_node.as_ref().is_some_and(|node| {
-                !attempt.effects.iter().any(|effect| {
-                    effect.scope.as_known() == Some(EnrollmentScope::Worker)
-                        && effect.node_id.as_ref() == Some(node)
-                        && effect.replaces_existing_node
-                })
+                effect.node_id.as_ref() != Some(node) || !effect.replaces_existing_node
             })
         {
             return Err(ClientError::ProtocolIncompatible.into());
         }
         self.attempt_id = Some(attempt.attempt_id.clone());
         if matches!(state, State::Approved | State::Active) {
-            self.effects = attempt
-                .effects
-                .iter()
-                .map(|effect| Effect {
-                    worker: effect.scope.as_known() == Some(EnrollmentScope::Worker),
-                    node_id: effect.node_id.clone(),
-                    credential_id: effect.credential_id.clone(),
-                })
-                .collect();
+            self.effects = vec![Effect {
+                node_id: effect.node_id.clone(),
+                credential_id: effect.credential_id.clone(),
+            }];
         }
         Ok(state)
     }
@@ -485,7 +414,7 @@ impl Pending {
 #[cfg(any(unix, windows))]
 pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), Failure> {
     let check = || -> Result<()> {
-        Paths::capture()?.check_registration_origin(Some(origin), Scopes::Worker)?;
+        Paths::capture()?.check_registration_origin(Some(origin))?;
         Ok(())
     };
     check().map_err(setup_registration_failure)
@@ -523,13 +452,6 @@ fn candidate() -> Result<String> {
     Ok(hex::encode(*Zeroizing::new(random()?)))
 }
 
-fn local_scope(scope: EnrollmentScope) -> CredentialScope {
-    match scope {
-        EnrollmentScope::Client => CredentialScope::Client,
-        EnrollmentScope::Worker | EnrollmentScope::Unspecified => CredentialScope::Worker,
-    }
-}
-
 fn state(attempt: &CodeEnrollmentAttempt) -> Result<State> {
     attempt
         .state
@@ -553,7 +475,6 @@ trait Registry {
     async fn verify_credential(
         &self,
         budget: u64,
-        scope: EnrollmentScope,
         secret: SecretString,
         expected_node: Option<&str>,
     ) -> Result<()>;
@@ -597,11 +518,10 @@ impl Registry for CodeEnrollmentClient {
     async fn verify_credential(
         &self,
         budget: u64,
-        scope: EnrollmentScope,
         secret: SecretString,
         expected_node: Option<&str>,
     ) -> Result<()> {
-        local::verify_credential(self.origin(), budget, scope, secret, expected_node).await
+        local::verify_credential(self.origin(), budget, secret, expected_node).await
     }
 }
 
@@ -627,7 +547,7 @@ async fn activate(
                     ..
                 })) => {
                     // The proof window may have elapsed after Complete. The staged
-                    // bearers can still be verified through their ordinary RPCs.
+                    // Worker bearer can still be verified through its ordinary RPC.
                     reconcile_unknown = true;
                     pending.confirmed(local.origin)?
                 }
@@ -663,10 +583,7 @@ async fn activate(
     }
     pending.save(slot)?;
     let staged = load_pending(slot)?.ok_or(LocalError::Store)?;
-    if staged.proof != pending.proof
-        || staged.operator != pending.operator
-        || staged.worker != pending.worker
-    {
+    if staged.proof != pending.proof || staged.worker != pending.worker {
         return Err(LocalError::Store.into());
     }
     let active = if state == State::Approved {
@@ -706,68 +623,45 @@ async fn activate(
         attempt
     };
 
-    // Active records past completion. Independently verify and promote each
-    // candidate while keeping the pending slot available for reconciliation.
+    let secret = pending.bearer()?;
     let expected_node = pending
         .effects
-        .iter()
-        .find_map(|effect| effect.node_id.clone());
-    let candidates: Vec<_> = pending.bearers().collect();
-    let mut first_error = None;
-    for (scope, secret) in candidates {
-        let result = async {
-            registry
-                .verify_credential(
-                    local.paths.budget,
-                    scope,
-                    secret.clone(),
-                    expected_node.as_deref(),
-                )
-                .await?;
-            if !pending.active {
-                let proof = Zeroizing::new(pending.proof.take());
-                pending.active = true;
-                if let Err(error) = pending.save(slot) {
-                    pending.active = false;
-                    pending.proof = *proof;
-                    return Err(error);
-                }
-            }
-            local.promote(local_scope(scope), secret)
-        }
-        .await;
-        if let Err(error) = result {
-            first_error.get_or_insert(error);
-        }
-    }
-    if let Some(error) = first_error {
+        .first()
+        .and_then(|effect| effect.node_id.as_deref());
+    if let Err(error) = registry
+        .verify_credential(local.paths.budget, secret.clone(), expected_node)
+        .await
+    {
         if !pending.active && reconcile_unknown {
             return Err(ClientError::OutcomeUnknown.into());
         }
         return Err(error);
     }
+    if !pending.active {
+        let proof = Zeroizing::new(pending.proof.take());
+        pending.active = true;
+        if let Err(error) = pending.save(slot) {
+            pending.active = false;
+            pending.proof = *proof;
+            return Err(error);
+        }
+    }
+    local.promote(secret)?;
     Ok(active)
 }
 
 impl Pending {
     fn confirmed(&self, origin: &str) -> Result<CodeEnrollmentAttempt> {
-        let effects = self
-            .bearers()
-            .map(|(scope, _)| {
-                let effect = self
-                    .effects
-                    .iter()
-                    .find(|effect| effect.worker == (scope == EnrollmentScope::Worker))
-                    .ok_or(LocalError::Store)?;
-                Ok(azami_client::code_enrollment::CodeEnrollmentEffect {
-                    scope: scope.into(),
-                    credential_id: effect.credential_id.clone(),
-                    node_id: effect.node_id.clone(),
-                    replaces_existing_node: scope == EnrollmentScope::Worker && self.replace,
-                    ..Default::default()
-                })
-            })
-            .collect::<Result<_>>()?;
+        let [effect] = self.effects.as_slice() else {
+            return Err(LocalError::Store.into());
+        };
+        let effects = vec![azami_client::code_enrollment::CodeEnrollmentEffect {
+            scope: EnrollmentScope::Worker.into(),
+            credential_id: effect.credential_id.clone(),
+            node_id: effect.node_id.clone(),
+            replaces_existing_node: self.replace,
+            ..Default::default()
+        }];
         Ok(CodeEnrollmentAttempt {
             attempt_id: self.attempt_id.clone().ok_or(LocalError::Store)?,
             origin: origin.to_owned(),
@@ -873,24 +767,12 @@ async fn review_approval(
     {
         return Err(ClientError::ProtocolIncompatible.into());
     }
-    let mut operator_effect = false;
-    let mut worker_effect = false;
-    for effect in &expected.effects {
-        match effect.scope.as_known() {
-            Some(EnrollmentScope::Client) if !operator_effect => operator_effect = true,
-            Some(EnrollmentScope::Worker)
-                if !worker_effect
-                    && effect
-                        .node_id
-                        .as_deref()
-                        .is_some_and(|node| !node.is_empty()) =>
-            {
-                worker_effect = true;
-            }
-            _ => return Err(ClientError::ProtocolIncompatible.into()),
-        }
-    }
-    if !operator_effect && !worker_effect {
+    let [effect] = expected.effects.as_slice() else {
+        return Err(ClientError::ProtocolIncompatible.into());
+    };
+    if effect.scope.as_known() != Some(EnrollmentScope::Worker)
+        || effect.node_id.as_deref().is_none_or(str::is_empty)
+    {
         return Err(ClientError::ProtocolIncompatible.into());
     }
     terminal.preview(&preview)?;

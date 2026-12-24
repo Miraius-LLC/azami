@@ -217,7 +217,8 @@ impl<'a> Intent<'a> {
                 Targets::Task(task.filter(|task| !task.is_empty()))
             }
             Self::TaskWait { tasks } => Targets::Wait(tasks),
-            Self::TaskClose { task } | Self::TaskCancel { task, .. } => Targets::Task(Some(task)),
+            Self::TaskClose { task } => Targets::Task((!task.is_empty()).then_some(task)),
+            Self::TaskCancel { task, .. } => Targets::Task(Some(task)),
             _ => Targets::None,
         }
     }

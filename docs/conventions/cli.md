@@ -93,7 +93,7 @@ help precedes generic help without duplicates. Command names come from the same
 clap metadata as parsing, rather than copies in translated messages.
 
 For example, `azami team close` without a Team is a usage error and points to
-`azami team close --help`. The explicit target requirement applies even when
+`azami team close --help`. Supply a Team name or its immutable ID even when
 one own seat exists. Text is localized; JSON diagnostic prose remains English.
 The exact missing-argument list follows clap's positional/flag contract rather
 than a separately maintained example transcript.
@@ -115,25 +115,17 @@ hyphen-leading token does not make it a value. The diagnostic offers this as a
 possible correction without guessing intent or copying the submitted text.
 A following `--touching` or `--help` is never consumed as acceptance text.
 
-A Member seat does not supply Operator credentials. If an Operator command finds
-no local credential, ask the Operator to perform it from their configured terminal;
-`azami config show` helps inspect local setup. Do not paste credentials into an
-agent conversation. A definitive remote rejection has a separate reason from
-local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
-An unusable local credential is not labeled as a remote rejection.
+Register the machine with `azami node add SERVER`. Use `azami node show`
+to inspect enrollment and `azami member show` to inspect the verified seat.
+Do not paste credentials into an agent conversation.
 
 Unknown Teams, mismatched Members, and unrecognized remote verification reasons
 share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami node show`. For reads that support
-`--operator`, a missing pane context or verified empty seat list instead
-offers the explicit Operator form to a terminal configured for that authority.
-For `team show` and `member list`, give the Team as a positional argument
-when using Operator authority or when several verified Member seats match.
-For `member show` as Operator, also name a Member other than `self`.
-Use a seated pane to inspect your own seat.
+`azami member show` or `azami node show`. A missing verified window context for a read
+points to that command's help. Use a seated pane to inspect your own seat.
 Check a manually started Worker's
 output directly. A response deadline indicates that the client could not
 confirm a reply. When a Report can be retried with its original Command ID,
@@ -176,7 +168,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
 | `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
-| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Team directory with `azami team list`. |
 | `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server start --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
@@ -251,20 +243,23 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the approximate remaining wait in
 seconds and JSON reports the deadline as `abandon_after_unix_ms`.
 
-`azami task close` requires a Result from the current assignment. When that
+`azami task close` requires a Result from the current assignment. From a
+coordinator seat in one selected Team, omit the Task ID if exactly one open
+Task has such a Result. With several, the CLI lists Task IDs, summaries,
+and assignees. Progress alone does not qualify. Retry uncertain closure with
+the selected immutable Team and Task IDs in the supplied command. When the
 Result is recorded and the input lease and grace period have expired, close
 records any unresolved Delivery input as unknown and closes the Task in one
 write. An active lease advises retrying the same close after expiry. Without a
 current Result, the existing `delivery_input_unresolved` guidance identifies
 the blocking Delivery when available and explains automatic settlement.
 
-The Team Operator or current coordinator can cancel an open Task
-without a Result Report. The Operator runs
-`azami task cancel <TASK> --operator --team <TEAM> --reason <REASON> --command-id <COMMAND>`.
-The current coordinator omits `--operator` and uses its verified pane. Cancellation
-records the reason, preserves existing Reports and Delivery evidence, and
-rejects later Reports. If the command returns `delivery_input_unresolved`, check the Delivery ID in Team status. The coordinator or Operator can cancel
-after the Server settles the input.
+The current coordinator can cancel an open Task without a Result Report
+using `azami task cancel <TASK> --team <TEAM> [--reason <REASON>] --command-id <COMMAND>`
+from the verified coordinator pane. Cancellation records any reason given, preserves
+existing Reports and Delivery evidence, and rejects later Reports. If the
+command returns `delivery_input_unresolved`, check the Delivery ID in Team
+status. The coordinator can cancel after the Server settles the input.
 
 Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
@@ -299,9 +294,7 @@ Read from the beginning after changing seats or when you only have a ledger
 sequence.
 `azami team show` shows the latest cancellation visible to the caller, and JSON
 includes the visible count. Use `azami team close` once all Tasks are
-terminal and all admitted Delivery inputs are resolved. After the Team ends,
-the Team Operator can read the latest cancellation and its reason with
-`azami team show --operator <TEAM>`.
+terminal and all admitted Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -352,13 +345,19 @@ See [Claude Code native Delivery approval](../architecture/agent-and-shell-integ
 Use `azami member add --team TEAM --new-role helper@work-pane` to add a
 Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
 in the same batch. Check ready pane labels with `azami pane list`. Use the
-ordinary positional or `--add ROLE@LABEL` form for existing vacant Roles in a
-separate batch. A verified coordinator or the explicit owning Operator can add
-Roles. The Team's existing Tasks and Deliveries keep their identities.
+positional `ROLE@LABEL` form for existing vacant Roles in a separate batch.
+A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
+only one eligible window is free in that Team. If several windows qualify,
+the CLI lists Node, pane, and label. If windows share a label, use the Node
+and pane to identify the intended window, give it a unique label, then use
+`ROLE@LABEL`.
+The Team's existing Tasks and Deliveries keep their identities.
 
 After a lost response, the CLI resubmits the resolved seating request within
 its unary deadline. If the outcome remains unknown, repeat the supplied
-command with the same Command ID, Team, ordered inputs and original actor. `azami team show`
+command with the same Command ID, Team, ordered inputs and original actor.
+When an input omitted the window, that repeat only looks up the original
+addition. `azami team show`
 labels added Roles separately. The original Formation snapshot stays intact, and
 a follow-on Team only receives Roles in its submitted definition.
 
@@ -566,8 +565,7 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors are `--team`, `--member`, `--task`, `--node` and
-`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+The shared selectors include `--team`, `--member`, `--task` and `--node`. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
@@ -575,9 +573,8 @@ Member authority is the default. The Worker verifies the acting pane;
 `--member` is the target, never an actor override. Writes require exactly one
 verified seat; use `--team` to disambiguate. Read-only own-context operations
 can return multiple explicitly scoped results; `member show` with no selectors
-returns all verified own seats, including an empty list. `--operator` explicitly
-selects Operator authority only on supported commands; no failure switches
-credentials. Operators have no implicit own Team or Member.
+returns all verified own seats, including an empty list. The Node’s
+registration also supports scoped reads and initial Team creation.
 
 Task create requires an explicit recipient and accepts a Member ID or a Role
 ID. Member show also accepts a Role when that seat is visible to the caller.
@@ -613,12 +610,13 @@ machine. For future communication, a Team ID is an unambiguous destination,
 including for Teams named `coordinator` or `member`. A private Message to
 that Team resolves its current coordinator.
 
-Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
+Membership batches are add (`ROLE[@LABEL]`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan
 file is not supported. Open Task holders and unresolved Delivery inputs retain
 existing protections. See [membership operations](../seated-run-commands.md).
 
-Task cancel requires `--reason`.
+Task create accepts repeated `--acceptance` criteria. Omit it to leave
+the criteria empty. Task cancel accepts an optional `--reason`.
 
 After a confirmed Task write, `task create` succeeds even if Delivery is
 deferred or unconfirmed. Check the supplied `azami team show` command for
@@ -631,6 +629,21 @@ summary, acceptance criteria, or editable paths for a read-only lookup. Use
 `--team` only to select the Team. With the full creation inputs, the same
 Command ID and verified actor identify the same write whether the Team is
 selected explicitly or from the current seat.
+
+### Short references
+
+Decided on 2026-12-24: do not add safeguards against two IDs sharing the same
+eight-digit reference. Two generated IDs match with a probability of about
+1 in 4.3 billion (`1 / 2^32`), so extra code, longer output, and extra tests
+cost more than they protect.
+
+- Resolve short references through the shared lookup. It refuses a reference
+  that does not select exactly one record. Do not add candidate lists, error
+  messages, or tests for a collision.
+- Show eight digits or a name in text for people and agents. Do not keep a
+  full ID in that text only because its short form might collide.
+- `--json` output, stored records, and the reconciliation of an uncertain write
+  keep full IDs. A reply to another Team keeps its explicit destination.
 
 ### Team Messages
 

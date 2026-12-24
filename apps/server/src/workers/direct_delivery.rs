@@ -6,8 +6,7 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
-use azami_storage::ClosureRecipient;
-use azami_storage::messages::{DirectMessage, DirectWindowKind};
+use azami_storage::messages::{DirectMessage, DirectWindowKind, MessageError};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -26,57 +25,6 @@ pub(super) enum DirectOfferOutcome {
 }
 
 impl WorkerTransport {
-    pub(crate) async fn cancel_closure_notices(
-        &self,
-        team: &RunId,
-        command: &str,
-        recipients: &[ClosureRecipient],
-        deadline: tokio::time::Instant,
-        render: impl FnOnce(&azami_formation::Run) -> Option<String> + Send,
-    ) -> Vec<String> {
-        let advance = format!("team-close:advance:{command}");
-        let ids: HashSet<_> = recipients
-            .iter()
-            .map(|seat| {
-                azami_storage::messages::formation_notice_delivery_id(&advance, &seat.member)
-            })
-            .collect();
-        let gates = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
-        let canceled = self
-            .storage
-            .cancel_run_end_notices(team, command, recipients, render)
-            .await;
-        self.connections
-            .withdraw_direct_where(false, |delivery, _, _, _, _, _| ids.contains(delivery));
-        drop(gates);
-        match canceled {
-            Ok((recipients, mut unconfirmed)) => {
-                // Withdrawal has committed. Dispatch may continue after the reply.
-                if !recipients.is_empty() {
-                    let dispatcher = self.direct_dispatcher();
-                    let team = team.clone();
-                    let dispatch = recipients.clone();
-                    tokio::spawn(async move {
-                        dispatcher.push_closure_notices(&team, &dispatch).await;
-                    });
-                }
-                unconfirmed.extend(
-                    self.wait_for_closure_notices(
-                        &format!("team-close:cancel:{command}"),
-                        recipients,
-                        deadline,
-                    )
-                    .await,
-                );
-                unconfirmed
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not record the Team closure cancellation notices");
-                recipients.iter().map(|seat| seat.role.clone()).collect()
-            }
-        }
-    }
-
     pub(super) async fn notice_lost_windows(
         &self,
         node: &str,
@@ -143,134 +91,29 @@ impl WorkerTransport {
         }
     }
 
-    pub(crate) async fn announce_closure(
-        &self,
-        team: &RunId,
-        command: &str,
-        mut recipients: Vec<ClosureRecipient>,
-        deadline: tokio::time::Instant,
-    ) -> Vec<String> {
-        let notice = format!("team-close:advance:{command}");
-        // A direct-capable replacement can handshake before subscribing.
-        // Give it the existing chance to receive the notice.
-        if !self
-            .connections
-            .has_live_direct_recipient(recipients.iter().map(|seat| seat.node_id.as_str()))
-        {
-            self.remove_confirmed_closure_notices(&notice, &mut recipients)
-                .await;
-            return recipients.into_iter().map(|seat| seat.role).collect();
+    pub(crate) fn wake_committed_close_notices(&self, nodes: HashSet<String>) {
+        for node in nodes {
+            let dispatcher = self.direct_dispatcher();
+            tokio::spawn(async move {
+                dispatcher.push_node(&node, None, None).await;
+            });
         }
-        let _ = tokio::time::timeout_at(
-            deadline,
-            self.direct_dispatcher()
-                .push_closure_notices(team, &recipients),
-        )
-        .await;
-        self.wait_for_closure_notices(&notice, recipients, deadline)
-            .await
     }
 
-    async fn wait_for_closure_notices(
-        &self,
-        notice: &str,
-        mut recipients: Vec<ClosureRecipient>,
-        deadline: tokio::time::Instant,
-    ) -> Vec<String> {
-        if recipients.is_empty() {
-            return Vec::new();
-        }
-        let mut receipts = self.closure_receipts.subscribe();
-        let members: HashMap<_, _> = recipients
-            .iter()
-            .map(|seat| {
-                (
-                    azami_storage::messages::formation_notice_delivery_id(notice, &seat.member),
-                    seat.member.clone(),
-                )
-            })
-            .collect();
-        // Leave a bounded interval for an authoritative read if a commit
-        // produced no notification. The wait still ends at the same deadline.
-        let backstop_margin = Duration::from_millis(100);
-        #[cfg(test)]
-        let mut after_backstop = self.after_closure_backstop.lock().unwrap().take();
-        #[cfg(test)]
-        let backstop_margin = if after_backstop.is_some() {
-            // Give the real HTTP and database fixture time to commit after the read.
-            Duration::from_secs(4)
-        } else {
-            backstop_margin
+    pub(crate) fn wake_committed_seating(&self, first_sequence: Option<&i64>) {
+        let Some(&first_sequence) = first_sequence else {
+            return;
         };
-        let backstop = tokio::time::sleep_until(deadline - backstop_margin);
-        tokio::pin!(backstop);
-        let _ = tokio::time::timeout_at(deadline, async {
-            self.remove_confirmed_closure_notices(notice, &mut recipients)
-                .await;
-            let mut backstop_done = tokio::time::Instant::now() >= backstop.deadline();
-            while !recipients.is_empty() {
-                let result = tokio::select! {
-                    result = receipts.recv() => result,
-                    () = &mut backstop, if !backstop_done => {
-                        backstop_done = true;
-                        self.remove_confirmed_closure_notices(notice, &mut recipients).await;
-                        #[cfg(test)]
-                        if let Some(reached) = after_backstop.take() {
-                            let _ = reached.send(());
-                        }
-                        continue;
-                    }
-                };
-                match result {
-                    Ok(delivery) => {
-                        if let Some(member) = members.get(&delivery)
-                            && let Some(index) =
-                                recipients.iter().position(|seat| &seat.member == member)
-                            && self.closure_notice_confirmed(notice, member).await
-                        {
-                            recipients.remove(index);
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.remove_confirmed_closure_notices(notice, &mut recipients)
-                            .await;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
+        let dispatcher = self.direct_dispatcher();
+        for (node, generation) in self.connections.live_direct_subscriptions() {
+            if let Some(retry) = self.connections.direct_retry(&node, &generation) {
+                {
+                    let mut state = retry.lock().expect("direct subscription retry");
+                    state.seating_change = state.seating_change.max(Some(first_sequence));
+                    state.requested = true;
                 }
+                dispatcher.retry_node(&node, &generation, None);
             }
-        })
-        .await;
-        recipients.into_iter().map(|seat| seat.role).collect()
-    }
-
-    async fn remove_confirmed_closure_notices(
-        &self,
-        notice: &str,
-        recipients: &mut Vec<ClosureRecipient>,
-    ) {
-        let mut index = 0;
-        while let Some(seat) = recipients.get(index) {
-            if self.closure_notice_confirmed(notice, &seat.member).await {
-                recipients.remove(index);
-            } else {
-                index += 1;
-            }
-        }
-    }
-
-    async fn closure_notice_confirmed(&self, notice: &str, member: &MemberId) -> bool {
-        matches!(
-            self.storage
-                .formation_notice_status(notice, member)
-                .await
-                .as_str(),
-            "received" | "turn_started"
-        )
-    }
-
-    pub(super) fn notify_closure_receipt(&self, delivery: &str) {
-        if self.closure_receipts.receiver_count() > 0 {
-            let _ = self.closure_receipts.send(delivery.to_owned());
         }
     }
 
@@ -289,6 +132,7 @@ impl WorkerTransport {
                     false,
                     |id, node, run, member, pane, window| {
                         run == team.0
+                            && !azami_storage::messages::is_closing_notice(id)
                             && (coordinator_deliveries.get(id).is_some_and(
                                 |(recipient, offered)| recipient != member || !offered,
                             ) || !seats.get(member).is_some_and(
@@ -573,40 +417,21 @@ impl WorkerTransport {
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
         let dispatcher = self.direct_dispatcher();
+        let subscription = dispatcher.window_notice_renderer.and_then(|_| {
+            let (generation, dispatch) = self.connections.direct_gate(node)?;
+            let retry =
+                self.connections
+                    .direct_retry_for_dispatch(node, &generation, Some(&dispatch))?;
+            Some((generation, retry))
+        });
         dispatcher.push_node(node, pane, None).await;
-        if let Some(render) = self.window_task_notice_renderer {
+        if let Some((generation, retry)) = subscription {
             let node = node.to_owned();
             let pane = pane.map(str::to_owned);
             tokio::spawn(async move {
-                #[cfg(test)]
-                {
-                    let gate = dispatcher
-                        .state
-                        .before_pending_window_notice
-                        .lock()
-                        .unwrap()
-                        .take();
-                    if let Some(gate) = gate {
-                        let (release, wait) = tokio::sync::oneshot::channel();
-                        if gate.send(release).is_ok() {
-                            let _ = wait.await;
-                        }
-                    }
-                }
-                match dispatcher
-                    .storage
-                    .address_pending_window_notices(&node, pane.as_deref(), render)
-                    .await
-                {
-                    Ok(recipients) => {
-                        for recipient in recipients {
-                            dispatcher.push_to(&recipient, None).await;
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "Could not address pending window loss notices");
-                    }
-                }
+                dispatcher
+                    .try_window_notices(&node, &generation, &retry, pane.as_deref())
+                    .await;
             });
         }
     }
@@ -617,6 +442,7 @@ impl WorkerTransport {
             connections: Arc::clone(&self.connections),
             report_header: self.report_header,
             notice_renderer: self.formation_notice_renderer,
+            window_notice_renderer: self.window_task_notice_renderer,
             #[cfg(test)]
             fail_next_direct_claim: Arc::clone(&self.fail_next_direct_claim),
             state: Arc::clone(&self.direct_dispatch),
@@ -630,9 +456,16 @@ struct DirectDispatcher {
     connections: Arc<WorkerConnections>,
     report_header: Option<crate::ReportHeaderRenderer>,
     notice_renderer: Option<crate::FormationNoticeRenderer>,
+    window_notice_renderer: Option<crate::WindowTaskNoticeRenderer>,
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<DirectDispatchState>,
+}
+
+#[cfg(test)]
+pub(super) struct PendingWindowNoticeAttempt {
+    pub(super) resume: tokio::sync::oneshot::Sender<()>,
+    pub(super) finished: tokio::sync::oneshot::Receiver<(tokio::time::Instant, bool)>,
 }
 
 #[derive(Default)]
@@ -642,7 +475,11 @@ pub(super) struct DirectDispatchState {
     pub(super) logged_malformed: AtomicBool,
     #[cfg(test)]
     pub(super) before_pending_window_notice:
-        Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
+        Mutex<Option<tokio::sync::oneshot::Sender<PendingWindowNoticeAttempt>>>,
+    #[cfg(test)]
+    pub(super) node_dispatches: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) fail_pending_window_notice: AtomicBool,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -657,24 +494,12 @@ const MAX_RETRY: Duration = Duration::from_secs(5);
 pub(super) struct DirectRetry {
     pub(super) running: bool,
     requested: bool,
+    window_notices: bool,
+    seating_change: Option<i64>,
     admission: Option<crate::AdmittedRequest>,
 }
 
 impl DirectDispatcher {
-    async fn push_closure_notices(&self, team: &RunId, recipients: &[ClosureRecipient]) {
-        futures_util::future::join_all(recipients.iter().map(|seat| async move {
-            self.push_to(
-                &MessageEndpoint {
-                    team: team.clone(),
-                    member: seat.member.clone(),
-                },
-                None,
-            )
-            .await;
-        }))
-        .await;
-    }
-
     // Failure notices can themselves wake another destination.
     fn push_to<'a>(
         &'a self,
@@ -775,19 +600,40 @@ impl DirectDispatcher {
         let Some(retry) = self.connections.direct_retry(node, generation) else {
             return;
         };
-        // Keep one retry per subscription. An admitted wake can join a retry
-        // already scheduled by untracked subscription traffic.
-        {
-            let mut state = retry.lock().expect("direct subscription retry");
+        self.request_retry(node, generation, &retry, |state| {
             if state.admission.is_none() {
                 state.admission = admission;
             }
             state.requested = true;
+        });
+    }
+
+    fn current_retry(&self, node: &str, generation: &str, retry: &Arc<Mutex<DirectRetry>>) -> bool {
+        self.connections
+            .direct_retry(node, generation)
+            .is_some_and(|current| Arc::ptr_eq(&current, retry))
+    }
+
+    fn request_retry(
+        &self,
+        node: &str,
+        generation: &str,
+        retry: &Arc<Mutex<DirectRetry>>,
+        request: impl FnOnce(&mut DirectRetry),
+    ) {
+        if !self.current_retry(node, generation, retry) {
+            return;
+        }
+        // A single runner handles ordinary dispatch and pending notices.
+        {
+            let mut state = retry.lock().expect("direct subscription retry");
+            request(&mut state);
             if state.running {
                 return;
             }
             state.running = true;
         }
+        let retry = Arc::clone(retry);
         let dispatcher = self.clone();
         let node = node.to_owned();
         let generation = generation.to_owned();
@@ -798,32 +644,39 @@ impl DirectDispatcher {
                 let Some((current, dispatch)) = dispatcher.connections.direct_gate(&node) else {
                     break;
                 };
-                if current != generation
-                    || dispatcher
-                        .connections
-                        .direct_retry(&node, &generation)
-                        .is_none_or(|current| !Arc::ptr_eq(&current, &retry))
-                {
+                if current != generation || !dispatcher.current_retry(&node, &generation, &retry) {
                     break;
                 }
-                let admission = {
+                let (requested, address, admission) = {
                     let mut state = retry.lock().expect("direct subscription retry");
-                    state.requested = false;
-                    state.admission.clone()
+                    (
+                        std::mem::take(&mut state.requested),
+                        state.window_notices,
+                        state.admission.clone(),
+                    )
                 };
-                if dispatcher
-                    .push_node_once(&node, None, &generation, dispatch, admission.as_ref())
-                    .await
-                {
-                    let mut state = retry.lock().expect("direct subscription retry");
-                    if !state.requested {
-                        *state = DirectRetry::default();
-                        return;
-                    }
-                    delay = FIRST_RETRY;
-                } else {
-                    delay = (delay * 2).min(MAX_RETRY);
+                let dispatch_failed = requested
+                    && !dispatcher
+                        .push_node_once(&node, None, &generation, dispatch, admission.as_ref())
+                        .await;
+                let notice_failed = address
+                    && dispatcher
+                        .address_window_notices(&node, &generation, &retry, None)
+                        .await;
+                let mut state = retry.lock().expect("direct subscription retry");
+                state.requested |= dispatch_failed;
+                if address {
+                    state.window_notices = notice_failed;
                 }
+                if !state.requested && !state.window_notices {
+                    *state = DirectRetry::default();
+                    return;
+                }
+                delay = if dispatch_failed || notice_failed {
+                    (delay * 2).min(MAX_RETRY)
+                } else {
+                    FIRST_RETRY
+                };
             }
             *retry.lock().expect("direct subscription retry") = DirectRetry::default();
         });
@@ -837,19 +690,179 @@ impl DirectDispatcher {
         dispatch: Arc<tokio::sync::Mutex<()>>,
         admission: Option<&crate::AdmittedRequest>,
     ) -> bool {
-        let _dispatch = dispatch.lock().await;
-        if self.connections.direct_retry(node, generation).is_none() {
+        #[cfg(test)]
+        self.state.node_dispatches.fetch_add(1, Ordering::Relaxed);
+        let guard = dispatch.lock().await;
+        let Some(retry) =
+            self.connections
+                .direct_retry_for_dispatch(node, generation, Some(&dispatch))
+        else {
             return true;
+        };
+        let seating_change = retry
+            .lock()
+            .expect("direct subscription retry")
+            .seating_change;
+        let pane = if seating_change.is_some() { None } else { pane };
+        if let Some(before) = seating_change {
+            let tracked = self.connections.tracked_direct_placements(node, generation);
+            match self
+                .storage
+                .retired_direct_placements(&tracked, before)
+                .await
+            {
+                Ok(retired) => self
+                    .connections
+                    .withdraw_retired_direct_placements(node, generation, &dispatch, &retired),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not withdraw retired direct placements");
+                    return false;
+                }
+            }
+            let mut state = retry.lock().expect("direct subscription retry");
+            if state.seating_change == Some(before) {
+                state.seating_change = None;
+            }
         }
+        let dispatched = self
+            .push_waiting_deliveries(node, pane, generation, guard, admission)
+            .await;
+        if seating_change.is_some() {
+            self.try_window_notices(node, generation, &retry, None)
+                .await;
+        }
+        dispatched
+    }
+
+    async fn try_window_notices(
+        &self,
+        node: &str,
+        generation: &str,
+        retry: &Arc<Mutex<DirectRetry>>,
+        pane: Option<&str>,
+    ) {
+        if retry
+            .lock()
+            .expect("direct subscription retry")
+            .window_notices
+        {
+            return;
+        }
+        if self
+            .address_window_notices(node, generation, retry, pane)
+            .await
+        {
+            self.request_retry(node, generation, retry, |state| state.window_notices = true);
+        }
+    }
+
+    async fn address_window_notices(
+        &self,
+        node: &str,
+        generation: &str,
+        retry: &Arc<Mutex<DirectRetry>>,
+        pane: Option<&str>,
+    ) -> bool {
+        let Some(render) = self.window_notice_renderer else {
+            return false;
+        };
+        if !self.current_retry(node, generation, retry) {
+            return false;
+        }
+        #[cfg(test)]
+        let finished = {
+            let gate = self
+                .state
+                .before_pending_window_notice
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(gate) = gate {
+                let (resume, wait) = tokio::sync::oneshot::channel();
+                let (finished, result) = tokio::sync::oneshot::channel();
+                if gate
+                    .send(PendingWindowNoticeAttempt {
+                        resume,
+                        finished: result,
+                    })
+                    .is_ok()
+                {
+                    let _ = wait.await;
+                }
+                Some(finished)
+            } else {
+                None
+            }
+        };
+        #[cfg(test)]
+        let started = tokio::time::Instant::now();
+        let result = async {
+            #[cfg(test)]
+            if self
+                .state
+                .fail_pending_window_notice
+                .load(Ordering::Relaxed)
+            {
+                return Err(MessageError::Storage);
+            }
+            self.storage
+                .address_pending_window_notices(node, pane, render)
+                .await
+        }
+        .await;
+        #[cfg(test)]
+        if let Some(finished) = finished {
+            let _ = finished.send((started, result.is_ok()));
+        }
+        match result {
+            Ok(recipients) => {
+                for recipient in recipients {
+                    self.push_to(&recipient, None).await;
+                }
+                false
+            }
+            Err(MessageError::DeliveryCommitUnknown(recipients)) => {
+                tracing::warn!("Could not confirm the pending window loss notice commit");
+                for recipient in recipients {
+                    self.push_to(&recipient, None).await;
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not address pending window loss notices");
+                error == MessageError::Storage
+            }
+        }
+    }
+
+    async fn push_waiting_deliveries(
+        &self,
+        node: &str,
+        pane: Option<&str>,
+        generation: &str,
+        guard: tokio::sync::MutexGuard<'_, ()>,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> bool {
         let Some(windows) = self.connections.direct_windows(node) else {
             // The first current observation after reconnect will wake dispatch.
             return true;
         };
-        let mut failed = false;
+        // Missing keys are unobserved windows. A present key with no target
+        // identifies a duplicate and cannot bind a seat or receive an offer.
+        let mut windows_by_id = HashMap::new();
         for (target, observation) in &windows {
-            if pane.is_none_or(|pane| pane == target)
-                && let (Some(session), Some(window)) =
-                    (&observation.session, &observation.window_id)
+            if let Some(window) = observation.window_id.as_deref() {
+                windows_by_id
+                    .entry(window)
+                    .and_modify(|candidate| *candidate = None)
+                    .or_insert(Some((target, observation)));
+            }
+        }
+        let mut failed = false;
+        for (window, candidate) in &windows_by_id {
+            if let Some((target, observation)) = *candidate
+                && pane.is_none_or(|pane| pane == target)
+                && let Some(session) = &observation.session
                 && let Err(error) = self
                     .storage
                     .remember_direct_window(node, target, session, window)
@@ -905,13 +918,11 @@ impl DirectDispatcher {
             if message.require_loaded_codex || codex_in_flight.contains(&message.delivery_id) {
                 blocked_codex.insert(window.to_owned());
             }
-            let mut matching = windows
-                .iter()
-                .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
-            let candidate = matching.next();
-            if matching.next().is_some() {
-                continue;
-            }
+            let candidate = match windows_by_id.get(window) {
+                Some(None) => continue,
+                Some(Some(candidate)) => Some(*candidate),
+                None => None,
+            };
             if let Some((pane, observation)) = candidate {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
@@ -970,8 +981,7 @@ impl DirectDispatcher {
                         .claim_direct_offer_with_body(
                             &message.delivery_id,
                             node,
-                            window,
-                            session,
+                            (Some(pane), window, session),
                             (&message.recipient.member, window_kind),
                             &reference,
                         )
@@ -1100,7 +1110,7 @@ impl DirectDispatcher {
                 }
             }
         }
-        drop(_dispatch);
+        drop(guard);
         for recipient in notices {
             self.push_to(&recipient, admission.cloned()).await;
         }
@@ -1442,14 +1452,6 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
             )
             .await;
-        if !failed
-            && matches!(
-                &outcome,
-                Ok((true, _, _)) | Err(azami_storage::messages::MessageError::CommitUnknown)
-            )
-        {
-            self.notify_closure_receipt(delivery);
-        }
         let (recorded, pending, withdraw_notice) = match outcome {
             Ok((false, None, false))
             | Err(azami_storage::messages::MessageError::CommitUnknown)

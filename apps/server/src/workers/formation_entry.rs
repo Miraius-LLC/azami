@@ -120,24 +120,30 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             && request.payload_digest == Intent::TaskCreateLookup.payload_digest();
         let valid_target_count = match route {
             Route::TaskCreate => task_create_id_only || request.target_ids.len() == 1,
-            Route::TaskClose | Route::TaskCancel | Route::MemberRebind | Route::MemberRestart => {
+            Route::TaskCancel | Route::MemberRebind | Route::MemberRestart => {
                 request.target_ids.len() == 1
             }
-            Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
+            Route::TaskRead | Route::TaskWrite | Route::TaskClose => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
         };
         let reconcilable = matches!(
             route,
-            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind | Route::TeamClose
+            Route::TaskCreate
+                | Route::TaskWrite
+                | Route::TaskClose
+                | Route::MemberRebind
+                | Route::TeamClose
         );
         let writes = reconcilable || Self::spends_write_proof_on_refusal(route);
         let message_write = route == Route::MessageWrite;
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
-            || (matches!(route, Route::TeamRename | Route::TeamClose)
-                && !request.team_id.starts_with("run:"))
+            || (route == Route::TeamRename && !request.team_id.starts_with("run:"))
+                | (route == Route::TeamClose
+                    && !request.team_id.starts_with("run:")
+                    && request.team_name.is_none())
             || (request.team_name.is_some() && !request.team_id.is_empty())
             || (matches!(route, Route::TeamList | Route::PaneList)
                 && (request.team_name.is_some() || !request.team_id.is_empty()))
@@ -149,7 +155,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || message_write != request.message_write.as_option().is_some()
             || (request.seating_lookup.is_some() && route != Route::MemberSeating)
             || (request.reconcile_only
-                && (!reconcilable || (request.team_name.is_some() && !task_create_id_only)))
+                && (!reconcilable
+                    || (request.team_name.is_some()
+                        && !task_create_id_only
+                        && !matches!(route, Route::TaskClose | Route::TeamClose))))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -315,6 +324,7 @@ impl FormationPreparations {
         Ok(SecretString::from(token))
     }
 
+    #[cfg(test)]
     fn write_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, EntryError> {
         Arc::clone(&self.write_slots)
             .try_acquire_owned()
@@ -569,6 +579,31 @@ fn resolve_entry_targets(
     Ok(())
 }
 
+fn select_task_to_close(
+    scope: &mut RequestedEntry,
+    mut tasks: Vec<azami_protocol::azami::v1::TaskCloseCandidate>,
+) -> Result<(), ConnectError> {
+    match tasks.as_slice() {
+        [] => Err(ConnectError::failed_precondition("task_selection_no_match")),
+        [task] => {
+            scope.targets.push(task.task_id.clone());
+            Ok(())
+        }
+        _ => {
+            tasks.sort_unstable_by(|a, b| a.task_id.cmp(&b.task_id));
+            let detail = azami_protocol::azami::v1::TaskCloseCandidates {
+                tasks,
+                ..Default::default()
+            };
+            Err(
+                ConnectError::failed_precondition("task_selection_ambiguous").with_detail(
+                    connectrpc::ErrorDetail::from_message("azami.v1.TaskCloseCandidates", &detail),
+                ),
+            )
+        }
+    }
+}
+
 fn read_selection_ambiguous(code: &'static str, mut ids: Vec<String>) -> ConnectError {
     ids.truncate(5);
     let detail = azami_protocol::azami::v1::ReadSelectionCandidates {
@@ -633,7 +668,7 @@ fn operation_authorized(
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
-        Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
+        Route::TeamShow if placement.ended => permits(RunIntent::ReadEndedTeamStatus),
         Route::TeamShow | Route::MemberShow | Route::MemberList | Route::PaneList => {
             permits(RunIntent::Status)
         }
@@ -692,7 +727,8 @@ impl WorkerTransport {
             .await
     }
 
-    pub(crate) fn legacy_delivery_slot(
+    #[cfg(test)]
+    pub(crate) fn test_delivery_slot(
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, ConnectError> {
         self.formation_preparations
@@ -973,6 +1009,20 @@ fn validate_recorded_intent(
                 },
             )));
         }
+        RecordedMemberCommand::TaskClose { task }
+            if scope.route == Route::TaskClose
+                && matches_target(&task.0)
+                && scope.payload_digest
+                    == (Intent::TaskClose { task: &task.0 }).payload_digest() =>
+        {
+            return Ok(WireResult::ClosedTask(Box::new(
+                azami_protocol::azami::v1::CloseAssignmentResponse {
+                    run_id: team.into(),
+                    assignment_id: task.0,
+                    ..Default::default()
+                },
+            )));
+        }
         RecordedMemberCommand::Create { task, role_alias } if scope.route == Route::TaskCreate => {
             let valid = match scope.targets.as_slice() {
                 [] => {
@@ -987,9 +1037,11 @@ fn validate_recorded_intent(
                         acceptance: &task.acceptance,
                     }
                     .payload_digest();
+                    let (selector, exact) = azami_formation::split_member_selector(recipient);
                     scope.payload_digest == digest
-                        && (recipient == &task.member.0
-                            || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
+                        && (selector == task.member.0
+                            || (!exact
+                                && role_alias.as_ref().is_some_and(|role| role.0 == selector)))
                 }
                 _ => false,
             };
@@ -2659,6 +2711,7 @@ mod tests {
                 .revoke_worker_locally(NAMED_ORIGIN, &binding.node_id, &authority)
                 .await
                 .unwrap()
+                .is_some()
         );
         assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
         assert_eq!(

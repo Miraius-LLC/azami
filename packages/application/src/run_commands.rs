@@ -7,8 +7,8 @@ use azami_formation::{
     RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
-    ClosureRecipient, LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission,
-    NewLedgerEvent, TaskOfferChecks,
+    LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission, NewLedgerEvent,
+    TaskOfferChecks,
 };
 use thiserror::Error;
 
@@ -644,36 +644,6 @@ impl RunLifecycle {
             .await?)
     }
 
-    /// Cancels a Task in the active Team named by its owning Operator.
-    ///
-    /// # Errors
-    /// Rejects unowned names and applies the same Task checks as cancellation by ID.
-    pub async fn cancel_named_task(
-        &self,
-        principal: &RunPrincipal,
-        name: &azami_formation::TeamName,
-        command_id: &str,
-        occurred_at: i64,
-        task: TaskId,
-        reason: String,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        let (run, _) = self
-            .load_operator_named_team(principal, name)
-            .await?
-            .ok_or(RunCommandError::TeamNameNotFound)?;
-        let actor = principal.authorize(&run, RunIntent::CancelTask)?;
-        let command = RunCommand {
-            run: run.id(),
-            command_id,
-            occurred_at,
-        };
-        let entry = command.event(RunTransition::CancelTask { task, reason }, &actor, None);
-        Ok(self
-            .storage
-            .append_task_cancellation(&entry, &actor, None)
-            .await?)
-    }
-
     /// Applies a confirmed seating plan under shared Run authorization.
     ///
     /// # Errors
@@ -874,40 +844,6 @@ impl RunLifecycle {
         self.end_with_entry(command, principal, None, None).await
     }
 
-    /// Register the announcement before closing.
-    ///
-    /// # Errors
-    /// Returns a typed failure from the existing Close authorization or writer checks.
-    pub async fn register_end_notices(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        confirmed_seating_revision: Option<u64>,
-        render: impl FnMut(&Run) -> Option<String> + Send,
-        admission: Option<MemberWriteAdmission<'_>>,
-    ) -> Result<Option<Vec<ClosureRecipient>>, RunCommandError> {
-        let actor = self
-            .authorize_command(command, principal, RunIntent::End)
-            .await?;
-        let expected = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
-        };
-        let mut entry = command.event(RunTransition::End, &actor, expected);
-        entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
-        Ok(self
-            .storage
-            .register_run_end_notices(
-                &entry,
-                &actor,
-                expected,
-                confirmed_seating_revision,
-                render,
-                admission,
-            )
-            .await?)
-    }
-
     /// Close a Team with optional prepared Member admission.
     ///
     /// # Errors
@@ -917,7 +853,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         admission: Option<MemberWriteAdmission<'_>>,
-        announced: Option<&[ClosureRecipient]>,
+        notice: Option<azami_storage::ClosingNotice<'_>>,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
@@ -930,7 +866,7 @@ impl RunLifecycle {
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
-            .append_run_end_with_admission(&entry, &actor, expected, admission, announced)
+            .append_run_end_with_admission(&entry, &actor, expected, admission, notice)
             .await?)
     }
 

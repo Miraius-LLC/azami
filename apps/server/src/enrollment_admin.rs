@@ -10,7 +10,7 @@ use std::{
 };
 
 use azami_storage::{
-    LedgerError, NodeInventoryPage, Storage,
+    CoordinatorTeam, LedgerError, NodeInventoryPage, Storage,
     code_enrollment::{self as enrollment, Digest, Reply},
 };
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -65,6 +65,7 @@ pub enum Response {
     Preview(enrollment::Preview),
     Attempt(enrollment::Attempt),
     Nodes(NodeInventoryPage),
+    NodeRevoked(Vec<CoordinatorTeam>),
     Changed,
     RestartUnavailable,
     Refused(enrollment::Refusal),
@@ -252,7 +253,7 @@ impl Endpoint {
                     }
                 }
             };
-            if let Ok(bytes) = encode(&response) {
+            if let Ok(bytes) = encode_line(&response) {
                 let _ = timeout(DEADLINE, stream.write_all(&bytes)).await;
             }
             if let Some(action) = action {
@@ -364,7 +365,7 @@ impl SelectedEndpoint {
             .await
             .map_err(|_| Error::ResponseLost)?
             .map_err(|_| Error::ResponseLost)?;
-        timeout(DEADLINE, read_frame(&mut stream))
+        timeout(DEADLINE, read_line(&mut stream))
             .await
             .map_err(|_| Error::ResponseLost)?
             .map_err(|_| Error::ResponseLost)
@@ -478,17 +479,30 @@ fn remove_owned(path: &Path, uid: u32, socket: bool) -> Result<(), Error> {
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
-    let mut bytes = serde_json::to_vec(value).map_err(|_| Error::WrongInstance)?;
-    if bytes.len() >= FRAME_LIMIT {
+    let bytes = encode_line(value)?;
+    if bytes.len() > FRAME_LIMIT {
         return Err(Error::WrongInstance);
     }
+    Ok(bytes)
+}
+
+// An authenticated Server response can contain every Team affected by a
+// revocation. Keep the frame bound on requests and the instance handshake.
+fn encode_line(value: &impl Serialize) -> Result<Vec<u8>, Error> {
+    let mut bytes = serde_json::to_vec(value).map_err(|_| Error::WrongInstance)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
 async fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T, Error> {
+    read_line(stream.take(FRAME_LIMIT as u64)).await
+}
+
+async fn read_line<T: serde::de::DeserializeOwned>(
+    stream: impl tokio::io::AsyncRead + Unpin,
+) -> Result<T, Error> {
     let mut bytes = Vec::new();
-    BufReader::new(stream.take(FRAME_LIMIT as u64))
+    BufReader::new(stream)
         .read_until(b'\n', &mut bytes)
         .await
         .map_err(Error::Connection)?;
@@ -519,11 +533,13 @@ async fn execute(
             };
         }
         Request::RevokeWorker { node_id } => {
-            return change(
-                workers
-                    .revoke_worker_locally(origin, node_id, &authority)
-                    .await,
-            );
+            return match workers
+                .revoke_worker_locally(origin, node_id, &authority)
+                .await
+            {
+                Ok(Some(teams)) => Response::NodeRevoked(teams),
+                other => change(other.map(|_| false)),
+            };
         }
         Request::Process(_) => return Response::Refused(Refusal::AuthorityRejected),
         Request::Reset => return change(storage.reset_enrollment_registry(&authority).await),
@@ -834,7 +850,7 @@ mod tests {
                     })
                     .await
                     .unwrap(),
-                Response::Changed
+                Response::NodeRevoked(teams) if teams.is_empty()
             ));
             assert!(
                 storage

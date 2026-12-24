@@ -350,8 +350,11 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             .claim_direct_offer_with_body(
                 notice,
                 node,
-                window,
-                &f.lead_binding.session_id,
+                (
+                    Some(&f.lead_binding.pane_id),
+                    window,
+                    &f.lead_binding.session_id,
+                ),
                 (&f.lead, DirectWindowKind::Adapter),
                 "3a303120",
             )
@@ -669,8 +672,7 @@ async fn task_deferral_notice(fixture: Fixture) {
             .claim_direct_offer_with_body(
                 &notice.delivery_id,
                 &binding.node_id,
-                window,
-                &binding.session_id,
+                (Some(&binding.pane_id), window, &binding.session_id),
                 (
                     &fixture.lead,
                     azami_storage::messages::DirectWindowKind::Adapter,
@@ -3832,10 +3834,10 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert!(matches!(
         f.storage
             .managed_restart_request(
-                "restart",
-                &f.worker,
+                ("restart", &f.worker),
                 actor,
                 Some(intent()),
+                None,
                 |_| Ok(launch.clone()),
                 |_| Err(LedgerError::FormationPreparationRejected),
             )
@@ -3845,9 +3847,9 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert!(
         f.storage
             .managed_restart_request(
-                "restart",
-                &f.worker,
+                ("restart", &f.worker),
                 actor,
+                None,
                 None,
                 |_| Ok(launch.clone()),
                 |_| Ok(())
@@ -3860,37 +3862,56 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert!(matches!(
         f.storage
             .managed_restart_request(
-                "restart",
-                &f.worker,
+                ("restart", &f.worker),
                 actor,
                 Some(intent()),
+                None,
                 |_| Err(LedgerError::ManagedParentUnavailable),
                 |_| Ok(()),
             )
             .await,
         Err(LedgerError::ManagedParentUnavailable)
     ));
-    let first = f
-        .storage
-        .managed_restart_request(
-            "restart",
-            &f.worker,
-            actor,
-            Some(intent()),
-            |_| Ok(launch.clone()),
-            |_| Ok(()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let (committed, resume) = f.storage.pause_owned_commit_completion();
+    let reservation = f.storage.managed_restart_request(
+        ("restart", &f.worker),
+        actor,
+        Some(intent()),
+        Some(&gate),
+        |_| Ok(launch.clone()),
+        |_| {
+            assert!(
+                gate.try_lock().is_err(),
+                "generation replacement can enter during the final proof check"
+            );
+            Ok(())
+        },
+    );
+    tokio::pin!(reservation);
+    tokio::select! {
+        biased;
+        result = &mut reservation => panic!("reservation finished without the commit gate: {result:?}"),
+        result = committed => result.unwrap(),
+    }
+    let mut replace_generation = std::pin::pin!(gate.lock());
+    tokio::select! {
+        biased;
+        _ = &mut replace_generation => panic!("generation replaced while completing the reservation"),
+        () = async {} => {}
+    }
+    resume.send(()).unwrap();
+    let first = reservation.await.unwrap().unwrap();
+    let _new_generation = replace_generation.await;
+    drop(_new_generation);
     assert_eq!(first.phase, "reserved");
     assert!(matches!(
         f.storage
             .managed_restart_request(
-                "different-parent",
-                &f.worker,
+                ("different-parent", &f.worker),
                 actor,
                 Some(intent()),
+                None,
                 |_| Ok(ExitedLaunch {
                     parent: "different-parent".into(),
                     ..launch.clone()
@@ -3903,9 +3924,9 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert!(matches!(
         f.storage
             .managed_restart_request(
-                "restart",
-                &f.worker,
+                ("restart", &f.worker),
                 (&f.run, &f.worker, &f.worker_binding, (origin, &token)),
+                None,
                 None,
                 |_| Err(LedgerError::ManagedParentUnavailable),
                 |_| Ok(()),
@@ -3916,10 +3937,10 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     let replay = f
         .storage
         .managed_restart_request(
-            "restart",
-            &f.worker,
+            ("restart", &f.worker),
             actor,
             Some(intent()),
+            None,
             |_| Ok(launch.clone()),
             |_| Ok(()),
         )
@@ -3930,10 +3951,10 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert!(matches!(
         f.storage
             .managed_restart_request(
-                "competing",
-                &f.worker,
+                ("competing", &f.worker),
                 actor,
                 Some(intent()),
+                None,
                 |_| Ok(launch.clone()),
                 |_| Ok(()),
             )
@@ -3959,9 +3980,9 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert_eq!(
         f.storage
             .managed_restart_request(
-                "restart",
-                &f.worker,
+                ("restart", &f.worker),
                 actor,
+                None,
                 None,
                 |_| Ok(launch.clone()),
                 |_| Ok(())
@@ -3975,10 +3996,10 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert_eq!(
         f.storage
             .managed_restart_request(
-                "renewed",
-                &f.worker,
+                ("renewed", &f.worker),
                 actor,
                 Some(intent()),
+                None,
                 |_| Ok(launch.clone()),
                 |_| Ok(())
             )
@@ -3999,10 +4020,10 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     assert!(matches!(
         f.storage
             .managed_restart_request(
-                "after-claim",
-                &f.worker,
+                ("after-claim", &f.worker),
                 actor,
                 Some(intent()),
+                None,
                 |_| Ok(launch.clone()),
                 |_| panic!("a conflicting INSERT must return before the final proof check")
             )
@@ -4310,7 +4331,6 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &f.lead_binding.session_id,
                 ("fixture", &[0; 32]),
                 |_| None,
-                |_| {},
             )
             .await
             .unwrap(),

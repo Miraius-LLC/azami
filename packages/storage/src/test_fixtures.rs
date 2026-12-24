@@ -342,7 +342,7 @@ pub async fn fill_fixture_notice_capacity(
     tx.finish(result).await
 }
 
-/// Count reservations in a disposable SQLite Ledger.
+/// Count reservations in a disposable Ledger.
 pub async fn fixture_message_preparation_count(storage: &Storage) -> Result<i64, LedgerError> {
     let mut tx = storage.begin_ledger_read().await?;
     let result = match tx.connection() {
@@ -352,7 +352,12 @@ pub async fn fixture_message_preparation_count(storage: &Storage) -> Result<i64,
                 .await
                 .map_err(|_| LedgerError::Read)
         }
-        LedgerConnection::Postgres(_) => Err(LedgerError::InvalidCommand),
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM azami_message_preparations")
+                .fetch_one(conn)
+                .await
+                .map_err(|_| LedgerError::Read)
+        }
     };
     tx.finish(result).await
 }
@@ -632,6 +637,49 @@ pub async fn hide_fixture_seated_windows(storage: &Storage, hide: bool) {
         .await
         .unwrap();
     tx.finish(Ok(())).await.unwrap();
+}
+
+/// Reject pending notice removal after its Message has been written in the transaction.
+///
+/// # Errors
+/// Returns a storage error if the disposable fixture cannot change the trigger.
+pub async fn reject_pending_window_notice(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let outcome = match tx.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            let statement = if reject {
+                "CREATE TRIGGER reject_fixture_window_notice
+                 BEFORE DELETE ON azami_pending_window_notices
+                 BEGIN SELECT RAISE(FAIL, 'fixture rejects window notice'); END"
+            } else {
+                "DROP TRIGGER reject_fixture_window_notice"
+            };
+            sqlx::raw_sql(statement)
+                .execute(connection)
+                .await
+                .map(|_| ())
+        }
+        LedgerConnection::Postgres(connection) => {
+            let statement = if reject {
+                "CREATE FUNCTION reject_fixture_window_notice() RETURNS trigger LANGUAGE plpgsql
+                 AS 'BEGIN RAISE EXCEPTION ''fixture rejects window notice''; END;';
+                 CREATE TRIGGER reject_fixture_window_notice
+                 BEFORE DELETE ON azami_pending_window_notices
+                 FOR EACH ROW EXECUTE FUNCTION reject_fixture_window_notice();"
+            } else {
+                "DROP TRIGGER reject_fixture_window_notice ON azami_pending_window_notices;
+                 DROP FUNCTION reject_fixture_window_notice();"
+            };
+            sqlx::raw_sql(statement)
+                .execute(connection)
+                .await
+                .map(|_| ())
+        }
+    };
+    tx.finish(outcome.map_err(|_| LedgerError::Write)).await
 }
 
 /// Inject a failure after insertion of an automatic rebind in the SQLite fixture.

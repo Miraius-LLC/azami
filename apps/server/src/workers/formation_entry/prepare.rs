@@ -81,8 +81,8 @@ impl WorkerTransport {
             request.version = 1;
         }
         let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        // The tool channel supplies its restricted actor. The Message CLI
-        // can also prove a process-owned launch inside a terminal host.
+        // The tool channel supplies its restricted actor. A verified CLI caller
+        // uses the ordinary Member authorization for its current placement.
         scope.cli_owned = request.owned_actor.as_option().is_none()
             && ExternalSession::classify(&request.session_id).is_owned_codex()
             && !request.owned_generation.is_empty();
@@ -108,21 +108,18 @@ impl WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
-        if scope.cli_owned
-            && !self
-                .connections
-                .owned_observation(&binding)
-                .is_some_and(|(generation, _, kind)| {
-                    generation == request.owned_generation
-                        && (matches!(
-                            scope.route,
-                            Route::MessageWrite | Route::MessageRead | Route::MemberSeating
-                        ) || kind
-                            == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal)
-                })
-        {
-            return Err(EntryError::Rejected.rpc_error());
-        }
+        let expected_generation = scope.cli_owned.then_some(request.owned_generation.as_str());
+        let observe = |route| {
+            if let Some(expected) = expected_generation {
+                return self
+                    .connections
+                    .owned_revision(&binding)
+                    .filter(|(generation, _)| generation == expected)
+                    .map(Some)
+                    .ok_or_else(|| EntryError::Rejected.rpc_error());
+            }
+            self.entry_observation(route, &binding)
+        };
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         if scope.route == Route::MessageSent {
             let mut placements = self
@@ -134,7 +131,7 @@ impl WorkerTransport {
             if let Some(name) = &team_name {
                 scope.team = Some(select_named_team(name, &mut placements, false)?);
             }
-            let observation = self.formation_observation(&binding)?.ok_or_else(|| {
+            let observation = observe(scope.route)?.ok_or_else(|| {
                 ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
             })?;
             return self.prepare_observed_scope(
@@ -234,7 +231,9 @@ impl WorkerTransport {
                 }),
             team_name: team_name.as_ref(),
             team: selected_team.as_ref(),
-            allow_ended_coordinator: scope.route == Route::TeamShow,
+            allow_ended_coordinator: scope.route == Route::TeamShow
+                && selected_team.is_some()
+                && team_name.is_none(),
             infer_task: scope.infers_task(),
         };
         if let Some(message) = request.message_write.into_option() {
@@ -270,7 +269,7 @@ impl WorkerTransport {
                                 "message_source_seat_required",
                             ));
                         };
-                        self.entry_observation(scope.route, &binding)?;
+                        observe(scope.route)?;
                         Ok((placement.clone(), ()))
                     },
                     |placement, (), command_id, announcement| {
@@ -288,7 +287,7 @@ impl WorkerTransport {
                         {
                             update(&self.connections);
                         }
-                        let observation = self.entry_observation(scope.route, &binding)?;
+                        let observation = observe(scope.route)?;
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
@@ -308,6 +307,9 @@ impl WorkerTransport {
                 .map_err(message_error)?;
         }
         let seating = std::sync::Mutex::new(HashMap::new());
+        let infer_close =
+            scope.route == Route::TaskClose && scope.targets.is_empty() && !scope.reconcile_only;
+        let close_candidates = std::sync::Mutex::new(HashMap::new());
         let replay = scope
             .reconcile_only
             .then(|| scope.command_id.clone())
@@ -316,7 +318,7 @@ impl WorkerTransport {
                      mut placements: Vec<MemberPlacement>,
                      unseated,
                      authorized| {
-            let observation = match self.entry_observation(scope.route, &binding) {
+            let observation = match observe(scope.route) {
                 Ok(observation) => observation,
                 Err(error) => return Ok(Err(error)),
             };
@@ -324,6 +326,9 @@ impl WorkerTransport {
                 return Ok(Err(ConnectError::failed_precondition(
                     "member_pane_unseated",
                 )));
+            }
+            if query.allow_ended_coordinator && placements.is_empty() {
+                return Ok(Err(ConnectError::not_found("run_not_found")));
             }
             if observation.is_none()
                 && !(permits_observation_gap(scope.route) && authorized && !placements.is_empty())
@@ -369,6 +374,19 @@ impl WorkerTransport {
             }
             if let Err(error) = resolve_entry_targets(&mut scope, &mut placements) {
                 return Ok(Err(error));
+            }
+            if infer_close {
+                let placement = &placements[0];
+                let Some(tasks) = close_candidates
+                    .lock()
+                    .expect("Task closure candidates")
+                    .remove(&placement.seat.run)
+                else {
+                    return Ok(Err(ConnectError::permission_denied("team_actor_required")));
+                };
+                if let Err(error) = select_task_to_close(&mut scope, tasks) {
+                    return Ok(Err(error));
+                }
             }
             // A write with the original Command ID still needs to reach the
             // writer to reconcile its historical recipient before any refusal.
@@ -432,7 +450,7 @@ impl WorkerTransport {
                         let Some((placement, record)) = record else {
                             return Ok(Err(unknown_command_outcome()));
                         };
-                        let observation = match self.entry_observation(scope.route, &binding) {
+                        let observation = match observe(scope.route) {
                             Ok(observation)
                                 if observation.is_some()
                                     || permits_observation_gap(scope.route) =>
@@ -450,7 +468,9 @@ impl WorkerTransport {
                         };
                         let mut scope = scope;
                         scope.team = Some(placement.seat.run.0.clone());
-                        if let RecordedMemberCommand::Report { task, .. } = &record {
+                        if let RecordedMemberCommand::Report { task, .. }
+                        | RecordedMemberCommand::TaskClose { task } = &record
+                        {
                             // Preserve explicit targets during validation.
                             let inferred = scope.targets.is_empty().then(|| task.0.clone());
                             if let Some(task) = inferred {
@@ -519,6 +539,18 @@ impl WorkerTransport {
                                     if !authorized && task_recipient.is_some() {
                                         record_unavailable_recipient(run, &placement.seat.role);
                                     }
+                                }
+                                if authorized && infer_close {
+                                    close_candidates.lock().expect("Task closure candidates")
+                                        .entry(run.id().clone())
+                                        .or_insert_with(|| run.tasks_ready_to_close().map(|task| {
+                                            azami_protocol::azami::v1::TaskCloseCandidate {
+                                                task_id: task.id.0.clone(),
+                                                summary: task.summary.clone(),
+                                                member_id: task.member.0.clone(),
+                                                ..Default::default()
+                                            }
+                                        }).collect());
                                 }
                                 if authorized && scope.route == Route::MemberSeating {
                                     seating.lock().expect("picker seating")

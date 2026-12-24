@@ -795,19 +795,40 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         .await
         .unwrap();
     use azami_protocol::azami::v1::{
-        ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
+        ApplySeatingPlanRequest, ExecuteFormationEntryRequest,
         FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
-        ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider, ReadPickerViewRequest,
-        ReadPickerViewResponse, SeatAdd, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
-        StartRunResponse,
+        ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider,
+        PrepareFormationEntryRequest, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd,
+        SeatTarget, SeatVacate, SeatingChange, StartRunRequest, StartRunResponse,
     };
     use azami_storage::MigrationMode;
 
     let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap();
-    let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
-    let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+    let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let hashes = crate::config::TokenHashes {
+        client: Some(digest("fixture-operator")),
+        worker: None,
+    };
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest("fixture-worker"),
+    )
+    .await
+    .unwrap();
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+        hashes,
+    ));
+    let lifecycle = &transport.lifecycle;
+    let connections = &transport.connections;
+    let (_phase, view) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     connections.connect(
         "node",
         "generation",
@@ -890,17 +911,15 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         })),
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest("fixture-operator")),
-        worker: None,
-    };
-    let router = crate::run_commands::router(
-        Arc::clone(&lifecycle),
-        Arc::clone(&connections),
+    let router = crate::api_router(
+        Arc::clone(&transport),
         hashes,
-        None,
+        false,
+        crate::ApiAdmission {
+            reader,
+            phase: view,
+            active: Arc::new(tokio::sync::RwLock::new(())),
+        },
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1095,13 +1114,54 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(view.seating.role_ids, ["reviewer", "coordinator"]);
     assert_eq!(view.seating.seats[0].session_id, "new-session");
-    let vacate = |command_id: &str| {
-        unary(
-            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-            "fixture-operator",
+    let execute_seating = async |mut request: ApplySeatingPlanRequest, selection: &[u8]| {
+        use azami_protocol::{FORMATION_PREPARATION_HEADER, formation_entry::Intent};
+        let intent = Intent::MemberSeating(selection);
+        let prepared = unary(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            "fixture-worker",
         )
         .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: request.run_id.clone(),
+                pane_id: "coordinator".into(),
+                session_id: "coordinator-session".into(),
+                command_id: request.command_id.clone(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        request.seating_intent = Some(selection.to_vec());
+        unary(
+            "/azami.v1.WorkerService/ExecuteFormationEntry",
+            "fixture-worker",
+        )
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(request.into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+    };
+    let vacate = async |command_id: &str| {
+        execute_seating(
+            ApplySeatingPlanRequest {
                 command_id: command_id.into(),
                 run_id: run.0.clone(),
                 seating_plan_revision: view.seating.seating_plan_revision.clone(),
@@ -1115,14 +1175,15 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            })
-            .unwrap(),
+            },
+            br#"[2,[],["reviewer-member"],[]]"#,
         )
+        .await
     };
-    let response = vacate("vacate-picker-fixture").send().await.unwrap();
+    let response = vacate("vacate-picker-fixture").await;
     assert_eq!(response.status(), StatusCode::OK);
     let event_count = storage.read_run_events(&run).await.unwrap().len();
-    let stale = vacate("stale-picker-fixture").send().await.unwrap();
+    let stale = vacate("stale-picker-fixture").await;
     assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
     assert!(stale.text().await.unwrap().contains("seating_plan_stale"));
     assert_eq!(
@@ -1142,12 +1203,15 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let vacated: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     let apply = async |command_id: &str, seat: SeatAdd| {
-        unary(
-            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-            "fixture-operator",
-        )
-        .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+        let selection = serde_json::to_vec(&serde_json::json!([
+            2,
+            [[seat.role_id, seat.member_id, seat.target.pane_id]],
+            [],
+            []
+        ]))
+        .unwrap();
+        execute_seating(
+            ApplySeatingPlanRequest {
                 command_id: command_id.into(),
                 run_id: run.0.clone(),
                 seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
@@ -1156,12 +1220,10 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            })
-            .unwrap(),
+            },
+            &selection,
         )
-        .send()
         .await
-        .unwrap()
     };
     let rejected = apply("seat-pending", pending_seat).await;
     assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
@@ -1579,7 +1641,26 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(operator_end.status(), StatusCode::OK, "{operator_end:?}");
+    assert_eq!(
+        operator_end.status(),
+        StatusCode::UNAUTHORIZED,
+        "{operator_end:?}"
+    );
+
+    // Supply a historical closure to exercise subsequent verified discovery.
+    crate::run_commands::end_run_with_authority(
+        &transport.lifecycle,
+        &RunPrincipal::deployment_operator(),
+        EndRunRequest {
+            run_id: operator_run.0.clone(),
+            command_id: "end-operator-run".into(),
+            ..Default::default()
+        },
+        None,
+        Some(&transport),
+    )
+    .await
+    .unwrap();
     let records = transport
         .storage
         .read_run_events(&operator_run)
@@ -1836,7 +1917,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         ..Default::default()
     })
     .unwrap();
-    for (bearer, pending_count) in [(token, 1), (operator_credential, 1), (assignee_token, 0)] {
+    for (bearer, pending_count) in [(token, 1), (assignee_token, 0)] {
         let response = unary("FormationService/ReadRunStatus", bearer)
             .body(pending_status_request.clone())
             .send()
@@ -1913,23 +1994,61 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
     // Assignment creation and closure have changed the confirmed seating revision.
     let settled = transport.storage.read_run_events(&run).await.unwrap();
-    let stale_plan = unary("FormationService/ApplySeatingPlan", token)
+    let intent =
+        azami_protocol::formation_entry::Intent::MemberSeating(br#"[2,[],["other-member"],[]]"#);
+    let prepared = unary("WorkerService/PrepareFormationEntry", worker)
         .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
-                command_id: "seat-before-assignment".into(),
-                run_id: run.0.clone(),
-                seating_plan_revision: crate::run_commands::seating_revision_token(&stale_revision),
-                changes: vec![WireSeatingChange {
-                    action: SeatVacate {
-                        role_id: "reviewer".into(),
-                        member_id: "other-member".into(),
-                        ..Default::default()
-                    }
-                    .into(),
+            connectrpc::codec::encode_proto(
+                &azami_protocol::azami::v1::PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    command_id: "seat-before-assignment".into(),
+                    payload_digest: intent.payload_digest().to_vec(),
                     ..Default::default()
-                }],
-                ..Default::default()
-            })
+                },
+            )
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let stale_plan = unary("WorkerService/ExecuteFormationEntry", worker)
+        .header(
+            azami_protocol::FORMATION_PREPARATION_HEADER,
+            prepared.headers()[azami_protocol::FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(
+                &azami_protocol::azami::v1::ExecuteFormationEntryRequest {
+                    command: Some(
+                        ApplySeatingPlanRequest {
+                            command_id: "seat-before-assignment".into(),
+                            run_id: run.0.clone(),
+                            seating_plan_revision: crate::run_commands::seating_revision_token(
+                                &stale_revision,
+                            ),
+                            changes: vec![WireSeatingChange {
+                                action: SeatVacate {
+                                    role_id: "reviewer".into(),
+                                    member_id: "other-member".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            seating_intent: Some(br#"[2,[],["other-member"],[]]"#.to_vec()),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            )
             .unwrap(),
         )
         .send()
@@ -1999,13 +2118,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(operator_status.status(), StatusCode::OK);
-    let operator_status: ReadRunStatusResponse =
-        connectrpc::codec::decode_proto(&operator_status.bytes().await.unwrap()).unwrap();
-    assert_eq!(
-        operator_status.latest_delivery_deferral,
-        status.latest_delivery_deferral
-    );
+    assert_eq!(operator_status.status(), StatusCode::UNAUTHORIZED);
     let inbox_request = |run_id: &str, member_id: &str| {
         connectrpc::codec::encode_proto(&ReadInboxRequest {
             run_id: run_id.into(),
@@ -2130,22 +2243,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await
         .unwrap();
     assert_eq!(read.status(), StatusCode::OK);
-    let replay = unary("FormationService/CreateAssignment", token)
-        .body(
-            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::CreateAssignmentRequest {
-                command_id: "assign-fixture".into(),
-                run_id: run.0.clone(),
-                member_id: "other-member".into(),
-                summary: "Review the fixture".into(),
-                acceptance_criteria: vec!["Confirm the fixture".into()],
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(replay.status(), StatusCode::OK);
     assert!(
         transport
             .connections
@@ -2339,6 +2436,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                 diagnostic.contains("source_formation_mismatch"),
                 "{diagnostic}"
             );
+        } else if command == "operator-follow-on" {
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{command}");
         } else {
             assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
         }
@@ -2649,7 +2748,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await
         .unwrap()
         .unwrap();
-    let seat = connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+    let seating_intent = br#"[2,[],["other-member"],[]]"#;
+    let seat = ApplySeatingPlanRequest {
         run_id: run_id.0.clone(),
         command_id: "seat".into(),
         seating_plan_revision: crate::run_commands::seating_revision_token(
@@ -2664,9 +2764,9 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .into(),
             ..Default::default()
         }],
+        seating_intent: Some(seating_intent.to_vec()),
         ..Default::default()
-    })
-    .unwrap();
+    };
     let end = end_request(&run_id, "end");
 
     let rejected = unary("FormationService/EndRun", reviewer)
@@ -2674,18 +2774,48 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
-    let rejected = unary("FormationService/ApplySeatingPlan", reviewer)
-        .body(seat.clone())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
-    let accepted = unary("FormationService/ApplySeatingPlan", coordinator)
-        .body(seat)
-        .send()
-        .await
-        .unwrap();
+    assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let apply = async |pane: &str, session: &str| {
+        let intent = Intent::MemberSeating(seating_intent);
+        let prepared = unary("WorkerService/PrepareFormationEntry", worker)
+            .body(
+                connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run_id.0.clone(),
+                    pane_id: pane.into(),
+                    session_id: session.into(),
+                    command_id: seat.command_id.clone(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        if !prepared.status().is_success() {
+            return prepared;
+        }
+        execute_entry(&prepared, seat.clone().into())
+            .send()
+            .await
+            .unwrap()
+    };
+    let before_seating = transport.storage.read_run_events(&run_id).await.unwrap();
+    let rejected = apply("other-pane", "other-session").await;
+    let status = rejected.status();
+    let diagnostic = rejected.text().await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{diagnostic}");
+    assert!(
+        diagnostic.contains("Invalid Formation command scope"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        transport.storage.read_run_events(&run_id).await.unwrap(),
+        before_seating
+    );
+    let accepted = apply("pane", "session").await;
     assert_eq!(accepted.status(), StatusCode::OK, "{accepted:?}");
     transport
         .with_current_member_seat(
@@ -2803,41 +2933,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     assert_eq!(ended.status(), StatusCode::FORBIDDEN);
     assert!(!ended.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
 
-    for (rpc, request) in [
-        (
-            "FormationService/CreateAssignment",
-            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::CreateAssignmentRequest {
-                run_id: run_id.0.clone(),
-                command_id: "ended-assign".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        ),
-        (
-            "FormationService/SubmitReport",
-            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::SubmitReportRequest {
-                assignment_id: "ended-assignment".into(),
-                command_id: "ended-report".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        ),
-        (
-            "FormationService/ListAssignmentReports",
+    let read_reports = unary("FormationService/ListAssignmentReports", coordinator)
+        .body(
             connectrpc::codec::encode_proto(&ListAssignmentReportsRequest {
                 run_id: run_id.0.clone(),
                 assignment_id: "ended-assignment".into(),
-                ..ListAssignmentReportsRequest::default()
+                ..Default::default()
             })
             .unwrap(),
-        ),
-    ] {
-        let rejected = unary(rpc, coordinator).body(request).send().await.unwrap();
-        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED, "{rpc}");
-        let error = rejected.text().await.unwrap();
-        assert!(error.contains("run_ended"), "{rpc}: {error}");
-        assert!(error.contains("azami.v1.MemberRunEnded"), "{rpc}: {error}");
-    }
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read_reports.status(), StatusCode::UNAUTHORIZED);
+    let error = read_reports.text().await.unwrap();
+    assert!(error.contains("run_ended"), "{error}");
+    assert!(error.contains("azami.v1.MemberRunEnded"), "{error}");
     assert_eq!(
         transport.storage.read_run_events(&run_id).await.unwrap(),
         records
@@ -6199,10 +6310,12 @@ async fn replacement_server_discovers_unreserved_cancellation_notice() {
     use azami_protocol::azami::v1::DeliveryAction;
 
     for action in [DeliveryAction::FencedHandOff, DeliveryAction::HandOff] {
-        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
-            .await
-            .unwrap();
-        cancellation_notice_worker(sqlite_fixture.url(), Some(action)).await;
+        for details in [false, true] {
+            let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+                .await
+                .unwrap();
+            cancellation_notice_worker(sqlite_fixture.url(), Some(action), details).await;
+        }
     }
 }
 
@@ -6211,7 +6324,7 @@ async fn cancellation_notice_is_deferred_for_an_older_worker() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    cancellation_notice_worker(sqlite_fixture.url(), None).await;
+    cancellation_notice_worker(sqlite_fixture.url(), None, true).await;
 }
 
 #[tokio::test]
@@ -6219,12 +6332,25 @@ async fn cancellation_notice_is_deferred_for_an_older_worker() {
 async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
-    cancellation_notice_worker(&url, None).await;
+    cancellation_notice_worker(&url, None, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_cancellation_notice_preserves_optional_task_details() {
+    use azami_protocol::azami::v1::DeliveryAction;
+
+    for details in [false, true] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        cancellation_notice_worker(database.url(), Some(DeliveryAction::FencedHandOff), details)
+            .await;
+    }
 }
 
 async fn cancellation_notice_worker(
     database_url: &str,
     expected_action: Option<azami_protocol::azami::v1::DeliveryAction>,
+    details: bool,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
@@ -6313,6 +6439,16 @@ id = 'lead'
         role: role.clone(),
         binding: binding.clone(),
     };
+    let acceptance: Vec<String> = if details {
+        vec!["Delivered once".into()]
+    } else {
+        vec![]
+    };
+    let reason = if details {
+        "replacement authorized"
+    } else {
+        ""
+    };
     before
         .lifecycle
         .create_task_with_fenced_delivery(
@@ -6327,26 +6463,52 @@ id = 'lead'
                 member: member.clone(),
                 summary: "work".into(),
                 touching: vec![],
-                acceptance: vec!["Delivered once".into()],
+                acceptance: acceptance.clone(),
             },
             |_, _| Ok(("old".into(), true)),
         )
         .await
         .unwrap();
+    let cancel = RunCommand {
+        run: &run,
+        command_id: "cancel",
+        occurred_at: 3,
+    };
+    let task = TaskId("task:work".into());
     before
         .lifecycle
-        .cancel_task(
-            &RunCommand {
-                run: &run,
-                command_id: "cancel",
-                occurred_at: 3,
-            },
-            &principal,
-            TaskId("task:work".into()),
-            "replacement authorized".into(),
-        )
+        .cancel_task(&cancel, &principal, task.clone(), reason.into())
         .await
         .unwrap();
+    let recorded = storage.read_run_events(&run).await.unwrap();
+    before
+        .lifecycle
+        .cancel_task(&cancel, &principal, task.clone(), reason.into())
+        .await
+        .unwrap();
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), recorded);
+
+    let projection = before.lifecycle.load_run(&run).await.unwrap().unwrap();
+    let work = projection.task(&task).unwrap();
+    assert!(work.is_canceled());
+    assert_eq!(work.task().acceptance, acceptance);
+    assert_eq!(work.cancellation_reason(), details.then_some(reason));
+    let inbox = before
+        .lifecycle
+        .read_inbox(&principal, &run, &member, None)
+        .await
+        .unwrap();
+    assert!(inbox.entries.iter().any(|entry| {
+        entry.task == task
+            && entry
+                .task_details
+                .as_ref()
+                .is_some_and(|(status, _)| *status == "canceled")
+            && entry
+                .task_cancellation
+                .as_ref()
+                .is_some_and(|cancellation| cancellation.reason == reason)
+    }));
     drop(before);
     reader.retire().await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -6511,10 +6673,7 @@ id = 'lead'
         offer.purpose.as_known(),
         Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)
     );
-    assert_eq!(
-        offer.message.as_option().unwrap().body,
-        "replacement authorized"
-    );
+    assert_eq!(offer.message.as_option().unwrap().body, reason);
     let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(
         projection.fenced_delivery_generation(&DeliveryId(offer.delivery_id)),
@@ -6571,15 +6730,6 @@ async fn prepared_write_and_revocation(storage: Storage) {
         "fixture-node",
         origin,
         &credential,
-    )
-    .await
-    .unwrap();
-    let operator = digest("fixture-revoking-operator");
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &storage,
-        "fixture-revoking-client",
-        &origin_address,
-        &operator,
     )
     .await
     .unwrap();
@@ -6772,7 +6922,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
     .await
     .unwrap();
     write_result.unwrap().unwrap();
-    assert!(revoke_result.unwrap().unwrap());
+    assert!(revoke_result.unwrap().unwrap().is_some());
     assert!(
         transport
             .storage

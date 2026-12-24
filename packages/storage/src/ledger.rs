@@ -454,13 +454,19 @@ impl Clone for LedgerEvent {
     }
 }
 
-/// The seat that was present when a closure announcement was registered.
-#[derive(Clone, Debug)]
-pub struct ClosureRecipient {
-    pub member: MemberId,
-    pub role: String,
-    placement: String,
-    pub node_id: String,
+/// The notice rendered for the placements closed by an End command.
+pub struct ClosingNotice<'a> {
+    pub confirmed_seating_revision: Option<u64>,
+    pub render: &'a (dyn Fn(&Run) -> Option<String> + Sync),
+    pub details: &'a std::sync::Mutex<Option<ClosingNoticeDetails>>,
+}
+
+/// Immediate registration results for a fresh Team close.
+#[derive(Default)]
+pub struct ClosingNoticeDetails {
+    pub pending: Vec<String>,
+    pub no_window: Vec<String>,
+    pub capacity: Vec<String>,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -503,6 +509,7 @@ pub enum LedgerError {
     DeliveryCommitUnknown(Box<Run>),
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
+    SeatingWindowOccupied { member: String, team: RunId },
     RunActorRequired,
     SeatBindingChanged,
     FormationPreparationRejected,
@@ -548,6 +555,7 @@ impl LedgerError {
             Self::CommitUnknown | Self::DeliveryCommitUnknown(_) => "formation_outcome_unknown",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
+            Self::SeatingWindowOccupied { .. } => "seating_window_occupied",
             Self::RunActorRequired => "run_actor_required",
             Self::SeatBindingChanged => "seat_binding_changed",
             Self::FormationPreparationRejected => "formation_preparation_rejected",
@@ -633,6 +641,7 @@ impl std::fmt::Display for LedgerError {
                 f.write_str("Refresh the Run and confirm the seating plan again.")
             }
             Self::InvalidSeatingPlan(error) => error.fmt(f),
+            Self::SeatingWindowOccupied { member, .. } => write!(f, "Member {member} already holds a seat in this window."),
             Self::RunActorRequired => {
                 f.write_str("Use the owning Operator or current coordinator.")
             }
@@ -1081,7 +1090,8 @@ impl Storage {
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
         admission: Option<MemberWriteAdmission<'_>>,
-        announced: Option<&[ClosureRecipient]>,
+
+        notice: Option<ClosingNotice<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if entry.event.transition != RunTransition::End
             || !matches!(
@@ -1102,132 +1112,14 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: None,
-                announced,
+
+                notice,
             },
             || Ok(()),
             admission,
             None,
         )
         .await
-    }
-
-    /// Use the End rules before recording the notices for a pending closure.
-    ///
-    /// # Errors
-    /// Rejects a changed seat, unfinished work, or a failed Ledger write.
-    pub async fn register_run_end_notices(
-        &self,
-        entry: &NewLedgerEvent,
-        actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
-        confirmed_seating_revision: Option<u64>,
-        mut render: impl FnMut(&Run) -> Option<String> + Send,
-        admission: Option<MemberWriteAdmission<'_>>,
-    ) -> Result<Option<Vec<ClosureRecipient>>, LedgerError> {
-        let command = entry
-            .command_id
-            .as_deref()
-            .ok_or(LedgerError::InvalidCommand)?;
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            if recorded_range(tx.connection(), command).await?.is_some() {
-                return Ok(None);
-            }
-            if let (Some(binding), Some(admission)) = (expected, admission.as_ref()) {
-                crate::workers::require_worker_on_connection(
-                    tx.connection(),
-                    &binding.node_id,
-                    admission.credential.0,
-                    admission.credential.1,
-                )
-                .await?;
-                (admission.confirm_live)()?;
-            }
-            let history = tx.0.current_writer_history(&entry.event.run).await?;
-            let run = history.projection()?;
-            validate_end_actor(run, actor, expected)?;
-            if let Some(confirmed) = confirmed_seating_revision
-                && u64::try_from(run.seating_revision_snapshot().0).ok() != Some(confirmed)
-            {
-                return Err(LedgerError::ClosureSeatsChanged);
-            }
-            apply_single(run.clone(), entry)?;
-            let run = run.clone();
-            let recipients = closure_recipients(&mut tx, &run).await?;
-            if let Some(body) = render(&run) {
-                let messages = recipients
-                    .iter()
-                    .map(|seat| (seat.member.clone(), body.clone()))
-                    .collect();
-                let notice = format!("team-close:advance:{command}");
-                messages::try_formation_notices(&mut tx, &notice, &run, messages).await?;
-            }
-            if let Some(admission) = admission {
-                (admission.confirm_live)()?;
-            }
-            Ok(Some(recipients))
-        }
-        .await;
-        tx.finish(result).await
-    }
-
-    /// Correct previously registered announcements for a refused Team closure.
-    /// Returns the recipients of corrections and the original roles that could not be reached.
-    ///
-    /// # Errors
-    /// Returns a Ledger failure when the still-active Team cannot be read or updated.
-    pub async fn cancel_run_end_notices(
-        &self,
-        team: &RunId,
-        command: &str,
-        recipients: &[ClosureRecipient],
-        render: impl FnOnce(&Run) -> Option<String> + Send,
-    ) -> Result<(Vec<ClosureRecipient>, Vec<String>), LedgerError> {
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            if recorded_range(tx.connection(), command).await?.is_some() {
-                return Ok((Vec::new(), Vec::new()));
-            }
-            let history = tx.0.current_writer_history(team).await?;
-            let run = history.projection()?.clone();
-            let current = if run.is_ended() {
-                Vec::new()
-            } else {
-                closure_recipients(&mut tx, &run).await?
-            };
-            let mut registered = Vec::new();
-            let mut unreachable = Vec::new();
-            let advance = format!("team-close:advance:{command}");
-            for original in recipients {
-                let possibly_handed_off =
-                    messages::retract_formation_notice(&mut tx, &advance, &original.member).await?;
-                if possibly_handed_off {
-                    if current.iter().any(|seat| {
-                        seat.member == original.member && seat.placement == original.placement
-                    }) {
-                        registered.push(original.clone());
-                    } else {
-                        unreachable.push(original.role.clone());
-                    }
-                }
-            }
-            if let Some(body) = render(&run) {
-                let messages = registered
-                    .iter()
-                    .map(|seat| (seat.member.clone(), body.clone()))
-                    .collect();
-                messages::try_formation_notices(
-                    &mut tx,
-                    &format!("team-close:cancel:{command}"),
-                    &run,
-                    messages,
-                )
-                .await?;
-            }
-            Ok((registered, unreachable))
-        }
-        .await;
-        tx.finish(result).await
     }
 
     /// Records a reasoned cancellation through the Run management transaction.
@@ -1270,7 +1162,8 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: None,
-                announced: None,
+
+                notice: None,
             },
             || Ok(()),
             admission,
@@ -1340,7 +1233,8 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: Some(&confirm_lease),
-                announced: None,
+
+                notice: None,
             },
         )
         .await
@@ -1506,7 +1400,7 @@ impl Storage {
             actor,
             intent_digest,
             expected_revision,
-            binding_is_current: admission.binding_is_current,
+            binding_window: admission.binding_window,
             notice,
             derived_team_credential: admission.derived_team_credential,
         };
@@ -1621,7 +1515,7 @@ impl Storage {
                     actor,
                     expected_revision: None,
                     intent_digest: None,
-                    binding_is_current: Box::new(|_| true),
+                    binding_window: Box::new(|_| Ok(None)),
                     notice: None,
                     derived_team_credential: None,
                 }),
@@ -3678,7 +3572,8 @@ enum CommandWrite<'a> {
         actor: &'a SeatingActor,
         expected: Option<&'a SeatBinding>,
         confirm_lease: Option<InputLeaseCheck<'a>>,
-        announced: Option<&'a [ClosureRecipient]>,
+
+        notice: Option<ClosingNotice<'a>>,
     },
 }
 
@@ -3832,30 +3727,6 @@ fn validate_end_actor(
 fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
     apply_command_event(&mut run, entry)?;
     Ok(run)
-}
-
-async fn closure_recipients(
-    tx: &mut LedgerWriteTx,
-    run: &Run,
-) -> Result<Vec<ClosureRecipient>, LedgerError> {
-    enrolled_seats::current_team_seats(&mut tx.0, run.id())
-        .await?
-        .into_iter()
-        .map(|seat| {
-            let member = MemberId(seat.member_id);
-            let role = run
-                .member_role(&member)
-                .ok_or(LedgerError::InvalidEvent)?
-                .0
-                .clone();
-            Ok(ClosureRecipient {
-                member,
-                role,
-                placement: seat.placement_event_id,
-                node_id: seat.node_id,
-            })
-        })
-        .collect()
 }
 
 async fn validate_unkeyed_legacy_transition(
@@ -4578,6 +4449,7 @@ async fn append_in_transaction(
         CommandWrite::WorkerEvidence { check_route, .. } => *check_route,
         _ => None,
     };
+    let mut seating_windows = HashMap::new();
     let mut projection = match (entries, bind_projection) {
         ([entry], Some(projection)) => apply_delivery_event(projection, &entry.event)?,
         _ => {
@@ -4587,6 +4459,7 @@ async fn append_in_transaction(
                 write,
                 reserve_delivery.is_some(),
                 admitted_history,
+                &mut seating_windows,
             )
             .await?
         }
@@ -4670,6 +4543,19 @@ async fn append_in_transaction(
             intent,
         )
         .await?;
+        if let Some(window) = seating_windows.remove(&entry.event_id)
+            && let RunTransition::ChangeSeat(change) = &entry.event.transition
+            && let Some((_, member, _)) = change.placement()
+        {
+            messages::direct::record_seating_window(
+                transaction,
+                run,
+                member,
+                &entry.event_id,
+                &window,
+            )
+            .await?;
+        }
         if let Some(content) = content.as_ref() {
             content
                 .insert_in_connection(transaction.connection(), sequence)
@@ -4785,6 +4671,7 @@ async fn project_command(
     write: CommandWrite<'_>,
     task_delivery: bool,
     admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
+    seating_windows: &mut HashMap<String, String>,
 ) -> Result<Run, LedgerError> {
     let run = &entries[0].event.run;
     let cached;
@@ -4993,24 +4880,30 @@ async fn project_command(
         CommandWrite::End {
             actor,
             expected,
-            announced,
+            notice,
             ..
         } => {
             let projection = projection.ok_or(LedgerError::InvalidEvent)?;
             validate_end_actor(&projection, actor, expected)?;
-            if let Some(announced) = announced {
-                let current = closure_recipients(transaction, &projection).await?;
-                let expected: HashSet<_> = announced
-                    .iter()
-                    .map(|seat| (&seat.member, &seat.placement))
-                    .collect();
-                let actual: HashSet<_> = current
-                    .iter()
-                    .map(|seat| (&seat.member, &seat.placement))
-                    .collect();
-                if expected != actual {
+            if let Some(notice) = notice {
+                if let Some(confirmed) = notice.confirmed_seating_revision
+                    && u64::try_from(projection.seating_revision_snapshot().0).ok()
+                        != Some(confirmed)
+                {
                     return Err(LedgerError::ClosureSeatsChanged);
                 }
+                let ended = apply_single(projection.clone(), first)?;
+                if let Some(body) = (notice.render)(&projection) {
+                    let command = first
+                        .command_id
+                        .as_deref()
+                        .ok_or(LedgerError::InvalidCommand)?;
+                    let details =
+                        messages::try_closing_notices(transaction, command, &projection, &body)
+                            .await?;
+                    *notice.details.lock().expect("closure notice details") = Some(details);
+                }
+                return Ok(ended);
             }
             let outcome = apply_single(projection, first);
             if let Some((check, admitted_at, deadline, now)) = lease
@@ -5028,7 +4921,9 @@ async fn project_command(
         }
         other => {
             if let CommandWrite::Seating(preconditions) = other {
-                validate_seating(transaction, entries, projection.as_ref(), preconditions).await?;
+                *seating_windows =
+                    validate_seating(transaction, entries, projection.as_ref(), preconditions)
+                        .await?;
             }
             let proposed = entries
                 .iter()
@@ -5378,16 +5273,18 @@ async fn replay_result(
         ) && requested.id.0 == format!("task:{command}")
         {
             requested.id = original.id.clone();
-            if requested.member != original.member {
-                let original_seats =
-                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
-                if original_seats.select_seated_member(&requested.member.0)
-                    != Some(&original.member)
-                {
+            let (selector, exact) = azami_formation::split_member_selector(&requested.member.0);
+            if selector != original.member.0 {
+                if exact {
                     return Err(LedgerError::CommandConflict);
                 }
-                requested.member = original.member.clone();
+                let original_seats =
+                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
+                if original_seats.select_seated_member(selector) != Some(&original.member) {
+                    return Err(LedgerError::CommandConflict);
+                }
             }
+            requested.member = original.member.clone();
         }
         if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);
@@ -6495,8 +6392,162 @@ mod core_contract {
             .collect();
         assert_eq!(sequences, [started.sequences, written.sequences].concat());
         role_add_roundtrip(storage, &run, &actor).await;
+        concurrent_additions_check_only_their_roles_and_windows(storage, &actor).await;
         team_names::team_name_storage_contract(storage, started.projection.start_facts()).await;
         team_names::team_name_conflicts_and_replay(storage, started.projection.start_facts()).await;
+    }
+
+    async fn concurrent_additions_check_only_their_roles_and_windows(
+        storage: &Storage,
+        actor: &SeatingActor,
+    ) {
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let run = &RunId("add-races".into());
+        let mut start = v1::fixture_start();
+        for case in ["disjoint", "role", "window"] {
+            for side in ["left", "right"] {
+                start.definition.roles.push(azami_formation::Role {
+                    id: RoleId(format!("vacant-{case}-{side}")),
+                });
+            }
+        }
+        let lead = RunTransition::ChangeSeat(SeatingChange::Add {
+            role: start.definition.coordinator.clone(),
+            member: MemberId("lead".into()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: "lead-window".into(),
+                session_id: "lead-session".into(),
+                window_id: None,
+            },
+        });
+        let initial = seating_entries(
+            &SeatingCommand {
+                run,
+                command_id: "start-add-races",
+                occurred_at: 1,
+                actor,
+            },
+            RunTransition::StartWithSeating {
+                start: Box::new(start),
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 1,
+                name: None,
+            },
+            [lead],
+        );
+        storage
+            .append_seating_command(&initial, actor, None, |_| true)
+            .await
+            .unwrap();
+        for (mode, create_roles) in [("vacant", false), ("new", true)] {
+            for (case, same_role, same_window) in [
+                ("disjoint", false, false),
+                ("role", true, false),
+                ("window", false, true),
+            ] {
+                let project = |history: &[LedgerEvent]| {
+                    Run::replay(
+                        &history
+                            .iter()
+                            .map(|row| row.entry.event.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap()
+                };
+                let before = storage.read_run_events(run).await.unwrap();
+                let projection = project(&before);
+                let batches = ["left", "right"].map(|side| {
+                    let id = format!("add-{mode}-{case}-{side}");
+                    let role = RoleId(format!(
+                        "{mode}-{case}-{}",
+                        if same_role { "left" } else { side }
+                    ));
+                    let window =
+                        format!("{mode}-{case}-{}", if same_window { "left" } else { side });
+                    let seat = SeatingChange::Add {
+                        role: role.clone(),
+                        member: MemberId(id.clone()),
+                        binding: SeatBinding {
+                            window_id: None,
+                            node_id: "node".into(),
+                            pane_id: window.clone(),
+                            session_id: window,
+                        },
+                    };
+                    let revision = projection.seating_revision(std::slice::from_ref(&seat));
+                    let mut transitions = vec![
+                        RunTransition::SeatingPlanApplied { entries: 1 },
+                        RunTransition::ChangeSeat(seat),
+                    ];
+                    if create_roles {
+                        transitions.insert(
+                            0,
+                            RunTransition::RolesAdded {
+                                roles: vec![role.clone()],
+                                intent_digest: [5; 32],
+                                actor_binding: None,
+                            },
+                        );
+                    }
+                    let mut transitions = transitions.into_iter();
+                    let entries = seating_entries(
+                        &SeatingCommand {
+                            run,
+                            command_id: &id,
+                            occurred_at: 1,
+                            actor,
+                        },
+                        transitions.next().unwrap(),
+                        transitions,
+                    );
+                    (entries, revision, role, MemberId(id))
+                });
+                let submit = async |(entries, revision, ..): &(
+                    Vec<NewLedgerEvent>,
+                    Vec<usize>,
+                    RoleId,
+                    MemberId,
+                )| {
+                    if create_roles {
+                        storage
+                            .append_role_add_command(entries, actor, revision, |_| true, || Ok(()))
+                            .await
+                    } else {
+                        storage
+                            .append_seating_command(entries, actor, Some(revision), |_| true)
+                            .await
+                    }
+                };
+                let (left, right) = tokio::join!(submit(&batches[0]), submit(&batches[1]));
+                let after = storage.read_run_events(run).await.unwrap();
+                let projected = project(&after);
+                let mut written = 0;
+                for ((entries, _, role, member), result) in batches.iter().zip([left, right]) {
+                    match result {
+                        Ok(recorded) => {
+                            assert_eq!(recorded.sequences.len(), entries.len());
+                            assert_eq!(projected.occupant(role), Some(member));
+                            written += entries.len();
+                        }
+                        Err(LedgerError::InvalidSeatingPlan(_)) if same_role || same_window => {
+                            assert_ne!(projected.occupant(role), Some(member));
+                            assert!(
+                                !after
+                                    .iter()
+                                    .any(|row| row.entry.command_id == entries[0].command_id)
+                            );
+                        }
+                        Err(error) => panic!("{mode} additions with {case} targets: {error:?}"),
+                    }
+                }
+                let accepted = if same_role || same_window { 1 } else { 2 };
+                assert_eq!(written, accepted * batches[0].0.len(), "{mode} / {case}");
+                assert_eq!(after.len() - before.len(), written);
+            }
+        }
     }
 
     async fn role_add_roundtrip(storage: &Storage, run: &RunId, owner: &SeatingActor) {

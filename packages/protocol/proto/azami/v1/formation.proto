@@ -352,27 +352,6 @@ service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
   rpc StartRun(StartRunRequest) returns (StartRunResponse);
 
-  // Requires Operator authority. Seated Members use shared Formation entry.
-  rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
-
-  // Create a bounded Assignment and schedule its Message for Delivery.
-  rpc CreateAssignment(CreateAssignmentRequest) returns (CreateAssignmentResponse);
-
-  // Record a progress or result report from the assigned Member.
-  rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
-
-  // Requires Operator authority. Seated Members use shared Formation entry.
-  rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
-
-  // Apply a confirmed batch of seating changes to an existing Run.
-  rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
-
-  // End a Run once the lifecycle permits closure.
-  // Requires Operator authority. Seated Members use shared Formation entry.
-  rpc EndRun(EndRunRequest) returns (EndRunResponse);
-
-  // Record an unknown input outcome once the admission has expired.
-
   // Read a Run's committed state visible to the authenticated caller.
   rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);
 
@@ -1130,6 +1109,16 @@ message ReadSelectionCandidates {
   repeated string ids = 1;
 }
 
+message TaskCloseCandidates {
+  repeated TaskCloseCandidate tasks = 1;
+}
+
+message TaskCloseCandidate {
+  string task_id = 1;
+  string summary = 2;
+  string member_id = 3;
+}
+
 message RecipientSelection {
   string team_id = 1;
   repeated MessageRecipient recipients = 2;
@@ -1231,15 +1220,14 @@ message CloseAssignmentResponse {
   string assignment_id = 2;
 }
 
-// Cancels open work under the Operator or current coordinator's authority.
+// Cancels open work through a prepared entry for the current coordinator.
 message CancelAssignmentRequest {
   // Caller-chosen command ID. Reuse it when retrying the same operation.
   string command_id = 1;
   string run_id = 2;
   string assignment_id = 3;
   string reason = 4;
-  // Exact active Team name, only available to the owning Operator.
-  optional string team_name = 5;
+  reserved 5;
 }
 
 // Confirms cancellation, including on a matching retry.
@@ -1341,16 +1329,23 @@ message EndRunResponse {
   // The ended Run.
   string run_id = 1;
 
-  // Role names for which the closure notice did not reach a window before Close.
+  // Roles with a recorded closure notice awaiting delivery.
   repeated string unconfirmed_notice_roles = 2;
 
   // True for a fresh notice result, false when replayed, absent without notice support.
   optional bool closure_notices_reported = 3;
+
+  // Roles without a verified window at Close.
+  repeated string notice_roles_without_window = 4;
+
+  // Roles whose notice could not be recorded because storage capacity was exhausted.
+  repeated string notice_roles_over_capacity = 5;
 }
 
-message ClosureNoticeRefusal {
-  // Seats whose correction was not confirmed at the time of the refusal.
-  repeated string unconfirmed_correction_roles = 1;
+// Identifies the existing Member that holds the requested window in this Team.
+message SeatingWindowOccupied {
+  string member_id = 1;
+  string team_id = 2;
 }
 
 // Identifies one unresolved input preventing a Run or Assignment from closing.

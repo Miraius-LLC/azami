@@ -1,6 +1,9 @@
 //! Review, progress and outcome views for the Picker.
 
-use super::controls::{Edit, Editing};
+use super::{
+    controls::{Edit, Editing},
+    terminal::window_reference,
+};
 
 pub struct CloseReview<'a> {
     pub name: &'a str,
@@ -10,7 +13,7 @@ pub struct CloseReview<'a> {
     pub open_tasks: u64,
     pub tasks: Vec<OpenTask<'a>>,
     pub unresolved_input: Option<&'a str>,
-    pub correction: Option<&'a [String]>,
+    pub seats_changed: bool,
 }
 
 pub struct OpenTask<'a> {
@@ -22,8 +25,13 @@ pub struct OpenTask<'a> {
 pub enum Close<'a> {
     Review(CloseReview<'a>),
     Unavailable,
-    Finished(Option<bool>, &'a [String]),
-    Refused(&'a str, &'a [String]),
+    Finished {
+        reported: Option<bool>,
+        pending: &'a [String],
+        no_window: &'a [String],
+        capacity: &'a [String],
+    },
+    Refused(&'a str),
     Unknown(&'a str),
 }
 
@@ -54,6 +62,7 @@ pub enum Modal<'a> {
     Added(Option<&'a str>),
     Add {
         seats: Vec<(&'a str, Placement<'a>)>,
+        failure_message: Option<String>,
         next_commands: Vec<String>,
         preview: Option<String>,
         attempted: bool,
@@ -150,15 +159,17 @@ impl Modal<'_> {
             ),
             Self::Add {
                 seats,
+                failure_message,
                 next_commands,
                 preview,
                 attempted,
             } => {
                 let mut lines = vec![t("herdr-picker-add-review")];
                 for (role, pane) in seats {
-                    lines.push(format!("{role}  →  {}", pane.label));
+                    lines.push(seat_line(role, &pane));
                     lines.push(pane_identity(pane, text.plain));
                 }
+                lines.extend(failure_message);
                 lines.extend(next_commands);
                 append_preview(&mut lines, preview, text, width);
                 (
@@ -185,12 +196,7 @@ impl Modal<'_> {
                         lines.push(format!("{role} — {}", t("herdr-picker-review-unseated")));
                         continue;
                     };
-                    let label = if placement.label.is_empty() {
-                        "—"
-                    } else {
-                        placement.label
-                    };
-                    lines.push(format!("{role}  →  {label}"));
+                    lines.push(seat_line(role, &placement));
                     lines.push(pane_identity(placement, text.plain));
                 }
                 append_preview(&mut lines, preview, text, width);
@@ -247,7 +253,7 @@ impl Close<'_> {
                     if let Some(delivery) = review.unresolved_input {
                         lines.push(t("herdr-picker-close-input"));
                         lines.push(delivery.into());
-                    } else if review.open_tasks == 0 && review.correction.is_none() {
+                    } else if review.open_tasks == 0 && !review.seats_changed {
                         lines.push(t("herdr-picker-close-blocked"));
                     }
                     lines.extend(command);
@@ -271,12 +277,8 @@ impl Close<'_> {
                         .map_or_else(|| t("herdr-picker-close-task-unavailable"), str::to_owned);
                     lines.push(format!("{}  {summary}  ·  {state}", task.role));
                 }
-                if let Some(roles) = review.correction {
+                if review.seats_changed {
                     lines.push(t("herdr-picker-close-seats-changed"));
-                    if !roles.is_empty() {
-                        lines.push(t("cli-team-close-correction-unconfirmed"));
-                        lines.extend(roles.iter().cloned());
-                    }
                 }
                 controls
             }
@@ -285,27 +287,36 @@ impl Close<'_> {
                 lines.extend(command);
                 "herdr-picker-close-refresh-help"
             }
-            Self::Finished(reported, roles) => {
+            Self::Finished {
+                reported,
+                pending,
+                no_window,
+                capacity,
+            } => {
                 lines.push(t("herdr-picker-close-finished"));
                 lines.push(t("herdr-picker-close-keeps-windows"));
                 if reported == Some(false) {
                     lines.push(t("cli-team-close-notice-replayed"));
                 } else if reported.is_none() {
                     lines.push(t("cli-team-close-notice-unsupported"));
-                } else if !roles.is_empty() {
-                    lines.push(t("cli-team-close-unconfirmed"));
-                    lines.extend(roles.iter().cloned());
+                } else {
+                    for (key, roles) in [
+                        ("cli-team-close-unconfirmed", pending),
+                        ("cli-team-close-no-window", no_window),
+                        ("cli-team-close-capacity", capacity),
+                    ] {
+                        if !roles.is_empty() {
+                            lines.push(t(key));
+                            lines.extend(roles.iter().cloned());
+                        }
+                    }
                 }
                 "herdr-picker-close-back-help"
             }
-            Self::Refused(reason, roles) => {
+            Self::Refused(reason) => {
                 lines.push(t("herdr-picker-close-refused"));
                 lines.push(reason.into());
                 lines.extend(command);
-                if !roles.is_empty() {
-                    lines.push(t("cli-team-close-correction-unconfirmed"));
-                    lines.extend(roles.iter().cloned());
-                }
                 "herdr-picker-close-refresh-help"
             }
             Self::Unknown(command) => {
@@ -335,15 +346,23 @@ fn pane_identity(placement: Placement<'_>, plain: fn(&str) -> String) -> String 
         tail.reverse();
         format!("{prefix}…{}", tail.into_iter().collect::<String>())
     };
-    let row = placement
-        .row
-        .map(|index| format!("#{}  ", index + 1))
-        .unwrap_or_default();
     format!(
-        "    {row}{} / {}",
+        "    {} / {}",
         compact(placement.node),
         compact(placement.pane)
     )
+}
+
+fn seat_line(role: &str, placement: &Placement<'_>) -> String {
+    let label = if placement.label.is_empty() {
+        "—"
+    } else {
+        placement.label
+    };
+    match placement.row {
+        Some(index) => format!("{}  {role}  →  {label}", window_reference(index)),
+        None => format!("{role}  →  {label}"),
+    }
 }
 
 fn notice_status(status: Option<&str>) -> &'static str {

@@ -291,7 +291,15 @@ impl Team {
             } else {
                 &pane.label
             };
-            let option = format!("{role}@{label}").parse::<MemberAddition>().ok()?;
+            let target = SeatTarget {
+                node_id: binding.node.clone(),
+                pane_id: binding.pane.clone(),
+                session_id: binding.session.clone(),
+                binding_revision: binding.revision.clone(),
+                window_id: binding.window_id.clone(),
+                ..Default::default()
+            };
+            let option = MemberAddition::for_confirmed_target(role.clone(), &target);
             intent.push(if self.choices.new_roles {
                 option.new_role()
             } else {
@@ -302,15 +310,7 @@ impl Team {
                 action: SeatAdd {
                     role_id: role.clone(),
                     member_id: member.clone(),
-                    target: SeatTarget {
-                        node_id: binding.node.clone(),
-                        pane_id: binding.pane.clone(),
-                        session_id: binding.session.clone(),
-                        binding_revision: binding.revision.clone(),
-                        window_id: binding.window_id.clone(),
-                        ..Default::default()
-                    }
-                    .into(),
+                    target: target.into(),
                     ..Default::default()
                 }
                 .into(),
@@ -332,7 +332,7 @@ impl Team {
                 command_id: command,
                 changes,
                 seating_plan_revision: self.revision.clone()?,
-                seating_intent: Some(member_add_intent(&self.actor, false, &intent)),
+                seating_intent: Some(member_add_intent(&self.actor, &intent)),
                 formation_notice_language: Some(language.tag().into()),
                 ..Default::default()
             },
@@ -342,39 +342,39 @@ impl Team {
         })
     }
 
-    pub(super) async fn recorded(
-        &self,
-        enrolled: &Enrolled,
-        addition: &Addition,
-    ) -> Result<bool, Failure> {
-        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
-        let client = enrolled
-            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
-            .await?;
-        let intent = addition
-            .request
-            .seating_intent
-            .as_deref()
+    pub(super) async fn recorded(&self, addition: &Addition) -> Result<bool, Failure> {
+        let proof = crate::formation_entry::prepare_picker_addition(
+            &self.actor,
+            &self.origin,
+            &addition.request,
+            true,
+        )
+        .await?;
+        let view = proof
+            .scope
+            .seating_view
+            .as_option()
             .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-        addition
-            .recovery(&self.actor)
-            .confirmed(&client, intent)
-            .await
+        addition.recovery(&self.actor).confirmed(view)
     }
 
-    pub(super) async fn confirm(
-        &self,
-        enrolled: &Enrolled,
-        addition: &Addition,
-    ) -> Result<Option<String>, Failure> {
-        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
-        let client = enrolled
-            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
-            .await?;
-        let result = client
-            .add_members(addition.request.clone())
+    pub(super) async fn confirm(&self, addition: &Addition) -> Result<Option<String>, Failure> {
+        use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
+
+        let proof = crate::formation_entry::prepare_picker_addition(
+            &self.actor,
+            &self.origin,
+            &addition.request,
+            false,
+        )
+        .await?;
+        let result = proof
+            .execute(addition.request.clone().into())
             .await
             .map_err(Failure::MemberConnection)?;
+        let Reply::AppliedSeating(result) = result else {
+            return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+        };
         if result.run_id != self.actor.run {
             return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
         }
@@ -385,7 +385,7 @@ impl Team {
 pub(super) struct ClosureReview {
     pub(super) status: ReadRunStatusResponse,
     pub(super) command: String,
-    pub(super) previous_correction: Option<Vec<String>>,
+    pub(super) seats_changed: bool,
 }
 
 impl ClosureReview {
@@ -403,12 +403,12 @@ impl ClosureReview {
         Some(Self {
             status,
             command: azami_cli::team_close_command_id(None),
-            previous_correction: None,
+            seats_changed: false,
         })
     }
 
     pub(super) fn can_close(&self) -> bool {
-        self.previous_correction.is_none() && self.status.close_ready == Some(true)
+        !self.seats_changed && self.status.close_ready == Some(true)
     }
 }
 
@@ -433,7 +433,6 @@ impl Addition {
     pub(super) fn recovery<'a>(&'a self, actor: &'a MemberArgs) -> MemberAddRecovery<'a> {
         MemberAddRecovery {
             actor,
-            operator: false,
             additions: &self.inputs,
             command_id: &self.request.command_id,
         }
@@ -544,6 +543,36 @@ mod tests {
         let mut status = ready.status;
         status.run_id = "run:other-team".into();
         assert!(ClosureReview::from_status(status, &team.actor).is_none());
+    }
+
+    #[test]
+    fn picker_addition_intent_tracks_role_targets_without_using_labels() {
+        let mut team = team();
+        let first = pane();
+        let mut second = first.clone();
+        second.id = "other-pane".into();
+        second.binding.as_mut().unwrap().pane.clone_from(&second.id);
+        let mut panes = [first, second];
+        assert!(team.set_new_role(&panes[0], "first"));
+        assert!(team.set_new_role(&panes[1], "second"));
+
+        for new_roles in [false, true] {
+            team.choices.new_roles = new_roles;
+            let intent = |team: &Team, panes: &[Pane]| {
+                team.review(panes, azami_cli::Language::English)
+                    .unwrap()
+                    .request
+                    .seating_intent
+            };
+            let original = intent(&team, &panes);
+            let label = std::mem::replace(&mut panes[1].label, "Renamed window".into());
+            assert_eq!(intent(&team, &panes), original);
+            panes[1].label = label;
+            let first_binding = team.choices.rows[0].0.clone();
+            team.choices.rows[0].0 = team.choices.rows[1].0.clone();
+            team.choices.rows[1].0 = first_binding;
+            assert_ne!(intent(&team, &panes), original);
+        }
     }
 
     #[test]

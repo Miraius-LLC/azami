@@ -383,10 +383,19 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         target: StatusHistoryTarget<'_>,
     ) -> Result<Option<RunStatus>, ReadRunError> {
+        let prepared_ended_read = matches!(
+            &target,
+            StatusHistoryTarget::Team(_, Some(scope)) if scope.placement.ended
+        );
         let snapshot = self
             .storage
             .with_status_history(target, |run, events| {
-                Self::authorize_read_projection(principal, RunIntent::Status, run)?;
+                let intent = if prepared_ended_read {
+                    RunIntent::ReadEndedTeamStatus
+                } else {
+                    RunIntent::Status
+                };
+                Self::authorize_read_projection(principal, intent, run)?;
                 let coordinator = &run.start_facts().definition.coordinator;
                 let show_notices = matches!(principal, RunPrincipal::Operator { .. })
                     || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
@@ -643,7 +652,7 @@ impl RunLifecycle {
             if let Some(task) = run.task(&entry.task)
                 && (coordinator || &task.task().member == recipient)
             {
-                let status = if task.cancellation_reason().is_some() {
+                let status = if task.is_canceled() {
                     "canceled"
                 } else if task.is_closed() {
                     "closed"
@@ -1086,7 +1095,7 @@ impl RunLifecycle {
             && matches!(principal, RunPrincipal::Member { .. })
             && run.has_late_delivery_receipts()
         {
-            RunIntent::ReadLateDeliveryReceipts
+            RunIntent::ReadEndedTeamStatus
         } else {
             intent
         };
@@ -1393,9 +1402,9 @@ fn inbox_assignment_entry(
         == Some(recipient)
         || &work.member == recipient
     {
-        state.cancellation_reason().map(|reason| TaskCancellation {
+        state.is_canceled().then(|| TaskCancellation {
             task: task.clone(),
-            reason: reason.to_owned(),
+            reason: state.cancellation_reason().unwrap_or_default().to_owned(),
         })
     } else {
         None

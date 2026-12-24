@@ -3,12 +3,14 @@ use crate::workers::registry::SeatingCommitPoint;
 use azami_application::RunCommand;
 use azami_formation::{RoleId, Task, TaskId};
 use azami_protocol::{
-    WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+    FORMATION_PREPARATION_HEADER, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
     azami::v1::{
-        ApplySeatingPlanRequest, ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider,
+        ApplySeatingPlanRequest, ExecuteFormationEntryRequest, ObservationSnapshot,
+        OwnedLaunchObservation, OwnedLaunchProvider, PrepareFormationEntryRequest,
         ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget, SeatTransfer,
         SeatingChange, StartRunRequest,
     },
+    formation_entry::Intent,
 };
 use azami_storage::MigrationMode;
 
@@ -181,14 +183,10 @@ async fn owned_seating_contract(url: &str) {
     let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &storage,
-        "client:owned-seating-gate",
-        &origin,
-        &digest(OPERATOR),
-    )
-    .await
-    .unwrap();
+    let hashes = crate::config::TokenHashes {
+        client: Some(digest(OPERATOR)),
+        worker: None,
+    };
     azami_storage::test_fixtures::seed_enrolled_worker(&storage, SOURCE, &origin, &digest(WORKER))
         .await
         .unwrap();
@@ -197,7 +195,7 @@ async fn owned_seating_contract(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(60),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
+        hashes,
     ));
     let workers = &transport.connections;
     let lifecycle = &transport.lifecycle;
@@ -219,7 +217,7 @@ async fn owned_seating_contract(url: &str) {
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        crate::config::TokenHashes::default(),
+        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -427,9 +425,39 @@ async fn owned_seating_contract(url: &str) {
         }],
         ..Default::default()
     };
-    let apply = |request: ApplySeatingPlanRequest| {
-        unary("FormationService/ApplySeatingPlan", member)
-            .body(connectrpc::codec::encode_proto(&request).unwrap())
+    let apply = async |request: ApplySeatingPlanRequest| {
+        let intent = Intent::MemberSeating(&intent);
+        let prepared = unary("WorkerService/PrepareFormationEntry", WORKER)
+            .body(
+                connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run.0.clone(),
+                    pane_id: "lead".into(),
+                    session_id: "lead-session".into(),
+                    command_id: request.command_id.clone(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        unary("WorkerService/ExecuteFormationEntry", WORKER)
+            .header(
+                FORMATION_PREPARATION_HEADER,
+                prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+            )
+            .body(
+                connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(request.into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
     };
     let lookup = async || {
         picker(
@@ -447,7 +475,7 @@ async fn owned_seating_contract(url: &str) {
     let first_target = connect_target(workers, "transfer-first", Some(4));
     let request = transfer(picker_target(&view().await, TARGET, "owned"));
     let rejected = race_revocation(
-        apply(request),
+        apply(request).await,
         workers,
         first_target,
         "transfer-first",
@@ -468,7 +496,7 @@ async fn owned_seating_contract(url: &str) {
     let second_target = connect_target(workers, "transfer-second", Some(5));
     let request = transfer(picker_target(&view().await, TARGET, "owned"));
     let accepted = race_revocation(
-        apply(request.clone()),
+        apply(request.clone()).await,
         workers,
         second_target,
         "transfer-second",
@@ -489,6 +517,7 @@ async fn owned_seating_contract(url: &str) {
     );
     assert_eq!(lookup().await.as_deref(), Some(run.0.as_str()));
     let replay = apply(request)
+        .await
         .send()
         .await
         .unwrap()

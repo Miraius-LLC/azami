@@ -54,9 +54,26 @@ selected Node credential in one invocation.
 ### Requirement: Administer enrollment on the Server host
 
 The `server node` commands SHALL use the protected local Server
-administration entry point. The list command SHALL expose only active
-Node metadata and open approval metadata. Public requester operations
+administration entry point. The list command SHALL expose active Nodes,
+revoked Nodes with coordinator seats on active Teams, those coordinator
+seats, and open approval metadata. Public requester operations
 SHALL keep their requester-only proof and origin checks.
+
+#### Scenario: Find the Teams a Node coordinates
+
+- **WHEN** the administrator lists Nodes through the local management endpoint
+- **THEN** the response shows each Node's saved display name when available and the Team name, immutable run ID, and Member ID for each current coordinator seat on it
+
+#### Scenario: Recover a coordinator after losing its Node
+
+- **WHEN** the administrator deletes one Node
+- **THEN** the successful response lists the affected coordinator seats and the exact `azami member move --team RUN-ID -- MEMBER` commands to run from a new window on a Node registered with this Server
+
+#### Scenario: Recover after losing a Node deletion response
+
+- **WHEN** a Node has been revoked and still holds a coordinator seat for an active Team
+- **THEN** the local inventory shows it as revoked and awaiting recovery and prints the same recovery command
+- **AND** the revoked Node disappears from the inventory once no active coordinator seat remains on it
 
 #### Scenario: Use the local administrator
 

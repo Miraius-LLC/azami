@@ -53,6 +53,8 @@ bar subsequent admission for that attachment.
 
 - **WHEN** a POSIX Worker loses its Server connection and the same process reconnects
 - **THEN** it SHALL reuse the existing attachment verification for the same live owner, provider, tool adapter, window and stdio conversation
+- **AND** ending the local relay while awaiting an input outcome SHALL preserve the verified launch's ability to reattach
+- **AND** the live launch SHALL remain eligible to reattach regardless of the duration of the Server outage
 - **AND** it SHALL register the same launch in the new generation without reusing the old generation's authority or issuing input for an uncertain prior admission
 - **AND** it SHALL resume eligible waiting Deliveries without a Worker or provider restart
 

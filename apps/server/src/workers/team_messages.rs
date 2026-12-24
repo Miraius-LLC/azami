@@ -536,7 +536,7 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::BodyMissing => ConnectError::data_loss("message_body_missing"),
         MessageError::Page => ConnectError::invalid_argument("message_page_invalid"),
         MessageError::Capacity => ConnectError::resource_exhausted("message_capacity_exhausted"),
-        MessageError::Storage => registry_unavailable(),
+        MessageError::InvalidRecord | MessageError::Storage => registry_unavailable(),
         MessageError::CommitUnknown | MessageError::DeliveryCommitUnknown(_) => {
             ConnectError::failed_precondition("message_commit_unknown")
         }

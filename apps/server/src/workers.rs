@@ -28,10 +28,7 @@ use azami_protocol::{
     },
 };
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
-use tokio::{
-    sync::{broadcast, watch},
-    time::Instant,
-};
+use tokio::{sync::watch, time::Instant};
 
 use axum::{
     Router,
@@ -163,9 +160,6 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
-    closure_receipts: broadcast::Sender<String>,
-    #[cfg(test)]
-    after_closure_backstop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -217,9 +211,6 @@ impl WorkerTransport {
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),
-            closure_receipts: broadcast::Sender::new(64),
-            #[cfg(test)]
-            after_closure_backstop: Mutex::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
@@ -391,41 +382,14 @@ impl WorkerTransport {
         self
     }
 
-    pub(crate) async fn enrolled_operator(
-        &self,
-        headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
-    ) -> Result<RunPrincipal, MemberAuthFailure> {
-        let origin = extensions
-            .get::<RequestOrigin>()
-            .ok_or(MemberAuthFailure::Rejected)?;
-        let token = crate::bearer_token(headers).ok_or(MemberAuthFailure::Rejected)?;
-        let credential = digest(token);
-        if self
-            .storage
-            .authenticate_enrolled_client(&origin.0, &credential)
-            .await
-            == Ok(true)
-        {
-            Ok(RunPrincipal::deployment_operator())
-        } else {
-            Err(MemberAuthFailure::Rejected)
-        }
-    }
-
     pub(crate) async fn context_principal(
         &self,
         headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
         allow_ended: bool,
     ) -> Result<RunPrincipal, MemberAuthFailure> {
         match self.authenticate_member(headers, allow_ended).await {
-            Err(MemberAuthFailure::Rejected) => {
-                match crate::bearer_principal(self.hashes, headers) {
-                    Ok(principal) => Ok(principal),
-                    Err(_) => self.enrolled_operator(headers, extensions).await,
-                }
-            }
+            Err(MemberAuthFailure::Rejected) => crate::bearer_principal(self.hashes, headers)
+                .map_err(|_| MemberAuthFailure::Rejected),
             outcome => outcome,
         }
     }
@@ -469,13 +433,13 @@ impl WorkerTransport {
         origin: &str,
         node: &str,
         authority: &[u8; 32],
-    ) -> Result<bool, azami_storage::LedgerError> {
+    ) -> Result<Option<Vec<azami_storage::CoordinatorTeam>>, azami_storage::LedgerError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
             .revoke_worker_as_bootstrap(node, origin, authority)
             .await?;
-        if changed {
+        if changed.is_some() {
             let _observations = self.connections.create_observations.write().await;
             let gate = self.connections.authorization_gate(node);
             let _gate = gate.lock().await;
@@ -785,7 +749,7 @@ impl HandshakeService for WorkerTransport {
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.
-                self.context_principal(ctx.headers(), ctx.extensions(), true)
+                self.context_principal(ctx.headers(), true)
                     .await
                     .map_err(MemberAuthFailure::rpc_error)?;
             }
@@ -2129,12 +2093,10 @@ impl WorkerService for WorkerTransport {
                     &hook.session_id,
                     (origin, &digest),
                     |window| self.connections.direct_window_session(&node, window),
-                    |delivery| self.notify_closure_receipt(delivery),
                 )
                 .await
             {
                 Ok(Some((delivery, true))) => {
-                    self.notify_closure_receipt(&delivery);
                     self.withdraw_confirmed_direct_offer(&delivery, true).await;
                     tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
                     return Response::ok(RecordDeliveryReceiptResponse {
@@ -2189,7 +2151,6 @@ impl WorkerService for WorkerTransport {
                 )) => ConnectError::failed_precondition("delivery_receipt_evidence_invalid"),
                 error => delivery_receipt_error(error),
             })?;
-        self.notify_closure_receipt(&delivery.0);
         self.connections.forget_input_admission(&delivery);
         self.connections
             .delivery_capacity_progress(&node, generation, &delivery, false);

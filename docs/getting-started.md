@@ -198,7 +198,7 @@ From the verified, unseated lead window, run:
 azami team create first-review
 azami member add --new-role 'reviewer@REVIEWER_WINDOW' --team first-review
 azami --json task create reviewer --team first-review \
-  --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.'
+  --summary 'Calculate 2 + 2. Report the sum.'
 ```
 
 Azami seats the current window as `lead` and creates a Formation with that
@@ -216,7 +216,7 @@ printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --team first-review --kind
 
 In an owned Codex conversation, the reviewer can submit the same Result
 with the Task Result tool. From the lead seat, read the Result and close
-the Task once it meets the acceptance criterion:
+the Task once you have checked the Result:
 
 ```sh
 azami task read TASK_ID --team first-review

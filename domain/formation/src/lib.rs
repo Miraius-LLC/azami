@@ -29,13 +29,31 @@ pub use run::{
 };
 pub use team_name::{TeamName, TeamNameError};
 
+/// Whether the tag can be recorded as a Team's communication language.
+pub fn valid_communication_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// Identifier of a formation.
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FormationId(pub String);
 
 /// Identifier of a Member in a Run.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemberId(pub String);
+
+/// Split a Member selector into its text and whether only an exact ID may match.
+#[must_use]
+pub fn split_member_selector(selector: &str) -> (&str, bool) {
+    selector
+        .strip_prefix("id=")
+        .map_or((selector, false), |id| (id, true))
+}
 
 /// Select an exact Member ID, falling back to one unambiguous Role ID.
 #[must_use]
@@ -80,10 +98,9 @@ pub struct Task {
 }
 
 impl Task {
-    /// A Task must say what done means.
+    /// A Task requires a summary and any supplied criterion must contain text.
     pub fn is_well_formed(&self) -> bool {
         !self.summary.trim().is_empty()
-            && !self.acceptance.is_empty()
             && self
                 .acceptance
                 .iter()
@@ -106,8 +123,9 @@ mod tests {
     }
 
     #[test]
-    fn task_without_acceptance_is_rejected() {
-        assert!(!task(vec![]).is_well_formed());
+    fn task_allows_omitted_acceptance_but_rejects_blank_criteria() {
+        assert!(task(vec![]).is_well_formed());
+        assert!(!task(vec!["  ".into()]).is_well_formed());
         assert!(task(vec!["README renders".into()]).is_well_formed());
     }
 }

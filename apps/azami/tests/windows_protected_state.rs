@@ -143,18 +143,13 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
                 fs::write(file, b"preserve").unwrap();
             }
         }
-        let mut retired = command(root, &origin);
-        retired.args(["operator", "save"]);
-        let (exit, report) = diagnostic(retired).await;
-        assert_eq!(exit, Some(2), "{report}");
-        assert_eq!(report["retry_safe"], false);
-
-        let mut forget = command(root, &origin);
-        forget.args(["operator", "forget"]);
-        let (exit, report) = diagnostic(forget).await;
-        assert_eq!(exit, Some(69), "{report}");
-        assert_eq!(report["code"], "local_protected_state_unsupported");
-        assert_eq!(report["retry_safe"], false);
+        for verb in ["save", "forget"] {
+            let mut retired = command(root, &origin);
+            retired.args(["operator", verb]);
+            let (exit, report) = diagnostic(retired).await;
+            assert_eq!(exit, Some(2), "{verb}: {report}");
+            assert_eq!(report["retry_safe"], false);
+        }
 
         for args in [
             &["node", "add", &origin][..],
@@ -202,7 +197,7 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
 }
 
 #[tokio::test]
-async fn explicit_operator_with_no_credential_refuses_before_connecting() {
+async fn retired_operator_flag_refuses_before_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("https://{}", listener.local_addr().unwrap());
     let scratch = tempfile::tempdir().unwrap();
@@ -210,8 +205,8 @@ async fn explicit_operator_with_no_credential_refuses_before_connecting() {
     let mut missing = command(root, &origin);
     missing.args(["team", "list", "--operator"]);
     let (exit, report) = diagnostic(missing).await;
-    assert_eq!(exit, Some(12), "{report}");
-    assert_eq!(report["code"], "client_authentication_failed");
+    assert_eq!(exit, Some(2), "{report}");
+    assert_eq!(report["diagnostic"]["reason"], "unknown_argument");
     assert!(
         timeout(Duration::from_millis(50), listener.accept())
             .await

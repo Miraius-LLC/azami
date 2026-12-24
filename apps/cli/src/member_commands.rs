@@ -10,9 +10,6 @@ use crate::{
 pub struct MembershipContext {
     #[command(flatten)]
     actor: MemberArgs,
-    /// Use the owning Operator rather than a verified local seat.
-    #[arg(long)]
-    operator: bool,
     /// Reuse this ID only for the same complete batch.
     #[arg(long)]
     command_id: Option<String>,
@@ -22,10 +19,10 @@ pub struct MembershipContext {
 pub struct Add {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "ROLE@LABEL", required_unless_present = "new_role")]
+    #[arg(value_name = "ROLE[@LABEL]", required_unless_present = "new_role")]
     entries: Vec<MemberAddition>,
-    /// Create a new Role and seat its first Member. Repeat for each ROLE@LABEL.
-    #[arg(long, value_name = "ROLE@LABEL", conflicts_with = "entries")]
+    /// Create a new Role and seat its first Member. Repeat for each ROLE[@LABEL].
+    #[arg(long, value_name = "ROLE[@LABEL]", conflicts_with = "entries")]
     new_role: Vec<MemberAddition>,
 }
 
@@ -77,8 +74,7 @@ impl MembershipContext {
     ) -> RunSubcommand {
         RunSubcommand::Seat {
             run: (!self.actor.run.is_empty()).then_some(self.actor.run),
-            as_member: (!self.operator).then(String::new),
-            operator: self.operator,
+            as_member: Some(String::new()),
             seats: Vec::new(),
             add,
             vacate,
@@ -156,7 +152,7 @@ impl Move {
             || if self.moves_role() {
                 self.role.len() != self.targets.len()
             } else {
-                self.context.operator || self.targets.len() > 2
+                self.targets.len() > 2
             }
         {
             return Err(Failure::InvalidArguments);

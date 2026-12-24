@@ -136,7 +136,7 @@ retain the preceding behavior. Flags listed together have the same rule.
 | `task list --team`, `--after`, `--all` | Current verified scope, first page, open view. `--all` includes closed/canceled history. | Keep view and paging explicit. Improve compact next commands. |
 | `task create MEMBER/--member`, `--team`, `--summary`, `--touching`, `--acceptance`, `--command-id` | Recipient, summary and acceptance required; no editable paths if omitted; stdin is not a body; fresh ID if omitted. | Keep. The sole other Member is not necessarily the intended assignee. |
 | `task close TASK/--task`, `--team`, `--command-id` | Explicit Task, verified coordinator scope, fresh ID if omitted. | Keep explicit Task and use the resolved ID in the wait result's close command. |
-| `task cancel TASK/--task`, `--team`, `--operator`, `--reason`, `--command-id` | Explicit Task/reason. Verified Member coordinator by default; Operator mode is explicit and requires the Team. Fresh ID if omitted. | Keep target, reason and authority explicit. |
+| `task cancel TASK`, `--team`, `--reason`, `--command-id` | Explicit Task and reason from the verified coordinator seat. Fresh ID if omitted. | Keep target and reason explicit. |
 
 | Message command and inputs | Current default | Proposal |
 | --- | --- | --- |

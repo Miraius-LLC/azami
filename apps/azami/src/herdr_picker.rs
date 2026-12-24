@@ -289,8 +289,8 @@ struct Popup {
 enum Closure {
     Review(Box<seats::ClosureReview>),
     Unavailable,
-    Finished(Option<bool>, Vec<String>),
-    Refused(String, Vec<String>),
+    Finished(Box<azami_client::EndRunResponse>),
+    Refused(String),
     Unknown(String),
 }
 
@@ -439,7 +439,7 @@ impl Popup {
         addition.failure = None;
         if addition.attempted {
             // A committed addition is independent of the selected windows' current bindings.
-            match team.recorded(enrolled, addition).await {
+            match team.recorded(addition).await {
                 Ok(true) => {
                     if let Some(addition) = self.addition.take() {
                         self.addition_result = Some((addition, None));
@@ -478,7 +478,7 @@ impl Popup {
         }
 
         addition.attempted = true;
-        match team.confirm(enrolled, addition).await {
+        match team.confirm(addition).await {
             Ok(notice) => {
                 if let Some(addition) = self.addition.take() {
                     self.addition_result = Some((addition, notice));
@@ -493,6 +493,10 @@ impl Popup {
                     _ => create::refusal(error),
                 });
                 addition.failure = Some(addition.recovery(actor).failure(error));
+            }
+            Err(error @ Failure::SeatingWindowOccupied { .. }) => {
+                self.message = None;
+                addition.failure = Some(error);
             }
             Err(error) => {
                 self.message = Some("herdr-picker-source-unavailable");
@@ -525,10 +529,7 @@ impl Popup {
         }
         self.review_scroll = 0;
         self.closure = Some(match team.close(review, self.language).await {
-            Ok(reply) => Closure::Finished(
-                reply.closure_notices_reported,
-                reply.unconfirmed_notice_roles,
-            ),
+            Ok(reply) => Closure::Finished(Box::new(reply)),
             Err(error) if error.report().code == "client_outcome_unknown" => {
                 Closure::Unknown(format!(
                     "azami team close {} --command-id={}",
@@ -538,21 +539,17 @@ impl Popup {
             }
             Err(error) => {
                 let failure = error.terminal_report(self.language);
-                let roles = failure
-                    .unconfirmed_correction_roles
-                    .unwrap_or_default()
-                    .to_vec();
                 if failure.code == "closure_seats_changed" {
                     if let Some(enrolled) = &self.enrolled
                         && let Some(mut fresh) = team.review_closure(enrolled).await
                     {
-                        fresh.previous_correction = Some(roles);
+                        fresh.seats_changed = true;
                         Closure::Review(Box::new(fresh))
                     } else {
-                        Closure::Refused(failure.message, roles)
+                        Closure::Refused(failure.message)
                     }
                 } else {
-                    Closure::Refused(failure.message, roles)
+                    Closure::Refused(failure.message)
                 }
             }
         });
@@ -731,20 +728,10 @@ impl Popup {
                     self.message = Some("herdr-picker-coordinator-local");
                     return;
                 }
-                intent.communication = if intent.formation_toml.is_empty() {
-                    self.language.tag().into()
-                } else {
-                    match azami_cli::formation_communication_tag(
-                        self.directory.as_deref(),
-                        self.language,
-                    ) {
-                        Ok(tag) => tag,
-                        Err(_) => {
-                            self.message = Some("herdr-picker-settings-invalid");
-                            return;
-                        }
-                    }
-                };
+                intent.communication = azami_cli::formation_communication_tag(
+                    self.directory.as_deref(),
+                    self.language,
+                );
                 self.review = Some(intent);
             }
             Err(error) => {
@@ -911,9 +898,9 @@ impl Popup {
                 }
             }
             Action::RefreshAddition => {
-                if let (Some(team), Some(enrolled), Some((addition, status))) =
-                    (&self.team, &self.enrolled, &mut self.addition_result)
-                    && let Ok(notice) = team.confirm(enrolled, addition).await
+                if let (Some(team), Some((addition, status))) =
+                    (&self.team, &mut self.addition_result)
+                    && let Ok(notice) = team.confirm(addition).await
                 {
                     *status = notice;
                 }

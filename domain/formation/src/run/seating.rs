@@ -66,7 +66,8 @@ impl SeatBinding {
             }
     }
 
-    fn overlaps_seating(&self, other: &Self) -> bool {
+    /// Check whether two placements would seat the same conversation or pending window.
+    pub fn overlaps_seating(&self, other: &Self) -> bool {
         self.session()
             .is_some_and(|session| Some(session) == other.session())
             || ((self.awaiting_session() || other.awaiting_session()) && self.overlaps(other))
@@ -216,11 +217,13 @@ pub struct SeatingPlanError {
 }
 
 impl Run {
-    /// Resolve a selector against this Run's occupied seats.
+    /// Resolve a Member ID or Role selector against this Run's occupied seats.
     #[must_use]
     pub fn select_seated_member(&self, selector: &str) -> Option<&MemberId> {
-        if let Some((member, _)) = self.seat_bindings.get_key_value(&MemberId(selector.into())) {
-            return Some(member);
+        let (selector, exact) = crate::split_member_selector(selector);
+        let member = self.seat_bindings.get_key_value(&MemberId(selector.into()));
+        if exact || member.is_some() {
+            return member.map(|(member, _)| member);
         }
         crate::select_member(
             selector,

@@ -37,7 +37,7 @@ as `StartRun.source_run_id`. Start, seating and end retain their existing
 transaction-time authority checks, actor attribution and retry contracts.
 The shared client rejects an old server without the inventory capability using
 `client_protocol_incompatible`; compare versions and update through the original
-installation channel. The Operator view requires explicit `--operator`.
+installation channel.
 
 ## Provider usage limits
 
@@ -128,15 +128,16 @@ publishes Linux and macOS archives.
      --command-id windows-first-task
    ```
 
-6. The Windows pane receives no automatic Task notification. In the owned
-   conversation, ask Codex to use its Task list tool to find the assigned
-   Task, then use its Result tool to submit the answer for that Task ID.
+6. The Windows pane uses manual Task pickup. In the owned conversation,
+   use `azami task list` and submit the answer to
+   `azami task write TASK_ID --team TEAM_ID --kind result` on standard input.
+   The Task list and Result MCP tools are also available in the conversation.
    Back in the coordinator seat, run
    `azami task read TASK_ID --team TEAM_ID --history` and
    `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
    Windows conversation.
 
-Task pickup uses the manual tools. The seated Windows conversation also
+The seated Windows conversation also
 receives ordinary Messages through the verified owner connection. A Message
 starts a turn when Codex is idle or joins the current steerable turn when
 Codex is working. Azami records receipt after matching evidence from that
@@ -426,12 +427,12 @@ and Right arrow keys to switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
-The picker is for human operation. To read Teams as an Operator, first run
-`azami node add SERVER` in a terminal under the account that runs Herdr. Use
-the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
-picker after enrollment. Opening the picker only reads, and any Operator
-write offered in the picker requires a person to confirm with a key
-inside the screen. An agent can invoke the Herdr action, and Herdr can
+The picker is for human operation. Register the Node with
+`azami node add SERVER` under the account that runs Herdr and use the same
+HTTPS origin in Herdr's effective Azami configuration. Reopen the picker
+after enrollment. Opening the picker only reads data available to the
+registered Node and the verified seat. A person confirms writes inside
+the screen. An agent can invoke the Herdr action, and Herdr can
 instead open the picker as a regular pane that its pane API can inspect
 and control. Agents must follow Azami's rule against typing into
 windows, including driving either form of the picker with send-keys.
@@ -463,7 +464,6 @@ If an existing coordinator opens Picker, use Space to select vacant windows,
 the arrow keys to choose vacant Roles, or N to enter a new Role. Review the
 batch with Enter and confirm it with C. The notice for an addition lists
 only the added seats. The preview uses the same format as the Message.
-An Operator running `azami member add --operator` also sends one notice.
 A seated coordinator running `azami member add` sees the result directly
 in the terminal.
 
@@ -518,12 +518,9 @@ credentials, hooks, server, or Worker are configured.
 Use `/azami-member` or `/azami-coordinator` in Claude Code, or `$azami-member` or
 `$azami-coordinator` in Codex, explicitly after checking your assigned role. The
 skills request responses in your language; command names remain unchanged.
-When the user explicitly delegates an Operator-authorized Team start, the
-coordinator runs `azami team create NAME --operator` with the Formation file and
-initial seats. Azami resolves its configured credential. If that credential is
-unavailable, give the Operator the complete command and ask them once to run it.
-Never look for, request, display or transfer credentials. Reinvoke the role or
-reread `skills read` after losing context or conversation compaction.
+Create an initial Team from a verified window on a registered Node.
+Never look for, request, display or transfer credentials. Reinvoke the role
+or reread `skills read` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory

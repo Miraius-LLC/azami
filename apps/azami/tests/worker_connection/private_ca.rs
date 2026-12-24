@@ -201,14 +201,14 @@ async fn exercise_local_server_restart(replace_executable: bool) {
         async move {
             timeout(Duration::from_secs(15), async {
                 loop {
-                    if let Ok(current) = fs::read(instance)
+                    if command("show", config)
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                        && let Ok(current) = fs::read(instance)
                         && previous.as_ref() != Some(&current)
-                        && command("show", config)
-                            .output()
-                            .await
-                            .unwrap()
-                            .status
-                            .success()
                     {
                         return current;
                     }
@@ -304,31 +304,51 @@ fn import(home: &Path, bundle: &Value, origin: &str) {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn macos_default_rejects_an_unknown_ca_and_honors_the_file_override() {
-    use crate::fixture_operator::FixtureOperator;
-
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("client");
     fs::create_dir(&home).unwrap();
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
-    let bearer = "fixture-operator-using-a-private-ca";
-    FixtureOperator::register(&server.database, &server.origin, bearer).await;
-    let _saved = FixtureOperator::save(&home, &server.origin, bearer);
-    let list_teams = || {
+    let bearer = "fixture-worker-using-a-private-ca";
+    let enrollment =
+        azami_client::code_enrollment::CodeEnrollmentClient::new(&server.origin, 4_000)
+            .unwrap()
+            .with_private_ca(azami_client::CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+            .unwrap();
+    code_enrollment::activate_enrollment(
+        &enrollment,
+        &server,
+        "private-tls-worker",
+        &[(
+            azami_client::code_enrollment::EnrollmentScope::Worker,
+            bearer,
+        )],
+    )
+    .await;
+    let target =
+        azami_config::CredentialTarget::new(&server.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    azami_config::CredentialStore::new(
+        Some(home.join("data/azami/credentials")),
+        code_enrollment::FileOnly,
+    )
+    .save_enrollment(&target, Ok(bearer.into()))
+    .unwrap();
+    let node_add = || {
         let mut command = azami(&home);
         command
             .env("AZAMI_SERVER_URL", &server.origin)
-            .args(["team", "list", "--operator"]);
+            .args(["node", "add", &server.origin]);
         command
     };
 
-    let rejected = list_teams().output().await.unwrap();
+    let rejected = node_add().output().await.unwrap();
     assert_eq!(rejected.status.code(), Some(11), "{rejected:?}");
     let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
     assert_eq!(error["code"], "client_tls_failed");
 
     fs::write(home.join("trusted.pem"), ca.pem.as_bytes()).unwrap();
-    success(list_teams().output().await.unwrap());
+    success(node_add().output().await.unwrap());
 }
 
 async fn start_worker(home: &Path, node: &str) {

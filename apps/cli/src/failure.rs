@@ -17,9 +17,9 @@ use thiserror::Error;
 use crate::catalog::cached_product_catalog;
 use crate::output::product_message;
 
-/// The Operator form that a seat-dependent read can offer.
+/// Help for a read that needs a verified window.
 #[derive(Clone, Copy, Debug)]
-pub enum OperatorRead {
+pub enum WindowRead {
     TeamList,
     PaneList,
     TeamShow,
@@ -27,22 +27,14 @@ pub enum OperatorRead {
     MemberShow,
 }
 
-impl OperatorRead {
+impl WindowRead {
     const fn next_command(self) -> &'static str {
         match self {
-            Self::TeamList => "azami team list --operator",
-            Self::PaneList => "azami pane list --operator",
+            Self::TeamList => "azami team list --help",
+            Self::PaneList => "azami pane list --help",
             Self::TeamShow => "azami team show --help",
             Self::MemberList => "azami member list --help",
             Self::MemberShow => "azami member show --help",
-        }
-    }
-
-    const fn message_key(self) -> &'static str {
-        match self {
-            Self::TeamList | Self::PaneList => "cli-read-unseated-operator",
-            Self::TeamShow | Self::MemberList => "cli-read-unseated-operator-team",
-            Self::MemberShow => "cli-read-unseated-operator-member",
         }
     }
 }
@@ -142,7 +134,7 @@ pub enum Failure {
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
-        operator_read: OperatorRead,
+        window_read: WindowRead,
     },
     SelectedMember {
         run: String,
@@ -184,7 +176,18 @@ pub enum Failure {
     MemberAddRoleExists,
     MemberAddMixedModes,
     MemberAddMissingTarget,
+    MemberAddNoEligibleWindow,
+    MemberAddAmbiguousWindow {
+        candidates: String,
+    },
     TaskSelection(crate::task_selection::SelectionError),
+    NoTaskReadyToClose,
+    TaskCloseTargetIdRequired {
+        inspect: String,
+    },
+    TaskCloseAmbiguous {
+        candidates: String,
+    },
     ReadTaskAmbiguous {
         candidates: String,
     },
@@ -203,13 +206,11 @@ pub enum Failure {
     MissingOperatorCredential,
     LegacyOperatorTokenConfigured,
     #[error("Could not save the Operator credential.")]
-    OperatorCredentialSave {
+    NodeCredentialSave {
         #[source]
         error: azami_config::CredentialError,
         resume: Option<String>,
     },
-    #[error("Could not confirm removal of the Operator credential.")]
-    OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -229,6 +230,11 @@ pub enum Failure {
         error: ClientError,
         command: String,
     },
+    SeatingWindowOccupied {
+        member: String,
+        move_command: String,
+        delete_command: String,
+    },
     TaskInputUnresolved {
         delivery_id: String,
         inspect_command: String,
@@ -242,6 +248,10 @@ pub enum Failure {
     },
     InvalidSeatingSelection {
         subcommand: &'static str,
+    },
+    MemberDeleteTargetNotFound {
+        target: String,
+        inspect: String,
     },
     SeatingObservationStale {
         subcommand: &'static str,
@@ -457,7 +467,6 @@ pub enum Failure {
     },
     RunEnd {
         error: Box<ClientError>,
-        unconfirmed_correction_roles: Vec<String>,
         command_id: String,
         inspect_command: String,
         retry_command: String,
@@ -484,8 +493,6 @@ pub struct FailureReport<'a> {
     pub next_cursor: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_task_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unconfirmed_correction_roles: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_unseated_teams: Option<&'a [String]>,
     pub code: &'static str,
@@ -519,8 +526,6 @@ pub struct FailureReport<'a> {
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_removal: Option<azami_config::CredentialRemoval>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<&'a str>,
@@ -528,8 +533,6 @@ pub struct FailureReport<'a> {
     pub command_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keychain: Option<azami_config::MacKeychainDiagnostic>,
-    #[serde(skip)]
-    next_note: Option<String>,
     #[serde(skip)]
     terminal_message: Option<String>,
     #[serde(skip)]
@@ -546,16 +549,6 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
-    ///
-    /// # Errors
-    /// Returns a CLI failure if the variable exists, even when empty.
-    pub fn reject_legacy_operator_token() -> Result<(), Self> {
-        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_some() {
-            return Err(Self::LegacyOperatorTokenConfigured);
-        }
-        Ok(())
-    }
-
     /// Refuse a protected operation before it reads input or contacts the Server.
     ///
     /// # Errors
@@ -595,37 +588,6 @@ impl Failure {
             error: Box::new(self),
             command,
             original_stdin,
-        }
-    }
-
-    /// Keep explicit Operator authority in recovery commands for Team operations.
-    pub fn for_operator(mut self) -> Self {
-        match &mut self {
-            Self::RunWrite {
-                inspect_command: Some(command),
-                ..
-            }
-            | Self::RunStatus { command, .. } => {
-                command.push_str(" --operator");
-            }
-            Self::TaskInputUnresolved {
-                inspect_command, ..
-            } => {
-                inspect_command.push_str(" --operator");
-            }
-            Self::RunEnd {
-                inspect_command,
-                retry_command,
-                ..
-            } => {
-                inspect_command.push_str(" --operator");
-                retry_command.push_str(" --operator");
-            }
-            _ => {}
-        }
-        Self::SelectedActor {
-            mode: "operator",
-            error: Box::new(self),
         }
     }
 
@@ -669,9 +631,9 @@ impl Failure {
         self.terminal_report(Language::English)
     }
 
-    /// Offer explicit Operator guidance for an absent seat on a supported read.
+    /// Explain how to recover a verified seat for a read.
     #[must_use]
-    pub fn for_operator_read(self, operator_read: OperatorRead) -> Self {
+    pub fn for_window_read(self, window_read: WindowRead) -> Self {
         let missing_pane = match self {
             Self::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
@@ -681,7 +643,7 @@ impl Failure {
         };
         Self::UnseatedRead {
             missing_pane,
-            operator_read,
+            window_read,
         }
     }
 
@@ -707,30 +669,8 @@ impl Failure {
             } => None,
             _ => input_lease_deadline,
         };
-        let corrections = match self {
-            Self::RunEnd {
-                unconfirmed_correction_roles,
-                ..
-            } if !unconfirmed_correction_roles.is_empty() => {
-                Some(unconfirmed_correction_roles.as_slice())
-            }
-            _ => None,
-        };
         let retry_after_seconds = input_lease_deadline
             .and_then(|deadline| input_lease_remaining_seconds(deadline, SystemTime::now()));
-        let next_note = (|| {
-            let roles = corrections?;
-            let title = crate::formation::render_run_message(
-                language,
-                "cli-team-close-correction-unconfirmed",
-                &[],
-            )?;
-            let roles = roles
-                .iter()
-                .map(|role| role.escape_debug().to_string())
-                .collect::<Vec<_>>();
-            Some(format!("{title} {}", roles.join(", ")))
-        })();
         let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
@@ -797,7 +737,6 @@ impl Failure {
             observed_progress: None,
             next_cursor: None,
             failed_task_id: None,
-            unconfirmed_correction_roles: corrections,
             skipped_unseated_teams: match self {
                 Self::Message(error) if !error.skipped_unseated_teams.is_empty() => {
                     Some(&error.skipped_unseated_teams)
@@ -828,6 +767,11 @@ impl Failure {
             },
             next_commands: match self {
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
+                Self::SeatingWindowOccupied {
+                    move_command,
+                    delete_command,
+                    ..
+                } => vec![move_command, delete_command],
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
@@ -892,10 +836,6 @@ impl Failure {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
                 _ => None,
             },
-            credential_removal: match self {
-                Self::OperatorCredentialForget(status) => Some(*status),
-                _ => None,
-            },
             origin: None,
             credential_id: None,
             command_id: match self {
@@ -908,7 +848,6 @@ impl Failure {
                 _ => None,
             },
             keychain: self.macos_keychain_save(),
-            next_note,
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
                 Self::ServerMigrationTimedOut { .. } => Some("retry_after_contention"),
@@ -1006,6 +945,10 @@ impl Failure {
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()
             }
+            Self::TaskInputUnresolved {
+                member_has_open_tasks: true,
+                ..
+            } => "cli-error-member-delete-open-tasks-and-input".to_owned(),
             Self::TaskInputUnresolved { closing: false, .. } => {
                 "cli-error-input-blocks-mutation".to_owned()
             }
@@ -1018,7 +961,7 @@ impl Failure {
             } if code == "delivery_input_lease_active" => {
                 "cli-error-task-close-input-active".to_owned()
             }
-            Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
+            Self::UnseatedRead { .. } => "cli-read-unseated-window".into(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()
             }
@@ -1042,6 +985,7 @@ impl Failure {
             Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
+            Self::MemberAddNoEligibleWindow => "cli-error-member-add-no-window".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
             }
@@ -1061,6 +1005,9 @@ impl Failure {
             } => "cli-error-invalid-initial-seating-selection".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
+            }
+            Self::MemberDeleteTargetNotFound { .. } => {
+                "cli-error-member-delete-target-not-found".to_owned()
             }
             Self::RunWrite {
                 error: ClientError::RoleAdditionUnsupported,
@@ -1128,6 +1075,15 @@ impl Failure {
                 "cli-error-selected-seat-identity-pending",
                 vec![("seats", MessageValue::Text(seats))],
             )),
+            Self::MemberAddAmbiguousWindow { candidates } => Some((
+                "cli-error-member-add-window-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::NoTaskReadyToClose => Some(("cli-error-no-task-ready-to-close", vec![])),
+            Self::TaskCloseAmbiguous { candidates } => Some((
+                "cli-error-task-close-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
             Self::ReadTaskAmbiguous { candidates } => Some((
                 "cli-error-task-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
@@ -1139,6 +1095,10 @@ impl Failure {
             Self::PositionalTeamAmbiguous { candidates, .. } => Some((
                 "cli-error-positional-team-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::MemberDeleteTargetNotFound { target, .. } => Some((
+                "cli-error-member-delete-target-not-found",
+                vec![("target", MessageValue::Text(target))],
             )),
             Self::TeamNameAmbiguous { candidates } => Some((
                 "cli-error-team-name-ambiguous-candidates",
@@ -1254,7 +1214,7 @@ impl Failure {
 
     fn macos_keychain_save(&self) -> Option<azami_config::MacKeychainDiagnostic> {
         match self {
-            Self::OperatorCredentialSave {
+            Self::NodeCredentialSave {
                 error: azami_config::CredentialError::Keyring(error),
                 ..
             } => error.macos_diagnostic(),
@@ -1278,7 +1238,7 @@ impl Failure {
             )
             .unwrap_or_else(|| error.to_string());
         }
-        if let Self::OperatorCredentialSave { resume, .. } = self
+        if let Self::NodeCredentialSave { resume, .. } = self
             && let Some(keychain) = self.macos_keychain_save()
         {
             return crate::team_messages::render(
@@ -1310,6 +1270,14 @@ impl Failure {
             let stage = product_message(language, stage_key).unwrap_or_default();
             let cause = product_message(language, &message_key_for_code(code)).unwrap_or_default();
             return format!("{stage} {cause}");
+        }
+        if let Self::SeatingWindowOccupied { member, .. } = self {
+            let member = crate::formation::escape_terminal_text(member, false);
+            return crate::diagnostics::render(
+                language,
+                "cli-error-seating-window-occupied-member",
+                &[("member", MessageValue::Text(&member))],
+            );
         }
         if let Self::ReportTooLarge { bytes, .. } = self {
             let bytes = bytes.to_string();
@@ -1474,6 +1442,7 @@ fn task_code(code: &'static str) -> &'static str {
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
+        "member-delete" => "azami member delete --help",
         "member-rebind" => "azami member move --help",
         "member-restart" => "azami member move --help",
         "start" => "azami team create --help",
@@ -1654,9 +1623,6 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(cursor) = self.next_cursor {
             write!(formatter, "\n--after={}", crate::quote_shell_word(cursor))?;
-        }
-        if let Some(note) = &self.next_note {
-            write!(formatter, "\n{note}")?;
         }
         Ok(())
     }
@@ -1881,8 +1847,6 @@ pub enum EnrollmentFailure {
     Origin,
     #[error("Code registration requires HTTPS.")]
     HttpsRequired,
-    #[error("An explicit Operator credential overrides registration.")]
-    Override,
     #[error("The registration could not be saved or selected.")]
     Store,
     #[error("Could not confirm the Worker credential in Credential Manager.")]
@@ -1911,7 +1875,6 @@ impl EnrollmentFailure {
             Self::Terminal => ("enrollment_terminal_required", false, 2),
             Self::Origin => ("enrollment_origin_mismatch", false, 2),
             Self::HttpsRequired => ("enrollment_https_required", false, 2),
-            Self::Override => ("enrollment_credential_override", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
             Self::WorkerCredentialSave => {
                 ("enrollment_worker_credential_save_unconfirmed", true, 5)

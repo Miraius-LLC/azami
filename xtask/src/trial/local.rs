@@ -391,7 +391,7 @@ impl Trial {
         cmd.args(["server", "start", "--config"]).arg(&config);
         let server = self
             .processes
-            .spawn(&mut cmd, "server", None, false, false)?;
+            .spawn(&mut cmd, "server", None, true, false)?;
         self.wait_for("readiness", |trial| {
             if trial.processes.code(server)?.is_some() {
                 return Err(TrialError::Stage("server"));
@@ -486,42 +486,27 @@ impl Trial {
         let created = self.checked(&mut cmd, "pane_create", None, false)?;
         let value: Value =
             serde_json::from_slice(&created).map_err(|_| TrialError::Stage("pane_format"))?;
-        let pane = value["result"]["root_pane"]["pane_id"]
+        value["result"]["root_pane"]["pane_id"]
             .as_str()
-            .ok_or(TrialError::Stage("pane_id"))?
-            .to_owned();
+            .ok_or(TrialError::Stage("pane_id"))?;
         let mut cmd = self.command(binary);
         cmd.args(["worker", "start"])
             .env("AZAMI_WORKER_PROVIDER_SOCKET", &socket);
         let worker = self
             .processes
             .spawn(&mut cmd, "worker", None, false, false)?;
-        self.wait_for("worker_connected_and_pane_visible", |trial| {
+        self.wait_for("worker_connected", |trial| {
             if trial.processes.code(worker)?.is_some() {
                 return Err(TrialError::Stage("worker"));
             }
-            let mut cmd = trial.command(binary);
-            cmd.args(["--json", "pane", "list", "--operator"])
-                .env("AZAMI_SERVER_URL", &origin);
-            let (code, output) = trial.call(
-                &mut cmd,
-                "pane_read",
-                None,
-                false,
-                Duration::from_secs(5),
-                false,
-            )?;
-            if code != 0 {
-                return Ok(false);
-            }
-            let value: Value = serde_json::from_slice(&output)
-                .map_err(|_| TrialError::Stage("pane_read_format"))?;
-            let rows = value["result"]["panes"]
-                .as_array()
-                .ok_or(TrialError::Stage("pane_read_format"))?;
-            Ok(rows
-                .iter()
-                .any(|row| row["pane_id"] == pane && row["node_id"] == node))
+            let output = trial.processes.output(server);
+            Ok(output
+                .split(|byte| *byte == b'\n')
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .any(|entry| {
+                    entry["fields"]["event"] == "worker_connected"
+                        && entry["fields"]["node_id"] == node
+                }))
         })?;
         for index in [server, herdr, worker] {
             if self.processes.code(index)?.is_some() {

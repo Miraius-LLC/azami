@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal as _, Write};
 
-use azami_cli::Language;
+use azami_cli::{Failure, Language};
 use azami_i18n::{Catalog, MessageValue};
 use azami_message::formation as notice;
 use azami_plugin_herdr::picker::{
@@ -378,12 +378,17 @@ fn review(
                         })
                         .collect(),
                     unresolved_input: status.close_unresolved_input.as_deref(),
-                    correction: review.previous_correction.as_deref(),
+                    seats_changed: review.seats_changed,
                 })
             }
             Closure::Unavailable => modal::Close::Unavailable,
-            Closure::Finished(reported, roles) => modal::Close::Finished(*reported, roles),
-            Closure::Refused(reason, roles) => modal::Close::Refused(reason, roles),
+            Closure::Finished(reply) => modal::Close::Finished {
+                reported: reply.closure_notices_reported,
+                pending: &reply.unconfirmed_notice_roles,
+                no_window: &reply.notice_roles_without_window,
+                capacity: &reply.notice_roles_over_capacity,
+            },
+            Closure::Refused(reason) => modal::Close::Refused(reason),
             Closure::Unknown(command) => modal::Close::Unknown(command),
         };
         let command = popup.team.as_ref().map(|team| {
@@ -448,6 +453,10 @@ fn review(
                     )
                 })
                 .collect(),
+            failure_message: addition.failure.as_ref().and_then(|failure| {
+                matches!(failure, Failure::SeatingWindowOccupied { .. })
+                    .then(|| failure.terminal_report(popup.language).message)
+            }),
             next_commands: addition.failure.as_ref().map_or_else(Vec::new, |failure| {
                 // Keep retries inside the Picker so they retain the confirmed window bindings.
                 failure
@@ -566,7 +575,7 @@ mod tests {
                         has_result: false,
                     }],
                     unresolved_input: None,
-                    correction: None,
+                    seats_changed: false,
                 }),
                 command: Some(command.into()),
             };
@@ -597,7 +606,7 @@ mod tests {
                     ..Default::default()
                 },
                 command: "close-fixture".into(),
-                previous_correction: None,
+                seats_changed: false,
             },
         )));
         let catalog = super::super::product_catalog(Language::English).unwrap();

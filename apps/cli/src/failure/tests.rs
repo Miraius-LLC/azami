@@ -650,7 +650,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             inspect_command: None,
         },
         Failure::RunEnd {
-            unconfirmed_correction_roles: Vec::new(),
             command_id: "cmd-1".into(),
             inspect_command: "azami team show fixture".into(),
             error: Box::new(ClientError::OutcomeUnknown),
@@ -845,7 +844,6 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         as_member: "lead".into(),
     };
     let failure = Failure::RunEnd {
-        unconfirmed_correction_roles: Vec::new(),
         command_id: "original".into(),
         error: Box::new(ClientError::Unavailable),
         inspect_command: "azami team show 'run:a'".into(),
@@ -874,24 +872,26 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
 }
 
 #[test]
-fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
+fn coordinator_recovery_keeps_explicit_authority_and_retry_identity() {
     use clap::Parser;
     for error in [
         azami_client::ClientError::Unavailable,
         azami_client::ClientError::OutcomeUnknown,
     ] {
         let failure = Failure::RunEnd {
-            unconfirmed_correction_roles: Vec::new(),
             command_id: "close:fixture".into(),
             error: Box::new(error),
             inspect_command: "azami team show run:fixture".into(),
             retry_command: "azami team close run:fixture --command-id=close:fixture".into(),
         }
-        .for_operator();
+        .for_member(&crate::MemberArgs {
+            run: "run:fixture".into(),
+            as_member: "lead".into(),
+        });
         let report = failure.report();
-        assert_eq!(report.actor.as_ref().unwrap()["mode"], "operator");
+        assert_eq!(report.actor.as_ref().unwrap()["member_id"], "lead");
         let command = report.next_commands[0];
-        assert!(command.ends_with(" --operator"));
+        assert!(!command.contains("--operator"));
         let words = command.split_whitespace();
         assert!(crate::Cli::try_parse_from(words).is_ok());
         if error == azami_client::ClientError::Unavailable {
@@ -900,7 +900,7 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
             assert!(!report.retry_safe);
             assert_eq!(
                 report.retry_same_command,
-                Some("azami team close run:fixture --command-id=close:fixture --operator")
+                Some("azami team close run:fixture --command-id=close:fixture")
             );
             let retry = report.retry_same_command.unwrap();
             assert!(crate::Cli::try_parse_from(retry.split_whitespace()).is_ok());
@@ -926,24 +926,24 @@ fn team_name_errors_point_to_verified_ids_and_original_authority() {
     }
 
     let team = "run:space and 'punctuation";
-    let operator_inspection = crate::team_inspection_command(team, true);
+    let inspection = crate::team_inspection_command(team);
     let uncertain = Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
         subcommand: "rename",
         command_id: Some("rename-original".into()),
-        inspect_command: Some(operator_inspection.clone()),
+        inspect_command: Some(inspection.clone()),
     };
     let uncertain = uncertain.report();
-    assert_eq!(uncertain.next_commands, [operator_inspection.as_str()]);
+    assert_eq!(uncertain.next_commands, [inspection.as_str()]);
     assert!(!uncertain.retry_safe);
     assert!(uncertain.message.contains("rename-original"));
     assert!(uncertain.message.contains("name alone"));
     let lost = Failure::TeamRenameAuthorityLost {
-        inspect: operator_inspection.clone(),
+        inspect: inspection.clone(),
     };
     let lost = lost.report();
-    assert_eq!(lost.next_commands, [operator_inspection.as_str()]);
-    assert!(lost.message.contains("in their own terminal"));
+    assert_eq!(lost.next_commands, [inspection.as_str()]);
+    assert!(lost.message.contains("current coordinator window"));
 }
 
 #[test]
@@ -1004,17 +1004,17 @@ fn team_create_unknown_keeps_its_new_id_in_member_mode() {
         error: ClientError::OutcomeUnknown,
         subcommand: "start",
         command_id: Some("new-team".into()),
-        inspect_command: Some(crate::team_inspection_command("run:new-team", false)),
+        inspect_command: Some(crate::team_inspection_command("run:new-team")),
     }
     .for_member(&source);
     let report = failure.report();
     assert_eq!(report.actor.unwrap()["team_id"], "run:source");
     assert_eq!(report.next_commands, ["azami team show 'run:new-team'"]);
-    assert!(report.message.contains("owning Operator"));
-    assert!(report.message.contains("same Team ID"));
+    assert!(report.message.contains("Node that created it"));
+    assert!(report.message.contains("original Team ID"));
 
     let japanese = failure.terminal_report(Language::Japanese);
-    assert!(japanese.message.contains("同じ Team ID"));
+    assert!(japanese.message.contains("元のチーム ID"));
 }
 
 #[test]
@@ -1067,13 +1067,13 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
     for (language, wait, retry) in [
         (
             Language::English,
-            "Check the Receipt with the command below",
-            "run the same command again once it is recorded",
+            "Use the suggested team show command to check the Receipt.",
+            "with the original Command ID",
         ),
         (
             Language::Japanese,
-            "下のコマンドで Receipt を確かめ",
-            "記録されていたら同じコマンドをもう一度",
+            "下の team show で Receipt を確認",
+            "元の Command ID のまま",
         ),
     ] {
         let failure = Failure::TaskInputUnresolved {
@@ -1090,7 +1090,14 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
             member_has_open_tasks: false,
             abandon_after_unix_ms: None,
         };
+        let command = "azami task close task:fixture --team=run:fixture --command-id=original";
+        let failure = Failure::SameCommandRetry {
+            error: Box::new(failure),
+            command: command.into(),
+            original_stdin: false,
+        };
         let report = failure.terminal_report(language);
+        assert_eq!(report.retry_same_command, Some(command));
         println!("Before: {}", baseline.terminal_report(language).message);
         println!("After: {}", report.message);
         assert_eq!(report.code, "delivery_input_unresolved");
@@ -1113,12 +1120,12 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
     for (language, waiting, closed) in [
         (
             Language::English,
-            "The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.",
+            "The Result is recorded. After the input reservation and grace period expire, run the suggested task close command with its original Command ID.",
             "Closed Task",
         ),
         (
             Language::Japanese,
-            "結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。",
+            "Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。",
             "を閉じました",
         ),
     ] {
@@ -1241,7 +1248,7 @@ fn readiness_guidance_points_to_the_target_server_environment() {
 
 #[test]
 fn macos_keychain_save_identifies_the_failed_stage_and_status() {
-    let failure = Failure::OperatorCredentialSave {
+    let failure = Failure::NodeCredentialSave {
         error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Find,
             status: -25308,
@@ -1270,7 +1277,7 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         ),
     ] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.code, "node_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami config show"]);
@@ -1291,7 +1298,7 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
         (MacKeychainStage::Find, -25292, "permission_denied"),
         (MacKeychainStage::Update, -34018, "permission_denied"),
     ] {
-        let failure = Failure::OperatorCredentialSave {
+        let failure = Failure::NodeCredentialSave {
             error: CredentialError::Keyring(KeyringError::MacWrite { stage, status }),
             resume: None,
         };
@@ -1321,7 +1328,7 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
 #[test]
 fn missing_default_keychain_guides_registration_back_to_the_same_command() {
     let command = "azami node add https://fixture.example";
-    let failure = Failure::OperatorCredentialSave {
+    let failure = Failure::NodeCredentialSave {
         error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Open,
             status: -25307,
@@ -1330,7 +1337,7 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
     };
     for language in [Language::English, Language::Japanese] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.code, "node_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, [command]);
@@ -1464,7 +1471,7 @@ fn outcome_unknown_first_line_keeps_formation_command_ids() {
         }
         .for_member(&member),
         crate::formation::team_close_failure(ClientError::OutcomeUnknown, run, command_id)
-            .for_operator(),
+            .for_member(&member),
     ] {
         let json = serde_json::to_value(failure.report()).unwrap();
         assert_eq!(json["code"], "client_outcome_unknown");
@@ -1486,5 +1493,41 @@ fn outcome_unknown_first_line_keeps_formation_command_ids() {
                     .any(|line| line == format!("next: {}", report.next_commands[0]))
             );
         }
+    }
+}
+
+#[test]
+fn seating_window_occupied_guides_moving_or_freeing_the_seat() {
+    let failure = || {
+        crate::task_completion_failure(
+            azami_client::TaskCompletionError::SeatingWindowOccupied {
+                member: "first-member".into(),
+                team: "run:scope-probe".into(),
+            },
+            "member-add",
+            "command",
+            "azami team show".into(),
+        )
+    };
+    let member = failure();
+    for language in [Language::English, Language::Japanese] {
+        let report = member.terminal_report(language);
+        assert_eq!(report.code, "seating_window_occupied");
+        assert_eq!(report.exit_code, 5);
+        assert!(!report.retry_safe);
+        assert!(report.message.contains("first-member"));
+        assert!(report.message.contains("member move"));
+        assert!(report.message.contains("member delete"));
+        assert!(report.message.contains(match language {
+            Language::English => "close or cancel",
+            Language::Japanese => "終了または取り消し",
+        }));
+        assert_eq!(
+            report.next_commands,
+            [
+                "azami member move 'first-member' WINDOW --team 'run:scope-probe'",
+                "azami member delete 'first-member' --team 'run:scope-probe'",
+            ]
+        );
     }
 }

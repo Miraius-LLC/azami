@@ -29,10 +29,10 @@ read access to Team and Member summaries.
 
 ### Requirement: Retire standalone seated command paths
 
-The Server SHALL accept seated pane listing, Task closure and cancellation,
-and Team rename and closure through shared Formation entry. It SHALL remove
-the retired standalone endpoints for those operations. The release SHALL
-use matching Server, Worker, and CLI builds.
+The Server SHALL accept seated pane listing, Task creation, reporting, closure
+and cancellation, and Team rename and closure through shared Formation entry.
+It SHALL remove the retired standalone endpoints for those operations.
+The release SHALL use matching Server, Worker, and CLI builds.
 
 #### Scenario: CLI using shared entry
 
@@ -41,7 +41,7 @@ use matching Server, Worker, and CLI builds.
 
 #### Scenario: Retired standalone paths
 
-- **WHEN** a caller uses the former standalone address for pane listing, Task closure or cancellation, or Team rename or closure
+- **WHEN** a caller uses the former standalone address for pane listing, Task creation, reporting, closure or cancellation, or Team rename or closure
 - **THEN** the address has no registered operation and the Ledger records no effect
 
 #### Scenario: Standalone Operator paths

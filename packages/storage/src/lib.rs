@@ -18,7 +18,7 @@ mod sqlite;
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
-pub use workers::{NodeInventoryEntry, NodeInventoryPage};
+pub use workers::{CoordinatorTeam, NodeInventoryEntry, NodeInventoryPage};
 mod writer_diagnostics;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
@@ -31,7 +31,7 @@ pub use ledger::rebind::{
     MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
     RebindOutcome,
 };
-pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
+pub use ledger::seating::{ObservedSeatingWindow, SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::writer_history::HistoryEvents;
@@ -41,7 +41,7 @@ pub use ledger::{
     LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
     SeatingCommand, TaskOfferChecks, seating_entries, seating_event_id,
 };
-pub use ledger::{ClosureRecipient, FormationNotice, messages};
+pub use ledger::{ClosingNotice, ClosingNoticeDetails, FormationNotice, messages};
 pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]

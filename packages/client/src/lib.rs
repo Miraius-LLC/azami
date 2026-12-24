@@ -7,7 +7,6 @@ pub mod team_messages;
 
 pub use azami_protocol::SeatingIntentVersion;
 
-pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
 pub use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
 use std::{
@@ -253,7 +252,7 @@ impl MemberBindingFailure {
     }
 }
 
-/// Failure to close or cancel a Task, with the unresolved Delivery when supplied.
+/// A Task completion or seating failure with details supplied by the Server.
 #[derive(Debug, thiserror::Error)]
 pub enum TaskCompletionError {
     #[error("Delivery {delivery_id} has unresolved input.")]
@@ -262,6 +261,8 @@ pub enum TaskCompletionError {
         abandon_after_unix_ms: Option<i64>,
         member_has_open_tasks: bool,
     },
+    #[error("Member {member} already holds a seat in this window.")]
+    SeatingWindowOccupied { member: String, team: String },
     #[error(transparent)]
     Client(#[from] ClientError),
 }
@@ -297,13 +298,37 @@ fn unresolved_delivery(error: &ConnectError) -> Option<TaskCompletionError> {
     })
 }
 
-fn task_completion_rejection<T>(
-    error: ConnectError,
-) -> Result<Result<T, TaskCompletionError>, ConnectError> {
-    match unresolved_delivery(&error) {
-        Some(rejection) => Ok(Err(rejection)),
-        None => Err(error),
+fn seating_window_occupied(error: &ConnectError) -> Option<TaskCompletionError> {
+    use azami_protocol::azami::v1::SeatingWindowOccupied;
+
+    if error.code != ErrorCode::FailedPrecondition
+        || error.message.as_deref() != Some("seating_window_occupied")
+    {
+        return None;
     }
+    error.details.iter().find_map(|detail| {
+        if detail.type_url != SeatingWindowOccupied::FULL_NAME
+            && detail.type_url != SeatingWindowOccupied::TYPE_URL
+        {
+            return None;
+        }
+        let value = detail.value.as_ref()?;
+        let bytes = STANDARD_NO_PAD
+            .decode(value)
+            .or_else(|_| STANDARD.decode(value))
+            .ok()?;
+        let detail = SeatingWindowOccupied::decode_from_slice(&bytes).ok()?;
+        (!detail.member_id.is_empty() && !detail.team_id.is_empty()).then_some(
+            TaskCompletionError::SeatingWindowOccupied {
+                member: detail.member_id,
+                team: detail.team_id,
+            },
+        )
+    })
+}
+
+fn completion_failure_detail(error: &ConnectError) -> Option<TaskCompletionError> {
+    seating_window_occupied(error).or_else(|| unresolved_delivery(error))
 }
 
 /// A recognized Run rejection with stable classification.
@@ -384,6 +409,7 @@ impl RunRejection {
         "target_selection_changed",
         "role_occupant_changed",
         "seating_plan_conflict",
+        "seating_window_occupied",
         "member_has_open_assignments",
         "handover_set_changed",
         "coordinator_role_required",
@@ -483,39 +509,6 @@ fn delivery_input_lease_detail(error: &ConnectError) -> Option<i64> {
         let detail = DeliveryInputLeaseActive::decode_from_slice(&bytes).ok()?;
         (detail.abandon_after_unix_ms > 0).then_some(detail.abandon_after_unix_ms)
     })
-}
-
-/// A Team closure failed, with any known gaps in the correction notices.
-#[derive(Debug, thiserror::Error)]
-#[error("{error}")]
-pub struct TeamCloseError {
-    pub error: ClientError,
-    pub unconfirmed_correction_roles: Vec<String>,
-}
-
-pub(crate) fn closure_notice_refusal(error: &ConnectError) -> Vec<String> {
-    use azami_protocol::azami::v1::ClosureNoticeRefusal;
-    error
-        .details
-        .iter()
-        .find_map(|detail| {
-            if detail.type_url != ClosureNoticeRefusal::FULL_NAME
-                && detail.type_url != ClosureNoticeRefusal::TYPE_URL
-            {
-                return None;
-            }
-            let value = detail.value.as_ref()?;
-            let bytes = STANDARD_NO_PAD
-                .decode(value)
-                .or_else(|_| STANDARD.decode(value))
-                .ok()?;
-            Some(
-                ClosureNoticeRefusal::decode_from_slice(&bytes)
-                    .ok()?
-                    .unconfirmed_correction_roles,
-            )
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1729,10 +1722,7 @@ impl ConnectedWorker {
 #[derive(Clone, Copy)]
 enum ReplayPolicy {
     ReadOnly,
-    Mutation,
     IdempotentCommand { has_command_id: bool },
-    Report { has_command_id: bool },
-    UnreconciledReport,
 }
 
 struct PreparedFormationAttempt {
@@ -1746,10 +1736,7 @@ impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
             Self::ReadOnly => true,
-            Self::Mutation | Self::UnreconciledReport => false,
-            Self::IdempotentCommand { has_command_id } | Self::Report { has_command_id } => {
-                wire_version == 1 && has_command_id
-            }
+            Self::IdempotentCommand { has_command_id } => wire_version == 1 && has_command_id,
         }
     }
 }
@@ -2370,20 +2357,22 @@ impl Client {
             client
                 .start_run_with_options(request.clone(), options)
                 .await
-                .map(|response| response.into_owned())
+                .map(|response| Ok::<_, std::convert::Infallible>(response.into_owned()))
         };
-        self.replay_formation_write(policy, capability, send).await
+        self.replay_formation_write(policy, capability, send)
+            .await?
+            .map_err(|never| match never {})
     }
 
-    async fn replay_formation_write<T>(
+    async fn replay_formation_write<T, E>(
         &self,
         policy: ReplayPolicy,
         capability: Option<&str>,
         send: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
             CallOptions,
-        ) -> Result<T, ConnectError>,
-    ) -> Result<T, ClientError> {
+        ) -> Result<Result<T, E>, ConnectError>,
+    ) -> Result<Result<T, E>, ClientError> {
         let mut possibly_committed = false;
         let result = self
             .retry_unary(policy, async |deadline| {
@@ -2407,358 +2396,11 @@ impl Client {
             })
             .await;
         // A later refusal cannot settle an earlier write whose response was lost.
-        result.map_err(|error| {
-            if possibly_committed {
-                ClientError::OutcomeUnknown
-            } else {
-                error
-            }
-        })
-    }
-
-    /// Rename an explicitly identified Team as its Operator.
-    ///
-    /// # Errors
-    /// Returns a classified authority, intent or transport failure.
-    pub async fn rename_team(
-        &self,
-        request: azami_protocol::azami::v1::RenameTeamRequest,
-    ) -> Result<azami_protocol::azami::v1::RenameTeamResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .rename_team_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// Apply a confirmed seating plan using the authenticated caller's credential.
-    pub async fn apply_seating_plan(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, ClientError> {
-        let capability = role_add_capability(request.seating_intent.as_deref());
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            capability,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .apply_seating_plan_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// Apply a seating change and retain any blocking input admission for recovery.
-    pub async fn apply_seating_plan_with_input_guidance(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, TaskCompletionError> {
-        let capability = role_add_capability(request.seating_intent.as_deref());
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            capability,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| match client
-                .apply_seating_plan_with_options(request.clone(), options)
-                .await
-            {
-                Ok(response) => Ok(Ok(response.into_owned())),
-                Err(error) => task_completion_rejection(error),
-            },
-        )
-        .await?
-    }
-
-    /// Apply the CLI's add-only seating command, retaining the resolved seats
-    /// and revision when the response is lost.
-    pub async fn add_members(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, ClientError> {
-        use azami_protocol::azami::v1::seating_change::Action;
-
-        if request.command_id.trim().is_empty()
-            || request.seating_intent.is_none()
-            || request.changes.is_empty()
-            || request
-                .changes
-                .iter()
-                .any(|change| !matches!(change.action, Some(Action::Add(_))))
-        {
-            return Err(ClientError::InvalidConfiguration);
+        match result {
+            Ok(Ok(response)) => Ok(Ok(response)),
+            _ if possibly_committed => Err(ClientError::OutcomeUnknown),
+            result => result,
         }
-        self.replay_formation_write(
-            ReplayPolicy::IdempotentCommand {
-                has_command_id: true,
-            },
-            role_add_capability(request.seating_intent.as_deref()),
-            async |client, options| {
-                client
-                    .apply_seating_plan_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// End a Run as its Operator.
-    pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
-        self.end_run_with_notices(request)
-            .await
-            .map_err(|failure| failure.error)
-    }
-
-    /// End a Run and retain any notice details on refusal.
-    pub async fn end_run_with_notices(
-        &self,
-        request: EndRunRequest,
-    ) -> Result<EndRunResponse, TeamCloseError> {
-        let mut client = self.clone();
-        if request.closure_notice_language.is_some() {
-            client.unary_budget += azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
-        }
-        let corrections = Mutex::new(Vec::new());
-        let result = client
-            .formation_unary(
-                ReplayPolicy::Mutation,
-                None,
-                |error| {
-                    *corrections.lock().expect("Team close notice details") =
-                        closure_notice_refusal(&error);
-                    self.classify_ledger_write_rpc_error(error, false)
-                },
-                async |client, options| {
-                    client
-                        .end_run_with_options(request.clone(), options)
-                        .await
-                        .map(|response| response.into_owned())
-                },
-            )
-            .await;
-        result.map_err(|error| TeamCloseError {
-            error,
-            unconfirmed_correction_roles: corrections
-                .into_inner()
-                .expect("Team close notice details"),
-        })
-    }
-
-    /// Record work for an assignee through the authenticated coordinator's session.
-    pub async fn create_task(
-        &self,
-        request: CreateAssignmentRequest,
-    ) -> Result<CreateAssignmentResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .create_assignment_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// Cancel open work as its Run Operator.
-    pub async fn cancel_task(
-        &self,
-        request: CancelAssignmentRequest,
-    ) -> Result<CancelAssignmentResponse, TaskCompletionError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| match client
-                .cancel_assignment_with_options(request.clone(), options)
-                .await
-            {
-                Ok(response) => Ok(Ok(response.into_owned())),
-                Err(error) => task_completion_rejection(error),
-            },
-        )
-        .await?
-    }
-
-    /// Record the assignee's report through the authenticated Member session.
-    ///
-    /// Wire v1 guarantees command replay with the original Report and actor.
-    pub async fn submit_report(
-        &self,
-        request: SubmitReportRequest,
-    ) -> Result<SubmitReportResponse, ClientError> {
-        self.submit_report_with_refresh(request, async || {
-            Err(ClientError::MemberCredentialRejected)
-        })
-        .await
-    }
-
-    /// Recover a Report across replacement of the server and its Member token.
-    ///
-    /// The caller must acquire the replacement for the same Run, Member, and
-    /// verified local binding. Refresh and replays share the original deadline.
-    pub async fn submit_report_with_refresh(
-        &self,
-        request: SubmitReportRequest,
-        refresh: impl AsyncFn() -> Result<Self, ClientError>,
-    ) -> Result<SubmitReportResponse, ClientError> {
-        let policy = ReplayPolicy::Report {
-            has_command_id: !request.command_id.trim().is_empty(),
-        };
-        let deadline = deadline_after(self.unary_budget_for(policy))?;
-        self.submit_report_with_refresh_until(request, deadline, refresh)
-            .await
-    }
-
-    /// Prepare a Member and submit a Report within one client-owned deadline.
-    ///
-    /// The preparation callback must verify the same Run, Member, and local
-    /// binding on every call. The caller classifies its preparation failures
-    /// for recovery while retaining their original diagnostics before dispatch.
-    pub async fn submit_report_with_member<E>(
-        request: SubmitReportRequest,
-        unary_budget: Duration,
-        replayable_unary_budget: Duration,
-        mut prepare_member: impl AsyncFnMut() -> Result<Self, E>,
-        classify_preparation: impl Fn(&E) -> ClientError,
-        map_client_error: impl Fn(ClientError) -> E,
-    ) -> Result<SubmitReportResponse, E> {
-        let policy = ReplayPolicy::Report {
-            has_command_id: !request.command_id.trim().is_empty(),
-        };
-        let budget = if policy.permits_replay(HIGHEST_WIRE_VERSION) {
-            replayable_unary_budget
-        } else {
-            unary_budget
-        };
-        let deadline = deadline_after(budget).map_err(&map_client_error)?;
-        let client = retry_unavailable_with_backoff(
-            deadline,
-            Duration::from_millis(100),
-            Duration::from_secs(1),
-            async |_| match timeout_at(deadline, prepare_member()).await {
-                Ok(Err(error)) => match classify_preparation(&error) {
-                    failure @ (ClientError::LedgerReaderUnavailable
-                    | ClientError::LedgerReaderDeadlineExceeded) => Err(failure),
-                    failure if retryable_report_preparation(failure) => {
-                        Err(ClientError::Unavailable)
-                    }
-                    _ => Ok(Err(error)),
-                },
-                Ok(result) => Ok(result),
-                Err(_) => Err(ClientError::DeadlineExceeded),
-            },
-        )
-        .await
-        .map_err(|error| {
-            map_client_error(member_stage_deadline(
-                error,
-                MemberBindingFailure::VerificationTimedOut,
-            ))
-        })??;
-        retry_unavailable(deadline, async |deadline| {
-            client
-                .formation_attempt(
-                    deadline,
-                    ReplayPolicy::UnreconciledReport,
-                    None,
-                    &|error| client.classify_ledger_write_rpc_error(error, true),
-                    &async |transport, options| {
-                        transport
-                            .submit_report_with_options(request.clone(), options)
-                            .await
-                            .map(|response| response.into_owned())
-                    },
-                    Some(&mut false),
-                )
-                .await
-        })
-        .await
-        .map_err(map_client_error)
-    }
-
-    /// Recover a Report within an existing deadline, including when initial
-    /// Member preparation already consumed part of the caller's budget.
-    ///
-    /// The refresh must preserve the original Run, Member, and local binding.
-    pub async fn submit_report_with_refresh_until(
-        &self,
-        request: SubmitReportRequest,
-        deadline: Instant,
-        mut refresh: impl AsyncFnMut() -> Result<Self, ClientError>,
-    ) -> Result<SubmitReportResponse, ClientError> {
-        let has_command_id = !request.command_id.trim().is_empty();
-        let policy = ReplayPolicy::Report { has_command_id };
-        let send = async |client: &FormationServiceClient<OriginTransport>, options| {
-            client
-                .submit_report_with_options(request.clone(), options)
-                .await
-                .map(|response| response.into_owned())
-        };
-        let mut refreshed = None;
-        let mut possibly_committed = false;
-        retry_unavailable(deadline, async |deadline| {
-            let client = refreshed.as_ref().unwrap_or(self);
-            let result = client
-                .formation_attempt(
-                    deadline,
-                    policy,
-                    None,
-                    &|error| client.classify_ledger_write_rpc_error(error, true),
-                    &send,
-                    Some(&mut possibly_committed),
-                )
-                .await;
-            let error = match result {
-                Err(ClientError::MemberCredentialRejected)
-                    if has_command_id
-                        && refreshed.is_none()
-                        && matches!(&self.credential, Credential::Member(_)) =>
-                {
-                    match retry_unavailable(deadline, async |_| {
-                        timeout_at(deadline, refresh())
-                            .await
-                            .map_err(|_| ClientError::DeadlineExceeded)?
-                    })
-                    .await
-                    {
-                        Ok(client)
-                            if client.origin == self.origin
-                                && matches!(&client.credential, Credential::Member(_)) =>
-                        {
-                            refreshed = Some(client);
-                            return Err(ClientError::Unavailable);
-                        }
-                        Ok(_) => ClientError::MemberCredentialRejected,
-                        Err(error) => error,
-                    }
-                }
-                Err(error) => error,
-                Ok(response) => return Ok(response),
-            };
-            if possibly_committed
-                && !error.retry_safe()
-                && error.code() != "ledger_command_conflict"
-            {
-                Err(ClientError::OutcomeUnknown)
-            } else {
-                Err(error)
-            }
-        })
-        .await
     }
 
     /// The validated, credential-free origin selected for this client.
@@ -3040,7 +2682,6 @@ impl Client {
         };
         Err(classify_formation_attempt_failure(
             failure,
-            policy,
             replay_safe,
             response_failed.as_deref(),
             possibly_committed,
@@ -3264,13 +2905,8 @@ pub async fn retry_unavailable<T>(
         .await
 }
 
-fn retryable_report_preparation(error: ClientError) -> bool {
-    error.retry_safe()
-}
-
 fn classify_formation_attempt_failure(
     failure: Option<ConnectError>,
-    policy: ReplayPolicy,
     replay_safe: bool,
     response_failed: Option<&AtomicBool>,
     possibly_committed: Option<&mut bool>,
@@ -3295,12 +2931,7 @@ fn classify_formation_attempt_failure(
     } else {
         classify_error(error)
     };
-    if !unsent
-        && !matches!(error, ClientError::RunRejected(_))
-        && (error.retry_safe()
-            || matches!(policy, ReplayPolicy::UnreconciledReport)
-                && error == ClientError::ServerErrorUnknown)
-    {
+    if !unsent && !matches!(error, ClientError::RunRejected(_)) && error.retry_safe() {
         if let Some(possibly_committed) = possibly_committed {
             *possibly_committed = true;
         }

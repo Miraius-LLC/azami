@@ -174,9 +174,6 @@ impl WorkerTransport {
                     None,
                     Intent::MemberSeating(intent),
                 )?;
-                if request.formation_notice_language.is_some() {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                }
                 request.seating_intent =
                     Some(crate::run_commands::canonical_member_seating_intent(
                         intent,
@@ -190,7 +187,7 @@ impl WorkerTransport {
                     &principal,
                     *request,
                     Some(self),
-                    Some(admission),
+                    admission,
                     confirm_live,
                 )
                 .await?;
@@ -233,7 +230,13 @@ impl WorkerTransport {
                     },
                 )?;
                 let response = self
-                    .request_managed_restart(pending, placement, token, *request)
+                    .request_managed_restart(
+                        pending,
+                        placement,
+                        token,
+                        admission.commit_gate.as_ref(),
+                        *request,
+                    )
                     .await?;
                 Ok(WireResult::ManagedRestart(Box::new(response)))
             }
@@ -276,8 +279,6 @@ impl WorkerTransport {
                     Some(self),
                 )
                 .await?;
-                self.withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
-                    .await;
                 Ok(WireResult::ClosedTeam(Box::new(response.body)))
             }
             WireCommand::CloseTask(request) => {
@@ -289,6 +290,11 @@ impl WorkerTransport {
                         task: &request.assignment_id,
                     },
                 )?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
                 let response = close_task_with_authority(
                     &self.lifecycle,
                     &self.connections,
@@ -309,15 +315,12 @@ impl WorkerTransport {
                         reason: &request.reason,
                     },
                 )?;
-                if request.team_name.is_some() {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                }
                 let response = cancel_task_with_authority(
                     &self.lifecycle,
                     &self.connections,
                     principal,
                     *request,
-                    Some(admission),
+                    admission,
                 )
                 .await?;
                 Ok(WireResult::CanceledTask(Box::new(response.body)))

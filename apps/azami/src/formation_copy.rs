@@ -88,14 +88,12 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
                 coordinator,
             )
         }
-        FormationNoticeCopy::Closure { team, canceled } => {
+        FormationNoticeCopy::Closure { team } => {
             let catalog = catalog(tag)?;
-            let key = if canceled {
-                "formation-notice-closure-canceled"
-            } else {
-                "formation-notice-closure"
-            };
-            let body = format!("azami: {}", render(catalog, key, &[("team", team)])?);
+            let body = format!(
+                "azami: {}",
+                render(catalog, "formation-notice-closure", &[("team", team)])?
+            );
             formation::is_terminal_member_notice(&body).then_some(body)
         }
     }

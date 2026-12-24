@@ -354,7 +354,7 @@ async fn exercise_atomic_swap(
 }
 
 #[tokio::test]
-async fn commits_initial_seats_and_rejects_a_stale_plan() {
+async fn commits_initial_seats_and_rejects_an_addition_to_an_occupied_role() {
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{SeatBinding, SeatingActor, SeatingChange};
     use azami_storage::LedgerError;
@@ -470,19 +470,19 @@ async fn commits_initial_seats_and_rejects_a_stale_plan() {
         .await
         .unwrap();
     assert_eq!(applied.projection.occupant(&worker), Some(&worker_member));
-    let stale = SeatingCommand {
-        command_id: "stale-command",
+    let occupied = SeatingCommand {
+        command_id: "occupied-command",
         ..plan
     };
-    assert_eq!(
+    assert!(matches!(
         lifecycle
-            .apply_seating_plan(&stale, &revision, &changes, |seat| seat.session_id
+            .apply_seating_plan(&occupied, &revision, &changes, |seat| seat.session_id
                 == "work-session")
             .await,
-        Err(LedgerError::SeatingPlanStale {
-            current_revision: applied.projection.seating_revision(&changes),
-        })
-    );
+        Err(LedgerError::InvalidSeatingPlan(error))
+            if error.reason == azami_formation::SeatingError::OccupiedRole
+                && error.role.as_ref() == Some(&worker)
+    ));
     assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 5);
     assert_eq!(
         lifecycle.load_run(&run).await.unwrap(),

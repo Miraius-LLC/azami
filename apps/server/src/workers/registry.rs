@@ -1517,8 +1517,15 @@ impl WorkerConnections {
     }
 
     pub(crate) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
-        self.owned_observation(binding)
-            .map(|(generation, revision, _)| (generation, revision))
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return None;
+            };
+            let launch = pane.observation.owned_codex()?;
+            (binding.session_id == launch.session())
+                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+        })
+        .flatten()
     }
 
     pub(crate) fn is_native_target(&self, binding: &SeatBinding) -> bool {
@@ -1530,30 +1537,6 @@ impl WorkerConnections {
                 == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
         })
         .unwrap_or(false)
-    }
-
-    pub(super) fn owned_observation(
-        &self,
-        binding: &SeatBinding,
-    ) -> Option<(
-        String,
-        String,
-        azami_protocol::azami::v1::ObservedTargetKind,
-    )> {
-        self.with_active_projection(&binding.node_id, |generation, projection| {
-            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
-                return None;
-            };
-            let launch = pane.observation.owned_codex()?;
-            (binding.session_id == launch.session()).then(|| {
-                (
-                    generation.to_owned(),
-                    pane.revision.opaque_token(),
-                    pane.observation.target_kind,
-                )
-            })
-        })
-        .flatten()
     }
 
     pub(super) fn owned_window_rebind(
@@ -1788,6 +1771,32 @@ impl WorkerConnections {
         &self,
         targets: &[(SeatBinding, String)],
     ) -> Result<(), SeatingBindingRejection> {
+        self.validate_seating_bindings(targets, |_, _| {})
+    }
+
+    pub(crate) fn check_seating_windows(
+        &self,
+        targets: &[(SeatBinding, String)],
+    ) -> Result<Vec<Option<azami_storage::ObservedSeatingWindow>>, SeatingBindingRejection> {
+        let mut windows = Vec::with_capacity(targets.len());
+        self.validate_seating_bindings(targets, |projection, binding| {
+            let id = match projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) => pane.observation.window_id.clone(),
+                _ => None,
+            };
+            windows.push(id.map(|id| azami_storage::ObservedSeatingWindow {
+                unique: unique_seating_window(projection, &binding.pane_id).is_some(),
+                id,
+            }));
+        })?;
+        Ok(windows)
+    }
+
+    fn validate_seating_bindings(
+        &self,
+        targets: &[(SeatBinding, String)],
+        mut observe: impl FnMut(&ObservationProjection, &SeatBinding),
+    ) -> Result<(), SeatingBindingRejection> {
         let nodes = self.nodes();
         let now = Instant::now();
         for (binding, expected) in targets {
@@ -1860,6 +1869,7 @@ impl WorkerConnections {
                 PaneView::Stale(_) => return Err(SeatingBindingRejection::ObservationStale),
                 PaneView::Unavailable => return Err(SeatingBindingRejection::NoUsableSeat),
             }
+            observe(&node.projection, binding);
         }
         Ok(())
     }
@@ -1975,28 +1985,29 @@ impl WorkerConnections {
         old: &SeatBinding,
         replacement: &SeatBinding,
         revision: &str,
+        source_revoked: bool,
     ) -> Result<Option<String>, LedgerError> {
-        let source_ended = self.with_active_projection(&old.node_id, |_, projection| {
-            projection.is_current()
-                && !projection.panes().any(|pane| {
-                    let observed = &pane.observation;
-                    observed
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.session_id == old.session_id)
-                        || observed
-                            .owned_codex()
-                            .is_some_and(|launch| launch.session() == old.session_id)
-                        || ((observed.pane_id == old.pane_id
-                            || old
-                                .window_id
-                                .as_ref()
-                                .is_some_and(|window| observed.window_id.as_ref() == Some(window)))
-                            && observed.owned_codex().is_none()
-                            && !observed.can_seat_or_deliver(self.stock_codex_retired()))
-                })
-        });
-        if old == replacement || source_ended != Some(true) {
+        let source_ended = source_revoked
+            || self.with_active_projection(&old.node_id, |_, projection| {
+                projection.is_current()
+                    && !projection.panes().any(|pane| {
+                        let observed = &pane.observation;
+                        observed
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.session_id == old.session_id)
+                            || observed
+                                .owned_codex()
+                                .is_some_and(|launch| launch.session() == old.session_id)
+                            || ((observed.pane_id == old.pane_id
+                                || old.window_id.as_ref().is_some_and(|window| {
+                                    observed.window_id.as_ref() == Some(window)
+                                }))
+                                && observed.owned_codex().is_none()
+                                && !observed.can_seat_or_deliver(self.stock_codex_retired()))
+                    })
+            }) == Some(true);
+        if old == replacement || !source_ended {
             return Err(LedgerError::TargetSessionIneligible);
         }
         self.with_active_projection(&replacement.node_id, |_, projection| {

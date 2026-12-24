@@ -198,20 +198,6 @@ impl WorkerConnections {
             })
     }
 
-    pub(in crate::workers) fn has_live_direct_recipient<'a>(
-        &self,
-        mut recipient_nodes: impl Iterator<Item = &'a str>,
-    ) -> bool {
-        let nodes = self.nodes();
-        let now = Instant::now();
-        recipient_nodes.any(|node| {
-            nodes
-                .get(node)
-                .and_then(|entry| entry.connection.as_ref())
-                .is_some_and(|connection| connection.is_live(now) && connection.supports_direct())
-        })
-    }
-
     pub(in crate::workers) fn direct_windows(
         &self,
         node_id: &str,
@@ -286,12 +272,23 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
     ) -> Option<Arc<Mutex<DirectRetry>>> {
+        self.direct_retry_for_dispatch(node, generation, None)
+    }
+
+    pub(in crate::workers) fn direct_retry_for_dispatch(
+        &self,
+        node: &str,
+        generation: &str,
+        dispatch: Option<&Arc<tokio::sync::Mutex<()>>>,
+    ) -> Option<Arc<Mutex<DirectRetry>>> {
         let mut nodes = self.nodes();
         let direct = current(&mut nodes, node, generation)
             .ok()?
             .direct
             .as_ref()?;
-        (!direct.sender.is_closed()).then(|| Arc::clone(&direct.retry))
+        (!direct.sender.is_closed()
+            && dispatch.is_none_or(|dispatch| Arc::ptr_eq(dispatch, &direct.dispatch)))
+        .then(|| Arc::clone(&direct.retry))
     }
 
     pub(in crate::workers) fn live_direct_subscriptions(&self) -> Vec<(String, String)> {
@@ -438,6 +435,61 @@ impl WorkerConnections {
                 current.expiry = expiry;
                 current.withdrawn = false;
             }
+        }
+    }
+
+    pub(in crate::workers) fn tracked_direct_placements(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> HashSet<String> {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .map(|direct| {
+                direct
+                    .offered
+                    .values()
+                    .filter(|offer| {
+                        !offer.withdrawn && offer.outcome != Some(DirectOfferOutcome::HandedOff)
+                    })
+                    .map(|offer| offer.placement.clone())
+                    .chain(
+                        direct
+                            .seating_notices
+                            .values()
+                            .map(|(_, notice)| notice.delivery_id.clone()),
+                    )
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(in crate::workers) fn withdraw_retired_direct_placements(
+        &self,
+        node: &str,
+        generation: &str,
+        dispatch: &Arc<tokio::sync::Mutex<()>>,
+        placements: &HashSet<String>,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+            && Arc::ptr_eq(dispatch, &direct.dispatch)
+        {
+            for (id, offer) in &mut direct.offered {
+                if placements.contains(&offer.placement)
+                    && !azami_storage::messages::is_closing_notice(id)
+                {
+                    offer.withdraw(id, &direct.sender);
+                }
+            }
+            direct.seating_notices.retain(|_, (_, notice)| {
+                if !placements.contains(&notice.delivery_id) {
+                    return true;
+                }
+                let _ = direct.sender.send(seating_withdrawal(notice));
+                false
+            });
         }
     }
 

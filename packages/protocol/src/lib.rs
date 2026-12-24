@@ -21,9 +21,6 @@ pub use generated::azami;
 pub mod formation_entry;
 pub mod owned_session;
 
-/// Maximum time to wait for window handoff before committing a Team closure.
-pub const TEAM_CLOSE_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
 impl azami::v1::CreateAssignmentRequest {
     /// Check that this command can generate an ID for a single-line Delivery frame.
     #[must_use]

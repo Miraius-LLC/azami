@@ -1,6 +1,8 @@
 //! Presentation derived from existing picker evidence; never seating authority.
 
-use azami_client::{ObservationFreshness, PickerPaneObservation};
+use azami_client::ObservationFreshness;
+#[cfg(test)]
+use azami_client::PickerPaneObservation;
 use azami_i18n::Language;
 use serde::Serialize;
 
@@ -27,6 +29,7 @@ pub(crate) enum SeatingStatus {
 }
 
 impl SeatingStatus {
+    #[cfg(test)]
     fn classify(row: &PickerPaneObservation) -> Self {
         if row.freshness == ObservationFreshness::Stale {
             return Self::Stale;
@@ -83,6 +86,7 @@ pub(crate) struct Seating {
 }
 
 impl Seating {
+    #[cfg(test)]
     pub(crate) fn from_observation(row: &PickerPaneObservation, language: Language) -> Self {
         Self::from_status(SeatingStatus::classify(row), language)
     }

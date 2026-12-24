@@ -364,12 +364,14 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             .revoke_worker_locally(&origin, local_node, &authority)
             .await
             .unwrap()
+            .is_some()
     );
     assert!(
-        !revoke_context
+        revoke_context
             .revoke_worker_locally(&origin, local_node, &authority)
             .await
             .unwrap()
+            .is_none()
     );
     assert!(
         revoke_context

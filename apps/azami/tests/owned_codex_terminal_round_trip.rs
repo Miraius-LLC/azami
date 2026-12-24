@@ -591,6 +591,51 @@ impl HerdrFixture {
                 .await,
         );
     }
+
+    async fn step(
+        &self,
+        fixture: &Fixture,
+        pane: &str,
+        name: &str,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Value {
+        let output = fixture.root.join(format!("{name}.json"));
+        let error = fixture.root.join(format!("{name}.err"));
+        let done = fixture.root.join(format!("{name}.done"));
+        fixture.steps.lock().unwrap().insert(
+            name.into(),
+            format!(
+                "{} > {} 2> {}; printf '%s' $? > {}",
+                fixture.tool(args, input),
+                shell(output.to_str().unwrap()),
+                shell(error.to_str().unwrap()),
+                shell(done.to_str().unwrap())
+            ),
+        );
+        self.enter(fixture, pane, name).await;
+        let status = until(name, async || {
+            fs::read_to_string(&done)
+                .ok()
+                .filter(|status| !status.is_empty())
+        })
+        .await;
+        assert_eq!(
+            status,
+            "0",
+            "{name}: {}",
+            fs::read_to_string(error).unwrap()
+        );
+        until(IDLE, async || {
+            let screen = self.command(fixture, &["pane", "read", pane]).await;
+            String::from_utf8_lossy(&screen.stdout)
+                .contains(IDLE)
+                .then_some(())
+        })
+        .await;
+        eprintln!("{name}");
+        serde_json::from_slice(&fs::read(output).unwrap()).unwrap()
+    }
 }
 
 #[cfg(feature = "bundled-herdr")]
@@ -865,6 +910,13 @@ async fn terminal_round_trip(
     let home = fixture.root.join("h");
     // Enroll through the registry so this delivery fixture can use loopback HTTP.
     let worker = enrolled_worker::register(&database_url, &origin, BOOTSTRAP).await;
+    #[cfg(feature = "bundled-herdr")]
+    let worker_inventory = azami_client::Client::new(
+        &origin,
+        4_000,
+        azami_client::Credential::Worker(worker.credential.clone()),
+    )
+    .unwrap();
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(worker.credential.clone()))
@@ -956,34 +1008,17 @@ async fn terminal_round_trip(
     #[cfg(feature = "bundled-herdr")]
     let target_listing = if let Some(herdr) = &herdr {
         let reviewer = herdr.empty_pane(&fixture).await;
-        let lead = until("coordinator and empty recipient window", async || {
-            let mut operator = fixture.command(&fixture.azami);
-            operator.env("AZAMI_SERVER_URL", &origin);
-            let output = fixture
-                .cli_from(operator, &["pane", "list", "--operator"], None)
-                .await;
-            assert!(output.status.success(), "{output:?}");
-            let listing: Value = serde_json::from_slice(&output.stdout).ok()?;
-            let panes = listing["result"]["targets"].as_array()?;
-            panes
-                .iter()
-                .any(|pane| {
-                    pane["target_id"] == reviewer
-                        && pane["label"] == "fixture-reviewer"
-                        && pane["binding_revision"].is_string()
-                })
-                .then(|| {
-                    panes.iter().find(|pane| {
-                        pane["target_id"]
-                            .as_str()
-                            .is_some_and(|id| id.starts_with("tty:"))
-                            && pane["seating"]["status"] == "ready"
-                    })
-                })??["target_id"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .await;
+        let inventory = fixture
+            .step(&mut lead, "NATIVE-LEAD-TARGET", &["pane", "list"], None)
+            .await;
+        let lead = inventory["result"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["is_self"] == true)
+            .and_then(|pane| pane["target_id"].as_str())
+            .expect("the verified native lead window")
+            .to_owned();
         Some((lead, reviewer))
     } else {
         None
@@ -1103,6 +1138,24 @@ async fn terminal_round_trip(
     };
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
     check_seat(&fixture, &mut lead, "lead", "lead", &lead_target).await;
+
+    #[cfg(feature = "bundled-herdr")]
+    let closure_inventory = async || {
+        let lifecycle = azami_application::RunLifecycle::new(Arc::clone(&storage));
+        let team = lifecycle.load_run(&team_id).await.ok()??;
+        let lead = team.seat_binding(&azami_formation::MemberId("lead".into()))?;
+        let source =
+            azami_cli::enrolled_create_source((&lead.pane_id, &lead.session_id), &()).ok()?;
+        worker_inventory
+            .read_picker_view(azami_client::ReadPickerViewRequest {
+                worker_create: source.into(),
+                enrolled_current_panes: true,
+                ..Default::default()
+            })
+            .await
+            .ok()
+    };
+
     let target_inventory = fixture
         .step(&mut lead, "SEATED-TARGETS", &["pane", "list"], None)
         .await;
@@ -1314,19 +1367,15 @@ async fn terminal_round_trip(
                 .await,
         );
         until("Worker observed the closed original pane", async || {
-            let mut operator = fixture.command(&fixture.azami);
-            operator.env("AZAMI_SERVER_URL", &origin);
-            let output = fixture
-                .cli_from(operator, &["pane", "list", "--operator"], None)
-                .await;
-            let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
-            let panes = rows["result"]["targets"].as_array()?;
-            (!panes
+            let view = closure_inventory().await?;
+            (!view
+                .panes
                 .iter()
-                .any(|pane| pane["target_id"] == reviewer_target)
-                && panes.iter().any(|pane| {
-                    pane["target_id"] == replacement && pane["binding_revision"].is_string()
-                }))
+                .any(|pane| pane.pane.pane_id == reviewer_target)
+                && view
+                    .panes
+                    .iter()
+                    .any(|pane| pane.pane.pane_id == replacement && pane.pane.session.is_set()))
             .then_some(())
         })
         .await;
@@ -1420,19 +1469,13 @@ async fn terminal_round_trip(
         until(
             "replacement Worker observes both surviving owned Codex launchers",
             async || {
-                let mut operator = fixture.command(&fixture.azami);
-                operator.env("AZAMI_SERVER_URL", &origin);
-                let output = fixture
-                    .cli_from(operator, &["pane", "list", "--operator"], None)
-                    .await;
-                let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
-                let panes = rows["result"]["targets"].as_array()?;
+                let view = closure_inventory().await?;
                 [lead_target.as_str(), replacement.as_str()]
                     .into_iter()
                     .all(|target| {
-                        panes.iter().any(|pane| {
-                            pane["target_id"] == target && pane["seating"]["status"] == "ready"
-                        })
+                        view.panes
+                            .iter()
+                            .any(|pane| pane.pane.pane_id == target && pane.pane.session.is_set())
                     })
                     .then_some(())
             },
@@ -1856,18 +1899,12 @@ async fn terminal_round_trip(
                 assert_eq!(_replacement_worker.0.id(), pid);
                 assert_eq!(server.0.id() == server_pid, !restart);
                 until("original owned windows Ready", async || {
-                    let mut command = fixture.command(&fixture.azami);
-                    command.env("AZAMI_SERVER_URL", &origin);
-                    let listing = fixture
-                        .cli_from(command, &["pane", "list", "--operator"], None)
-                        .await;
-                    let value: Value = serde_json::from_slice(&listing.stdout).ok()?;
-                    let targets = value["result"]["targets"].as_array()?;
+                    let view = closure_inventory().await?;
                     [lead_target.as_str(), replacement.as_str()]
-                        .iter()
+                        .into_iter()
                         .all(|target| {
-                            targets.iter().any(|row| {
-                                row["target_id"] == *target && row["seating"]["status"] == "ready"
+                            view.panes.iter().any(|pane| {
+                                pane.pane.pane_id == target && pane.pane.session.is_set()
                             })
                         })
                         .then_some(())
@@ -1917,6 +1954,8 @@ async fn terminal_round_trip(
                 );
             }
         }
+        verify_herdr_coordinator(&fixture, herdr, &replacement, &mut lead, &storage, &team_id)
+            .await;
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
@@ -1995,6 +2034,220 @@ async fn terminal_round_trip(
     assert_eq!(
         user_input_turns(&fixture.profile.join("sessions"), TASK).len(),
         1
+    );
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn verify_herdr_coordinator(
+    fixture: &Fixture,
+    herdr: &HerdrFixture,
+    pane: &str,
+    recipient: &mut Launch,
+    storage: &Arc<Storage>,
+    seated_team: &RunId,
+) {
+    use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
+    use azami_formation::{MemberId, RoleId, RunStart, SeatingActor, SeatingChange, TeamName};
+    let lifecycle = RunLifecycle::new(Arc::clone(storage));
+    let seated = lifecycle.load_run(seated_team).await.unwrap().unwrap();
+    let owned = seated.seat_binding(&MemberId("reviewer".into())).unwrap();
+    assert_eq!(owned.pane_id, pane);
+    assert!(owned.session_id.starts_with("owned:codex:"));
+    let team = RunId("run:herdr-coordinator-fixture".into());
+    let role = |id: &str| RoleId(id.into());
+    let member = |id: &str| MemberId(id.into());
+    lifecycle
+        .start_named_with_seating(
+            &SeatingCommand {
+                run: &team,
+                command_id: "herdr-coordinator-fixture",
+                occurred_at: 1,
+                actor: &SeatingActor::Operator {
+                    operator_id: OPERATOR.into(),
+                },
+            },
+            InitialSeating {
+                start: RunStart {
+                    enrolled_create: None,
+                    ..seated.start_facts().clone()
+                },
+                operator_id: OPERATOR.into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![
+                    SeatingChange::Add {
+                        role: role("lead"),
+                        member: member("lead"),
+                        binding: owned.clone(),
+                    },
+                    SeatingChange::Add {
+                        role: role("reviewer"),
+                        member: member("reviewer"),
+                        binding: seated.seat_binding(&member("lead")).unwrap().clone(),
+                    },
+                ],
+            },
+            TeamName::parse("herdr-coordinator-fixture").unwrap(),
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    let team_id = team.0.as_str();
+    let create = |command| {
+        [
+            "task",
+            "create",
+            "reviewer",
+            "--team",
+            team_id,
+            "--summary",
+            "Verify the coordinator",
+            "--acceptance",
+            "Record one outcome",
+            "--command-id",
+            command,
+        ]
+    };
+    let closed_task = "task:herdr-coordinator-close";
+    let canceled_task = "task:herdr-coordinator-cancel";
+    herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-CREATE",
+            &create("herdr-coordinator-close"),
+            None,
+        )
+        .await;
+    fixture
+        .step(
+            recipient,
+            "HERDR-COORDINATOR-RESULT",
+            &[
+                "task",
+                "write",
+                closed_task,
+                "--team",
+                team_id,
+                "--kind",
+                "result",
+            ],
+            Some("Coordinator fixture result"),
+        )
+        .await;
+    herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-CLOSE",
+            &["task", "close", closed_task, "--team", team_id],
+            None,
+        )
+        .await;
+    herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-CREATE-CANCEL",
+            &create("herdr-coordinator-cancel"),
+            None,
+        )
+        .await;
+    herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-CANCEL",
+            &[
+                "task",
+                "cancel",
+                canceled_task,
+                "--team",
+                team_id,
+                "--reason",
+                "Fixture cancellation",
+            ],
+            None,
+        )
+        .await;
+    herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-RENAME",
+            &["team", "rename", team_id, "--name", "renamed-herdr-fixture"],
+            None,
+        )
+        .await;
+    let other_member = fixture
+        .step(
+            recipient,
+            "HERDR-SENT-OTHER-MEMBER",
+            &["message", "write", "coordinator", "--team", team_id],
+            Some("Message sent by another Member"),
+        )
+        .await;
+    let other_team = herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-SENT-OTHER-TEAM",
+            &["message", "write", "coordinator", "--team", &seated_team.0],
+            Some("Message sent from a different Team"),
+        )
+        .await;
+    let own = herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-SENT-OWN",
+            &["message", "write", "member", "reviewer", "--team", team_id],
+            Some("Message sent by this coordinator"),
+        )
+        .await;
+    let listed = herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-SENT",
+            &["message", "list", "--team", team_id],
+            None,
+        )
+        .await;
+    let [sent] = listed["messages"].as_array().unwrap().as_slice() else {
+        panic!("expected only the coordinator's Message in this Team: {listed}");
+    };
+    assert_eq!(sent["message_id"], own["result"]["message_id"]);
+    assert_eq!(sent["preview"], "Message sent by this coordinator");
+    for excluded in [other_member, other_team] {
+        assert!(excluded["result"]["message_id"].is_string());
+        assert_ne!(sent["message_id"], excluded["result"]["message_id"]);
+    }
+    herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-COORDINATOR-END",
+            &["team", "close", team_id],
+            None,
+        )
+        .await;
+    let final_run = lifecycle.load_run(&team).await.unwrap().unwrap();
+    assert!(final_run.is_ended());
+    assert_eq!(final_run.name().unwrap().as_str(), "renamed-herdr-fixture");
+    assert!(
+        final_run
+            .task(&azami_formation::TaskId(closed_task.into()))
+            .unwrap()
+            .is_closed()
+    );
+    assert_eq!(
+        final_run
+            .task(&azami_formation::TaskId(canceled_task.into()))
+            .unwrap()
+            .cancellation_reason(),
+        Some("Fixture cancellation")
     );
 }
 

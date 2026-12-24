@@ -79,6 +79,15 @@ impl Fixture {
         renderer: Option<crate::WindowTaskNoticeRenderer>,
         formation: Option<crate::FormationNoticeRenderer>,
     ) -> Self {
+        Self::start(url, renderer, formation, true).await
+    }
+
+    async fn start(
+        url: &str,
+        renderer: Option<crate::WindowTaskNoticeRenderer>,
+        formation: Option<crate::FormationNoticeRenderer>,
+        enroll: bool,
+    ) -> Self {
         let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
@@ -87,14 +96,16 @@ impl Fixture {
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        azami_storage::test_fixtures::seed_enrolled_worker(
-            &storage,
-            "node",
-            &origin,
-            &digest("directory-worker"),
-        )
-        .await
-        .unwrap();
+        if enroll {
+            azami_storage::test_fixtures::seed_enrolled_worker(
+                &storage,
+                "node",
+                &origin,
+                &digest("directory-worker"),
+            )
+            .await
+            .unwrap();
+        }
         let hashes = crate::config::TokenHashes {
             client: Some(digest("directory-operator")),
             worker: None,

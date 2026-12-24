@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use azami_cli::team_messages::{escape_body, message_failure, render};
 use azami_cli::{Failure, Language, MemberArgs, quote_shell_word, write_json};
 use azami_client::ClientError;
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 use azami_client::team_messages::CoordinatorAnnouncementReceipt;
 use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
 use azami_storage::messages::DeliveryIssue;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{READ_HELP, message_history_command};
 use crate::formation_copy::{bounded_line, delivery_action, delivery_reason};
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 pub(super) fn write_sent(
     output: &mut impl Write,
     page: &SentTeamMessagePage,
@@ -125,12 +125,12 @@ pub(super) fn write_sent(
     Ok(())
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn sent_line(text: &str) -> String {
     escape_body(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     let mut result = json!({
         "message_id": receipt.message_id,
@@ -148,7 +148,7 @@ fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
     result
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     let state = match state {
         "pending" => "pending",
@@ -178,7 +178,7 @@ fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     }
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn notice_status(state: &str) -> &'static str {
     match state {
         "received" | "turn_started" => "delivered",
@@ -191,12 +191,12 @@ fn notice_status(state: &str) -> &'static str {
     }
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn notice_needs_follow_up(state: &str) -> bool {
     matches!(notice_status(state), "held" | "not_delivered" | "unknown")
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_state"] = json!(state);
     if let Some(reason) = reason {
@@ -205,7 +205,7 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_status"] = json!(notice_status(state));
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str> {
     if matches!(stage, "waiting" | "handed_off") && reason == Some("codex_queued") {
         return Some("cli-message-delivery-codex-queued");
@@ -219,7 +219,7 @@ fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str>
     })
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 pub(super) fn render_message_notice(
     language: Language,
     stage: Option<&str>,
@@ -243,7 +243,7 @@ pub(super) fn render_message_notice(
     format!("{stage} ({})", render(language, &detail, &[]))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn write_announcement(
     receipt: &CoordinatorAnnouncementReceipt,
     json: bool,
@@ -260,7 +260,7 @@ pub(super) fn write_announcement(
         })
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 pub(super) fn render_announcement(
     mut output: impl Write,
     receipt: &CoordinatorAnnouncementReceipt,
@@ -358,7 +358,7 @@ pub(super) fn render_announcement(
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn write_receipt(
     receipt: &TeamMessageReceipt,
     json: bool,
@@ -428,7 +428,7 @@ pub(super) fn write_receipt(
         })
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 pub(super) fn write_page(
     mut output: impl Write,
     page: &TeamMessagePage,

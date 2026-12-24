@@ -121,8 +121,7 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
             .claim_direct_offer_with_body(
                 delivery,
                 "waiting-fixture-node",
-                window,
-                session,
+                (None, window, session),
                 (member, kind),
                 "abcdef01",
             )

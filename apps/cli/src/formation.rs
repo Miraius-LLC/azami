@@ -1,5 +1,8 @@
 //! Client setup and command arguments for Formation operations.
 
+#[cfg(test)]
+use crate::pane_readiness::pane_list_command;
+
 use std::{
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
@@ -12,7 +15,7 @@ use azami_client::{
     CloseAssignmentRequest, CreateAssignmentRequest, CreateAssignmentResponse, Credential,
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
-    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, EndRunRequest, InboxEntryKind,
+    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
     ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
     ReadRunStatusResponse, ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat,
@@ -20,9 +23,7 @@ use azami_client::{
     SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, WorkerCreateSource,
     start_run_id,
 };
-use azami_config::{
-    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
-};
+use azami_config::ResolvedSettings;
 
 use azami_i18n::{Language, MessageValue};
 use clap::{Args, Subcommand, ValueEnum};
@@ -31,45 +32,11 @@ use serde::Serialize;
 use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
-    pane_readiness::{Seating, pane_list_command},
+    pane_readiness::Seating,
     quote_shell_word,
-    seating_target::{TargetSelectionError, observed_target, target_by_label},
+    seating_target::{TargetSelectionError, observed_target, target_by_label, unseated_targets},
     write_json,
 };
-
-/// Build the shared client for a Formation invocation acting as the Operator.
-///
-/// Select the locally enrolled Client credential for the resolved server.
-///
-/// # Errors
-///
-/// Returns the CLI failure for missing or invalid configuration, a missing or
-/// unusable credential, or a rejected client endpoint.
-pub fn operator_client<K: CredentialKeyring>(
-    settings: &ResolvedSettings<'_>,
-    credentials: &CredentialStore<K>,
-) -> Result<Client, Failure> {
-    formation_client(
-        settings,
-        |origin| {
-            let credential = CredentialTarget::new(origin, CredentialScope::Client)
-                .and_then(|target| credentials.resolve(&target))
-                .map_err(|error| match error {
-                    azami_config::CredentialError::ProtectedStorageUnsupported => {
-                        Failure::LocalProtectedStateUnsupported {
-                            next_command: "azami operator --help",
-                        }
-                    }
-                    error => Failure::InvalidConfiguration {
-                        diagnostic: error.to_string(),
-                    },
-                })?
-                .ok_or(Failure::MissingOperatorCredential)?;
-            Ok(Credential::Client(credential.secret))
-        },
-        Failure::OperatorConnection,
-    )
-}
 
 /// Build the shared client from a Worker exchange for the resolved server.
 ///
@@ -121,40 +88,11 @@ fn formation_client(
 /// End the selected Run using an already configured shared client.
 ///
 /// The caller chooses the credential and command ID before dispatch.
-pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<String, Failure> {
-    client
-        .end_run(EndRunRequest {
-            command_id: command_id.to_owned(),
-            run_id: run.clone(),
-            ..Default::default()
-        })
-        .await
-        .map(|reply| reply.run_id)
-        .map_err(|error| team_close_failure(error, &run, command_id))
-}
-
 /// Keep the immutable Team and command ID in Team close recovery guidance.
 pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
-    team_close_notice_failure(
-        azami_client::TeamCloseError {
-            error,
-            unconfirmed_correction_roles: Vec::new(),
-        },
-        run,
-        command_id,
-    )
-}
-
-/// Keep the original closure refusal and the seats whose corrections are unconfirmed.
-pub fn team_close_notice_failure(
-    failure: azami_client::TeamCloseError,
-    run: &str,
-    command_id: &str,
-) -> Failure {
     Failure::RunEnd {
-        error: Box::new(failure.error),
+        error: Box::new(error),
         command_id: command_id.into(),
-        unconfirmed_correction_roles: failure.unconfirmed_correction_roles,
         inspect_command: status_command(run),
         retry_command: format!(
             "azami team close {} --command-id={}",
@@ -175,23 +113,16 @@ pub fn team_rename_command_id(command_id: Option<&str>) -> String {
 }
 
 /// Explain Team rename failure without losing the original Team or command.
-pub fn team_rename_failure(
-    error: ClientError,
-    run: &str,
-    command_id: &str,
-    operator: bool,
-) -> Failure {
-    if !operator
-        && matches!(
-            error.code(),
-            "run_ended"
-                | "seat_binding_changed"
-                | "run_actor_required"
-                | "client_member_credential_rejected"
-        )
-    {
+pub fn team_rename_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
+    if matches!(
+        error.code(),
+        "run_ended"
+            | "seat_binding_changed"
+            | "run_actor_required"
+            | "client_member_credential_rejected"
+    ) {
         return Failure::TeamRenameAuthorityLost {
-            inspect: team_inspection_command(run, true),
+            inspect: team_inspection_command(run),
         };
     }
     Failure::RunWrite {
@@ -210,13 +141,12 @@ pub fn write_team_rename_result(
     output: impl Write,
     result: azami_client::RenameTeamResponse,
     command_id: String,
-    operator: bool,
     json: bool,
     language: Language,
 ) -> Result<RecordedWrite, Failure> {
     let recorded = RecordedWrite {
         summary_key: "cli-run-renamed",
-        inspect: team_inspection_command(&result.team_id, operator),
+        inspect: team_inspection_command(&result.team_id),
         recorded_id: result.team_id,
         command_id,
     };
@@ -251,13 +181,29 @@ pub fn write_run_end_notice_result(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let missing = &result.unconfirmed_notice_roles;
+    let roles = [
+        (
+            "unconfirmed_notice_roles",
+            "cli-team-close-unconfirmed",
+            &result.unconfirmed_notice_roles,
+        ),
+        (
+            "notice_roles_without_window",
+            "cli-team-close-no-window",
+            &result.notice_roles_without_window,
+        ),
+        (
+            "notice_roles_over_capacity",
+            "cli-team-close-capacity",
+            &result.notice_roles_over_capacity,
+        ),
+    ];
     let notice_message = match result.closure_notices_reported {
         Some(true) => None,
         Some(false) => Some(("replayed", "cli-team-close-notice-replayed")),
         None => Some(("unsupported", "cli-team-close-notice-unsupported")),
     };
-    if missing.is_empty() && notice_message.is_none() {
+    if roles.iter().all(|(_, _, roles)| roles.is_empty()) && notice_message.is_none() {
         return write_run_end_result(output, &result.run_id, command_id, json, language);
     }
     if json {
@@ -265,7 +211,11 @@ pub fn write_run_end_notice_result(
         if let Some((status, _)) = notice_message {
             body["closure_notice_status"] = status.into();
         } else {
-            body["unconfirmed_notice_roles"] = serde_json::json!(missing);
+            for (field, _, roles) in roles {
+                if !roles.is_empty() {
+                    body[field] = serde_json::json!(roles);
+                }
+            }
         }
         return write_json(output, &serde_json::json!({"result": body}))
             .map_err(Failure::OutputFailed);
@@ -276,10 +226,13 @@ pub fn write_run_end_notice_result(
     {
         return writeln!(output, "{message}").map_err(Failure::OutputFailed);
     }
-    let label = render_run_message(language, "cli-team-close-unconfirmed", &[])
-        .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
-    for role in missing {
-        writeln!(output, "{label} {}", role.escape_debug()).map_err(Failure::OutputFailed)?;
+    for (_, key, roles) in roles {
+        if let Some(label) = render_run_message(language, key, &[]) {
+            for role in roles {
+                writeln!(output, "{label} {}", role.escape_debug())
+                    .map_err(Failure::OutputFailed)?;
+            }
+        }
     }
     Ok(())
 }
@@ -327,12 +280,8 @@ pub(super) fn render_run_message(
 }
 
 /// Build a read-only Team command for the selected authority.
-pub fn team_inspection_command(run: &str, operator: bool) -> String {
-    let mut command = status_command(run);
-    if operator {
-        command.push_str(" --operator");
-    }
-    command
+pub fn team_inspection_command(run: &str) -> String {
+    status_command(run)
 }
 
 fn write_named_team_result(
@@ -789,14 +738,14 @@ impl DeliveryNoticeOutput<'_> {
 #[derive(Serialize)]
 struct CancellationOutput<'a> {
     task_id: &'a str,
-    reason: &'a str,
+    reason: Option<&'a str>,
 }
 
 impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
     fn from(notice: &'a AssignmentCancellation) -> Self {
         Self {
             task_id: &notice.assignment_id,
-            reason: &notice.reason,
+            reason: (!notice.reason.is_empty()).then_some(notice.reason.as_str()),
         }
     }
 }
@@ -804,7 +753,16 @@ impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
 impl CancellationOutput<'_> {
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
         let assignment = escape_terminal_text(self.task_id, false);
-        let reason = escape_terminal_text(self.reason, false);
+        let Some(reason) = self.reason else {
+            let text = render_run_message(
+                language,
+                "cli-task-cancellation-no-reason",
+                &[("id", MessageValue::Text(&assignment))],
+            )
+            .unwrap_or_else(|| format!("Task {assignment} canceled. No reason recorded."));
+            return writeln!(output, "{text}").map_err(Failure::OutputFailed);
+        };
+        let reason = escape_terminal_text(reason, false);
         let values = [
             ("id", MessageValue::Text(&assignment)),
             ("reason", MessageValue::Text(&reason)),
@@ -1312,7 +1270,7 @@ impl MemberArgs {
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Member who will receive the Task.
+    /// Select a recipient by Role or Member ID. Use id=MEMBER_ID for an exact Member ID.
     #[arg(
         value_name = "MEMBER",
         default_value = "",
@@ -1326,8 +1284,8 @@ pub struct CreateTaskArgs {
     /// Allow edits to this repository-relative path. Repeat to add paths.
     #[arg(long)]
     touching: Vec<String>,
-    /// State what must be true before accepting the result. Repeat for each condition.
-    #[arg(long, required_unless_present = "command_id")]
+    /// Optionally state what must be true before accepting the Result. Repeat for each condition.
+    #[arg(long)]
     acceptance: Vec<String>,
     /// Supply only this ID (and an optional Team) to look up a prior write.
     #[arg(long, short = 'c')]
@@ -1374,8 +1332,6 @@ impl CreateTaskArgs {
             Some("MEMBER")
         } else if self.summary.is_none() {
             Some("--summary")
-        } else if self.acceptance.is_empty() {
-            Some("--acceptance")
         } else {
             None
         };
@@ -1404,35 +1360,6 @@ impl CreateTaskArgs {
             command.push_str(&format!(" --acceptance={}", quote_shell_word(criterion)));
         }
         command
-    }
-
-    pub async fn execute(
-        self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
-        let next = self.actor.status_command();
-        let result = client
-            .create_task(CreateAssignmentRequest {
-                command_id: id.clone(),
-                run_id: self.actor.run,
-                member_id: self.member,
-                summary: self.summary.unwrap_or_default(),
-                editable_paths: self.touching,
-                acceptance_criteria: self.acceptance,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| Failure::RunWrite {
-                error,
-                subcommand: "assign",
-                command_id: Some(id.clone()),
-                inspect_command: Some(next.clone()),
-            })?;
-        write_task_create_result(output, result, id, &next, json, language)
     }
 }
 
@@ -1541,6 +1468,9 @@ pub struct ReportArgs {
 
 /// Format a Report retry for its original scope, identity, kind, and stdin.
 pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
+    #[cfg(windows)]
+    use crate::quote_powershell_word as quote_shell_word;
+
     let task = quote_shell_word(task);
     let command = quote_shell_word(command);
     if team.is_empty() {
@@ -1611,100 +1541,6 @@ impl ReportArgs {
             error,
             retry_command: report_retry_command(&self.actor.run, &self.task, kind, id),
         }
-    }
-
-    pub async fn execute(
-        self,
-        client: &Client,
-        input: impl Read,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        self.execute_with(
-            async |request| {
-                client
-                    .submit_report(request)
-                    .await
-                    .map_err(Failure::MemberConnection)
-            },
-            input,
-            output,
-            json,
-            language,
-        )
-        .await
-    }
-
-    /// Read Report input once and submit the resolved command.
-    pub async fn execute_with(
-        self,
-        submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, Failure>,
-        input: impl Read,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let body = read_report_input(input)?;
-        let bytes = body.len();
-        let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
-        let (kind, kind_arg) = match self.kind {
-            ReportType::Progress => (ReportKind::Progress, "progress"),
-            ReportType::Result => (ReportKind::Result, "result"),
-        };
-        let retry_command = || report_retry_command(&self.actor.run, &self.task, kind_arg, &id);
-        let result = submit(SubmitReportRequest {
-            command_id: id.clone(),
-            assignment_id: self.task.clone(),
-            kind: kind.into(),
-            body,
-            ..Default::default()
-        })
-        .await
-        .map_err(|failure| match failure {
-            Failure::MemberConnection(error) if error.code() == "report_body_too_large" => {
-                Failure::ReportTooLarge {
-                    bytes,
-                    retry_command: retry_command(),
-                }
-            }
-            Failure::MemberConnection(error) if !id.trim().is_empty() && error.retry_safe() => {
-                Failure::ReportRetry {
-                    error,
-                    retry_command: retry_command(),
-                }
-            }
-            Failure::MemberConnection(error) => Failure::RunWrite {
-                error,
-                subcommand: "report",
-                command_id: Some(id.clone()),
-                inspect_command: Some(if error == ClientError::OutcomeUnknown {
-                    format!(
-                        "azami task read {} --team={} --history",
-                        quote_shell_word(&self.task),
-                        quote_shell_word(&self.actor.run)
-                    )
-                } else if error.code() == "assignment_already_closed" {
-                    format!(
-                        "azami task list --team={} --all",
-                        quote_shell_word(&self.actor.run)
-                    )
-                } else {
-                    self.actor.status_command()
-                }),
-            }
-            .with_same_command_retry(retry_command(), true),
-            failure => failure,
-        })?;
-        write_task_report_result(
-            output,
-            result,
-            kind,
-            id,
-            &self.actor.run,
-            &self.task,
-            (json, language),
-        )
     }
 }
 
@@ -1784,8 +1620,8 @@ pub fn write_task_report_result(
 pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Task by its ID.
-    #[arg(value_name = "TASK")]
+    /// Select the Task by its ID, or omit it when exactly one open Task has a current Result.
+    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(
@@ -1797,6 +1633,10 @@ pub struct CloseArgs {
 }
 
 impl CloseArgs {
+    pub fn reconcile_only(&self) -> bool {
+        self.command_id.is_some() && self.task.is_empty()
+    }
+
     pub fn prepare_request(&self) -> CloseAssignmentRequest {
         CloseAssignmentRequest {
             command_id: self
@@ -1860,6 +1700,22 @@ pub fn task_completion_failure(
                 member_has_open_tasks,
             }
         }
+        TaskCompletionError::SeatingWindowOccupied { member, team } => {
+            let delete_command = format!(
+                "azami member delete {} --team {}",
+                crate::quote_shell_word(&member),
+                crate::quote_shell_word(&team),
+            );
+            Failure::SeatingWindowOccupied {
+                move_command: format!(
+                    "azami member move {} WINDOW --team {}",
+                    crate::quote_shell_word(&member),
+                    crate::quote_shell_word(&team),
+                ),
+                member,
+                delete_command,
+            }
+        }
         TaskCompletionError::Client(error) => Failure::RunWrite {
             error,
             subcommand,
@@ -1869,7 +1725,7 @@ pub fn task_completion_failure(
     }
 }
 
-/// Cancel open work as its Operator or current coordinator.
+/// Cancel open work as the current coordinator.
 #[derive(Args)]
 pub struct CancelArgs {
     /// Select the Task by its ID.
@@ -1885,12 +1741,10 @@ pub struct CancelArgs {
     run: String,
     /// Act through the verified coordinator seat.
     #[arg(skip)]
-    as_member: Option<String>,
-    #[arg(long)]
-    operator: bool,
-    /// Record why the Task is canceled.
+    as_member: String,
+    /// Optionally record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_name = "REASON", value_parser = nonblank_reason)]
-    reason: String,
+    reason: Option<String>,
     /// Use a caller-chosen command ID. Reuse it for the same cancellation.
     #[arg(
         long = "command-id",
@@ -1901,84 +1755,24 @@ pub struct CancelArgs {
 }
 
 impl CancelArgs {
-    pub(crate) fn normalize_authority(&mut self) {
-        self.as_member = (!self.operator).then(String::new);
-    }
-
-    pub fn set_member_actor(&mut self, actor: &MemberArgs) {
-        self.run = actor.run.clone();
-        self.as_member = Some(actor.as_member.clone());
-    }
-    pub fn has_run(&self) -> bool {
-        !self.run.is_empty()
-    }
-
-    /// Return the verified Member actor requested for this operation, if any.
-    pub fn member_actor(&self) -> Option<MemberArgs> {
-        self.as_member.as_ref().map(|member| MemberArgs {
+    pub fn member_actor(&self) -> MemberArgs {
+        MemberArgs {
             run: self.run.clone(),
-            as_member: member.clone(),
-        })
+            as_member: self.as_member.clone(),
+        }
     }
 
     pub fn prepare_request(&self) -> CancelAssignmentRequest {
-        let team_name = self
-            .operator
-            .then(|| azami_formation::TeamName::parse(&self.run).ok())
-            .flatten()
-            .map(Into::into);
         CancelAssignmentRequest {
             command_id: self
                 .command_id
                 .clone()
                 .unwrap_or_else(|| new_command_id("cancel")),
-            run_id: if team_name.is_some() {
-                String::new()
-            } else {
-                self.run.clone()
-            },
-            team_name,
+            run_id: self.run.clone(),
             assignment_id: self.task.clone(),
-            reason: self.reason.clone(),
+            reason: self.reason.clone().unwrap_or_default(),
             ..Default::default()
         }
-    }
-
-    /// Record and render the cancellation.
-    ///
-    /// # Errors
-    /// Returns a typed failure for a rejected or uncertain write or failed output.
-    pub async fn execute(
-        self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let inspect = self
-            .member_actor()
-            .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
-        let operator_inspect = self
-            .operator
-            .then(|| format!("azami team show --operator {}", quote_shell_word(&self.run)));
-        let request = self.prepare_request();
-        let id = request.command_id.clone();
-        let result = client.cancel_task(request).await.map_err(|error| {
-            let failure = task_completion_failure(error, "cancel", &id, inspect.clone());
-            if self.operator {
-                failure.for_operator()
-            } else {
-                failure
-            }
-        })?;
-        Self::write_result(
-            output,
-            result,
-            id,
-            operator_inspect.unwrap_or(inspect),
-            json,
-            language,
-        )
     }
 
     /// Render a committed cancellation and its notice state.
@@ -2227,7 +2021,9 @@ pub fn write_task_reports(
     Ok(())
 }
 
-pub(super) fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
+/// Escape terminal controls while preserving printable text and shell quotes.
+#[must_use]
+pub fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -2595,11 +2391,14 @@ fn write_inbox_conditions(
     Ok(())
 }
 
-/// An add-only selection of an existing Role and an exact pane label.
+/// An add-only Role selection with an optional exact window label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemberAddition {
     role: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<(String, String, String, Option<String>)>,
     #[serde(skip)]
     creates_role: bool,
 }
@@ -2607,19 +2406,39 @@ pub struct MemberAddition {
 impl FromStr for MemberAddition {
     type Err = &'static str;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let (role, label) = value.split_once('@').ok_or("Expected ROLE@LABEL")?;
-        if role.trim().is_empty() || label.trim().is_empty() {
-            return Err("Expected nonempty ROLE@LABEL");
+        let (role, label) = match value.split_once('@') {
+            Some((role, label)) if !label.trim().is_empty() => (role, label),
+            Some(_) => return Err("Expected a window label after @"),
+            None => (value, ""),
+        };
+        if role.trim().is_empty() {
+            return Err("Expected a nonempty Role");
         }
         Ok(Self {
             role: role.into(),
             label: label.into(),
+            target: None,
             creates_role: false,
         })
     }
 }
 
 impl MemberAddition {
+    /// Bind a Picker addition to its confirmed target, independent of its label.
+    pub fn for_confirmed_target(role: String, target: &SeatTarget) -> Self {
+        Self {
+            role,
+            label: String::new(),
+            target: Some((
+                target.node_id.clone(),
+                target.pane_id.clone(),
+                target.session_id.clone(),
+                target.window_id.clone(),
+            )),
+            creates_role: false,
+        }
+    }
+
     /// Select a Role to create as part of the add-only command.
     #[must_use]
     pub fn new_role(mut self) -> Self {
@@ -2631,7 +2450,6 @@ impl MemberAddition {
 /// Add-only operation using the Stage 1 intent and ID contract.
 struct MemberAddArgs {
     actor: MemberArgs,
-    operator: bool,
     additions: Vec<MemberAddition>,
     command_id: Option<String>,
 }
@@ -2658,11 +2476,7 @@ pub fn added_member_id(command: &str, index: usize, role: &str) -> String {
 }
 
 /// Encode an add-only intent for existing Roles.
-pub fn member_add_intent(
-    actor: &MemberArgs,
-    operator: bool,
-    additions: &[MemberAddition],
-) -> Vec<u8> {
+pub fn member_add_intent(actor: &MemberArgs, additions: &[MemberAddition]) -> Vec<u8> {
     use azami_client::SeatingIntentVersion;
 
     let intent = if additions.first().is_some_and(|item| item.creates_role) {
@@ -2677,8 +2491,8 @@ pub fn member_add_intent(
             SeatingIntentVersion::ExistingRoles as u8,
             "member-add",
             actor.run,
-            if operator { "operator" } else { "member" },
-            if operator { "" } else { &actor.as_member },
+            "member",
+            &actor.as_member,
             additions
         ])
     };
@@ -2688,7 +2502,6 @@ pub fn member_add_intent(
 /// The original authority and inputs used to look up an add-only seating command.
 pub struct MemberAddRecovery<'a> {
     pub actor: &'a MemberArgs,
-    pub operator: bool,
     pub additions: &'a [MemberAddition],
     pub command_id: &'a str,
 }
@@ -2700,11 +2513,12 @@ impl MemberAddRecovery<'_> {
             quote_shell_word(&self.actor.run),
             quote_shell_word(self.command_id),
         );
-        if self.operator {
-            command.push_str(" --operator");
-        }
         for item in self.additions {
-            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
+            let pair = if item.label.is_empty() {
+                quote_shell_word(&item.role)
+            } else {
+                quote_shell_word(&format!("{}@{}", item.role, item.label))
+            };
             if item.creates_role {
                 command.push_str(&format!(" --new-role={pair}"));
             } else {
@@ -2717,47 +2531,19 @@ impl MemberAddRecovery<'_> {
     /// Report a seating failure with the same-command guidance used by the CLI.
     pub fn failure(&self, error: ClientError) -> Failure {
         let failure = run_write_failure(error, "member-add", self.command_id, &self.actor.run);
-        let failure = if self.operator {
-            failure.for_operator()
-        } else {
+        if self.additions.iter().any(|item| item.target.is_some()) {
             failure
-        };
-        failure.with_same_command_retry(self.retry_command(), false)
-    }
-
-    async fn read_view(
-        &self,
-        client: &Client,
-        team_name: Option<String>,
-        intent: &[u8],
-    ) -> Result<ReadPickerViewResponse, Failure> {
-        client
-            .read_picker_view(ReadPickerViewRequest {
-                run_id: team_name.is_none().then(|| self.actor.run.clone()),
-                team_name,
-                seating_command_id: Some(self.command_id.into()),
-                seating_intent: Some(intent.to_vec()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| {
-                if error.code() == "team_name_not_found" {
-                    Failure::TeamNameNotFound {
-                        operator: self.operator,
-                    }
-                } else {
-                    self.failure(error)
-                }
-            })
+        } else {
+            failure.with_same_command_retry(self.retry_command(), false)
+        }
     }
 
     /// Look up the original command without resolving current panes or writing seats.
-    pub async fn confirmed(&self, client: &Client, intent: &[u8]) -> Result<bool, Failure> {
-        let view = self.read_view(client, None, intent).await?;
+    pub fn confirmed(&self, view: &ReadPickerViewResponse) -> Result<bool, Failure> {
         if view.committed_seating_run_id.is_none() {
             return Ok(false);
         }
-        self.recorded_additions(&view)
+        self.recorded_additions(view)
             .map(|_| true)
             .ok_or_else(|| self.failure(ClientError::OutcomeUnknown))
     }
@@ -2808,7 +2594,7 @@ impl MemberAddArgs {
         }
         // Stage 1 deliberately uses a new intent version. Actor identity is
         // verified before this envelope is constructed, never selected by argv.
-        let intent = member_add_intent(&self.actor, self.operator, &self.additions);
+        let intent = member_add_intent(&self.actor, &self.additions);
         if intent.len() > 64 * 1024 {
             return Err(invalid());
         }
@@ -2818,56 +2604,9 @@ impl MemberAddArgs {
     fn recovery<'a>(&'a self, id: &'a str) -> MemberAddRecovery<'a> {
         MemberAddRecovery {
             actor: &self.actor,
-            operator: self.operator,
             additions: &self.additions,
             command_id: id,
         }
-    }
-
-    /// Execute one add-only batch, looking up historical intent before labels.
-    pub async fn execute(
-        mut self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<(), Failure> {
-        let mut intent = self.intent()?;
-        let team_name = self
-            .operator
-            .then(|| azami_formation::TeamName::parse(&self.actor.run).ok())
-            .flatten()
-            .map(Into::into);
-        let id = self
-            .command_id
-            .clone()
-            .unwrap_or_else(|| new_command_id("seat"));
-        if id.trim().is_empty() || id.chars().any(char::is_control) {
-            return Err(Failure::InvalidArguments);
-        }
-        let naming = team_name.is_some();
-        let view = self
-            .recovery(&id)
-            .read_view(client, team_name, &intent)
-            .await?;
-        let seating = view
-            .seating
-            .as_option()
-            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-        if naming {
-            self.actor.run.clone_from(&seating.run_id);
-            intent = self.intent()?;
-        }
-        self.execute_in_view(
-            SeatingConnection::Direct(client),
-            view,
-            id,
-            intent,
-            output,
-            json,
-            language,
-        )
-        .await
     }
 
     #[expect(
@@ -2876,7 +2615,7 @@ impl MemberAddArgs {
     )]
     async fn execute_in_view(
         self,
-        connection: SeatingConnection<'_>,
+        entry: azami_client::formation_entry::PreparedFormationEntry,
         view: ReadPickerViewResponse,
         id: String,
         intent: Vec<u8>,
@@ -2894,6 +2633,10 @@ impl MemberAddArgs {
         let added = if view.committed_seating_run_id.is_some() {
             recovery.recorded_additions(&view).ok_or_else(unknown)?
         } else {
+            if self.command_id.is_some() && self.additions.iter().any(|item| item.label.is_empty())
+            {
+                return Err(unknown());
+            }
             let selections = self.additions.iter().enumerate().map(|(index, item)| {
                 let known = seating.role_ids.contains(&item.role);
                 if creates_role {
@@ -2901,13 +2644,7 @@ impl MemberAddArgs {
                         return Err(Failure::MemberAddRoleExists);
                     }
                 } else {
-                    let inspect = || {
-                        let mut command = self.actor.status_command();
-                        if self.operator {
-                            command.push_str(" --operator");
-                        }
-                        command
-                    };
+                    let inspect = || self.actor.status_command();
                     if !known {
                         return Err(Failure::MemberAddRoleUnknown { inspect: inspect() });
                     }
@@ -2929,30 +2666,25 @@ impl MemberAddArgs {
                     ..Default::default()
                 })
                 .collect();
-            let result = connection
-                .apply(
-                    ApplySeatingPlanRequest {
-                        command_id: id.clone(),
-                        run_id: self.actor.run.clone(),
-                        changes,
-                        formation_notice_language: self.operator.then(|| language.tag().into()),
-                        member_notice_language: (!self.operator).then(|| language.tag().into()),
-                        seating_plan_revision: seating.seating_plan_revision.clone(),
-                        seating_intent: Some(intent),
-                        ..Default::default()
-                    },
-                    true,
-                )
-                .await
-                .map_err(|error| match error {
-                    TaskCompletionError::Client(error) => recovery.failure(error),
-                    error => task_completion_failure(
-                        error,
-                        "member-add",
-                        &id,
-                        self.actor.status_command(),
-                    ),
-                })?;
+            let result = apply_prepared_seating(
+                entry,
+                ApplySeatingPlanRequest {
+                    command_id: id.clone(),
+                    run_id: self.actor.run.clone(),
+                    changes,
+                    member_notice_language: Some(language.tag().into()),
+                    seating_plan_revision: seating.seating_plan_revision.clone(),
+                    seating_intent: Some(intent),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                TaskCompletionError::Client(error) => recovery.failure(error),
+                error => {
+                    task_completion_failure(error, "member-add", &id, self.actor.status_command())
+                }
+            })?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }
@@ -3035,18 +2767,47 @@ impl SeatSelection {
         view: &ReadPickerViewResponse,
         subcommand: &'static str,
     ) -> Result<SeatAdd, Failure> {
-        let target = target_by_label(view, &self.label).map_err(|error| match error {
-            TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
-            TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
-                subcommand,
-                seats: format!(
-                    "“{}” @ “{}”",
-                    escape_terminal_text(&self.role, false),
-                    escape_terminal_text(&self.label, false)
-                ),
-            },
-            TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
-        })?;
+        let target = if self.label.is_empty() {
+            let mut candidates = unseated_targets(view);
+            let Some((first, target)) = candidates.next() else {
+                return Err(Failure::MemberAddNoEligibleWindow);
+            };
+            if let Some((second, _)) = candidates.next() {
+                let candidates = [first, second]
+                    .into_iter()
+                    .chain(candidates.map(|(pane, _)| pane))
+                    .map(|entry| {
+                        format!(
+                            "{} | {} | {}",
+                            entry.node_id.escape_debug(),
+                            entry.pane.pane_id.escape_debug(),
+                            entry
+                                .pane
+                                .label
+                                .as_deref()
+                                .unwrap_or_default()
+                                .escape_debug(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(Failure::MemberAddAmbiguousWindow { candidates });
+            }
+            target
+        } else {
+            target_by_label(view, &self.label).map_err(|error| match error {
+                TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
+                TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
+                    subcommand,
+                    seats: format!(
+                        "“{}” @ “{}”",
+                        escape_terminal_text(&self.role, false),
+                        escape_terminal_text(&self.label, false)
+                    ),
+                },
+                TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
+            })?
+        };
         let session_id = target.session_id.unwrap_or_default();
         let binding_revision = target
             .binding_revision
@@ -3185,7 +2946,7 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
-    /// List active Teams owned by the authorized Operator across machines.
+    /// List active Teams visible to the current window.
     List(crate::team_directory::ListArgs),
     /// Inspect the current state of a Team.
     #[command(name = "show")]
@@ -3196,25 +2957,19 @@ pub enum RunSubcommand {
         /// Select a Member context verified by the local Worker.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
     },
     /// Create a Team with its initial seating.
     #[command(name = "create")]
     Start {
-        /// A unique active name within the owning Operator's Teams.
+        /// An active Team name.
         #[arg(value_name = "NAME")]
         name: String,
         /// Select the source Team by name or ID for a Member follow-on.
-        #[arg(long = "team", value_name = "NAME-OR-ID", conflicts_with = "operator")]
+        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
         /// Read the Formation definition from this TOML file.
         #[arg(long, value_name = "FILE")]
         formation: Option<PathBuf>,
@@ -3232,8 +2987,6 @@ pub enum RunSubcommand {
         run: Option<String>,
         #[arg(skip)]
         as_member: Option<String>,
-        #[arg(long)]
-        operator: bool,
         /// The new Team name.
         #[arg(long, value_name = "NAME")]
         name: String,
@@ -3250,9 +3003,6 @@ pub enum RunSubcommand {
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
         /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
         #[arg(
             long = "seat",
@@ -3276,46 +3026,16 @@ pub enum RunSubcommand {
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
-        /// Supply the immutable Team ID.
-        #[arg(value_name = "TEAM-ID")]
+        /// Select a Team by name or immutable ID.
+        #[arg(value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
     },
-}
-
-/// Read pane evidence through the existing Operator-authorized picker API.
-pub async fn list_panes(
-    client: &Client,
-    output: impl Write,
-    node: Option<&str>,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let mut view = client
-        .read_picker_view(ReadPickerViewRequest::default())
-        .await
-        .map_err(|error| Failure::Client {
-            error,
-            retry_command: Some(format!(
-                "{} --operator{}",
-                pane_list_command(json, false),
-                node.map(|id| format!(" --node={}", quote_shell_word(id)))
-                    .unwrap_or_default()
-            )),
-            inspect_command: Some(pane_list_command(false, true)),
-        })?;
-    if let Some(node) = node {
-        view.panes.retain(|pane| pane.node_id == node);
-    }
-    write_observed_panes(output, &view, json, language)
 }
 
 /// Render the restricted Member inventory.
@@ -3394,46 +3114,19 @@ impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
         match self {
-            Self::End { run: None, .. }
-            | Self::Rename { run: None, .. }
-            | Self::Status {
-                run: None,
-                operator: true,
-                ..
-            } => return Err(Failure::InvalidArguments),
-            _ => {}
+            Self::End { run: None, .. } | Self::Rename { run: None, .. } => {
+                Err(Failure::InvalidArguments)
+            }
+            Self::Status { as_member, .. }
+            | Self::Start { as_member, .. }
+            | Self::End { as_member, .. }
+            | Self::Rename { as_member, .. }
+            | Self::Seat { as_member, .. } => {
+                *as_member = Some(String::new());
+                Ok(())
+            }
+            Self::List(_) => Ok(()),
         }
-        match self {
-            Self::Status {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::Start {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::Seat {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::End {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::Rename {
-                operator,
-                as_member,
-                ..
-            } => {
-                *as_member = (!*operator).then(String::new);
-            }
-            Self::List(_) => {}
-        }
-        Ok(())
     }
 
     /// Resolve actor intent before looking up any credentials.
@@ -3471,14 +3164,10 @@ impl RunSubcommand {
                 name,
                 formation,
                 seats,
-                operator,
                 ..
             } => {
                 if formation.is_none() && !seats.is_empty() {
                     return Err(Failure::TeamCreateSeatsWithoutFormation);
-                }
-                if *operator && (formation.is_none() || seats.is_empty()) {
-                    return Err(Failure::InvalidArguments);
                 }
                 (name, "start")
             }
@@ -3505,7 +3194,6 @@ impl RunSubcommand {
     ) -> Result<Option<RecordedWrite>, Failure> {
         let Self::Start {
             run: None,
-            operator: false,
             name,
             formation,
             seats,
@@ -3553,7 +3241,7 @@ impl RunSubcommand {
                 &view,
                 Some((None, binding.0, binding.1)),
             )?;
-            let communication = crate::formation_communication_tag(None, language)?;
+            let communication = crate::formation_communication_tag(None, language);
             submit_enrolled_create(
                 client,
                 source,
@@ -3584,59 +3272,16 @@ impl RunSubcommand {
         Ok(Some(recorded))
     }
 
-    /// Suggest rerunning an explicit Operator create with a user-selected origin.
-    #[must_use]
-    pub fn operator_create_at(&self, origin: &str) -> Option<String> {
-        let Self::Start {
-            operator: true,
-            formation,
-            seats,
-            name,
-            command_id,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        let mut command = format!(
-            "AZAMI_SERVER_URL={} azami team create --operator {} --formation={}",
-            quote_shell_word(origin),
-            quote_shell_word(name),
-            quote_shell_word(formation.as_ref()?.to_str()?),
-        );
-        for seat in seats {
-            command.push_str(" --seat=");
-            command.push_str(&quote_shell_word(&format!(
-                "{}={}@{}",
-                seat.role, seat.member, seat.label
-            )));
-        }
-        if let Some(id) = command_id {
-            command.push_str(" --command-id=");
-            command.push_str(&quote_shell_word(id));
-        }
-        Some(command)
-    }
-
     /// Identify a Team write whose target first needs read-only inspection.
-    pub fn unconfirmed_target(&self) -> Option<(&str, bool)> {
-        let (target, operator) = match self {
-            Self::Rename {
-                run: Some(run),
-                operator,
-                ..
-            }
-            | Self::End {
-                run: Some(run),
-                operator,
-                ..
-            } => (run, *operator),
+    pub fn unconfirmed_target(&self) -> Option<&str> {
+        let target = match self {
+            Self::Rename { run: Some(run), .. } | Self::End { run: Some(run), .. } => run,
             _ => return None,
         };
-        (!target.starts_with("run:")).then_some((target, operator))
+        (!target.starts_with("run:")).then_some(target)
     }
 
-    /// Execute one lifecycle intent through the Operator's shared client.
+    /// Start a follow-on Team through its verified coordinator.
     pub async fn execute(
         self,
         client: &Client,
@@ -3644,26 +3289,7 @@ impl RunSubcommand {
         json: bool,
         language: Language,
     ) -> Result<Option<RecordedWrite>, Failure> {
-        let (run, command_id, message_key) = match self {
-            Self::List(_) => return Err(Failure::InvalidArguments),
-            Self::Status {
-                run,
-                as_member: None,
-                ..
-            } => {
-                return write_run_status(
-                    client,
-                    run.ok_or(Failure::InvalidArguments)?,
-                    output,
-                    json,
-                    language,
-                )
-                .await
-                .map(|()| None);
-            }
-            Self::Status {
-                as_member: Some(_), ..
-            } => return Err(Failure::InvalidArguments),
+        match self {
             Self::Start {
                 run,
                 name,
@@ -3675,7 +3301,7 @@ impl RunSubcommand {
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = initial_formation(&name, formation.as_deref())?;
-                let communication = crate::formation_communication_tag(None, language)?;
+                let communication = crate::formation_communication_tag(None, language);
                 let result = start_run(
                     client,
                     &id,
@@ -3688,10 +3314,7 @@ impl RunSubcommand {
                 .await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
-                    inspect: format!(
-                        "azami team show --operator {}",
-                        quote_shell_word(&result.run_id)
-                    ),
+                    inspect: status_command(&result.run_id),
                     recorded_id: result.run_id,
                     command_id: id,
                 };
@@ -3704,99 +3327,14 @@ impl RunSubcommand {
                     language,
                 )
                 .map_err(|error| recorded.output_failure(error))?;
-                return Ok(Some(recorded));
+                Ok(Some(recorded))
             }
-            Self::Rename {
-                run,
-                name,
-                command_id,
-                operator,
-                ..
-            } => {
-                let run = run.ok_or(Failure::InvalidArguments)?;
-                azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
-                    subcommand: "rename",
-                })?;
-                let command_id = team_rename_command_id(command_id.as_deref());
-                let result = client
-                    .rename_team(azami_client::RenameTeamRequest {
-                        team_id: run.clone(),
-                        command_id: command_id.clone(),
-                        name,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|error| team_rename_failure(error, &run, &command_id, operator))?;
-                return write_team_rename_result(
-                    output, result, command_id, operator, json, language,
-                )
-                .map(Some);
-            }
-            Self::Seat {
-                run,
-                as_member,
-                add,
-                seats,
-                vacate,
-                reseat,
-                command_id,
-                ..
-            } => {
-                if as_member.is_some() {
-                    return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
-                }
-                if !add.is_empty() {
-                    return MemberAddArgs {
-                        actor: MemberArgs {
-                            run: run.ok_or(Failure::InvalidArguments)?,
-                            as_member: String::new(),
-                        },
-                        operator: true,
-                        additions: add,
-                        command_id,
-                    }
-                    .execute(client, output, json, language)
-                    .await
-                    .map(|()| None);
-                }
-                let replay_lookup = command_id.is_some();
-                let id = command_id.unwrap_or_else(|| new_command_id("seat"));
-                (
-                    seat_run(
-                        client,
-                        &id,
-                        run.ok_or(Failure::InvalidArguments)?,
-                        (seats, vacate, reseat),
-                        replay_lookup,
-                        true,
-                    )
-                    .await?,
-                    id,
-                    "cli-run-seated",
-                )
-            }
-            Self::End {
-                run, command_id, ..
-            } => {
-                let id = team_close_command_id(command_id.as_deref());
-                let run = run.ok_or(Failure::InvalidArguments)?;
-                let result = client
-                    .end_run_with_notices(EndRunRequest {
-                        run_id: run.clone(),
-                        command_id: id.clone(),
-                        closure_notice_language: Some(language.tag().into()),
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|error| team_close_notice_failure(error, &run, &id))?;
-                return write_run_end_notice_result(output, &result, &id, json, language)
-                    .map(|()| None);
-            }
-        };
-        write_run_result(output, &run, &command_id, json, language, message_key).map(|()| None)
+            _ => Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)),
+        }
     }
 }
 
+#[cfg(test)]
 fn write_observed_panes(
     mut output: impl Write,
     view: &ReadPickerViewResponse,
@@ -3828,13 +3366,10 @@ fn write_observed_panes(
                 Some(ObservationFreshness::Stale) => "stale",
                 _ => "unavailable",
             };
-            let mut seating = Seating::from_observation(
+            let seating = Seating::from_observation(
                 observation,
                 if json { Language::English } else { language },
             );
-            for command in &mut seating.next_commands {
-                command.push_str(" --operator");
-            }
             Ok(Pane {
                 node_id: &observation.node_id,
                 pane_id: &pane.pane_id,
@@ -4114,7 +3649,7 @@ async fn start_run(
             ) {
                 let inspect = source_run_id
                     .as_deref()
-                    .map_or_else(|| "azami pane list --operator".to_owned(), status_command);
+                    .map_or_else(|| "azami pane list".to_owned(), status_command);
                 return Failure::RunWrite {
                     error,
                     subcommand,
@@ -4131,26 +3666,14 @@ async fn start_run(
         })
 }
 
-enum SeatingConnection<'a> {
-    Direct(&'a Client),
-    Prepared(Box<azami_client::formation_entry::PreparedFormationEntry>),
-}
-
-impl SeatingConnection<'_> {
-    async fn apply(
-        self,
-        request: ApplySeatingPlanRequest,
-        add: bool,
-    ) -> Result<azami_client::ApplySeatingPlanResponse, TaskCompletionError> {
-        use azami_client::formation_entry::execute_formation_entry_response::Result as WireResult;
-        match self {
-            Self::Direct(client) if add => client.add_members(request).await.map_err(Into::into),
-            Self::Direct(client) => client.apply_seating_plan_with_input_guidance(request).await,
-            Self::Prepared(entry) => match entry.execute_task_completion(request.into()).await? {
-                WireResult::AppliedSeating(result) => Ok(*result),
-                _ => Err(ClientError::OutcomeUnknown.into()),
-            },
-        }
+async fn apply_prepared_seating(
+    entry: azami_client::formation_entry::PreparedFormationEntry,
+    request: ApplySeatingPlanRequest,
+) -> Result<azami_client::ApplySeatingPlanResponse, TaskCompletionError> {
+    use azami_client::formation_entry::execute_formation_entry_response::Result as WireResult;
+    match entry.execute_task_completion(request.into()).await? {
+        WireResult::AppliedSeating(result) => Ok(*result),
+        _ => Err(ClientError::OutcomeUnknown.into()),
     }
 }
 
@@ -4185,9 +3708,8 @@ impl RunSubcommand {
         } else {
             MemberAddArgs {
                 actor: actor.clone(),
-                operator: false,
                 additions: add.clone(),
-                command_id: None,
+                command_id: command_id.clone(),
             }
             .intent()?
         };
@@ -4214,7 +3736,7 @@ impl MemberSeating {
         !self.add.is_empty()
     }
 
-    /// Resolve the original selections and publish the same seating result as the Operator path.
+    /// Resolve the original selections and apply seating through the verified entry.
     pub async fn execute(
         self,
         actor: MemberArgs,
@@ -4229,16 +3751,14 @@ impl MemberSeating {
             .as_option()
             .cloned()
             .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-        let connection = SeatingConnection::Prepared(Box::new(entry));
         if !self.add.is_empty() {
             return MemberAddArgs {
                 actor,
-                operator: false,
                 additions: self.add,
-                command_id: None,
+                command_id: self.lookup.then(|| self.command_id.clone()),
             }
             .execute_in_view(
-                connection,
+                entry,
                 view,
                 self.command_id,
                 self.intent,
@@ -4249,13 +3769,12 @@ impl MemberSeating {
             .await;
         }
         let run = seat_run_in_view(
-            connection,
+            entry,
             &self.command_id,
             actor.run,
             (self.seats, self.vacate, self.reseat),
-            false,
             view,
-            (self.intent, false),
+            self.intent,
         )
         .await?;
         write_run_result(
@@ -4269,86 +3788,24 @@ impl MemberSeating {
     }
 }
 
-async fn seat_run(
-    client: &Client,
-    command_id: &str,
-    run: String,
-    (seats, vacate, reseat): (Vec<SeatSelection>, Vec<String>, Vec<ReseatSelection>),
-    replay_lookup: bool,
-    operator: bool,
-) -> Result<String, Failure> {
-    let subcommand = "seat";
-    let team_name = azami_formation::TeamName::parse(&run).ok().map(Into::into);
-    let naming = team_name.is_some();
-    let failure = |error, run: &str| {
-        let failure = run_write_failure(error, subcommand, command_id, run);
-        if operator {
-            failure.for_operator()
-        } else {
-            failure
-        }
-    };
-    let intent = seating_intent(&seats, &vacate, &reseat);
-    let view = if replay_lookup {
-        client
-            .read_picker_view(ReadPickerViewRequest {
-                run_id: (!naming).then(|| run.clone()),
-                team_name,
-                seating_command_id: Some(command_id.into()),
-                seating_intent: Some(intent.clone()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| {
-                if error.code() == "team_name_not_found" {
-                    Failure::TeamNameNotFound { operator: true }
-                } else {
-                    failure(error, &run)
-                }
-            })?
-    } else {
-        picker_view(client, subcommand, Some(run.clone())).await?
-    };
-    seat_run_in_view(
-        SeatingConnection::Direct(client),
-        command_id,
-        run,
-        (seats, vacate, reseat),
-        operator,
-        view,
-        (intent, naming),
-    )
-    .await
-}
-
 async fn seat_run_in_view(
-    connection: SeatingConnection<'_>,
+    entry: azami_client::formation_entry::PreparedFormationEntry,
     command_id: &str,
     run: String,
     (seats, vacate, reseat): (Vec<SeatSelection>, Vec<String>, Vec<ReseatSelection>),
-    operator: bool,
     view: ReadPickerViewResponse,
-    (intent, naming): (Vec<u8>, bool),
+    intent: Vec<u8>,
 ) -> Result<String, Failure> {
-    let subcommand = "seat";
-    let failure = |error, run: &str| {
-        let failure = run_write_failure(error, subcommand, command_id, run);
-        if operator {
-            failure.for_operator()
-        } else {
-            failure
-        }
-    };
+    let deleting = !vacate.is_empty() && seats.is_empty() && reseat.is_empty();
+    let subcommand = if deleting { "member-delete" } else { "seat" };
+    let failure = |error, run: &str| run_write_failure(error, subcommand, command_id, run);
     let seating = view
         .seating
         .as_option()
         .ok_or_else(|| failure(ClientError::ProtocolIncompatible, &run))?;
-    let run = if naming { seating.run_id.clone() } else { run };
     if let Some(committed_run) = view.committed_seating_run_id.as_deref() {
         if committed_run != run {
-            return Err(Failure::OperatorConnection(
-                ClientError::ProtocolIncompatible,
-            ));
+            return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
         }
         return Ok(run);
     }
@@ -4360,8 +3817,17 @@ async fn seat_run_in_view(
             .ok_or(Failure::InvalidSeatingSelection { subcommand })
     };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
-    for role in vacate {
-        let member = occupant(&role)?;
+    for target in vacate {
+        let member = occupant(&target).map_err(|error| {
+            if deleting {
+                Failure::MemberDeleteTargetNotFound {
+                    target,
+                    inspect: status_command(&run),
+                }
+            } else {
+                error
+            }
+        })?;
         changes.push(SeatingChange {
             action: SeatVacate {
                 role_id: member.role_id.clone(),
@@ -4385,32 +3851,23 @@ async fn seat_run_in_view(
             ..Default::default()
         });
     }
-    connection
-        .apply(
-            ApplySeatingPlanRequest {
-                command_id: command_id.into(),
-                run_id: run.clone(),
-                changes,
-                seating_plan_revision: seating.seating_plan_revision.clone(),
-                seating_intent: Some(intent),
-                ..Default::default()
-            },
-            false,
-        )
-        .await
-        .map(|reply| reply.run_id)
-        .map_err(|error| match error {
-            TaskCompletionError::Client(error) => failure(error, &run),
-            error => {
-                let failure =
-                    task_completion_failure(error, subcommand, command_id, status_command(&run));
-                if operator {
-                    failure.for_operator()
-                } else {
-                    failure
-                }
-            }
-        })
+    apply_prepared_seating(
+        entry,
+        ApplySeatingPlanRequest {
+            command_id: command_id.into(),
+            run_id: run.clone(),
+            changes,
+            seating_plan_revision: seating.seating_plan_revision.clone(),
+            seating_intent: Some(intent),
+            ..Default::default()
+        },
+    )
+    .await
+    .map(|reply| reply.run_id)
+    .map_err(|error| match error {
+        TaskCompletionError::Client(error) => failure(error, &run),
+        error => task_completion_failure(error, subcommand, command_id, status_command(&run)),
+    })
 }
 
 fn seating_intent(
@@ -4627,43 +4084,6 @@ mod tests {
         assert!(text.contains("binding_changed"));
     }
 
-    #[test]
-    fn operator_create_origin_suggestion_preserves_values_and_language() {
-        use super::*;
-
-        let action = RunSubcommand::Start {
-            name: "sample-team".into(),
-            run: None,
-            as_member: None,
-            operator: true,
-            formation: Some("path with spaces/formation.toml".into()),
-            seats: vec!["lead=lead-member@Lead pane".parse().unwrap()],
-            command_id: Some("sample-id".into()),
-        };
-        let command = action.operator_create_at("https://server.example").unwrap();
-        assert_eq!(
-            command,
-            "AZAMI_SERVER_URL='https://server.example' azami team create --operator 'sample-team' --formation='path with spaces/formation.toml' --seat='lead=lead-member@Lead pane' --command-id='sample-id'"
-        );
-        let failure = Failure::OperatorCreateOriginRequired {
-            command: command.clone(),
-        };
-        for (language, message) in [
-            (
-                Language::English,
-                "No server address is set. To use the address saved for this machine's Worker, run the command below.",
-            ),
-            (
-                Language::Japanese,
-                "接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。",
-            ),
-        ] {
-            let report = failure.terminal_report(language);
-            assert_eq!(report.message, message);
-            assert_eq!(report.next_commands, [command.as_str()]);
-            assert_eq!(report.exit_code, 78);
-        }
-    }
     #[test]
     fn recorded_task_output_failure_points_to_team_status() {
         use super::*;
@@ -4960,9 +4380,8 @@ mod tests {
                 run: "run:a".into(),
                 as_member: "lead".into(),
             },
-            operator: false,
             additions: items.iter().map(|item| item.parse().unwrap()).collect(),
-            command_id: Some("batch".into()),
+            command_id: None,
         };
         let original = make(&["one@pane-a", "two@pane-b"]);
         assert_eq!(
@@ -4977,7 +4396,7 @@ mod tests {
         other.actor.run = "run:b".into();
         assert_ne!(original.intent().unwrap(), other.intent().unwrap());
         other = make(&["one@pane-a", "two@pane-b"]);
-        other.operator = true;
+        other.actor.as_member = "other-lead".into();
         assert_ne!(original.intent().unwrap(), other.intent().unwrap());
         for items in [
             vec![],
@@ -5277,7 +4696,7 @@ mod tests {
             assert_eq!(report.exit_code, 2);
             assert!(!report.retry_safe);
             assert_eq!(report.next_commands, ["azami pane list --help"]);
-            assert!(report.message.contains("azami pane list --operator"));
+            assert!(report.message.contains("azami pane list"));
         }
         assert!(en.message.contains("each initial seat"));
         assert!(ja.message.contains("初回の配席"));
@@ -5469,7 +4888,7 @@ mod tests {
                 if status == "ready" {
                     serde_json::json!([])
                 } else {
-                    serde_json::json!([format!("{} --operator", pane_list_command(false, false))])
+                    serde_json::json!([pane_list_command(false, false)])
                 }
             );
         }

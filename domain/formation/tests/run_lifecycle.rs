@@ -167,13 +167,21 @@ fn rejects_invalid_events_without_changing_the_projection() {
     other_run.run = RunId("another-run".into());
     let mut unseated_target = work(&["Read the guide"]);
     unseated_target.member = member("visitor");
+    let mut blank_summary = work(&[]);
+    blank_summary.summary = "   ".into();
     let rejected = [
         (other_run, TransitionError::WrongRun),
         (
             issue("writer", &["Read the guide"]),
             TransitionError::CoordinatorRequired,
         ),
-        (issue("coordinator", &[]), TransitionError::InvalidTask),
+        (
+            event(RunTransition::IssueTask {
+                by: member("coordinator"),
+                task: blank_summary,
+            }),
+            TransitionError::InvalidTask,
+        ),
         (issue("coordinator", &["   "]), TransitionError::InvalidTask),
         (
             event(RunTransition::IssueTask {
@@ -417,7 +425,17 @@ fn replay_keeps_legacy_closure_after_handover_readable() {
             successor: member("successor"),
         }),
     ]);
+    let before_handover = Run::replay(&events[..events.len() - 1]).unwrap();
+    assert_eq!(
+        before_handover
+            .tasks_ready_to_close()
+            .map(|work| &work.id)
+            .collect::<Vec<_>>(),
+        [&task],
+    );
     let mut open = Run::replay(&events).unwrap();
+    assert_eq!(open.task(&task).unwrap().reports().len(), 1);
+    assert!(open.tasks_ready_to_close().next().is_none());
     assert_eq!(
         open.apply(&close("coordinator")),
         Err(TransitionError::ResultRequired)

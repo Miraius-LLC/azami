@@ -122,7 +122,7 @@ impl Storage {
                     let (task,destination) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     let work = projection.task(task).ok_or(LedgerError::InvalidEvent)?;
                     candidates.push(CancellationOffer { team_name: projection.name().map(|name| name.as_str().to_owned()), run, delivery, destination: destination.clone(), task: task.clone(), member: work.task().member.clone(),
-                        reason: work.cancellation_reason().ok_or(LedgerError::InvalidEvent)?.into() });
+                        reason: work.cancellation_reason().unwrap_or_default().into() });
                 }
             }
             Ok((cursor,candidates))

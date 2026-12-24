@@ -88,6 +88,7 @@ pub struct PreparedReportReader {
 pub enum SelectionCandidates {
     Ids(Vec<String>),
     Recipients(RecipientSelection),
+    Tasks(Vec<azami_protocol::azami::v1::TaskCloseCandidate>),
 }
 
 impl Client {
@@ -179,7 +180,8 @@ impl Client {
                     )
                 ) {
                     use azami_protocol::azami::v1::{
-                        CoordinatorAnnouncementReceipt, ReadSelectionCandidates, TeamNameCandidates,
+                        CoordinatorAnnouncementReceipt, ReadSelectionCandidates,
+                        TaskCloseCandidates, TeamNameCandidates,
                     };
                     use buffa::Message as _;
                     if let Some(found) = error.details.iter().find_map(|detail| {
@@ -211,6 +213,13 @@ impl Client {
                                 RecipientSelection::decode_from_slice(&raw)
                                     .ok()
                                     .map(SelectionCandidates::Recipients)
+                            }
+                            "azami.v1.TaskCloseCandidates"
+                                if error.message.as_deref() == Some("task_selection_ambiguous") =>
+                            {
+                                TaskCloseCandidates::decode_from_slice(&raw)
+                                    .ok()
+                                    .map(|found| SelectionCandidates::Tasks(found.tasks))
                             }
                             "azami.v1.ReadSelectionCandidates" => {
                                 ReadSelectionCandidates::decode_from_slice(&raw)
@@ -416,23 +425,8 @@ impl PreparedFormationEntry {
     /// # Errors
     /// Returns a typed failure or an unknown outcome after a possible write.
     pub async fn execute(self, command: Command) -> Result<WireResult, ClientError> {
-        let (_, result) = self.send(command, &mut None, &mut Vec::new()).await?;
+        let (_, result) = self.send(command, &mut None).await?;
         Ok(result)
-    }
-
-    /// Dispatch the prepared closure and retain correction notice details on refusal.
-    pub async fn execute_team_close(
-        self,
-        command: Command,
-    ) -> Result<WireResult, super::TeamCloseError> {
-        let mut roles = Vec::new();
-        let result = self.send(command, &mut None, &mut roles).await;
-        result
-            .map(|(_, reply)| reply)
-            .map_err(|error| super::TeamCloseError {
-                error,
-                unconfirmed_correction_roles: roles,
-            })
     }
 
     /// Dispatch one owned operation with no transport replay.
@@ -482,7 +476,7 @@ impl PreparedFormationEntry {
         command: Command,
     ) -> Result<WireResult, super::TaskCompletionError> {
         let mut delivery = None;
-        match self.send(command, &mut delivery, &mut Vec::new()).await {
+        match self.send(command, &mut delivery).await {
             Ok((_, result)) => Ok(result),
             Err(error) => match delivery {
                 Some(rejection) => Err(rejection),
@@ -517,7 +511,7 @@ impl PreparedFormationEntry {
             || Command::from(OpenPreparedReportReader::default()),
             Command::from,
         );
-        let (headers, result) = self.send(command, &mut None, &mut Vec::new()).await?;
+        let (headers, result) = self.send(command, &mut None).await?;
         let first = match result {
             WireResult::OpenWait(first) if read_open => {
                 if first.report.as_option().is_some() {
@@ -561,7 +555,6 @@ impl PreparedFormationEntry {
         &self,
         command: Command,
         unresolved: &mut Option<super::TaskCompletionError>,
-        corrections: &mut Vec<String>,
     ) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
         let creates_task = matches!(command, Command::CreateTask(_));
@@ -569,7 +562,6 @@ impl PreparedFormationEntry {
             command,
             Command::CloseTask(_) | Command::CancelTask(_) | Command::ApplySeating(_)
         );
-        let closure = matches!(command, Command::CloseTeam(_));
         let message_submit = matches!(command, Command::SubmitMessage(_));
         let opens_wait_reader = matches!(
             command,
@@ -651,10 +643,7 @@ impl PreparedFormationEntry {
             }
             let unsent = connect_failed_before_dispatch(&error);
             if completion {
-                *unresolved = super::unresolved_delivery(&error);
-            }
-            if closure {
-                *corrections = super::closure_notice_refusal(&error);
+                *unresolved = super::completion_failure_detail(&error);
             }
             let failure = if message_submit {
                 super::team_messages::shared_rejection(&error)
@@ -724,7 +713,7 @@ impl PreparedFormationEntry {
         }
         let unsent = connect_failed_before_dispatch(&error);
         if let Some(unresolved) = unresolved {
-            *unresolved = super::unresolved_delivery(&error);
+            *unresolved = super::completion_failure_detail(&error);
         }
         let failure = if message_submit {
             super::team_messages::shared_rejection(&error)

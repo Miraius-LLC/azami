@@ -242,7 +242,7 @@ the intended panes have current observations before assigning new work.
 A running process in `azami node show` does not establish connectivity.
 Use its log guidance to find `worker_reconnected` after
 `worker_connection_lost` for the same process and incident. Then use
-`azami --json pane list --operator` from the Operator terminal to check current
+`azami --json pane list` from a verified window to check current
 observations. Check Delivery evidence separately for any work in flight.
 
 ### Start with PostgreSQL
@@ -397,13 +397,11 @@ that will request or approve enrollment or connect to the Server.
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
 2. For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
-3. Prepare [the agent and Herdr](../getting-started.md). In the Worker account,
-   unset `AZAMI_TOKEN` if set and run:
+3. Prepare [the agent and Herdr](../getting-started.md). In the Worker account, run:
 
    ```sh
    azami node add https://server.example.com:7420
    ```
-   In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Use [local enrollment administration](#local-enrollment-administration)
    on the Server host.
 
@@ -543,8 +541,7 @@ client or use a TCP forwarder.
 
 For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
 
-In the new profile's Node shell, run `unset AZAMI_TOKEN` before
-`azami node add "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
+In the new profile's Node shell, run `azami node add "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
 for rollback. Approve through the local administration endpoint inside the
 running container. Once approved, run the same registration command to verify the
 saved credential, then start the registered Worker.
@@ -666,10 +663,12 @@ administration command inside that container. Publish only the regular
 HTTPS API. The Server fails before Ready if the private endpoint cannot
 be established.
 
-Use `azami server node list --config server.toml` to inspect active Nodes
-and open registration requests, `azami server node cancel ATTEMPT_ID --config server.toml`
-to cancel a registration request, and `azami server node delete NODE --config server.toml`
-to revoke a Node.
+Use `azami server node list --config server.toml` to inspect active Nodes,
+their saved display names and active coordinator seats, and open registration
+requests. Use `azami server node cancel ATTEMPT_ID --config server.toml` to
+cancel a registration request. Use `azami server node delete NODE --config server.toml`
+to revoke a Node. Run the printed `azami member move` commands from new windows
+on enrolled Nodes to recover the affected coordinator seats.
 
 ### Enrollment after Server replacement or restore
 
@@ -863,10 +862,11 @@ docker exec "$container_name" azami server show
    Follow the [startup migration policy](#startup-migrations).
    When switching from a local archive to a published image, use the
    Compose startup steps above for the replacement.
-3. Check container readiness and authenticated Operator access. For a fresh
-   deployment, enroll Workers against it. For an approved development Ledger
-   replacement, [check Worker recovery](#replace-the-server) with existing
-   Worker state.
+3. Check container readiness and run `azami server node list` through the
+   local administration socket. For a fresh deployment, register a Node
+   with `azami node add SERVER` and approve it with `azami server node add`
+   on the Server host. For an approved development Ledger replacement,
+   [check Worker recovery](#replace-the-server) with existing Worker state.
 4. If the replacement fails, capture its logs and stop it. For the
    public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
    using the preserved Ledger and matching deployment.

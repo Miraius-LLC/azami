@@ -358,7 +358,6 @@ async fn read_placements(
         for role in run.effective_roles() {
             if run.is_ended()
                 && !(query.allow_ended_coordinator
-                    && run.has_late_delivery_receipts()
                     && role.id == run.start_facts().definition.coordinator)
             {
                 continue;
@@ -789,7 +788,6 @@ fn check_member_read_placement(
     if scope.proof_access.is_some()
         && if projection.is_ended() {
             seat.role != projection.start_facts().definition.coordinator
-                || !projection.has_late_delivery_receipts()
         } else {
             projection.effective_roles().any(|role| {
                 role.id != seat.role
@@ -1093,6 +1091,9 @@ pub enum RecordedMemberCommand {
         body_sha256: [u8; 32],
     },
     TeamClose,
+    TaskClose {
+        task: TaskId,
+    },
 }
 
 impl Storage {
@@ -1167,7 +1168,7 @@ async fn committed_member_command(
     };
     let closed_here = projection.is_ended()
         && matches!(row.entry.event.transition, RunTransition::End)
-        && query.team == Some(&team)
+        && (query.team == Some(&team) || query.team_name.is_some())
         && role == &projection.start_facts().definition.coordinator;
     if (projection.is_ended() && !closed_here)
         || projection.occupant(role) != Some(member)
@@ -1191,6 +1192,9 @@ async fn committed_member_command(
     };
     let record = match &row.entry.event.transition {
         RunTransition::End if closed_here => RecordedMemberCommand::TeamClose,
+        RunTransition::CloseTask { by, task } if by == &placement.seat.member => {
+            RecordedMemberCommand::TaskClose { task: task.clone() }
+        }
         RunTransition::IssueTask { by, task } if by == &placement.seat.member => {
             let expected_delivery = DeliveryId(format!("delivery:{command}"));
             // A legacy issue-only command can leave a Task without the Delivery
@@ -1209,9 +1213,10 @@ async fn committed_member_command(
             if !registered {
                 return Ok(None);
             }
-            let role_alias = if let Some(selector) =
-                task_recipient.filter(|selector| *selector != task.member.0)
-            {
+            let role_alias = if let Some(selector) = task_recipient.filter(|selector| {
+                let (value, exact) = azami_formation::split_member_selector(selector);
+                !exact && value != task.member.0
+            }) {
                 let original = Run::replay(
                     &rows[..index]
                         .iter()
