@@ -38,7 +38,8 @@ impl Fixture {
     fn command(&self) -> Command {
         let mut command = Command::new(shell());
         command
-            .arg(&self.launcher)
+            // The launcher finds its pin with POSIX path rules, also on Windows.
+            .arg(self.launcher.to_str().unwrap().replace('\\', "/"))
             .current_dir(&self.cwd)
             .env(
                 "PATH",
