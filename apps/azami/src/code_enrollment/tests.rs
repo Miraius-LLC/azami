@@ -813,7 +813,7 @@ fn windows_native_node_enrollment_selects_credential_manager() {
     let target = DropGuard::new(
         CredentialTarget::new(&origin, CredentialScope::Worker).unwrap(),
         |target| {
-            let _ = OsKeyring.forget(target);
+            let _ = OsKeyring.forget(&target);
         },
     );
     assert!(OsKeyring.read(&target).unwrap().is_none());

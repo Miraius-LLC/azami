@@ -3510,13 +3510,15 @@ async fn run_worker(
             WorkerAction::Install { .. } => {
                 // Select the same enrolled origin when the scheduler starts
                 // the Worker in a later login session.
-                Some(load_worker_origin(saved_origin_path()?).map_err(|error| {
-                    if error.kind() == io::ErrorKind::NotFound {
-                        Failure::WorkerEnrollmentMissing
-                    } else {
-                        worker_config_failure(error)
-                    }
-                })?)
+                Some(
+                    azami_config::load_worker_origin(saved_origin_path()?).map_err(|error| {
+                        if error.kind() == io::ErrorKind::NotFound {
+                            Failure::WorkerEnrollmentMissing
+                        } else {
+                            worker_config_failure(error)
+                        }
+                    })?,
+                )
             }
             _ => None,
         },

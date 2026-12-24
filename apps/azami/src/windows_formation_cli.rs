@@ -326,7 +326,6 @@ async fn execute() {
                 Box::pin(crate::formation_entry::dispatch_single_task(
                     &mut command,
                     &mut binding,
-                    &mut None,
                     true,
                     azami_cli::Language::English,
                 ))
