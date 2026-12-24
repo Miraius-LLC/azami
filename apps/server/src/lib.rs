@@ -1635,17 +1635,18 @@ mod tests {
             }
         }
         phase.send_replace(ServerPhase::Ready);
-        let response = client
-            .post(format!(
-                "{base}/azami.v1.FormationService/AbandonDeliveryInput"
-            ))
-            .bearer_auth(token)
-            .header(header::CONTENT_TYPE, "application/proto")
-            .header("connect-protocol-version", "1")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        for rpc in ["AbandonDeliveryInput", "UnknownMethod"] {
+            let response = client
+                .post(format!("{base}/azami.v1.FormationService/{rpc}"))
+                .bearer_auth(token)
+                .header(header::CONTENT_TYPE, "application/proto")
+                .header("connect-protocol-version", "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{rpc}");
+            assert!(response.bytes().await.unwrap().is_empty(), "{rpc}");
+        }
         task.abort();
     }
 
