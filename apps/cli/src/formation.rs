@@ -4455,8 +4455,12 @@ async fn seat_run_in_view(
         .map_err(|error| match error {
             TaskCompletionError::Client(error) => failure(error, &run),
             error => {
-                let failure =
-                    task_completion_failure(error, subcommand, command_id, status_command(&run));
+                let failure = task_completion_failure(
+                    error,
+                    subcommand,
+                    command_id,
+                    team_inspection_command(&run, operator),
+                );
                 if operator {
                     failure.for_operator()
                 } else {

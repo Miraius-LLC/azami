@@ -1160,10 +1160,9 @@ mod tests {
     }
 
     #[test]
-    fn task_targets_are_positional_and_required_for_destructive_commands() {
+    fn closure_targets_are_positional_and_team_closure_requires_a_selector() {
         for args in [
             vec!["azami", "team", "close"],
-            vec!["azami", "task", "close"],
             vec!["azami", "task", "create", "--summary", "work"],
             vec!["azami", "task", "close", "task:a", "--task", "task:b"],
             vec!["azami", "task", "close", "task:a", "--task", "task:a"],
@@ -1176,6 +1175,9 @@ mod tests {
         }
         for args in [
             vec!["azami", "team", "close", "run:a"],
+            vec!["azami", "team", "close", "named-team"],
+            vec!["azami", "task", "close"],
+            vec!["azami", "task", "close", "--team", "run:a"],
             vec!["azami", "task", "close", "task:a"],
             vec!["azami", "task", "wait", "task:a", "task:b"],
         ] {
@@ -1678,7 +1680,6 @@ mod tests {
         }
         for args in [
             &["close", "assignment-1", "--team", "run-1"][..],
-            &["task", "close", "--team", "run-1"][..],
             &["task", "create", "--team", "run-1"][..],
             &[
                 "task",

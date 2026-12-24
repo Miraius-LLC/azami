@@ -329,12 +329,6 @@ fn invalid_stage_one_targets_stop_before_credentials() {
             "azami task read --help",
         ),
         (
-            &["task", "close"][..],
-            "missing_target",
-            "TASK",
-            "azami task close --help",
-        ),
-        (
             &["task", "close", "task:one", "--task", "task:other"][..],
             "invalid_arguments",
             "Unknown argument",
@@ -909,7 +903,7 @@ fn executable_localizes_nested_assignment_close_help() {
         (
             "en",
             "Give a Member a bounded Task",
-            "Accept the result",
+            "Omit the Task ID",
             "Describe the work the receiving Member should do",
             "Repeat --acceptance for each condition",
             "recover an unknown result",
@@ -922,7 +916,7 @@ fn executable_localizes_nested_assignment_close_help() {
         (
             "ja",
             "Member に範囲を決めた Task を割り当てます",
-            "結果を受理",
+            "Task ID を省略できます",
             "受け取る Member が行う作業を説明",
             "条件ごとに --acceptance を指定",
             "結果が不明な場合",
@@ -977,7 +971,7 @@ fn executable_localizes_nested_assignment_close_help() {
         for item in [
             close,
             "azami task close",
-            "<TASK>",
+            "[TASK]",
             "--team",
             "--command-id <COMMAND_ID>",
             "--command-id close-review-1",
@@ -1052,7 +1046,7 @@ fn executable_localizes_team_help_from_the_command_tree() {
         for text in [&delete, &moving] {
             assert!(text.contains("Task"), "{text}");
         }
-        assert!(help("team", "close").contains("TEAM-ID"));
+        assert!(help("team", "close").contains("NAME-OR-ID"));
         for text in [create, add, delete, moving] {
             for raw in [
                 "--node-id",
@@ -10127,7 +10121,9 @@ mod worker_connection {
         let diagnostic = String::from_utf8_lossy(&no_result.stderr);
         assert!(diagnostic.contains("task_result_required"), "{diagnostic}");
         assert!(
-            diagnostic.contains("azami task close --help"),
+            diagnostic.contains(&format!(
+                "azami task cancel 'task:assign-fixture' --team='{run}' --reason 'REASON'"
+            )),
             "{diagnostic}"
         );
 
@@ -11062,7 +11058,15 @@ mod worker_connection {
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
 
-        let close_pending = ["task", "close", "task:assign-input-fixture", "--team", run];
+        let close_pending = [
+            "task",
+            "close",
+            "task:assign-input-fixture",
+            "--team",
+            run,
+            "--command-id",
+            "close-input-fixture",
+        ];
         let (close_json, close_en, close_ja) = tokio::join!(
             invoke("lead-pane", &close_pending, None),
             invoke_with_format("lead-pane", &["--lang", "en"], &close_pending, None),
@@ -11079,22 +11083,26 @@ mod worker_connection {
             report["next_commands"],
             serde_json::json!([format!("azami team show '{run}'")])
         );
-        for (output, wait, retry) in [
+        let retry = format!(
+            "azami task close 'task:assign-input-fixture' --team='{run}' --command-id='close-input-fixture'"
+        );
+        assert_eq!(report["retry_same_command"], retry);
+        for (output, receipt, settle) in [
             (
                 close_en,
-                "Check the Receipt with the command below",
-                "run the same command again once it is recorded",
+                "check the Receipt",
+                "after the reservation and grace period",
             ),
             (
                 close_ja,
-                "下のコマンドで Receipt を確かめ",
-                "記録されていたら同じコマンドをもう一度",
+                "Receipt を確認してください",
+                "入力の期限と猶予の後に",
             ),
         ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
-            for expected in [delivery, wait, retry, "azami team show"] {
+            for expected in [delivery, receipt, settle, retry.as_str(), "azami team show"] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
             }
             assert!(
@@ -14538,7 +14546,7 @@ fn team_selectors_explain_invalid_input_and_reject_old_flags() {
     for (action, placeholder) in [
         ("show", "NAME-OR-ID"),
         ("create", "NAME-OR-ID"),
-        ("close", "TEAM-ID"),
+        ("close", "NAME-OR-ID"),
         ("rename", "TEAM-ID"),
     ] {
         let output = fixture
