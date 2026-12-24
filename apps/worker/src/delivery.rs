@@ -4758,6 +4758,14 @@ pub mod native_input {
                     DeliveryFrame::parse(&text).unwrap().delivery_id(),
                     offer.delivery_id
                 );
+                offer.message.get_or_insert_default().body.clear();
+                let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
+                assert!(!text.contains(reason));
+                assert!(text.contains("azami task list") && text.contains(" --all"));
+                assert_eq!(
+                    DeliveryFrame::parse(&text).unwrap().delivery_id(),
+                    offer.delivery_id
+                );
                 offer.purpose = 999.into();
                 assert!(matches!(
                     render_delivery_text(&offer, &"a".repeat(64), &catalog),

@@ -994,7 +994,7 @@ worker-delivery-input-reason = { $reason ->
 
 cli-error-task-close-input-unresolved =
     入力の結果が未確定です。下の team show で Receipt を確認してください。
-    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は理由を指定して Task を取り消してください。
+    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は Task を取り消してください。
 cli-error-task-close-input-active = Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。

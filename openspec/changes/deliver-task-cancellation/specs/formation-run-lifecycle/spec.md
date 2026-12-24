@@ -3,15 +3,15 @@
 ### Requirement: Cancel an open Assignment
 
 The server SHALL allow the authenticated Run Operator or its current coordinator
-to cancel an open Assignment with a nonblank reason. It SHALL record a versioned
-cancellation Event with the actor, Assignment, reason, and command identity. A
+to cancel an open Assignment with an optional reason. It SHALL record a versioned
+cancellation Event with the actor, Assignment, any supplied reason, and command identity. A
 canceled Assignment SHALL count as terminal for Run end. Prior Reports and
 Delivery evidence SHALL remain readable. The same transaction SHALL register one cancellation notice for the current assignee, independently eligible for Delivery after Task closure.
 
 #### Scenario: Cancel work without a Result Report
 
 - **GIVEN** an open Assignment with no Result Report and no unresolved Delivery input
-- **WHEN** the Run Operator or current coordinator cancels it with a reason
+- **WHEN** the Run Operator or current coordinator cancels it with or without a reason
 - **THEN** the server records one cancellation Event
 - **AND** later Reports and new work Delivery admissions for the Assignment are rejected; only the causally linked cancellation notice is eligible for new input
 - **AND** the Run can end when all other end conditions are met
@@ -38,7 +38,7 @@ Delivery evidence SHALL remain readable. The same transaction SHALL register one
 #### Scenario: Expose cancellation only to its authorized readers
 
 - **WHEN** the Operator or current coordinator reads Run status
-- **THEN** the latest cancellation and its reason are available regardless of the Assignment recipient
+- **THEN** the latest cancellation and any supplied reason are available regardless of the Assignment recipient
 - **WHEN** another Member reads Run status or their inbox
 - **THEN** cancellation details are available only for Assignments they own
 

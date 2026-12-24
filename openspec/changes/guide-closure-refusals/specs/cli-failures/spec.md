@@ -7,7 +7,7 @@ Closure and Member removal diagnostics SHALL explain the blocker in English and 
 #### Scenario: Task closure lacks a Result or is waiting for an input outcome
 
 - **WHEN** Task closure is refused for a missing Result
-- **THEN** the diagnostic explains that cancellation with a reason can end the Task when no Result will follow
+- **THEN** the diagnostic explains that cancellation can end the Task when no Result will follow
 - **AND** when input is still unresolved, the diagnostic explains when to repeat the original close and includes its original Command ID and target
 
 #### Scenario: Team closure or Member removal is blocked
