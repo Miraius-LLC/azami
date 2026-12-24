@@ -56,16 +56,14 @@ impl Order<'_> {
 }
 
 pub async fn run(binary: &Path, peer: &Path, providers: &[&Provider]) -> Result<()> {
-    let recipient = providers
-        .iter()
-        .copied()
-        .find(|provider| provider.holds_turn())
-        .ok_or_else(|| io::Error::other("No substitute can hold a turn"))?;
-    let sender = providers
-        .iter()
-        .copied()
-        .find(|provider| !std::ptr::eq(*provider, recipient))
-        .ok_or_else(|| io::Error::other("No second substitute is available"))?;
+    let [first, second] = providers else {
+        return Err(io::Error::other("Runner did not assign the restart seats").into());
+    };
+    let (sender, recipient) = if first.holds_turn() {
+        (*second, *first)
+    } else {
+        (*first, *second)
+    };
     let previous = env::var_os(PREVIOUS_BINARY);
     let [server_only, server_first, worker_first] = RESTARTS;
     let ordinary = [
@@ -125,7 +123,7 @@ async fn exercise(
 ) -> Result<()> {
     world.start_worker().await?;
     let (reviewer, gate) = recipient
-        .start_with_held_turn(world, "reviewer", HELD_PREFIX)
+        .start_with_held_input(world, "reviewer", HELD_PREFIX)
         .await?;
     let mut windows = [
         sender.start(world, "coordinator").await?,

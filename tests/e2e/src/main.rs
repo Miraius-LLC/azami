@@ -41,8 +41,11 @@ fn main() -> ExitCode {
             {
                 print!("\t@substitute");
             }
-            if matches!(*scenario, "member/move" | "server/restart") {
+            if *scenario == "member/move" {
                 print!("\t@distinct");
+            }
+            if matches!(*scenario, "message/list" | "message/write") {
+                print!("\t@controlled-events");
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             for event in match *scenario {

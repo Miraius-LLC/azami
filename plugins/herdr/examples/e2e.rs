@@ -181,6 +181,9 @@ fn list_scenarios() {
     }
     for scenario in MESSAGE_ACTIONS {
         print!("{scenario}");
+        if matches!(scenario, "message/list" | "message/write") {
+            print!("\t@controlled-events");
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         for event in match scenario {
             "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),

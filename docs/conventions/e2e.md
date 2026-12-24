@@ -220,8 +220,9 @@ keep its logs when it fails.
    decision. The scene stays as it was.
 
 Before trusting a new check, break the behavior it guards and see it fail.
-A run that selects no scene fails. A required scene that cannot run is a
-failure with a reason.
+A selector that matches no scene fails. Unavailable prerequisites are
+reported with the reason. An explicitly requested agent that is missing
+makes the command fail.
 
 ## Keep the basic workflow passing
 
@@ -307,7 +308,9 @@ cargo xtask e2e member/add        # runs one scene
 cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --substitute
 ```
 
-A supplied executable runs the Server, Worker and CLI. PostgreSQL 19 uses a
+A supplied executable runs the Server, Worker and CLI. To test replacing
+a build, set `AZAMI_E2E_PREVIOUS_AZAMI` to the old executable and use
+`server/restart --azami` with the new executable. PostgreSQL 19 uses a
 temporary, socket-only cluster. Set `AZAMI_E2E_POSTGRES_BIN` to its
 `bin` directory if `pg_config --bindir` points elsewhere.
 

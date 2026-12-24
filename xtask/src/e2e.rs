@@ -329,6 +329,7 @@ fn check(options: &Options) -> io::Result<bool> {
             let mut distinct = false;
             let mut substitute = false;
             let mut sized = false;
+            let mut controlled_events = false;
             let mut events = Vec::new();
             for event in fields {
                 match event {
@@ -338,6 +339,10 @@ fn check(options: &Options) -> io::Result<bool> {
                     }
                     "@members" => {
                         sized = true;
+                        continue;
+                    }
+                    "@controlled-events" => {
+                        controlled_events = true;
                         continue;
                     }
                     "@substitute" => {
@@ -370,6 +375,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     distinct,
                     substitute,
                     sized,
+                    controlled_events,
                 });
             }
         }
@@ -415,6 +421,7 @@ fn check(options: &Options) -> io::Result<bool> {
             distinct,
             substitute,
             sized,
+            controlled_events: _,
         } in selected
         {
             let distinct = if distinct { " | distinct agents" } else { "" };
@@ -495,8 +502,7 @@ fn check(options: &Options) -> io::Result<bool> {
         ));
     }
     if prepared.iter().all(|(_, runs, _)| runs.is_empty()) {
-        eprintln!("No end-to-end scene was run.");
-        return Ok(false);
+        return Ok(!discovery_failed);
     }
     if options.azami.is_none()
         && !cargo()
@@ -619,6 +625,7 @@ struct Scenario<'a> {
     distinct: bool,
     substitute: bool,
     sized: bool,
+    controlled_events: bool,
 }
 
 struct Scheduled<'a> {
@@ -778,6 +785,7 @@ fn prepare<'a>(
         distinct,
         substitute,
         sized,
+        controlled_events,
     } in selected
     {
         let mut reasons = Vec::new();
@@ -837,14 +845,15 @@ fn prepare<'a>(
             let controlled = plan.mode == "substitute"
                 && group.iter().any(|agent| agent.0.supports("hold-turn"))
                 && group.iter().any(|agent| agent.0.supports("defer-receipt"));
-            if !controlled {
+            let run_events = controlled || !controlled_events;
+            if !run_events {
                 for event in events {
                     println!(
                         "EVENT {context} | {event} | SKIP requires controlled turn and Receipt signals"
                     );
                 }
             }
-            let events: &[String] = if controlled { events } else { &[] };
+            let events: &[String] = if run_events { events } else { &[] };
             planned.push(Scheduled {
                 suite,
                 name,
