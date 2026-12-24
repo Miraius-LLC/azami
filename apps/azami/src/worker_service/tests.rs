@@ -10,10 +10,18 @@ struct FakeManager {
     stubborn: Cell<bool>,
     unknown_after_kill: Cell<bool>,
     replace_on_bootout: RefCell<Option<(PathBuf, Vec<u8>)>>,
+    inspections: Cell<usize>,
+    replace_on_inspection: RefCell<Option<(usize, Job)>>,
 }
 
 impl Manager for FakeManager {
     fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+        let count = self.inspections.get() + 1;
+        self.inspections.set(count);
+        let mut replacement = self.replace_on_inspection.borrow_mut();
+        if replacement.as_ref().is_some_and(|(at, _)| *at == count) {
+            *self.job.borrow_mut() = replacement.take().map(|(_, job)| job);
+        }
         Ok(self.job.borrow().clone())
     }
     fn action(&self, args: &[String]) -> Result<(), Error> {
@@ -761,6 +769,41 @@ async fn restart_rejects_a_symlinked_log_before_stopping_the_process() {
     ));
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(fs::read_to_string(foreign).unwrap(), "unchanged");
+}
+
+#[tokio::test]
+async fn restart_cannot_signal_a_label_replaced_after_the_initial_lookup() {
+    check_restart_rejects_replaced_label("running", Some(12345), 2).await;
+}
+
+#[tokio::test]
+async fn restart_cannot_kickstart_a_label_replaced_after_stop_confirmation() {
+    check_restart_rejects_replaced_label("stopped", None, 3).await;
+}
+
+async fn check_restart_rejects_replaced_label(state: &str, pid: Option<u32>, inspection: usize) {
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = "/bin/sh".into();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    {
+        let mut job = manager.job.borrow_mut();
+        let job = job.as_mut().unwrap();
+        job.pid = pid;
+        job.state = state.into();
+        let mut foreign = job.clone();
+        foreign.arguments = vec!["/usr/bin/true".into()];
+        manager
+            .replace_on_inspection
+            .replace(Some((inspection, foreign)));
+    }
+    assert!(matches!(
+        restart(&paths, &manager).await,
+        Err(Error::DefinitionConflict)
+    ));
+    assert!(manager.actions.borrow().is_empty());
 }
 
 /// Uses explicitly supplied builds and an unreachable disposable server endpoint.

@@ -734,21 +734,14 @@ async fn stop_process(
     paths: &Paths,
     manager: &impl Manager,
     budget: Duration,
+    expected: Option<&Manifest>,
 ) -> Result<(), Error> {
-    let (_, job) = owned(paths, manager)?;
-    stop_owned_process(paths, manager, budget, job)
-        .await
-        .map(|_| ())
-}
-
-async fn stop_owned_process(
-    paths: &Paths,
-    manager: &impl Manager,
-    budget: Duration,
-    job: Option<Job>,
-) -> Result<Option<Job>, Error> {
+    let (current, job) = owned(paths, manager)?;
+    if expected.is_some_and(|saved| current.as_ref() != Some(saved)) {
+        return Err(Error::DefinitionConflict);
+    }
     let Some(job) = job else {
-        return Ok(None);
+        return Ok(());
     };
     if job.pid.is_none() && job.state != "stopped" {
         return Err(Error::ManagerUnavailable);
@@ -768,16 +761,16 @@ async fn stop_owned_process(
                 return Err(Error::StopTimeout);
             }
             if observed.as_ref().is_none_or(|job| job.pid.is_none()) {
-                return Ok(observed);
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    Ok(Some(job))
+    Ok(())
 }
 
 async fn stop(paths: &Paths, manager: &impl Manager, budget: Duration) -> Result<(), Error> {
-    stop_process(paths, manager, budget).await?;
+    stop_process(paths, manager, budget, None).await?;
     if manager.inspect(paths)?.is_some() {
         manager.action(&["bootout".into(), paths.target()])?;
     }
@@ -1339,21 +1332,27 @@ async fn restart_owned(
     }
     prepare_logs(paths)?;
     let pid = job.as_ref().and_then(|job| job.pid);
-    let stopped = restart_request::stop(&paths.state, paths.uid, pid, async || {
-        stop_owned_process(paths, manager, STOP_BUDGET, job).await
+    restart_request::stop(&paths.state, paths.uid, pid, async || {
+        stop_process(paths, manager, STOP_BUDGET, Some(saved)).await
     })
     .await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
-    // The stop loop has already checked ownership and confirmed there is no PID.
-    if stopped.is_some() {
-        manager
-            .action(&["kickstart".into(), paths.target()])
-            .map_err(|_| Error::StartFailed)?;
-        wait_started(paths, manager).await.map(|_| ())
-    } else {
-        start(paths, manager).await.map(|_| ())
+    // Launchctl actions target the label, so recheck ownership after stopping.
+    let (current, job) = owned(paths, manager)?;
+    if current.as_ref() != Some(saved) {
+        return Err(Error::DefinitionConflict);
+    }
+    match job {
+        Some(job) if job.pid.is_none() && job.state == "stopped" => {
+            manager
+                .action(&["kickstart".into(), paths.target()])
+                .map_err(|_| Error::StartFailed)?;
+            wait_started(paths, manager).await.map(|_| ())
+        }
+        Some(_) => Err(Error::ManagerUnavailable),
+        None => start(paths, manager).await.map(|_| ()),
     }
 }
 
@@ -2659,7 +2658,7 @@ async fn apply_action(
                     .await
                     .map_err(Failure::Service)?;
             } else {
-                stop_process(paths, manager, STOP_BUDGET)
+                stop_process(paths, manager, STOP_BUDGET, None)
                     .await
                     .map_err(Failure::Service)?;
             }
