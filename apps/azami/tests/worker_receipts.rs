@@ -1398,7 +1398,16 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                         }
                     )
             }),
-            "the Ledger must record the payload-size reason in its versioned event"
+            "the Ledger must record the payload-size reason in its versioned event. Recorded deferrals: {:?}",
+            events
+                .iter()
+                .filter_map(|event| match &event.entry.event.transition {
+                    RunTransition::DeferDelivery { reason, .. } => {
+                        Some((event.schema_version, reason))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         );
         assert!(!Path::new(&marker).exists(), "queue input must not start");
 

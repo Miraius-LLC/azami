@@ -6543,7 +6543,7 @@ mod worker_connection {
         statements: usize,
         history_ranges: usize,
         nonempty_history_ranges: usize,
-        single_event_history_ranges: usize,
+        largest_history_range: u64,
         direct_report_inserts: usize,
         commits: usize,
         rollbacks: usize,
@@ -6646,8 +6646,8 @@ mod worker_connection {
                     assert_eq!(body, 12, "{command}");
                     count.entry.history_ranges
                 } else if keep_active && command == "member show" {
-                    // An exact cached snapshot skips its range entirely. A cold
-                    // Prepare can load one required range and one one-Event suffix.
+                    // The measured Team is already warm. Prepare can read the
+                    // three initial Events of each of the two other active Teams.
                     let prepare = count.entry.history_ranges;
                     let execute = count.body.history_ranges;
                     assert_eq!(
@@ -6655,12 +6655,10 @@ mod worker_connection {
                         "{command}: Prepare"
                     );
                     assert!(prepare <= 2, "{command}: Prepare ranges");
-                    if prepare == 2 {
-                        assert!(
-                            count.entry.single_event_history_ranges >= 1,
-                            "{command}: Prepare suffix"
-                        );
-                    }
+                    assert!(
+                        count.entry.largest_history_range <= 3,
+                        "{command}: Prepare rows"
+                    );
                     // Execute can see an Event committed after Prepare's snapshot.
                     assert_eq!(
                         execute, count.body.nonempty_history_ranges,
@@ -6757,11 +6755,9 @@ mod worker_connection {
                 };
                 if fields.history_range {
                     counts.history_ranges += 1;
+                    counts.largest_history_range = counts.largest_history_range.max(fields.rows);
                     if fields.rows > 0 {
                         counts.nonempty_history_ranges += 1;
-                        if fields.rows == 1 {
-                            counts.single_event_history_ranges += 1;
-                        }
                     }
                 }
                 if fields.direct_report_insert {
@@ -8852,11 +8848,13 @@ mod worker_connection {
                 .unwrap()
                 .unwrap();
             let operator_id = source.operator_id().unwrap().to_owned();
-            let actor = azami_formation::SeatingActor::Operator {
-                operator_id: operator_id.clone(),
-            };
-            let principal = azami_application::RunPrincipal::Operator {
-                operator_id: operator_id.clone(),
+            let role = source.start_facts().definition.coordinator.clone();
+            let member = source.occupant(&role).unwrap().clone();
+            let binding = source.seat_binding(&member).unwrap().clone();
+            let actor = azami_formation::SeatingActor::Member {
+                role: role.clone(),
+                member: member.clone(),
+                session_id: binding.session_id.clone(),
             };
             for index in 0..additional_teams {
                 let start_id = format!("additional-fixture-{index}");
@@ -8885,7 +8883,7 @@ mod worker_connection {
                             start: source.start_facts().clone(),
                             operator_id: operator_id.clone(),
                             communication_tag: None,
-                            source_run: None,
+                            source_run: Some(source.id().clone()),
                             seats,
                         },
                         azami_formation::TeamName::parse(&start_id).unwrap(),
@@ -8902,7 +8900,13 @@ mod worker_connection {
                                 command_id: &format!("close-fixture-{index}"),
                                 occurred_at: 2,
                             },
-                            &principal,
+                            &azami_application::RunPrincipal::Member {
+                                run: team.clone(),
+                                role: role.clone(),
+                                member: member.clone(),
+                                binding: binding.clone(),
+                                placement_event: None,
+                            },
                         )
                         .await
                         .unwrap();
