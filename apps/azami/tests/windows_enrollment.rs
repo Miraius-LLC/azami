@@ -61,6 +61,16 @@ struct Peer {
     completed: AtomicUsize,
     after_complete: Option<AfterComplete>,
     replace: bool,
+    #[cfg(feature = "bundled-herdr")]
+    worker_events: Mutex<Option<tokio::sync::mpsc::UnboundedSender<WorkerEvent>>>,
+}
+
+#[cfg(feature = "bundled-herdr")]
+#[derive(Debug, PartialEq, Eq)]
+enum WorkerEvent {
+    Connected { generation: String, observes: bool },
+    Observation(String),
+    Heartbeat(String),
 }
 
 fn protobuf(value: &impl Message) -> Response<Body> {
@@ -78,6 +88,13 @@ async fn rpc(
 ) -> Response<Body> {
     let procedure = uri.path();
     peer.calls.lock().unwrap().push(procedure.to_owned());
+    #[cfg(feature = "bundled-herdr")]
+    if let Some(events) = peer.worker_events.lock().unwrap().as_ref()
+        && let Some(response) = worker_rpc(procedure, &body, events)
+    {
+        assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {BEARER}"));
+        return response;
+    }
     if procedure == HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure {
         return protobuf(&HandshakeResponse {
             peer: PeerCompatibility {
@@ -146,6 +163,84 @@ async fn rpc(
     })
 }
 
+#[cfg(feature = "bundled-herdr")]
+fn worker_rpc(
+    procedure: &str,
+    body: &[u8],
+    events: &tokio::sync::mpsc::UnboundedSender<WorkerEvent>,
+) -> Option<Response<Body>> {
+    use azami_protocol::{
+        WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+        azami::v1::{
+            HandshakeRequest, ReportObservationsRequest, ReportObservationsResponse,
+            WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC, WORKER_SERVICE_WORKER_HEARTBEAT_SPEC,
+            WorkerConnection, WorkerHeartbeatRequest, WorkerHeartbeatResponse,
+            report_observations_response,
+        },
+    };
+
+    match procedure {
+        value if value == HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure => {
+            let request = HandshakeRequest::decode_from_slice(body).unwrap();
+            if request.worker.as_option().is_none() {
+                return None;
+            }
+            let observes = request
+                .peer
+                .capabilities
+                .iter()
+                .any(|capability| capability == WORKER_OBSERVATIONS_CAPABILITY);
+            let generation = if observes { "with-host" } else { "cli-only" }.to_owned();
+            events
+                .send(WorkerEvent::Connected {
+                    generation: generation.clone(),
+                    observes,
+                })
+                .unwrap();
+            Some(protobuf(&HandshakeResponse {
+                peer: PeerCompatibility {
+                    version: 1,
+                    minimum_supported_version: 1,
+                    capabilities: vec![
+                        WORKER_CONNECTION_CAPABILITY.to_owned(),
+                        WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+                    ],
+                    ..Default::default()
+                }
+                .into(),
+                worker: WorkerConnection {
+                    node_id: NODE.into(),
+                    generation,
+                    ..Default::default()
+                }
+                .into(),
+                outcome: Some(handshake_response::Outcome::NegotiatedVersion(1)),
+                ..Default::default()
+            }))
+        }
+        value if value == WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC.procedure => {
+            let request = ReportObservationsRequest::decode_from_slice(body).unwrap();
+            events
+                .send(WorkerEvent::Observation(request.connection_generation))
+                .unwrap();
+            Some(protobuf(&ReportObservationsResponse {
+                outcome: Some(report_observations_response::Outcome::AcceptedSequence(
+                    request.sequence,
+                )),
+                ..Default::default()
+            }))
+        }
+        value if value == WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure => {
+            let request = WorkerHeartbeatRequest::decode_from_slice(body).unwrap();
+            events
+                .send(WorkerEvent::Heartbeat(request.connection_generation))
+                .unwrap();
+            Some(protobuf(&WorkerHeartbeatResponse::default()))
+        }
+        _ => None,
+    }
+}
+
 fn set_read_only(path: &Path, read_only: bool) {
     let mut permissions = fs::metadata(path).unwrap().permissions();
     permissions.set_readonly(read_only);
@@ -174,6 +269,8 @@ impl Fixture {
             completed: AtomicUsize::new(0),
             after_complete,
             replace,
+            #[cfg(feature = "bundled-herdr")]
+            worker_events: Mutex::new(None),
         });
         let mut ca = rcgen::CertificateParams::default();
         ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -199,6 +296,12 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
+        let mut command = self.binary();
+        command.args(["--lang", "en"]);
+        command
+    }
+
+    fn binary(&self) -> Command {
         let root = self.profile.path();
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
@@ -210,7 +313,6 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env_remove("AZAMI_TOKEN")
             .current_dir(root)
-            .args(["--lang", "en"])
             .kill_on_drop(true);
         const { assert!(azami_config::TEST_FIXTURES_ENABLED) };
         fs::write(root.join(".azami-service-fixture"), "").unwrap();
@@ -302,6 +404,158 @@ impl Fixture {
         .await
         .expect("Worker registration did not finish")
     }
+}
+
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test]
+#[ignore = "uses the managed Worker pipes for an isolated Windows logon"]
+async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
+    use azami_protocol::azami::v1::{
+        WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC, WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC,
+    };
+    use tokio::time::{Instant, timeout_at};
+    use winsafe::{HPROCESSLIST, co};
+
+    let fixture = Fixture::new(None, false).await;
+    let root = fixture.profile.path();
+    let config = root.join(".config/azami/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        "version = 1\n[plugins.herdr.worker]\nenabled = true\n",
+    )
+    .unwrap();
+    fs::create_dir(root.join(".codex")).unwrap();
+    fs::create_dir(root.join(".claude")).unwrap();
+    let host_pipe = format!(r"\\.\pipe\azami-uninstall-fixture-{}", std::process::id());
+    let host = ServerOptions::new()
+        .first_pipe_instance(true)
+        .reject_remote_clients(true)
+        .create(&host_pipe)
+        .unwrap();
+    let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
+    *fixture.peer.worker_events.lock().unwrap() = Some(send);
+    let command = || {
+        let mut command = fixture.binary();
+        command
+            .env_remove("XDG_CONFIG_HOME")
+            .env("USERPROFILE", root)
+            .env("HOME", root)
+            .env("CODEX_HOME", root.join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
+            .env("HERDR_SOCKET_PATH", &host_pipe)
+            .env("HERDR_BIN_PATH", std::env::current_exe().unwrap());
+        command
+    };
+
+    OsKeyring
+        .write(&fixture.target(), &secrecy::SecretString::from(BEARER))
+        .unwrap();
+    fixture.seed_origin(&fixture.peer.origin).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let installed = timeout_at(deadline, command().args(["worker", "install"]).output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    let starts = root.join("scheduler-fixture-starts");
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
+    let mut old = command().arg("worker-login").spawn().unwrap();
+    async fn next(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<WorkerEvent>,
+        deadline: Instant,
+    ) -> WorkerEvent {
+        timeout_at(deadline, events.recv())
+            .await
+            .expect("the Worker did not reach the next phase")
+            .expect("the fixture stopped serving")
+    }
+    assert_eq!(
+        next(&mut events, deadline).await,
+        WorkerEvent::Connected {
+            generation: "with-host".into(),
+            observes: true,
+        }
+    );
+    loop {
+        if next(&mut events, deadline).await == WorkerEvent::Observation("with-host".into()) {
+            break;
+        }
+    }
+    let removed = timeout_at(
+        deadline,
+        command().args(["plugin", "uninstall", "herdr"]).output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(
+        timeout_at(deadline, old.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = false")
+    );
+    // The Scheduler fixture records the real restart request. Drive its
+    // worker-login action ourselves to keep a handle even when an assertion fails.
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "start\nstart\n");
+    while events.try_recv().is_ok() {}
+    fixture.peer.calls.lock().unwrap().clear();
+
+    let restart = async {
+        let mut worker = command().arg("worker-login").spawn().unwrap();
+        assert_eq!(
+            next(&mut events, deadline).await,
+            WorkerEvent::Connected {
+                generation: "cli-only".into(),
+                observes: false,
+            }
+        );
+        assert_eq!(
+            next(&mut events, deadline).await,
+            WorkerEvent::Heartbeat("cli-only".into())
+        );
+        let pid = worker.id().unwrap();
+        let mut snapshot =
+            HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None).unwrap();
+        assert_eq!(
+            snapshot
+                .iter_processes()
+                .map(Result::unwrap)
+                .filter(|entry| entry.th32ParentProcessID == pid)
+                .count(),
+            0
+        );
+        let stopped = command().args(["worker", "stop"]).output().await.unwrap();
+        assert!(stopped.status.success(), "{stopped:?}");
+        assert!(worker.wait().await.unwrap().success());
+        let calls = fixture.peer.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| {
+                    call.as_str() == WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC.procedure
+                        || call.as_str() == WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC.procedure
+                })
+                .count(),
+            0
+        );
+    };
+    timeout_at(deadline, async {
+        tokio::select! {
+            biased;
+            accepted = host.connect() => panic!("disabled Worker contacted Herdr: {accepted:?}"),
+            () = restart => {}
+        }
+    })
+    .await
+    .unwrap();
 }
 
 impl Drop for Fixture {
