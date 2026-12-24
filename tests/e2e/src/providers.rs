@@ -2,7 +2,7 @@ use std::{ffi::OsString, future::Future, io, path::Path, pin::Pin};
 
 use crate::{
     Member, Result, World,
-    world::{AgentMode, TerminalLauncher},
+    world::{AgentMode, LaunchTerminal, Terminal, TerminalLauncher},
 };
 
 pub mod claude;
@@ -13,7 +13,7 @@ type Launch = for<'a> fn(
     &'a World,
     &'a str,
     &'a [(&'a str, &'a str)],
-    Option<&'a TerminalLauncher<'a>>,
+    Option<LaunchTerminal<'a>>,
 ) -> LaunchResult<'a>;
 type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 
@@ -53,11 +53,29 @@ impl Provider {
         let launch = self
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
-        launch(world, name, &[], Some(launcher)).await
+        launch(world, name, &[], Some(LaunchTerminal::External(launcher))).await
     }
 
     pub fn terminal_agent(&self) -> &'static str {
         self.substitute
+    }
+
+    pub(crate) async fn reopen(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Terminal,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} cannot reopen in this mode", self.name)))?;
+        launch(
+            world,
+            name,
+            &[],
+            Some(LaunchTerminal::Reuse(Box::new(terminal))),
+        )
+        .await
     }
 
     fn launcher(&self, mode: AgentMode) -> Option<Launch> {

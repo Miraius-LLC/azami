@@ -65,24 +65,15 @@ async fn seat(
     lead: &mut Member,
     reviewer: &mut Member,
 ) -> Result<Team> {
-    use super::team::create::{adds, starts_team};
+    use crate::world::formation::SeatedTeam;
 
-    let id = starts_team(lead, "task-suite").await?;
-    let reviewer = adds(lead, reviewer, &id).await?;
-    let observer = provider.start(world, "observer").await?;
-    lead.await_targets(3).await?;
-    let added = lead
-        .invoke(
-            &["member", "add", "--team", &id, "--new-role", "observer"],
-            None,
-        )
-        .await?;
-    let observer_id = string(&added["result"]["added"][0]["member_id"])?.to_owned();
+    let mut observer = provider.start(world, "observer").await?;
+    let seated = SeatedTeam::seat(world, [lead, reviewer, &mut observer], "task-suite").await?;
     Ok(Team {
-        id,
-        reviewer,
+        id: seated.id,
+        reviewer: seated.reviewer_id,
         observer,
-        observer_id,
+        observer_id: seated.verifier_id,
     })
 }
 

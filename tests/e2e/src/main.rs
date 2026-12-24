@@ -9,6 +9,10 @@ const SCENARIOS: &[&str] = &[
     "task/read",
     "task/wait",
     "task/write",
+    "member/delete",
+    "member/move",
+    "member/show",
+    "team/close",
 ];
 
 fn main() -> ExitCode {
@@ -36,7 +40,7 @@ fn main() -> ExitCode {
 fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
     use azami_e2e::{
         providers,
-        scenarios::{task, team::create::seating_and_messages},
+        scenarios::{departures, task, team::create::exercises},
         world::{AgentMode, World},
     };
     let result = tokio::runtime::Builder::new_current_thread()
@@ -61,21 +65,25 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                             provider_a.name, provider_b.name
                         );
                         let peer = runner.with_file_name("azami-e2e-peer");
+                        if selection.starts_with("member/") || selection == "team/close" {
+                            departures(selection, binary, &peer, provider_b, provider_a).await?;
+                            continue;
+                        }
                         let mut world = match mode {
                             AgentMode::Substitute => World::start(binary, &peer).await?,
                             AgentMode::Real => World::start_real(binary, &peer).await?,
                         };
-                        let mut a = provider_a.start(&world, "a").await?;
-                        let mut b = provider_b.start(&world, "b").await?;
                         world.start_worker().await?;
-                        a.await_targets(2).await?;
                         if selection == "team/create" {
-                            seating_and_messages(&mut a, &mut b).await?;
+                            exercises(&world, provider_a, provider_b).await?;
                         } else {
+                            let mut a = provider_a.start(&world, "a").await?;
+                            let mut b = provider_b.start(&world, "b").await?;
+                            a.await_targets(2).await?;
                             task::run(selection, &world, provider_a, &mut a, &mut b).await?;
+                            a.stop().await?;
+                            b.stop().await?;
                         }
-                        a.stop().await?;
-                        b.stop().await?;
                         world.finish().await?;
                     }
                 }

@@ -214,6 +214,18 @@ Before trusting a new check, break the behavior it guards and see it fail.
 A run that selects no scene fails. Report passed, failed and skipped scenes
 separately.
 
+## Keep the basic workflow passing
+
+The baseline covers ordinary terminals and host panes. Create a Team by
+name, add Members, deliver and read one Message in each direction, and
+assign a Task that returns a Result and closes. Leave and close the Team,
+then form it again in the same window. Verify Messages and Tasks again after
+restarting the Server, Worker, host or agent, or replacing the build.
+
+Every scene that passes the baseline must keep passing. If a change makes
+one fail, remove that change from the integration. Track an existing
+failure with the step where it will be fixed.
+
 ## Run it
 
 ```sh

@@ -1,0 +1,115 @@
+//! Public CLI setup for Teams in the process harness.
+
+use serde_json::Value;
+use std::io;
+
+use crate::{
+    Member, Result, World,
+    team::{Seat, TeamCheck, assert_team_alive},
+};
+
+use super::departure::{assert_unseated, ready_target};
+
+pub struct SeatedTeam {
+    pub id: String,
+    pub reviewer_id: String,
+    pub verifier_id: String,
+}
+
+impl SeatedTeam {
+    pub async fn create(world: &World, windows: &mut [Member; 3], name: &str) -> Result<Self> {
+        let [lead, reviewer, verifier] = windows;
+        Self::seat(world, [lead, reviewer, verifier], name).await
+    }
+
+    pub(crate) async fn seat(
+        world: &World,
+        [lead, reviewer, verifier]: [&mut Member; 3],
+        name: &str,
+    ) -> Result<Self> {
+        ready_target(world, lead).await?;
+        let reviewer_target = ready_target(world, reviewer).await?;
+        let verifier_target = ready_target(world, verifier).await?;
+        let created = lead.invoke(&["team", "create", name], None).await?;
+        let id = created["result"]["team_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other(format!("missing Team ID: {created}")))?
+            .to_owned();
+        let reviewer_entry = format!("reviewer@{reviewer_target}");
+        let verifier_entry = format!("verifier@{verifier_target}");
+        let response = lead
+            .invoke(
+                &[
+                    "member",
+                    "add",
+                    "--team",
+                    &id,
+                    "--new-role",
+                    &reviewer_entry,
+                    "--new-role",
+                    &verifier_entry,
+                ],
+                None,
+            )
+            .await?;
+        let reviewer_id = addition(&response, "reviewer")?;
+        let verifier_id = addition(&response, "verifier")?;
+        Ok(Self {
+            id,
+            reviewer_id,
+            verifier_id,
+        })
+    }
+
+    pub async fn check_alive(
+        &self,
+        windows: &mut [Member; 3],
+        others: &[Member],
+        other_teams: &[&str],
+        previous: &[String],
+        foreign_inputs: &[&str],
+    ) -> Result<()> {
+        let [lead, reviewer, verifier] = windows;
+        let other_windows: Vec<_> = others.iter().collect();
+        let previous_teams: Vec<_> = previous.iter().map(String::as_str).collect();
+        assert_team_alive(
+            TeamCheck {
+                team: &self.id,
+                other_windows: &other_windows,
+                other_teams,
+                previous_teams: &previous_teams,
+                foreign_inputs,
+            },
+            [
+                Seat::new("lead", lead),
+                Seat::new(&self.reviewer_id, reviewer),
+                Seat::new(&self.verifier_id, verifier),
+            ],
+        )
+        .await
+    }
+
+    pub async fn close(&self, windows: &mut [Member; 3]) -> Result<()> {
+        let [lead, ..] = windows;
+        lead.invoke(&["team", "close", &self.id], None).await?;
+        let history = lead.invoke(&["team", "show", &self.id], None).await?;
+        let status = &history["result"]["contexts"][0]["result"];
+        assert_eq!(status["team_id"], self.id, "{history}");
+        assert_eq!(status["ended"], true, "{history}");
+        for window in windows {
+            assert_unseated(window).await?;
+        }
+        Ok(())
+    }
+}
+
+fn addition(response: &Value, role: &str) -> Result<String> {
+    response["result"]["added"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["role_id"] == role)
+        .and_then(|row| row["member_id"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("missing added Role {role}: {response}")).into())
+}
