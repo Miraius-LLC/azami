@@ -1,4 +1,19 @@
-use std::{ffi::OsString, future::Future, io, path::Path, pin::Pin};
+use std::{
+    env,
+    ffi::OsString,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::Duration,
+};
+
+use crate::peer::invalid;
+use tokio::{
+    io::{AsyncBufReadExt as _, BufReader},
+    net::{UnixListener, UnixStream},
+    time::{Instant, timeout_at},
+};
 
 use crate::{
     Member, Result, World,
@@ -53,6 +68,7 @@ pub struct Provider {
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
+    held_input_launch: Option<HeldLaunch>,
     receipt_gate: Option<ReceiptGate>,
     input_body: fn(&str) -> &str,
 }
@@ -75,6 +91,21 @@ impl Provider {
         let launch = self
             .held_launch
             .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
+        launch(world, name, prefix, QueueReply::Send).await
+    }
+
+    /// Keep matching input in the substitute receiver until the gate is released.
+    pub async fn start_with_held_input(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_input_launch
+            .or(self.held_launch)
+            .filter(|_| world.agents() == AgentMode::Substitute)
+            .ok_or_else(|| io::Error::other("provider cannot hold input"))?;
         launch(world, name, prefix, QueueReply::Send).await
     }
 
@@ -338,4 +369,94 @@ pub(crate) fn stage_real(world: &World) -> Result<()> {
         }
     }
     Ok(())
+}
+
+impl QueueReply {
+    fn signal(self) -> &'static str {
+        match self {
+            Self::Send => "queued\n",
+            Self::Drop => "queued-reply-dropped\n",
+        }
+    }
+}
+
+struct InputGate {
+    queued: UnixListener,
+    queued_path: PathBuf,
+    release_path: PathBuf,
+    deadline: Instant,
+    reply: QueueReply,
+}
+
+impl InputGate {
+    fn new(world: &World, member: &str, reply: QueueReply) -> Result<Self> {
+        let queued_path = world.root().join("held-queue.sock");
+        Ok(Self {
+            queued: UnixListener::bind(&queued_path)?,
+            queued_path,
+            release_path: world.root().join(member).join("turn.sock"),
+            deadline: world.deadline,
+            reply,
+        })
+    }
+
+    fn environment<'a>(&'a self, prefix: &'a str) -> Result<Vec<(&'a str, &'a str)>> {
+        let queued_path = self.queued_path.to_str().ok_or_else(invalid)?;
+        let mut environment = vec![
+            ("AZAMI_E2E_HOLD_TURN_INPUT", prefix),
+            ("AZAMI_E2E_QUEUED_SIGNAL", queued_path),
+        ];
+        if matches!(self.reply, QueueReply::Drop) {
+            environment.push(("AZAMI_E2E_DROP_QUEUE_REPLY", "1"));
+        }
+        Ok(environment)
+    }
+
+    async fn wait_for_queue_signal(&self) -> Result<()> {
+        timeout_at(
+            self.deadline.min(Instant::now() + Duration::from_secs(8)),
+            async {
+                let (socket, _) = self.queued.accept().await?;
+                read_turn_signal(socket, self.reply.signal()).await
+            },
+        )
+        .await
+        .map_err(|_| io::Error::other("the provider did not acknowledge the held input"))??;
+        Ok(())
+    }
+
+    async fn release_turn(&self) -> Result<()> {
+        timeout_at(self.deadline, async {
+            let socket = UnixStream::connect(&self.release_path).await?;
+            read_turn_signal(socket, "released\n").await
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+impl HeldTurn for InputGate {
+    fn wait_for_queue(&self) -> ActionResult<'_> {
+        Box::pin(self.wait_for_queue_signal())
+    }
+
+    fn release(&self) -> ActionResult<'_> {
+        Box::pin(self.release_turn())
+    }
+}
+
+async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<()> {
+    let mut received = String::new();
+    BufReader::new(socket).read_line(&mut received).await?;
+    if received != expected {
+        return Err(io::Error::other(format!(
+            "Expected held input signal {expected:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn holds_input(body: &str) -> bool {
+    env::var("AZAMI_E2E_HOLD_TURN_INPUT")
+        .is_ok_and(|prefix| body.lines().any(|line| line.starts_with(&prefix)))
 }
