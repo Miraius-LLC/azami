@@ -24,6 +24,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 pub struct World {
     server: Child,
     worker: Option<Child>,
+    connected: std::sync::Arc<tokio::sync::Notify>,
     binary: PathBuf,
     pub peer: PathBuf,
     pub deadline: Instant,
@@ -75,20 +76,23 @@ impl World {
         drop((api, health));
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut server = command(&path, &origin, &binary)?
-            .args(["server", "start", "--config", "server.toml"])
+            .args(["--lang", "en", "server", "start", "--config", "server.toml"])
             .stderr(Stdio::inherit())
             .stdout(Stdio::piped())
             .spawn()?;
+        let connected = std::sync::Arc::new(tokio::sync::Notify::new());
         follow(
             &mut server,
             deadline,
             "Server listening",
             path.join("server.log"),
+            connected.clone(),
         )
         .await?;
         let world = Self {
             server,
             worker: None,
+            connected,
             binary,
             peer,
             deadline,
@@ -99,12 +103,22 @@ impl World {
         Ok(world)
     }
 
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
     pub fn root(&self) -> &Path {
         self.root.path()
     }
 
     pub fn cli(&self) -> Result<Command> {
-        self.command(&self.binary)
+        let mut command = self.command(&self.binary)?;
+        command.args(["--lang", "en"]);
+        Ok(command)
     }
 
     pub fn command(&self, program: &Path) -> Result<Command> {
@@ -112,8 +126,16 @@ impl World {
     }
 
     pub fn terminal(&self, program: &Path) -> Result<(Command, fs::File)> {
+        self.terminal_with_profile(program, &self.root().join("sandbox.sb"))
+    }
+
+    pub fn terminal_with_profile(
+        &self,
+        program: &Path,
+        profile: &Path,
+    ) -> Result<(Command, fs::File)> {
         let (master, slave) = pty::open_pty()?;
-        let mut command = self.command(&self.peer)?;
+        let mut command = command_in_profile(self.root(), &self.origin, &self.peer, profile)?;
         command
             .arg("terminal")
             .arg(program)
@@ -135,15 +157,14 @@ impl World {
         let mut worker = command
             .args(["worker", "start", "--json"])
             .stderr(Stdio::inherit())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .spawn()?;
-        follow(
-            &mut worker,
-            self.deadline,
-            "connected",
-            self.root().join("worker.log"),
-        )
-        .await?;
+        timeout_at(self.deadline, async {
+            tokio::select! {
+                () = self.connected.notified() => Ok(()),
+                status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
+            }
+        }).await.map_err(|_| io::Error::other("Server did not report a Worker connection"))??;
         self.worker = Some(worker);
         Ok(())
     }
@@ -162,8 +183,12 @@ impl World {
     }
 
     async fn enroll(&self) -> Result<()> {
-        let (mut request, master) = self.terminal(&self.binary)?;
-        let mut request = request.args(["node", "add", &self.origin]).spawn()?;
+        let (mut requester, master) = self.terminal(&self.binary)?;
+        let mut request = requester
+            .args(["--lang", "en", "node", "add", &self.origin, "--executable"])
+            .arg(self.root().join("unavailable-worker"))
+            .spawn()?;
+        drop(requester);
         let mut request_terminal = Console::new(master)?;
         request_terminal
             .until("Waiting for approval.", self.deadline)
@@ -180,10 +205,19 @@ impl World {
         let code = line("Approval code ")?;
         let phrase = line("Verification phrase ")?;
 
-        let (mut approve, master) = self.terminal(&self.binary)?;
-        let mut approve = approve
-            .args(["server", "node", "add", "--config", "server.toml"])
+        let (mut approver, master) = self.terminal(&self.binary)?;
+        let mut approve = approver
+            .args([
+                "--lang",
+                "en",
+                "server",
+                "node",
+                "add",
+                "--config",
+                "server.toml",
+            ])
             .spawn()?;
+        drop(approver);
         let mut approval = Console::new(master)?;
         approval.until("Approval code:", self.deadline).await?;
         approval.send(&code)?;
@@ -195,11 +229,27 @@ impl World {
         request_terminal
             .until("Registration is ready", self.deadline)
             .await?;
+        // The deliberately absent installed Worker leaves the enrolled Node
+        // available for a disposable foreground Worker.
+        request_terminal
+            .until_any(
+                &[
+                    "service_executable_unavailable",
+                    "service_manager_unavailable",
+                    "service_definition_conflict",
+                ],
+                self.deadline,
+            )
+            .await?;
         timeout_at(self.deadline, async {
-            if approve.wait().await?.success() && request.wait().await?.success() {
+            let approved = approve.wait().await?;
+            let registered = request.wait().await?;
+            if approved.success() && registered.code() == Some(5) {
                 Ok(())
             } else {
-                Err(io::Error::other("code enrollment failed"))
+                Err(io::Error::other(format!(
+                    "Unexpected enrollment exits: approval {approved}, registration {registered}"
+                )))
             }
         })
         .await??;
@@ -230,6 +280,9 @@ impl World {
             .env("AZAMI_E2E_CLAUDE_SOCKET", directory.join("claude.sock"))
             .stdout(fs::File::create(directory.join("stdout.log"))?)
             .stderr(fs::File::create(directory.join("stderr.log"))?);
+        if std::env::var("AZAMI_E2E_DROP_INPUT").as_deref() == Ok(name) {
+            command.env("AZAMI_E2E_DROP_INPUT", "1");
+        }
         let mut child = command.spawn()?;
         let stream = timeout_at(self.deadline, async {
             tokio::select! {
@@ -247,6 +300,8 @@ impl World {
             .and_then(|pid| u32::try_from(pid).ok())
             .ok_or_else(|| io::Error::other("terminal peer PID is unavailable"))?;
         Ok(Member {
+            provider: None,
+            session_id: None,
             pid,
             child,
             _terminal: master,
@@ -264,10 +319,19 @@ fn stage(source: &Path, destination: PathBuf) -> io::Result<PathBuf> {
 }
 
 fn command(root: &Path, origin: &str, program: &Path) -> Result<Command> {
+    command_in_profile(root, origin, program, &root.join("sandbox.sb"))
+}
+
+fn command_in_profile(
+    root: &Path,
+    origin: &str,
+    program: &Path,
+    _profile: &Path,
+) -> Result<Command> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = Command::new("/usr/bin/sandbox-exec");
-        command.arg("-f").arg(root.join("sandbox.sb")).arg(program);
+        command.arg("-f").arg(_profile).arg(program);
         command
     };
     #[cfg(not(target_os = "macos"))]
@@ -293,7 +357,13 @@ fn command(root: &Path, origin: &str, program: &Path) -> Result<Command> {
     Ok(command)
 }
 
-async fn follow(child: &mut Child, deadline: Instant, expected: &str, log: PathBuf) -> Result<()> {
+async fn follow(
+    child: &mut Child,
+    deadline: Instant,
+    expected: &str,
+    log: PathBuf,
+    connected: std::sync::Arc<tokio::sync::Notify>,
+) -> Result<()> {
     use std::io::Write as _;
     let stream: Box<dyn tokio::io::AsyncRead + Send + Unpin> =
         if let Some(stderr) = child.stderr.take() {
@@ -322,6 +392,11 @@ async fn follow(child: &mut Child, deadline: Instant, expected: &str, log: PathB
     }
     tokio::spawn(async move {
         while let Ok(Some(line)) = lines.next_line().await {
+            if serde_json::from_str::<Value>(&line)
+                .is_ok_and(|value| value["fields"]["event"] == "worker_connected")
+            {
+                connected.notify_one();
+            }
             let _ = writeln!(file, "{line}");
         }
     });
@@ -343,13 +418,13 @@ fn install_tls(root: &Path) -> Result<()> {
     Ok(())
 }
 
-struct Console {
+pub struct Console {
     master: fs::File,
     output: String,
 }
 
 impl Console {
-    fn new(master: fs::File) -> Result<Self> {
+    pub fn new(master: fs::File) -> Result<Self> {
         use rustix::fs::{OFlags, fcntl_setfl};
         fcntl_setfl(&master, OFlags::NONBLOCK)?;
         Ok(Self {
@@ -358,17 +433,21 @@ impl Console {
         })
     }
 
-    async fn until(&mut self, expected: &str, deadline: Instant) -> Result<()> {
+    pub async fn until(&mut self, expected: &str, deadline: Instant) -> Result<()> {
+        self.until_any(&[expected], deadline).await
+    }
+
+    async fn until_any(&mut self, expected: &[&str], deadline: Instant) -> Result<()> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         use std::io::Read as _;
 
         let mut master = self.master.try_clone()?;
         let mut output = self.output.as_bytes().to_vec();
-        let expected = expected.to_owned();
+        let expected: Vec<_> = expected.iter().map(|value| (*value).to_owned()).collect();
         self.output = tokio::task::spawn_blocking(move || -> io::Result<String> {
             loop {
                 let text = String::from_utf8_lossy(&output);
-                if text.contains(&expected) {
+                if expected.iter().any(|marker| text.contains(marker)) {
                     return Ok(text.into_owned());
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -379,7 +458,7 @@ impl Console {
                 let mut fds = [PollFd::new(&master, PollFlags::IN)];
                 if remaining.is_zero() || poll(&mut fds, Some(&interval))? == 0 {
                     return Err(io::Error::other(format!(
-                        "console did not reach {expected}: {text}"
+                        "console did not reach {expected:?}"
                     )));
                 }
                 let mut buffer = [0; 2048];
@@ -392,7 +471,7 @@ impl Console {
                         ) => {}
                     outcome => {
                         return Err(io::Error::other(format!(
-                            "console ended before {expected}: {outcome:?}; {text}"
+                            "console ended before {expected:?}: {outcome:?}"
                         )));
                     }
                 }
@@ -402,7 +481,7 @@ impl Console {
         Ok(())
     }
 
-    fn send(&self, input: &str) -> Result<()> {
+    pub fn send(&self, input: &str) -> Result<()> {
         use std::io::Write as _;
         writeln!(&self.master, "{input}")?;
         Ok(())
@@ -410,6 +489,8 @@ impl Console {
 }
 
 pub struct Member {
+    provider: Option<&'static str>,
+    session_id: Option<String>,
     pub pid: u32,
     child: Child,
     _terminal: fs::File,
@@ -420,24 +501,58 @@ pub struct Member {
 }
 
 impl Member {
+    pub fn with_identity(mut self, provider: &'static str, session_id: String) -> Self {
+        self.provider = Some(provider);
+        self.session_id = Some(session_id);
+        self
+    }
+
+    pub fn provider(&self) -> Option<&str> {
+        self.provider
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
     pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        let mut line = json!({"args":args,"stdin":stdin}).to_string();
-        line.push('\n');
-        let mut response = String::new();
-        timeout_at(self.deadline, async {
-            self.cli.get_mut().write_all(line.as_bytes()).await?;
-            self.cli.read_line(&mut response).await
-        })
-        .await
-        .map_err(|_| io::Error::other(format!("CLI timed out: {args:?}")))??;
-        let output: Value = serde_json::from_str(&response)
-            .map_err(|error| io::Error::other(format!("No CLI reply for {args:?}: {error}")))?;
+        let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
         if output["status"] != 0 {
             return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
         }
         Ok(serde_json::from_str(
             output["stdout"].as_str().unwrap_or(""),
         )?)
+    }
+
+    /// Wait for readiness reported by the public window inventory.
+    pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        loop {
+            let output = invoke_peer(&mut self.cli, deadline, &["pane", "list"], None).await?;
+            let field = if output["status"] == 0 {
+                "stdout"
+            } else {
+                "stderr"
+            };
+            let report: Value = serde_json::from_str(output[field].as_str().unwrap_or(""))?;
+            if output["status"] == 0 {
+                if report["result"]["targets"]
+                    .as_array()
+                    .is_some_and(|targets| targets.len() >= expected)
+                {
+                    return Ok(());
+                }
+            } else if report["code"] != "client_unavailable" {
+                return Err(io::Error::other(format!("window inventory failed: {report}")).into());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(format!(
+                    "window inventory did not show {expected} targets: {report}"
+                ))
+                .into());
+            }
+        }
     }
 
     pub async fn sends_to(&mut self, recipient: &str, body: &str) -> Result<String> {
@@ -490,4 +605,24 @@ impl Member {
         self.child.kill().await?;
         Ok(())
     }
+}
+
+pub async fn invoke_peer(
+    stream: &mut BufReader<UnixStream>,
+    deadline: Instant,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<Value> {
+    let mut line = json!({"args":args,"stdin":stdin}).to_string();
+    line.push('\n');
+    let mut response = String::new();
+    timeout_at(deadline, async {
+        stream.get_mut().write_all(line.as_bytes()).await?;
+        stream.read_line(&mut response).await
+    })
+    .await
+    .map_err(|_| io::Error::other(format!("CLI timed out: {args:?}")))??;
+    let output: Value = serde_json::from_str(&response)
+        .map_err(|error| io::Error::other(format!("No CLI reply for {args:?}: {error}")))?;
+    Ok(output)
 }

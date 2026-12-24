@@ -10,4 +10,5 @@ pub async fn start(world: &World, name: &str) -> Result<Member> {
             &[("AZAMI_E2E_THREAD", &session)],
         )
         .await
+        .map(|member| member.with_identity("codex", session))
 }

@@ -10,4 +10,5 @@ pub async fn start(world: &World, name: &str) -> Result<Member> {
             &[("CLAUDE_CODE_SESSION_ID", &session)],
         )
         .await
+        .map(|member| member.with_identity("claude-code", session))
 }

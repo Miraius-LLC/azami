@@ -62,7 +62,7 @@ pub(super) async fn cli_control() -> io::Result<()> {
         let request: Value = serde_json::from_str(&line)?;
         let args = request["args"].as_array().ok_or_else(invalid)?;
         let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
-        command.arg("--json");
+        command.args(["--lang", "en", "--json"]);
         for arg in args {
             command.arg(arg.as_str().ok_or_else(invalid)?);
         }

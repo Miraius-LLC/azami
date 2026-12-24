@@ -3,6 +3,8 @@ use std::io;
 use crate::{Member, Result};
 
 pub async fn seating_and_messages(a: &mut Member, b: &mut Member) -> Result<()> {
+    eprintln!("A inventory: {}", a.invoke(&["pane", "list"], None).await?);
+    eprintln!("B inventory: {}", b.invoke(&["pane", "list"], None).await?);
     let team = starts_team(a, "example").await?;
     println!("PASS starts_team");
     let reviewer = adds(a, b, &team).await?;

@@ -18,6 +18,7 @@ async fn main() -> azami_e2e::world::Result<()> {
             let mut a = (provider_a.start)(&world, "a").await?;
             let mut b = (provider_b.start)(&world, "b").await?;
             world.start_worker().await?;
+            a.await_targets(2).await?;
             seating_and_messages(&mut a, &mut b).await?;
             a.stop().await?;
             b.stop().await?;
