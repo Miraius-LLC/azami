@@ -9,7 +9,7 @@ follow it consistently.
 
 ## What Changes
 
-- Follow the [Stage 1 table](../rename-run-to-team/design.md#stage-1-authoritative-command-table), with team/member/task/pane/skills object navigation and verb descriptions in object help.
+- Follow the [Stage 1 table](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table), with team/member/task/pane/skills object navigation and verb descriptions in object help.
 - Use task list/write/read, member show and team create/show/close; do not advertise removed forms or Stage 2 features. Display only canonical names, not hidden input aliases.
 - Separate short -h from detailed --help. Use -v/--version, never -V. Describe options on a flag line followed by an indented explanation, including placement restrictions such as root-only --lang immediately after azami.
 - End help with role-specific skills read commands, member show for unknown seats, and permission to skip rereading an already loaded skill.

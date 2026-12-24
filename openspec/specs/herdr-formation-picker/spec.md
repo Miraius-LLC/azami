@@ -31,7 +31,7 @@ Picker SHALL default to the invoking Herdr workspace and Git repository.
 The plugin SHALL use the Git common directory so linked worktrees count as
 one repository. Picker SHALL group the local windows by Herdr tab name in
 tab order and display one row per window, without row numbers or IDs.
-Each row SHALL display idle, working, blocked, or unknown with both text and
+Each row SHALL display idle, working, completed, blocked, or unknown with both text and
 color. The local inventory SHALL convey no seating authority.
 
 #### Scenario: Other locations have windows
@@ -66,6 +66,11 @@ color. The local inventory SHALL convey no seating authority.
 - **THEN** Picker shows the session's own Team name and Role using the existing seat discovery read
 - **AND** opening or refreshing the view does not change seating
 
+#### Scenario: Herdr reports a completed turn
+
+- **WHEN** Herdr reports the window's activity as done
+- **THEN** Picker shows the turn as completed and distinguishes it from idle and unknown activity
+
 ### Requirement: Inspect only authorized Teams
 
 Teams SHALL list authorized active Teams by their authoritative names and
@@ -95,15 +100,25 @@ local configuration or Herdr.
 
 - **WHEN** the user reads setup guidance
 - **THEN** it shows the keys configured for `azami.open`, or explains how to invoke the action and choose an unused binding when no key is configured
-- **AND** it names the display language and explains how to save a missing Operator credential
+- **AND** it shows the display language and its settings source
 - **AND** separate optional coexistence guidance describes `HERDR_AUTO_TITLE_PANES=false` without changing the environment or a pane label
-
 
 ### Requirement: Review and create a named Team
 
-Picker SHALL use one Formation TOML and the existing enrolled Worker create
-path. It SHALL display eligible vacant windows from the shared read and
-keep their exact binding revisions for submission.
+Picker SHALL support a name-only Team and an optional Formation TOML through
+the existing enrolled Worker create path. It SHALL display eligible vacant
+windows from the shared read and keep their exact binding revisions for submission.
+
+#### Scenario: Review a name-only Team
+
+- **WHEN** the user enters a valid Team name with no Formation file selected
+- **THEN** Picker reviews the same single-Role Formation as name-only CLI creation, with the invoking eligible window as coordinator
+- **AND** no create occurs until the user confirms the review
+
+#### Scenario: Select a Formation file
+
+- **WHEN** the user selects a valid Formation file with F
+- **THEN** Picker reviews the Roles and seating of that Formation
 
 #### Scenario: Confirm initial seating
 
@@ -169,45 +184,27 @@ use that tag. Picker controls SHALL use the current display language.
 
 ### Requirement: Review and close the current Team
 
-The Picker SHALL let the current Coordinator review closing their Team. It SHALL
-use authoritative Task and seating information and refuse confirmation when it
-cannot read a complete list of unfinished Tasks. It SHALL explain how to resolve
-unfinished Tasks, including Tasks with a Report still awaiting closure. Closing
-the Team keeps the windows and conversations open.
+Picker SHALL use the Server's close readiness and the reviewed seating revision.
+It SHALL mark missing Task descriptions as unavailable and identify how to
+resolve unfinished Tasks. Closing the Team leaves its windows open.
+
+#### Scenario: Review with missing Task descriptions
+
+- **WHEN** a Task description is unavailable in the review
+- **THEN** Picker marks the description as unavailable and follows the Server's close readiness
+- **AND** a refusal includes its reason and the CLI command for the same Team and authority
 
 #### Scenario: Confirm a Team close
 
-- **WHEN** the Coordinator confirms closure of a Team without unfinished work
-- **THEN** the Server records a localized one-line notice for each current seat using existing Messages
-- **AND** it waits at most five seconds for pane handoff before attempting Close under the existing writer checks
-- **AND** it reports the seats for which handoff was unconfirmed without preventing closure
+- **WHEN** the coordinator confirms and the Server accepts the reviewed closure
+- **THEN** the Server commits closure and its notices together under the Team close notice contract
+- **AND** the Picker reports the committed closure independently of notice receipt
 
-#### Scenario: An assignment arrives while the notices are being delivered
+#### Scenario: The review becomes stale
 
-- **WHEN** the final Close refuses after the original notices were recorded
-- **THEN** the Team remains active and the Server records one localized cancellation notice for the same seats
-- **AND** repeating the same confirmation does not record duplicate notices or closure
-
-#### Scenario: Seating changes before a Picker confirmation
-
-- **WHEN** the seating revision captured in the confirmation differs from the writer's current revision
-- **THEN** the Server refuses before recording any notices
-- **AND** the Picker requests a fresh review of the current seats
-
-#### Scenario: Seating changes while the notices are being delivered
-
-- **WHEN** a Member is seated, unseated, or placed again before the Close writer runs
-- **THEN** Close refuses and the Picker requests a fresh review of the current seats
-- **AND** the Server withdraws the advance notices that could still be offered
-- **AND** it corrects notices with confirmed or possible handoff at the original placements
-- **AND** the result lists the original Roles whose corrections are unconfirmed, including departed or replaced seats
-- **AND** after withdrawal commits, the Server waits for correction handoff only within the original five-second budget
-
-#### Scenario: A closure has no fresh notice result
-
-- **WHEN** the Client reconciles the original committed Command ID or uses a Server without closure notices
-- **THEN** the result distinguishes the unavailable per-seat outcomes from a Server that sent no notices
-- **AND** the Client still reports the successful Close
+- **WHEN** the seating revision no longer matches or unfinished work blocks closure
+- **THEN** the Server records no closure notices and the Picker explains the refusal
+- **AND** a stale seating revision requires a fresh review
 
 ### Requirement: Show the result and next action
 
@@ -268,12 +265,20 @@ Command ID until the outcome is known.
 
 - **WHEN** the invoking window belongs to a Member without seating authority
 - **THEN** Picker shows only the Team information available to that Member
-- **AND** it never submits an addition using separately saved Operator credentials
+- **AND** the Picker offers no write authority beyond that verified seat
 
 #### Scenario: The response is lost after confirmation
 
 - **WHEN** transport fails after the addition may have committed
-- **THEN** Picker reconciles the original Command ID and does not create another addition
+- **THEN** Picker reconciles the original Command ID against the confirmed targets, including after a window is renamed
+- **AND** the same Command ID with different Role-to-window assignments is rejected
+
+#### Scenario: Add distinct windows with the same label
+
+- **WHEN** the coordinator selects windows whose display labels match
+- **THEN** distinct Node and pane identities can be confirmed, and the review shows those identities beside the labels
+- **AND** both the window list and the review show the same row reference at the minimum review width
+- **AND** a repeated target cannot be confirmed
 
 ### Requirement: Deliver formation context to the recorded seats
 
@@ -297,7 +302,6 @@ SHALL leave seating committed.
 
 - **WHEN** a seating command succeeds but its Message cannot be delivered
 - **THEN** Picker reports the failed or unconfirmed notification separately from the successful seating
-
 
 #### Scenario: Add seats through the CLI
 
@@ -372,3 +376,41 @@ layout. Settings SHALL remain read-only.
 - **WHEN** the user opens a Picker screen at 100 columns in English or Japanese
 - **THEN** all applicable primary shortcuts fit on the bottom row
 - **AND** each key is bold, followed by one space and its description, with three spaces between hints
+
+### Requirement: Preserve the label of a verified Windows pane
+
+Azami SHALL report the current Herdr label of a verified Windows owned pane in
+the same window observation used for seating. A label SHALL supply no authority
+of its own.
+
+#### Scenario: Seat a Windows pane by label
+
+- **GIVEN** a verified owned Windows pane has a unique label
+- **WHEN** the Worker observes the label from its authenticated terminal
+- **THEN** the pane list shows that label and the existing initial seating command can select that pane by label
+
+#### Scenario: Rename or clear a live pane label
+
+- **WHEN** an authenticated terminal reports a changed or cleared label for a still-verified Windows pane
+- **THEN** the Worker updates the observed label for that same pane
+
+### Requirement: Reconcile a Claude window with a registered custom socket
+
+When the default Claude Code socket is absent, the Worker SHALL use a socket
+named in the foreground process registration as evidence only after verifying
+its local owner and peer and rechecking the foreground process generation and
+conversation. Picker SHALL show one row when that evidence matches the ordinary
+terminal observation of the same window. It SHALL keep its established address
+when one has already been selected.
+
+#### Scenario: One Claude Code window appears through both sources
+
+- **GIVEN** a Claude Code process in a Herdr pane listens on the socket named in its current registration outside the default socket directory
+- **WHEN** the Worker verifies the same live foreground process and conversation through the Herdr pane and ordinary terminal
+- **THEN** Picker shows one candidate for that window at its established address if present
+
+#### Scenario: The registered socket cannot prove the foreground session
+
+- **WHEN** the socket is absent, its peer does not match, or the foreground process or conversation changes during verification
+- **THEN** the Worker does not use that socket as evidence to merge rows or authorize that session
+- **AND** any independently verified candidate remains available under the existing selection rules

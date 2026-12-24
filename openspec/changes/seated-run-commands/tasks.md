@@ -32,7 +32,7 @@ initial seats (Stage B). Each change requires review before implementation.
 
 The earlier tasks track the implementation under the old commands.
 For the remaining vacant-Role acceptance checks, follow the
-[Team CLI command table](../rename-run-to-team/design.md#stage-1-authoritative-command-table)
+[Team CLI command table](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table)
 and use `member add`, `member show`,
 `task list` and `task write`. Preserve historical commands and outcomes above.
 

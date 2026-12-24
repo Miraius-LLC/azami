@@ -10,7 +10,7 @@ Proposed. The authority boundary below is the recommended design for
 [seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
 At the time of this decision, verified seat authority and filling vacant Roles
 (Stage A) were implemented. The
-[Team CLI command table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table)
+[Team CLI command table](../../openspec/changes/archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table)
 updates their public interface. Creating Roles with their initial seats
 (Stage B) was designed as the follow-up.
 

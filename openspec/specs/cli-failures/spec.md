@@ -42,27 +42,27 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 #### Scenario: Reject combined migration and readiness actions
 
-- **WHEN** the invocation requests both `server migrate` and `server show`
+- **WHEN** the caller requests the former `server migrate` action, either alone or with a readiness action
 - **THEN** the executable reports `invalid_arguments` and exits with status 2 before loading server settings
 
 #### Scenario: Direct an operator to run migrations
 
-- **WHEN** startup requires a separate migration
-- **THEN** the CLI reports `ledger_migration_required` with exit status 1 and directs the operator to back up the Ledger and run the explicit migration
-- **AND** the suggested command preserves the effective deployment file as `--config` and the original listener overrides
-- **AND** if `AZAMI_DATABASE_URL` supplied the Ledger URL, the command requires the original environment variable before running and the diagnostic omits its value
-- **AND** if those arguments cannot be represented safely, the CLI gives migration help and tells the operator to reuse the original settings
+- **WHEN** a supported Ledger needs schema changes before serving requests
+- **THEN** the deployment guidance directs the operator to start the Server with the intended configuration and check readiness
+- **AND** any required backup and compatibility checks remain part of the upgrade procedure
 
 #### Scenario: Classify a failed Ledger migration
 
-- **WHEN** startup or explicit migration encounters a typed Ledger migration failure
+- **WHEN** Server startup encounters a typed Ledger migration failure
 - **THEN** the CLI and structured server log report the same stable migration code
-- **AND** a migration timeout offers the original command after contention clears when the command can be represented safely
+- **AND** a migration timeout offers the original startup command after contention clears when the command can be represented safely
+- **AND** the command preserves the effective deployment file and original listener overrides and directs the caller to reuse any original Ledger URL environment override without exposing its value
+- **AND** if the command cannot be represented safely, the CLI directs the caller to reuse the original startup settings
 - **AND** other failures describe the applicable manual recovery, including complete backup restoration or selecting a compatible release, without marking the operation retry-safe
 
 #### Scenario: Diagnose a Ledger connection failure
 
-- **WHEN** server startup or explicit migration cannot connect to its configured Ledger
+- **WHEN** Server startup cannot connect to its configured Ledger
 - **THEN** the executable reports `ledger_unavailable` and exits with status 1
 - **AND** the JSON diagnostic includes a stable cause and the terminal diagnostic explains the cause
 - **AND** connectivity, deadlines, and SQLite lock contention are retry-safe
@@ -382,11 +382,6 @@ fallback. Existing protected state SHALL remain intact.
 - **THEN** the CLI reports the typed refusal before preparing local state, checking for a terminal, or sending a handshake, lookup, or mutation RPC
 - **AND** an existing attempt can still be recovered on its supported environment
 
-#### Scenario: Refuse manual Operator credential storage changes
-
-- **WHEN** a Windows invocation runs `operator save` or `operator forget`
-- **THEN** the CLI reports the typed refusal and leaves the profile and existing credential contents untouched
-
 #### Scenario: Import private CA trust for the Worker
 
 - **WHEN** a Windows user imports a valid Worker trust bundle for an exact HTTPS origin
@@ -476,3 +471,46 @@ exit status, retry safety, and JSON report.
 - **WHEN** Message preparation times out before the CLI receives a Command ID or submits the Message
 - **THEN** the CLI does not display a Command ID
 - **AND** it reports that the Message was not sent without changing the exit status or retry safety
+
+### Requirement: Actionable closure refusals
+
+Closure and Member removal diagnostics SHALL explain the blocker in English and Japanese and direct the caller to an applicable existing command.
+
+#### Scenario: Task closure lacks a Result or is waiting for an input outcome
+
+- **WHEN** Task closure is refused for a missing Result
+- **THEN** the diagnostic explains that cancellation can end the Task when no Result will follow
+- **AND** when input is still unresolved, the diagnostic explains when to repeat the original close and includes its original Command ID and target
+
+#### Scenario: Team closure or Member removal is blocked
+
+- **WHEN** open Tasks prevent Team closure or Member removal
+- **THEN** the diagnostic points to Team status and explains which Tasks to close or cancel
+- **AND** a missing target, an ambiguous name, and an occupied Role are described distinctly
+
+### Requirement: Reconcile routine writes with their original identity
+
+The CLI SHALL settle eligible writes with the original Command ID and
+input, within the configured invocation deadline. If an eligible write
+remains uncertain, the CLI SHALL identify the exact repeat command
+without changing the existing `retry_safe` classification.
+
+#### Scenario: Member addition commits before the response is lost
+
+- **WHEN** the server records a Member addition and its response is lost
+- **THEN** the CLI returns the recorded result after a successful replay
+- **AND** the Ledger contains a single record for the command
+
+#### Scenario: Exact repeat remains available
+
+- **WHEN** recovery of an eligible command cannot settle the outcome
+- **THEN** the CLI returns `client_outcome_unknown` with exit code 9 and `retry_safe: false`
+- **AND** it provides `retry_same_command` with the original Command ID and input options
+- **AND** it instructs the caller to supply the original stdin when required
+
+#### Scenario: Seat verification fails after Prepare
+
+- **WHEN** a prepared Member write fails the local seat recheck before sending Execute
+- **THEN** the CLI reports the original typed verification failure and its recovery guidance
+- **AND** a temporary observation failure or verification timeout is retry-safe
+- **AND** the CLI sends neither Execute nor an outcome lookup

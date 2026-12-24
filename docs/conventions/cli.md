@@ -22,8 +22,8 @@ are marked below. Model Context Protocol (MCP) tools are planned after v0.0.2.
 
 Follow [ADR 0009](../adr/0009-object-first-cli.md) for command structure,
 help grouping and verified-context reads. The
-[Stage 1 command table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table)
-is the authoritative command/argument contract. For the coordinated cutover, follow the
+[canonical CLI specification](../../openspec/specs/canonical-cli-surface/spec.md)
+defines the current command and argument contract. For the coordinated cutover, follow the
 [v0.0.3 upgrade procedure](../operations/upgrade-v0-0-3.md).
 
 Users install one executable, `azami`. Run the central server with
@@ -540,11 +540,10 @@ and diagnostics. The `completion` command, `doctor`, and the setup flag
 - Simulate a detected Tailscale network (tailnet) address and verify listen-address ordering, TLS requirements, and revoked pairing links.
 - Once dynamic completion is available, exercise the cache and confirm silent empty results when the server is unreachable.
 
-## Stage 1 command surface
+## Command surface
 
-Use the [authoritative table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table)
-for the full argument matrix. This guide ships with that executable cutover;
-older development builds may still report `0.0.3-dev` but accept different syntax.
+Use `azami COMMAND --help` for the argument matrix of your installed build.
+Compare the commit shown by `azami --version` when matching development builds.
 
 | Object | Operations |
 | --- | --- |
