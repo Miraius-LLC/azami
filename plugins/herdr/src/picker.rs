@@ -323,6 +323,7 @@ pub enum Activity {
     Idle,
     Working,
     Blocked,
+    Done,
     #[default]
     Unknown,
 }
@@ -331,7 +332,8 @@ impl Activity {
     #[must_use]
     pub fn observed(status: Option<&str>) -> Self {
         match status {
-            Some("idle" | "done") => Self::Idle,
+            Some("idle") => Self::Idle,
+            Some("done") => Self::Done,
             Some("working") => Self::Working,
             Some("blocked") => Self::Blocked,
             _ => Self::Unknown,
@@ -807,7 +809,7 @@ mod tests {
         assert!(
             windows
                 .iter()
-                .any(|window| window.id == "other-workspace" && window.activity == Activity::Idle)
+                .any(|window| window.id == "other-workspace" && window.activity == Activity::Done)
         );
         assert!(
             windows

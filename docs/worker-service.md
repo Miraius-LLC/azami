@@ -226,7 +226,7 @@ Worker login service plan:
   Herdr: /absolute/herdr.sock (HERDR_SOCKET_PATH)
   working directory: /absolute/home
   config: (default)
-Herdr verified. This socket will be saved. (HERDR_SOCKET_PATH)
+The terminal adapter responded. This socket will be saved. (HERDR_SOCKET_PATH)
 Worker status: running (pid: 4100)
 Installed: true; Enabled at login: true
 Selected build: azami 0.0.3-dev (commit abc123; source clean)

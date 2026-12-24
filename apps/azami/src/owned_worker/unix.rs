@@ -1023,11 +1023,11 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let (mut owner, worker) = UnixStream::pair().unwrap();
-            let launches = Arc::clone(&launches);
+            let tracking = Arc::clone(&launches);
             let (exchanged, exchange) = tokio::sync::oneshot::channel();
             let (revocation, revoked) = tokio::sync::oneshot::channel();
             let mut task = tokio::spawn(async move {
-                launches
+                tracking
                     .track_owned_codex(
                         &TargetId(pane.into()),
                         OwnedLaunch {
@@ -1076,10 +1076,26 @@ mod tests {
                 assert!(!replaced_tool.verify().await);
                 foreground.store(false, Ordering::SeqCst);
                 assert!(!verifier.verify().await);
-                drop(owner);
-                assert!(task.await.unwrap().is_ok());
+                // The periodic verification, not an EOF from the owner, withdraws the launch.
+                assert!(
+                    timeout(Duration::from_secs(5), task)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .is_ok()
+                );
                 assert!(!*live.borrow_and_update());
                 observations.changed().await.unwrap();
+                foreground.store(true, Ordering::SeqCst);
+                assert!(
+                    !launches
+                        .callers
+                        .lock()
+                        .unwrap()
+                        .contains_key(&TargetId(pane.into()))
+                );
+                assert!(observations.borrow().is_empty());
+                drop(owner);
             } else {
                 assert!(task.await.unwrap().is_err());
                 assert_eq!(owner.read(&mut [0]).await.unwrap(), 0);

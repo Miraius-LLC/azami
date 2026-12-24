@@ -287,3 +287,33 @@ comparison or the adoption criteria above.
 If an alternative verifier is proposed for either platform, repeat
 this 20-process probe with the same OS trust store and add a paired
 end-to-end HTTPS comparison with correctness checks.
+
+## Integration candidate
+
+Bring the implementation to the CLI integration base
+`6702dd9af0a50042f58d976116c6a32be11325b2` as
+`647669ad05d947a4bcd86c2bcacfe60b0e464bdd`. Repeat the release fixture
+with six bundled A/A pairs and twenty trios. The shared check queue
+was idle, and one-minute load was 2.56 before and after the run.
+
+| HTTPS root source | Successful samples | Median (ms) | p95 (ms) | Min–max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Native root enumeration | 20 | 76.026 | 77.805 | 75.401–78.985 |
+| Bundled roots | 20 | 8.093 | 8.968 | 7.607–9.079 |
+| SecTrust | 20 | 9.204 | 9.983 | 8.763–10.170 |
+
+All 72 timed calls returned identical JSON and exited 0. The absolute
+A/A paired gap p95 was 0.360 ms. SecTrust added 1.111 ms to the bundled
+median and 1.015 ms to its p95, both within the 5 ms acceptance band.
+The median saving over native enumeration within each trio was
+66.654 ms. SecTrust rejected the untrusted CA, mismatched name, and
+expired leaf with `client_tls_failed` and exit 11 in all three cases.
+The fixture exited 0. The accepted chain used the isolated extra root.
+The OS-installed private-CA case was left unverified.
+
+- [Integration HTTPS samples](macos-native-root-startup-integration.tsv) · SHA-256 `c9122d9956bc612fcc27e6ea76d280ab2d30ac9000aa06727fc9515bb343aebe`
+- Benchmark release CLI SHA-256 `7be442cecb9313853c3ba709a532c69a2ed6625c08e4cbc67a310ca45a49149c`
+
+The regular macOS client suite checks the platform verifier with a trusted
+control, an unknown issuer, a mismatched hostname, and an expired leaf.
+The fixture adds its trust anchor for the test only.

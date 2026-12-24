@@ -808,6 +808,8 @@ fn service_failures_keep_localized_guidance_and_machine_classification_together(
         assert_eq!(en.next_commands, ["azami node show"]);
         assert_ne!(en.message, ja.message);
         assert!(!en.message.contains("cli-error"));
+        assert!(!en.message.contains("Herdr"));
+        assert!(!ja.message.contains("Herdr"));
     }
 }
 
@@ -1037,6 +1039,7 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami node add --help"]);
         assert!(report.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+        assert!(!report.message.contains("Herdr"));
     }
     assert!(en.message.contains("before registration"));
     assert!(ja.message.contains("登録前に停止"));

@@ -3,6 +3,16 @@
 date = "2026-12-21"
 topic = "server"
 trial_kind = "memory"
+anchor = "writer-probe-follow-up"
+title = "Writer probe follow-up"
+status = "On hold"
+reason = "The diagnostic writer candidate reduced anonymous RSS in both orders with matching write totals. Deployment memory attribution is still open."
+revisit_when = "Repeat identical mixed work with the same history and write counts on a deployed-equivalent release build. Compare anonymous RSS and read and write latency."
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "memory"
 anchor = "deployed-rss-and-pool"
 title = "Deployed RSS and pool"
 status = "On hold"
@@ -156,6 +166,23 @@ leave the overall deployment-memory attribution open.
 **Revisit.** Compare identical workflow inputs and report RSS separately from
 allocated bytes, socket traffic, and retained database bytes.
 
+## Writer probe follow-up
+
+A separate diagnostic overlay on `5d7fa58a` compared the baseline
+writer with history reuse for rename, notice retry and fenced reoffer.
+Both orders retained 93,935 Events and the same recorded write counts.
+Six focused checks failed on the instrumented baseline and passed on
+the instrumented candidate. The baseline counted 5 decoded history rows
+at rename, 9 at notice retry and 28 at Task reoffer. The count assertions
+used SQLite and PostgreSQL.
+
+In the Linux PostgreSQL fixture, anonymous RSS after the mixed workload
+was 434,548 → 362,592 KiB (A/B) and 356,432 → 443,640 KiB (B/A).
+These samples are separate from the earlier rename-only screen.
+They describe the diagnostic build and its allocator, rather than a
+deployed RSS attribution. Require matched history counts, write outcomes
+and workload before applying this comparison to another product revision.
+
 ## Original evidence
 
 These are SHA-256 values of selected original files. The originals are
@@ -164,6 +191,10 @@ the maintainers with the record and digest.
 
 | Original | SHA-256 |
 | --- | --- |
+| Writer baseline, mixed A | `3ee61001be0dbe43ca266b652f1bc50dc0422dd5be62fdc4a724653017b79dac` |
+| Writer candidate, mixed A | `4e043bb9f7b2c84e4c8d4da07d5ab611802a44509aef9ab942f464bc0970e954` |
+| Writer candidate, mixed B | `862ee48c22be569293eccc936d1df9c9d76815e4dd1adbe712e0a45ff6162c0a` |
+| Writer baseline, mixed B | `c5c095dc652e4943c435d467f90ad20d093266a9a46c0f84196971a47dca1319` |
 | Allocator samples | `0f8b58213805110fbaacfaa9b56f1c245effd1f738e6dbc33d44722344ea38c1` |
 | Deployment-scale mixed fixture | `0d076605d85f2e6e2cbc899f2eaf22b576cd320ede815dbc1fa568dd71abc3fe` |
 | Deployment inspection | `98e4c6cde1341fb56495a3793cd2a8de87e073f532f93a13854a4bc4b5d15937` |

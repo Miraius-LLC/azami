@@ -1964,7 +1964,9 @@ struct RoleAddIntent {
 }
 
 fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, ConnectError> {
-    if !intent.starts_with(b"[3,") {
+    use azami_protocol::SeatingIntentVersion;
+
+    if SeatingIntentVersion::from_bytes(intent) != Some(SeatingIntentVersion::NewRoles) {
         return Ok(None);
     }
     let invalid = || ConnectError::invalid_argument("Invalid Role addition intent");
@@ -1975,7 +1977,7 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
         serde_json::from_slice(intent).map_err(|_| invalid())?;
     let mut roles = std::collections::HashSet::new();
     let mut labels = std::collections::HashSet::new();
-    if version != 3
+    if version != SeatingIntentVersion::NewRoles as u8
         || mode != "member-add"
         || team != run.0
         || pairs.is_empty()
@@ -1998,8 +2000,13 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
 // The versioned bytes identify the original selection. The resolved changes
 // still go through the same authorization and observation checks on first use.
 fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
+    use azami_protocol::SeatingIntentVersion;
+
     if intent.len() > 64 * 1024
-        || !(intent.starts_with(b"[1,") || intent.starts_with(b"[2,"))
+        || !matches!(
+            SeatingIntentVersion::from_bytes(intent),
+            Some(SeatingIntentVersion::Legacy | SeatingIntentVersion::ExistingRoles)
+        )
         || std::str::from_utf8(intent).is_err()
     {
         return Err(ConnectError::invalid_argument("invalid_arguments"));

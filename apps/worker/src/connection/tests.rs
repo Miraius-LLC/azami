@@ -2,9 +2,31 @@ use super::*;
 
 #[test]
 fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
+    use azami_client::MemberBindingFailure as Binding;
     use azami_client::WorkerRetirementRefusal as Refusal;
-    for transient in [ClientError::Unavailable, ClientError::DeadlineExceeded] {
-        assert!(should_reconnect(transient));
+    for transient in [
+        ClientError::Unavailable,
+        ClientError::DeadlineExceeded,
+        ClientError::LedgerReaderUnavailable,
+        ClientError::LedgerReaderDeadlineExceeded,
+        ClientError::WorkerOwnedCodexActivationBlocked,
+        ClientError::MemberBinding(Binding::ObservationUnavailable(None)),
+        ClientError::MemberBinding(Binding::PreparationTimedOut),
+        ClientError::MemberBinding(Binding::ExchangeTimedOut),
+        ClientError::MemberBinding(Binding::VerificationTimedOut),
+    ] {
+        assert!(should_reconnect(transient), "{transient:?}");
+    }
+    assert!(should_reconnect(ClientError::OutcomeUnknown));
+    for terminal in [
+        ClientError::AuthenticationFailed,
+        ClientError::RemoteAuthenticationRejected,
+        ClientError::ProtocolIncompatible,
+        ClientError::MemberBinding(Binding::BindingChanged),
+        ClientError::MemberCredentialRejected,
+        ClientError::ServerErrorUnknown,
+    ] {
+        assert!(!should_reconnect(terminal), "{terminal:?}");
     }
     for refusal in [
         Refusal::Unsupported,
