@@ -10123,12 +10123,15 @@ mod worker_connection {
             )
         };
         let no_result = close("lead-pane", "leader").await.unwrap();
-        assert!(!no_result.status.success(), "{no_result:?}");
-        let diagnostic = String::from_utf8_lossy(&no_result.stderr);
-        assert!(diagnostic.contains("task_result_required"), "{diagnostic}");
-        assert!(
-            diagnostic.contains("azami task close --help"),
-            "{diagnostic}"
+        assert_eq!(no_result.status.code(), Some(5), "{no_result:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&no_result.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "task_result_required");
+        assert_eq!(diagnostic["retry_safe"], false);
+        assert_eq!(
+            diagnostic["next_commands"],
+            serde_json::json!([format!(
+                "azami task cancel 'task:assign-fixture' --team='{run}' --reason 'REASON'"
+            )])
         );
 
         let progress_args = [
