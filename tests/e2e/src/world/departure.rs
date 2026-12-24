@@ -298,7 +298,7 @@ pub(crate) async fn message_receipt(
         .into_iter()
         .flatten()
         .find(|row| row["message_id"] == id)
-        .ok_or_else(|| io::Error::other(format!("waiting Message {id} is missing: {report}")))?;
+        .ok_or_else(|| io::Error::other(format!("sent Message {id} is missing: {report}")))?;
     assert_eq!(row["recipient_team_id"], team, "{row}");
     assert_eq!(row["recipient_member_id"], recipient, "{row}");
     Ok(row.clone())
@@ -319,6 +319,23 @@ pub(crate) async fn waiting(
         ))
         .into())
     }
+}
+
+pub(crate) async fn not_delivered(
+    member: &mut Member,
+    team: &str,
+    recipient: &str,
+    id: &str,
+) -> Result<()> {
+    let row = message_receipt(member, team, recipient, id).await?;
+    let outcome = crate::trace::Signal::begin("deleted seat's original Message outcome");
+    if row["delivery_stage"] == "not_delivered" {
+        outcome.seen("not delivered");
+        return Ok(());
+    }
+    let reason = format!("expected not_delivered for the original Message and recipient: {row}");
+    outcome.product_failed(&reason);
+    Err(io::Error::other(reason).into())
 }
 
 pub(crate) async fn confirm_delivery(
