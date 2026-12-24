@@ -122,6 +122,11 @@ sample counts. Mark tail estimates from small samples as descriptive.
 
 ### Raw records and cleanup
 
+Historical TypeScript fixtures and their shell launchers are available at
+[`0f062f052:docs/experiments`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments).
+Use that revision for the fixture commands in those records. New fixtures
+use Rust or shell.
+
 Keep small publishable fixtures and raw outputs beside the record.
 Azami stores larger originals in durable artifact storage. Record SHA-256
 and a public link when available. For restricted originals, state which

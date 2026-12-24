@@ -21,6 +21,8 @@ anchor = "consecutive-reconnect-decision"
 
 # PostgreSQL statements and Server and Worker lifecycle
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/server/fixtures/server-storage-latency`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/server-storage-latency).
+
 ## Preregistration
 
 Inventory SQL in storage source and migrations. Use the shipping Server and

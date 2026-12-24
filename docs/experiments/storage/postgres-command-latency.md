@@ -21,6 +21,8 @@ anchor = "transport-smoke"
 
 # PostgreSQL command latency and pool reuse
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/postgres-command-latency`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency).
+
 The proposed warm-pool candidate is outside develop.
 
 Target: the historical Task-create CLI and the fixture smoke entry point. The source line and final paired baseline and candidate revisions are Unverified; A/A and A/B timing are Not measured.
@@ -168,9 +170,9 @@ and a temporary certificate with a loopback IP subject alternative name.
 It did not reserve the host for timing. A local load check near the smoke
 showed a one-minute load of about 14.
 
-The [smoke script](fixtures/postgres-command-latency/smoke.sh) runs
+The [smoke script](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency/smoke.sh) runs
 against a disposable cluster. Pass the PostgreSQL 19 binary directory and
-the path to `psql` as arguments. The [relay and client fixture](fixtures/postgres-command-latency/smoke.ts)
+the path to `psql` as arguments. The [relay and client fixture](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency/smoke.ts)
 used two client processes and three successful queries for each path.
 Both paths verified TLS and same-backend reuse followed by a new backend.
 The delayed path forwarded traffic in both directions with 20 ms timers.
@@ -220,10 +222,10 @@ unmeasured. Formal A/A and A/B sample counts are zero.
 
 ### Checksums for accompanying artifacts
 
-- [run.sh](fixtures/postgres-command-latency/run.sh) — SHA-256 `cc458a31efc26ad723fa46f2f65a03cc30b487cfaa775d358622c9abccdecb23`.
-- [run.ts](fixtures/postgres-command-latency/run.ts) — SHA-256 `df9263442ee60c548f02db2531c3a90d2b1f6b819b621966665ad61ae87b72b9`.
-- [smoke.sh](fixtures/postgres-command-latency/smoke.sh) — SHA-256 `f562a6e70f19becbb2a65698734aa75292dbffa426d5a90e4682d61dd4295d7d`.
-- [smoke.ts](fixtures/postgres-command-latency/smoke.ts) — SHA-256 `558ff839a15d7218a911012eb58153f1fa4e03d767e71dc7586126b73dba2eb7`.
+- [run.sh](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency/run.sh) — SHA-256 `cc458a31efc26ad723fa46f2f65a03cc30b487cfaa775d358622c9abccdecb23`.
+- [run.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency/run.ts) — SHA-256 `df9263442ee60c548f02db2531c3a90d2b1f6b819b621966665ad61ae87b72b9`.
+- [smoke.sh](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency/smoke.sh) — SHA-256 `f562a6e70f19becbb2a65698734aa75292dbffa426d5a90e4682d61dd4295d7d`.
+- [smoke.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/postgres-command-latency/smoke.ts) — SHA-256 `558ff839a15d7218a911012eb58153f1fa4e03d767e71dc7586126b73dba2eb7`.
 
 ## Decision
 

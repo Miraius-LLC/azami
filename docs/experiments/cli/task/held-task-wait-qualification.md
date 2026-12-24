@@ -9,13 +9,15 @@ reason = "The candidate passed the registered gates, received approval, and was 
 
 # Qualify five-second Task wait holds
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/held-task-wait-fixture`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture), [`docs/experiments/cli/held-task-wait-qualification-fixture`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-qualification-fixture).
+
 ## Preregistration
 
 Follow the [original hold experiment](held-task-wait.md) and its fixed-hold
 diagnostic. Test baseline `1b0e5177` and candidate `f58d6f5d` on one shared
 macOS arm64 host with disposable loopback PostgreSQL and synthetic panes.
 Use the same test-profile CLI and Server builds and the pinned
-[held wait fixture](../held-task-wait-fixture/run.sh). The binary digests,
+[held wait fixture](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture/run.sh). The binary digests,
 load and observed timestamps belong in the original sample journal.
 The measured entry points are the CLI wait loop, the prepared wait RPC,
 and the Server drain path. [CLI batch loop](../../../../apps/azami/src/main.rs#L3239),
@@ -55,7 +57,7 @@ not adopt on incomplete qualification.
 
 ### Concurrency fixture and comparison statistic
 
-The test-only [overlay](../held-task-wait-qualification-fixture/extend.ts)
+The test-only [overlay](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-qualification-fixture/extend.ts)
 adds [32 simultaneous CLI waiters](../held-task-wait-qualification-fixture/concurrent.rs)
 to the same disposable fixture. The Server sees 32 distinct reader
 handles, and the candidate records all 32 reservations in use. Apply
@@ -67,7 +69,7 @@ Record query counts after the initial reads, before the foreground
 write or shutdown. The pass boundary is unchanged reader authority,
 successful shutdown and no increase beyond ordinary baseline variance.
 
-The [summary](../held-task-wait-qualification-fixture/summarize.ts) uses the
+The [summary](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-qualification-fixture/summarize.ts) uses the
 95th percentile of absolute paired A/A differences as the spread.
 CPU uses milliseconds per wall second with the median paired A/B
 difference and a limit of the greater of 10 percent of baseline median
@@ -81,7 +83,7 @@ with 18 logical CPUs and 64 GiB memory. The fixture used Cargo test
 profile, synthetic verified panes and fresh databases per sample. It
 had no quiet reservation. The numeric journals record actual load,
 toolchain version and executable hashes. The concurrent fixture uses
-the same pinned source revisions with [additional test-only telemetry](../held-task-wait-qualification-fixture/extend.ts).
+the same pinned source revisions with [additional test-only telemetry](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-qualification-fixture/extend.ts).
 The baseline and candidate CLI SHA-256 values in the idle, CPU and
 latency runs were
 `fbb648dd2ea30e1ba0c3cd90e80df46a054e4d6e820cfcf057f24c3207f5d9a0`

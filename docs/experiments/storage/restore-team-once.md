@@ -9,6 +9,8 @@ reason = "Fixture database ingress fell from 141–251 to 9–11 MiB/s. Deployed
 
 # One Team restoration per delivery candidate page
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/idle-history`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/idle-history).
+
 ## Preregistration
 
 Use the [idle-history fixture](idle-history-reads.md), pinned baseline

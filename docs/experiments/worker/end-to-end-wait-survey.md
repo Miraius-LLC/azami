@@ -10,6 +10,8 @@ revisit_when = "Repeat the same SQLite fixture with five or more samples per con
 
 # Worker delivery, seating, and return waits
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/worker/fixtures/end-to-end-wait-survey`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/worker/fixtures/end-to-end-wait-survey).
+
 ## Preregistration
 
 At develop revision `285da01e8`, locate operations exceeding 100 ms and
@@ -122,7 +124,7 @@ production sends.
 | [Test appendix](fixtures/end-to-end-wait-survey/survey.patch) | `80f3ad3a5f7b0312712c9e7c1a5dd0b13497ba2d2d1a435bedbac3bfdb35b80b` |
 
 The journals retain stage timestamps and Event kinds without disposable
-process identities. Run [the summary](fixtures/end-to-end-wait-survey/summarize.ts)
+process identities. Run [the summary](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/worker/fixtures/end-to-end-wait-survey/summarize.ts)
 with the evidence directory as its first argument. The running fixtures
 stopped the Server, Worker and provider tasks, removed their temporary
 Ledgers, and left no survey process. The test appendix was removed from

@@ -21,6 +21,8 @@ revisit_when = "Verify changed sources in the release archive, then rerun the fo
 
 # Full Team history and the Execute read snapshot
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/one-snapshot-execute-read`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/one-snapshot-execute-read).
+
 ## Preregistration
 
 Use product baseline `d04231f8`, PostgreSQL 19 on disposable loopback

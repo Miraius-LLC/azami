@@ -11,6 +11,8 @@ anchor = "results"
 
 # PostgreSQL exchanges on Formation reads
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/read-path-snapshots`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/read-path-snapshots), [`docs/experiments/cli/fixtures/postgres-command-round-trips`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/postgres-command-round-trips).
+
 ## Preregistration
 
 Audit repeated SELECT shapes in the
@@ -85,7 +87,7 @@ a latency gain. The first setup stopped before build because the copied
 checkout was outside the trusted mise paths. Retain that log and use the
 exact copied checkout as the trusted path for the successful run.
 
-Use the [specialized scenario](fixtures/read-path-snapshots/specialize.ts)
+Use the [specialized scenario](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/read-path-snapshots/specialize.ts)
 on a copy of the census scenario before applying its existing instrumenter.
 Build the CLI and fixture with the same instrumented SQLx driver. The
 scenario takes the CLI under test in `AZAMI_CENSUS_CLI`. Run the census

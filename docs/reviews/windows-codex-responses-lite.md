@@ -1,5 +1,7 @@
 # Codex 0.180.0 Windows MCP verification
 
+> Historical fixture source at `0f062f052`: [`docs/reviews/fixtures/windows-codex-mcp`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/reviews/fixtures/windows-codex-mcp).
+
 The Windows result previously reported as `unsupported call` came from the
 Responses fixture. Codex 0.180.0 selects Responses Lite and Code Mode for
 `gpt-6-sol`. In that mode, Codex puts declarations in a developer
@@ -14,7 +16,7 @@ and the
 
 ## Regression probe
 
-Run the [probe](fixtures/windows-codex-mcp/probe.ts) with Bun and the native
+Run the [probe](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/reviews/fixtures/windows-codex-mcp/probe.ts) with Bun and the native
 Codex 0.180.0 on PATH. It starts a local Responses endpoint and a synthetic
 stdio MCP server. The printed disposable profile can be removed after the run.
 

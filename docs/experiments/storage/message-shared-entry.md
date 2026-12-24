@@ -30,6 +30,8 @@ anchor = "send-comparison-results"
 
 # Message command latency through shared Formation entry
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/message-shared-entry`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/message-shared-entry).
+
 ## Preregistration
 
 Compare the CLI at baseline `3ca66512` with the shared-entry candidate
@@ -97,7 +99,7 @@ client on PATH resolved both failures.
 
 Provide a PostgreSQL 19 server bin directory through `AZAMI_TEST_PG_BIN`
 and a compatible `psql` on PATH. Use the shared resource queue for the
-build and trial. The [runner](fixtures/message-shared-entry/postgres.sh)
+build and trial. The [runner](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/message-shared-entry/postgres.sh)
 owns and stops its temporary loopback cluster and both databases. The
 test uses the baseline archive's compilation and the candidate test's
 matching release binary. The timer includes the CLI process and fixture

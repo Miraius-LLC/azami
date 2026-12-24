@@ -73,6 +73,8 @@ anchor = "node-directory"
 
 # Recovery contention and cancellation discovery
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/server/fixtures/current-recovery-contention`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention).
+
 ## Preregistration
 
 Use `8c113febf` for both comparisons. The historical inputs are
@@ -226,8 +228,8 @@ separate from the reported sample counts.
 | [PostgreSQL index samples and plans](fixtures/current-recovery-contention/postgres.jsonl) | `4cdfc2880c983d915e334b83fb2802bac749359b3506f75e00a741f77487636f` |
 | [Scheduling sampler](fixtures/current-recovery-contention/measure-scheduling.rb) | `9bddbf7020ef6981c897c8c35b2cec2c5b9b02abbfe61d3c5ffe25d55732c9ec` |
 | [Scheduling overlay](fixtures/current-recovery-contention/reoffer-probe.patch) | `2353b215e3ec6a5d104e1659f6e71cd692fda06bac1e0d2408f1c92e0130305d` |
-| [Index sampler](fixtures/current-recovery-contention/measure-index.ts) | `cd3c502b0036b3b06d88ea75b2282d7afbcd5a93c9e0e919eef00511dff2aa9e` |
-| [Disposable cluster runner](fixtures/current-recovery-contention/run-postgres.sh) | `71b9ae1d3e1c47f54ef46c4308ad694e20dd753fe8d952026b7a81fa4e9220bf` |
+| [Index sampler](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention/measure-index.ts) | `cd3c502b0036b3b06d88ea75b2282d7afbcd5a93c9e0e919eef00511dff2aa9e` |
+| [Disposable cluster runner](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention/run-postgres.sh) | `71b9ae1d3e1c47f54ef46c4308ad694e20dd753fe8d952026b7a81fa4e9220bf` |
 
 ## Decision
 
@@ -568,7 +570,7 @@ pairs preserved.
 | Original | SHA-256 |
 | --- | --- |
 | [Sanitized measurements](fixtures/current-recovery-contention/related-plans.tsv) | `7b9ce703e5a0cefa8b5a391ca54c197b2b1b0f4ecd46cbdf2e553ab55e8d9ee8` |
-| [Plan comparison harness](fixtures/current-recovery-contention/related-plans.ts) | `5002de66fb7cfdc9f1ae74d71be37d31c1a7f221d3803c18b5c65d172d53ec98` |
+| [Plan comparison harness](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention/related-plans.ts) | `5002de66fb7cfdc9f1ae74d71be37d31c1a7f221d3803c18b5c65d172d53ec98` |
 
 ### Whole-read A/B after ANALYZE
 
@@ -681,7 +683,7 @@ rebound placement and omission of an ended Team.
 
 | Original | Contents |
 | --- | --- |
-| [Plan harness](fixtures/current-recovery-contention/node-directory-plan.ts) | Extracts the three production statements from the two source directories and compares their plans and rows. |
+| [Plan harness](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention/node-directory-plan.ts) | Extracts the three production statements from the two source directories and compares their plans and rows. |
 | [Samples](fixtures/current-recovery-contention/node-directory-samples.tsv) | All 120 timed SQL executions. |
 | [Plan traces](fixtures/current-recovery-contention/node-directory-plans.tsv) | Plan nodes, loops, row counts, execution time and buffers. |
 
@@ -710,7 +712,7 @@ timeout 60s "$test_binary" --exact ledger::delivery_scan_tests::measure_postgres
 
 | Original | SHA-256 |
 | --- | --- |
-| [Plan probe](fixtures/current-recovery-contention/explain-reoffer.ts) | `81d834c5e1831dc90b9488012f60a5a30ab7a152e4ca51a75ba70e8251e3f3ca` |
+| [Plan probe](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention/explain-reoffer.ts) | `81d834c5e1831dc90b9488012f60a5a30ab7a152e4ca51a75ba70e8251e3f3ca` |
 | [Plans before ANALYZE](fixtures/current-recovery-contention/reoffer-plan-restored.jsonl) | `16dec5efff1515096efecc045afc24d40e49dfac1079d054dd76bfdd72df2721` |
 | [Plans after ANALYZE](fixtures/current-recovery-contention/reoffer-plan-analyzed.jsonl) | `7ab564a727b1408fd886d45d3699350e41bd6e81fe5fef6f9b053654704d4d24` |
 | [SQL candidate comparison](fixtures/current-recovery-contention/reoffer-plan-compare.jsonl) | `92cc8f8a441b099b8879231efec2cf405f951097eb0ec9595bca71533addceae` |

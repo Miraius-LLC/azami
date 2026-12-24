@@ -1,5 +1,7 @@
 # Reproduce the idle history reads
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/idle-history`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/idle-history).
+
 Use PostgreSQL 19, compatible PostgreSQL clients on PATH, Bun, and the
 repository's pinned Rust toolchain. Where applicable, run the builds and
 the test runner through the shared heavy-check queue. From the worktree
