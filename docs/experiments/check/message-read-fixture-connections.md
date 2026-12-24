@@ -108,8 +108,8 @@ fixture source and no connection reduction.
 The in-process Operator client uses a new transport per unary attempt.
 It opens distinct connections for the initial Picker read and Team
 creation even though both operations use the same logical client. That
-follows [formation attempt construction](../../../packages/client/src/lib.rs:3051)
-and [transport creation](../../../packages/client/src/lib.rs:3093).
+follows [formation attempt construction](../../../packages/client/src/lib.rs)
+and [transport creation](../../../packages/client/src/lib.rs).
 Connection pooling at that product boundary was outside this fixture
 review. The pressure of a given connection count depends on operating
 system limits and concurrent activity.
