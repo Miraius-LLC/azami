@@ -778,11 +778,9 @@ If the lookup fails, configure reachable DNS or pass `--add-host` with
 the database host mapping before `"$image_id"` in each `run_local_image`
 call. Repeat the lookup with the updated settings before continuing.
 
-With the previous server stopped, run
-`run_local_image --rm "$image_id" migrate` only if the release requires an
-explicit migration. Once any required migration succeeds, start the
-server and follow its log. This path uses the local image without
-accessing a registry.
+With the previous Server stopped, start the candidate and follow its log.
+Startup applies supported Ledger migrations before the Server reports
+readiness. This path uses the local image without accessing a registry.
 
 ```sh
 run_local_image -d --restart unless-stopped --name "$container_name" --stop-timeout 12 \
