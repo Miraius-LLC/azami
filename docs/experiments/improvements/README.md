@@ -157,6 +157,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | check | Schedule independent E2E scenes concurrently | On hold | The measurement requires an idle machine and a clean checkout of the fixed workload. | [Record](../check/e2e-scene-parallelism.md) |
 | 2026-12-24 | check | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
 | 2026-12-24 | cli | Survey Message and Member latency after the command cutover | On hold | Successful command p95 stayed below 53 ms and idle Codex read-start p95 was 56.12 ms. Four prepared Message queries switched plans without a sustained slowdown. | [Record](../cli/message/message-and-member-latency-survey.md) |
 | 2026-12-24 | cli | Locate Message write timeouts at the shared deadline | On hold | Controlled delays reproduced slow success and an unknown outcome. The original call had no Command ID to correlate with a request phase. | [Record](../cli/message/message-write-outcome-boundaries.md#results) |
@@ -366,6 +367,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Schedule independent E2E scenes concurrently** — Run the quick stage at jobs 1, 2, 4, 8, and 16 with equivalent scene results under the conditions below. ([Record](../check/e2e-scene-parallelism.md))
 - **Count loopback connections in the Message read fixture** — If a fixture or product change proposes eliminating connections, repeat the exact serial case with route counts and verify the original authority and replacement assertions. ([Record](../check/message-read-fixture-connections.md))
 - **Survey Message and Member latency after the command cutover** — Repeat the seated reads, restored PostgreSQL writes and owned delivery under the same or a recorded busier workload if any successful p95 reaches 100 ms. ([Record](../cli/message/message-and-member-latency-survey.md))
 - **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
