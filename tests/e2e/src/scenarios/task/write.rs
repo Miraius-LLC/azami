@@ -1,4 +1,4 @@
-use crate::{Member, Result, World, providers::Provider};
+use crate::{Member, Result, World, providers::Provider, world::Terminal};
 
 use super::{create, list, seat, string};
 
@@ -61,7 +61,14 @@ pub async fn while_coordinator_closed(
 
     const SUMMARY: &str = "Task for the closed coordinator";
     const BODY: &str = "Result recorded while the coordinator terminal was closed.";
-    let mut lead = coordinator.start(world, "closed-coordinator").await?;
+    let retain = std::env::var_os("AZAMI_E2E_RETAIN_TERMINAL").is_some();
+    if std::env::var_os("AZAMI_E2E_REOPEN_MEMBER").is_some() {
+        return reopen_member(world, coordinator, recipient, retain).await;
+    }
+    let terminal = Terminal::open()?;
+    let mut lead = coordinator
+        .start_on(world, "closed-coordinator", terminal.duplicate()?)
+        .await?;
     let mut reviewer = recipient.start(world, "reviewer").await?;
     let old_target = ready_target(world, &mut lead).await?;
     let mut team = seat(world, recipient, &mut lead, &mut reviewer).await?;
@@ -71,12 +78,24 @@ pub async fn while_coordinator_closed(
 
     lead.close_terminal().await?;
     wait_for_departure(&mut reviewer, world.deadline, &old_target).await?;
-    println!("COORDINATOR CLOSED {old_target} {session}");
+    println!(
+        "COORDINATOR CLOSED {old_target} {session} {:?}",
+        terminal.tty()?
+    );
     let report_id = report(&mut reviewer, &task, "result", BODY).await?;
     println!("RESULT RECORDED WHILE CLOSED {report_id}");
     let outcome = async {
         let mut lead = coordinator
-            .resume(world, "closed-coordinator", None, &session.to_string())
+            .resume(
+                world,
+                "closed-coordinator",
+                if retain {
+                    Some(terminal.duplicate()?)
+                } else {
+                    None
+                },
+                &session.to_string(),
+            )
             .await?;
         let received = lead.await_input_line(BODY).await;
         println!("RESULT ARRIVED BEFORE CLI {}", received.is_ok());
@@ -90,20 +109,9 @@ pub async fn while_coordinator_closed(
                 None,
             )
             .await;
-        let exact = read.as_ref().is_ok_and(|read| {
-            read["result"]["reports"].as_array().is_some_and(|reports| {
-                reports
-                    .iter()
-                    .filter(|report| {
-                        report["report_id"] == report_id
-                            && report["task_id"] == task
-                            && report["kind"] == "result"
-                            && report["body"] == BODY
-                    })
-                    .count()
-                    == 1
-            })
-        });
+        let exact = read
+            .as_ref()
+            .is_ok_and(|read| has_result(read, &report_id, &task, BODY));
         println!("COORDINATOR TASK READ {exact}");
         if let Err(error) = read {
             println!("COORDINATOR TASK READ ERROR {error}");
@@ -111,6 +119,38 @@ pub async fn while_coordinator_closed(
 
         let resumed = lead.control_session_id();
         println!("COORDINATOR RESUMED {resumed:?}");
+        let new_target = ready_target(world, &mut lead).await?;
+        println!(
+            "REOPEN target={new_target} retained={retain} prior_tty={:?}",
+            terminal.tty()?
+        );
+        if !exact {
+            let recovery = lead
+                .invoke(&["member", "move", "lead", "--team", &team.id], None)
+                .await;
+            println!("RECOVERY member move lead --team {}: {recovery:?}", team.id);
+            if recovery.is_ok() {
+                println!(
+                    "RESULT AFTER RECOVERY {}",
+                    lead.await_input_line(BODY).await.is_ok()
+                );
+            }
+            let after = lead
+                .invoke(
+                    &["task", "read", &task, "--history", "--team", &team.id],
+                    None,
+                )
+                .await;
+            println!(
+                "RESULT READ AFTER RECOVERY {}",
+                after
+                    .as_ref()
+                    .is_ok_and(|value| has_result(value, &report_id, &task, BODY))
+            );
+            if let Err(error) = after {
+                println!("RESULT READ AFTER RECOVERY ERROR {error}");
+            }
+        }
         let health = team.check(&mut lead, &mut reviewer).await;
         let count = lead
             .inputs()?
@@ -152,4 +192,80 @@ pub async fn while_coordinator_closed(
         println!("{line}");
     }
     outcome
+}
+
+fn has_result(value: &serde_json::Value, id: &str, task: &str, body: &str) -> bool {
+    value["result"]["reports"]
+        .as_array()
+        .is_some_and(|reports| {
+            reports
+                .iter()
+                .filter(|report| {
+                    report["report_id"] == id
+                        && report["task_id"] == task
+                        && report["kind"] == "result"
+                        && report["body"] == body
+                })
+                .count()
+                == 1
+        })
+}
+
+async fn reopen_member(
+    world: &World,
+    coordinator: &Provider,
+    recipient: &Provider,
+    retain: bool,
+) -> Result<()> {
+    use crate::world::departure::{ready_target, send, wait_for_departure};
+    const BODY: &str = "Message recorded while the reviewer terminal was closed.";
+    let terminal = Terminal::open()?;
+    let mut lead = coordinator.start(world, "lead").await?;
+    let mut reviewer = recipient
+        .start_on(world, "reviewer", terminal.duplicate()?)
+        .await?;
+    let old_target = ready_target(world, &mut reviewer).await?;
+    let mut team = seat(world, recipient, &mut lead, &mut reviewer).await?;
+    let shown = reviewer.invoke(&["member", "show"], None).await?;
+    let session = reviewer.control_session_id()?;
+    println!("MEMBER BEFORE {shown}");
+    reviewer.close_terminal().await?;
+    wait_for_departure(&mut lead, world.deadline, &old_target).await?;
+    println!("MEMBER CLOSED {old_target} {session} {:?}", terminal.tty()?);
+    let message = send(&mut lead, &team.id, &team.reviewer, BODY).await?;
+    println!("MEMBER MESSAGE RECORDED {message}");
+    let mut reviewer = recipient
+        .resume(
+            world,
+            "reviewer",
+            if retain {
+                Some(terminal.duplicate()?)
+            } else {
+                None
+            },
+            &session.to_string(),
+        )
+        .await?;
+    let received = reviewer.await_input_line(BODY).await;
+    let shown = reviewer.invoke(&["member", "show"], None).await;
+    let resumed = reviewer.control_session_id()?;
+    let new_target = ready_target(world, &mut reviewer).await?;
+    println!(
+        "MEMBER REOPEN target={new_target} retained={retain} conversation={resumed} show={shown:?}"
+    );
+    let health = team.check(&mut lead, &mut reviewer).await;
+    let count = reviewer
+        .inputs()?
+        .iter()
+        .flat_map(|text| text.lines())
+        .filter(|line| *line == BODY)
+        .count();
+    println!("MEMBER MESSAGE INPUT COUNT {count}");
+    lead.stop().await?;
+    reviewer.stop().await?;
+    assert_eq!(resumed, session);
+    health?;
+    received?;
+    assert_eq!(count, 1);
+    Ok(())
 }

@@ -3,6 +3,7 @@
 use std::{
     fs::{self, File},
     io::{self, Read as _, Write as _},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -26,6 +27,7 @@ pub struct TerminalConversation {
     child: Child,
     pub(crate) provider_pid: Option<u32>,
     pub(crate) delivery_socket: Option<PathBuf>,
+    stop_output: Option<UnixStream>,
     output: JoinHandle<io::Result<()>>,
 }
 
@@ -75,7 +77,8 @@ impl TerminalConversation {
         }
         let reader = terminal.try_clone()?;
         let log = fs::File::create(directory.join("terminal.log"))?;
-        let output = tokio::task::spawn_blocking(move || drain(reader, log, deadline));
+        let (stop_output, stop_signal) = UnixStream::pair()?;
+        let output = tokio::task::spawn_blocking(move || drain(reader, log, stop_signal, deadline));
         let state = model.state.clone();
         let submit = submit.unwrap_or_else(|| {
             let terminal = Arc::new(terminal);
@@ -95,6 +98,7 @@ impl TerminalConversation {
             child,
             provider_pid: None,
             delivery_socket: None,
+            stop_output: Some(stop_output),
             output,
         })
     }
@@ -105,17 +109,19 @@ impl TerminalConversation {
 
     pub async fn stop(mut self) -> Result<()> {
         self.child.kill().await?;
+        drop(self.stop_output.take());
+        (&mut self.output).await??;
         Ok(())
     }
 }
 
 impl Drop for TerminalConversation {
     fn drop(&mut self) {
-        self.output.abort();
+        drop(self.stop_output.take());
     }
 }
 
-fn drain(mut terminal: File, mut log: File, deadline: Instant) -> io::Result<()> {
+fn drain(mut terminal: File, mut log: File, stop: UnixStream, deadline: Instant) -> io::Result<()> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     let mut buffer = [0; 4096];
     loop {
@@ -127,13 +133,19 @@ fn drain(mut terminal: File, mut log: File, deadline: Instant) -> io::Result<()>
             tv_sec: remaining.as_secs() as i64,
             tv_nsec: remaining.subsec_nanos().into(),
         };
-        let mut fds = [PollFd::new(&terminal, PollFlags::IN)];
+        let mut fds = [
+            PollFd::new(&terminal, PollFlags::IN),
+            PollFd::new(&stop, PollFlags::IN),
+        ];
         match poll(&mut fds, Some(&duration)) {
             Ok(0) => return Ok(()),
             Err(rustix::io::Errno::INTR) => continue,
             result => {
                 result?;
             }
+        }
+        if !fds[1].revents().is_empty() {
+            return Ok(());
         }
         match terminal.read(&mut buffer) {
             Ok(0) => return Ok(()),

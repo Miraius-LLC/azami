@@ -232,6 +232,25 @@ impl Provider {
         launch(world, name, environment, None, None).await
     }
 
+    pub(crate) async fn start_on(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Terminal,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other("no agent launcher"))?;
+        launch(
+            world,
+            name,
+            &[],
+            Some(LaunchTerminal::Reuse(Box::new(terminal))),
+            None,
+        )
+        .await
+    }
+
     /// Reopen an existing session in a new or retained ordinary terminal.
     pub async fn resume(
         &self,

@@ -60,7 +60,19 @@ impl TerminalOwner {
 }
 
 impl Terminal {
-    fn open() -> io::Result<Self> {
+    pub(crate) fn duplicate(&self) -> io::Result<Self> {
+        Ok(Self {
+            master: self.master.try_clone()?,
+            slave: self.slave.try_clone()?,
+            owner: None,
+        })
+    }
+
+    pub(crate) fn tty(&self) -> io::Result<std::ffi::CString> {
+        Ok(rustix::termios::ttyname(&self.slave, Vec::new())?)
+    }
+
+    pub(crate) fn open() -> io::Result<Self> {
         let (master, slave) = pty::open_pty()?;
         Ok(Self {
             master,
@@ -281,9 +293,17 @@ impl World {
         program: &Path,
         profile: &Path,
     ) -> Result<(Command, fs::File)> {
-        let terminal = Terminal::open()?;
-        let command = self.terminal_command(program, profile, &terminal)?;
-        Ok((command, terminal.master))
+        self.terminal_on_profile(program, profile, &Terminal::open()?)
+    }
+
+    pub(crate) fn terminal_on_profile(
+        &self,
+        program: &Path,
+        profile: &Path,
+        terminal: &Terminal,
+    ) -> Result<(Command, fs::File)> {
+        let command = self.terminal_command(program, profile, terminal)?;
+        Ok((command, terminal.master.try_clone()?))
     }
 
     fn terminal_command(

@@ -18,6 +18,7 @@ async fn start_claude(
     executable: &Path,
     seed: bool,
     session: Option<&str>,
+    retained: Option<&crate::world::Terminal>,
 ) -> Result<TerminalConversation> {
     let executable = executable.canonicalize()?;
     let root = world.root().canonicalize()?;
@@ -30,7 +31,10 @@ async fn start_claude(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        tempfile::Builder::new().prefix("reopen-").tempdir_in(&directory)?.keep()
+        tempfile::Builder::new()
+            .prefix("reopen-")
+            .tempdir_in(&directory)?
+            .keep()
     } else {
         fs::create_dir(&directory)?;
         directory.clone()
@@ -53,7 +57,10 @@ async fn start_claude(
         Some(&executable),
     )?;
     let control = Control::new(&runtime.join("tool.sock"), &world.peer, world.binary())?;
-    let (mut command, terminal) = world.terminal_with_profile(&executable, &policy)?;
+    let (mut command, terminal) = match retained {
+        Some(terminal) => world.terminal_on_profile(&executable, &policy, terminal)?,
+        None => world.terminal_with_profile(&executable, &policy)?,
+    };
     let hook = format!("'{}' hook-receipt", world.binary().display());
     command
         .env("CLAUDE_CODE_TMPDIR", world.root())
@@ -145,7 +152,9 @@ pub(super) fn launch<'a>(
     session: Option<&'a str>,
 ) -> crate::providers::LaunchResult<'a> {
     Box::pin(async move {
-        if terminal.is_some() || !environment.is_empty() {
+        if matches!(terminal, Some(crate::world::LaunchTerminal::External(_)))
+            || !environment.is_empty()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "real Claude needs an ordinary terminal",
@@ -153,7 +162,11 @@ pub(super) fn launch<'a>(
             .into());
         }
         let executable = super::PROVIDER.real_executable()?;
-        let window = start_claude(world, name, &executable, true, session).await?;
+        let retained = match terminal.as_ref() {
+            Some(crate::world::LaunchTerminal::Reuse(terminal)) => Some(terminal.as_ref()),
+            _ => None,
+        };
+        let window = start_claude(world, name, &executable, true, session, retained).await?;
         crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
@@ -167,7 +180,7 @@ pub(super) fn launch_unprompted<'a>(
 ) -> crate::providers::LaunchResult<'a> {
     Box::pin(async move {
         let executable = super::PROVIDER.real_executable()?;
-        let window = start_claude(world, name, &executable, false, None).await?;
+        let window = start_claude(world, name, &executable, false, None, None).await?;
         crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
