@@ -273,6 +273,7 @@ cli-service-server-configuration-valid = Server configuration is valid.
 cli-error-server-configuration-invalid = Fix the Server configuration before starting it.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
+cli-error-server-restart-unavailable = The running Server could not start the executable at its original location and is still serving. Restore an executable at that location or use the service manager or container runtime.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
 cli-error-worker-enrollment-missing = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this account and ask the Server administrator to approve the Node.
 cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami node delete and request a new enrollment with { -node-registration-command } SERVER.

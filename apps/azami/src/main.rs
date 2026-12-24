@@ -1545,11 +1545,16 @@ async fn run_command(
             build_identity::log("server");
             let hooks = azami_core::Hooks::default();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let served = azami_server::serve_with_process_control(config, &hooks).await;
+            let served = azami_server::serve_with_process_control(
+                config,
+                &hooks,
+                std::env::current_exe().ok(),
+            )
+            .await;
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let served = azami_server::serve(config, &hooks)
                 .await
-                .map(|_| azami_server::ProcessAction::Stop);
+                .map(|_| azami_server::ProcessExit::Stop);
             let finished = served.map_err(|error| {
                 if let Some(failure) = error
                     .get_ref()
@@ -1565,16 +1570,11 @@ async fn run_command(
             })?;
             match finished {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                azami_server::ProcessAction::Restart => {
+                azami_server::ProcessExit::Restart(executable) => {
                     use std::os::unix::process::CommandExt as _;
-                    let error = std::env::current_exe().map_or_else(
-                        |error| error,
-                        |executable| {
-                            std::process::Command::new(executable)
-                                .args(std::env::args_os().skip(1))
-                                .exec()
-                        },
-                    );
+                    let error = std::process::Command::new(executable)
+                        .args(std::env::args_os().skip(1))
+                        .exec();
                     Err(log_server_failure(
                         error,
                         retry_command,
