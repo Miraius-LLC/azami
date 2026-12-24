@@ -55,7 +55,7 @@ pub fn split_member_selector(selector: &str) -> (&str, bool) {
         .map_or((selector, false), |id| (id, true))
 }
 
-/// Select an exact Member ID, falling back to one unambiguous Role ID.
+/// Prefer an exact Member ID, then require a unique Role or short reference.
 #[must_use]
 pub fn select_member<'a, T>(
     selector: &str,
@@ -76,6 +76,28 @@ pub fn select_member<'a, T>(
         }
     }
     candidate.filter(|_| matches == 1)
+}
+
+#[cfg(test)]
+mod member_selection_tests {
+    use super::select_member;
+
+    #[test]
+    fn short_reference_is_unique_and_exact_id_takes_precedence() {
+        let first = format!("member-1234abcd{}", "a".repeat(56));
+        let second = format!("member-1234abcd{}", "b".repeat(56));
+        assert_eq!(
+            select_member("1234ABCD", [(first.as_str(), "review", 1)]),
+            Some(1)
+        );
+        let seats = [(first.as_str(), "review", 1), (second.as_str(), "build", 2)];
+        assert_eq!(select_member("1234abcd", seats), None);
+        assert_eq!(select_member(&second, seats), Some(2));
+        assert_eq!(
+            select_member("1234abcd", [seats[0], ("1234abcd", "lead", 3)]),
+            Some(3)
+        );
+    }
 }
 
 /// Whether a new Member ID would conflict with a built-in selector.

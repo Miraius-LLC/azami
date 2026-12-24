@@ -13,6 +13,18 @@ use super::{READ_HELP, message_history_command};
 use crate::formation_copy::{bounded_line, delivery_action, delivery_reason};
 
 #[cfg(any(test, unix, windows))]
+fn team_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_team_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+
+#[cfg(any(test, unix, windows))]
+fn member_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_member_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+
+#[cfg(any(test, unix, windows))]
 fn message_display_id(id: &str) -> std::borrow::Cow<'_, str> {
     azami_formation::ShortReference::from_message_id(id)
         .map_or_else(|| id.into(), |reference| reference.to_string().into())
@@ -51,8 +63,8 @@ pub(super) fn write_sent(
                 output,
                 "{}  {} / {}  {}",
                 time,
-                sent_line(&receipt.recipient_team_id),
-                sent_line(&receipt.recipient_member_id),
+                sent_line(&team_display_id(&receipt.recipient_team_id)),
+                sent_line(&member_display_id(&receipt.recipient_member_id)),
                 label
             )?;
             if delivery_time != time {
@@ -408,8 +420,8 @@ pub(super) fn write_receipt(
                 "{} {} → {} / {}\n{}: {}",
                 render(language, "cli-message-recorded", &[]),
                 message_display_id(&receipt.message_id).escape_debug(),
-                receipt.recipient_team_id.escape_debug(),
-                receipt.recipient_member_id.escape_debug(),
+                team_display_id(&receipt.recipient_team_id).escape_debug(),
+                member_display_id(&receipt.recipient_member_id).escape_debug(),
                 render(language, "cli-message-notice", &[]),
                 render_message_notice(
                     language,
@@ -481,8 +493,8 @@ pub(super) fn write_page(
             } else {
                 format!(
                     "{} / {}",
-                    receipt.source_team_id.escape_debug(),
-                    receipt.source_member_id.escape_debug()
+                    team_display_id(&receipt.source_team_id).escape_debug(),
+                    member_display_id(&receipt.source_member_id).escape_debug()
                 )
             };
             writeln!(
