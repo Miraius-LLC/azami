@@ -1910,6 +1910,40 @@ async fn terminal_round_trip(
                         .then_some(())
                 })
                 .await;
+                assert_eq!(current_placement().await, placement);
+                eprintln!("RECONNECT {phase}: both windows are Ready");
+                let mut previous = None;
+                until("queued Message and Task receipts", async || {
+                    let events = storage.read_run_events(&team_id).await.unwrap();
+                    let mut task_deliveries = vec![DeliveryId(format!("delivery:{command}"))];
+                    let mut starts = 0;
+                    for row in &events {
+                        match &row.entry.event.transition {
+                            RunTransition::RegisterDeliverySuccessor { delivery, predecessor }
+                            | RunTransition::RegisterReboundDelivery { delivery, predecessor, .. }
+                                if task_deliveries.contains(predecessor) =>
+                            {
+                                task_deliveries.push(delivery.clone());
+                            }
+                            RunTransition::RecordDeliveryReceipt { delivery, receipt, .. }
+                                if task_deliveries.contains(delivery)
+                                    && receipt.stage == DeliveryReceiptStage::TurnStarted =>
+                            {
+                                starts += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let messages = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                        &storage, &message_delivery).await.unwrap();
+                    let counts = (starts, messages, user_input_turns(&sessions, &task.0).len(),
+                        user_input_turns(&sessions, &body).len());
+                    if previous != Some(counts) {
+                        eprintln!("RECONNECT {phase}: Task/Message receipts and inputs {counts:?}; Task deliveries {task_deliveries:?}");
+                        previous = Some(counts);
+                    }
+                    (counts == (1, 1, 1, 1)).then_some(())
+                }).await;
                 for needle in [&task.0, &body] {
                     let turns = user_input_turns(&sessions, needle);
                     assert_eq!(turns.len(), 1, "{phase}: {needle}");
