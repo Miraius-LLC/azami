@@ -27,10 +27,11 @@ pub async fn dispatch_scene(runner: &Path, binary: &Path, scene: &str) -> Result
         io::Error::other("Windows scene dispatch requires an isolated Server handoff directory")
     })?)
     .canonicalize()?;
-    let dispatch = PathBuf::from(dispatch).canonicalize()?;
-    if dispatch.parent() != Some(handoff.as_path()) {
+    let dispatch = PathBuf::from(dispatch);
+    if !dispatch.is_absolute() || dispatch.canonicalize()?.parent() != Some(handoff.as_path()) {
         return Err(io::Error::other("Windows scene dispatcher must be inside its handoff").into());
     }
+    // Windows PowerShell can classify a verbatim path as remote under RemoteSigned.
     let status = super::powershell()?
         .arg("-File")
         .arg(dispatch)
