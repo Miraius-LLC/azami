@@ -1207,7 +1207,7 @@ cli-setup-not-running = インストール済み・未稼働
 cli-setup-running = 稼働中・準備状態は未確認
 
 
-cli-team-close-unconfirmed = お知らせの配送を待っている席
+cli-team-close-unconfirmed = お知らせの配送待ち（受領未確認）の席
 cli-team-close-no-window = 窓を確認できず、お知らせを届けられない席
 cli-team-close-capacity = 保存容量が足りず、お知らせを記録できなかった席
 cli-team-close-notice-replayed = 解散は済みました。席ごとの知らせの結果は分かりません。

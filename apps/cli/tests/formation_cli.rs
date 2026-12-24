@@ -410,7 +410,7 @@ fn close_result_distinguishes_pending_notices_from_unavailable_notices() {
     output.clear();
     write_run_end_notice_result(&mut output, &reply, "end", false, Language::Japanese).unwrap();
     let output = String::from_utf8(output).unwrap();
-    assert!(output.contains("お知らせの配送を待っている席 pending"));
+    assert!(output.contains("お知らせの配送待ち（受領未確認）の席 pending"));
     assert!(output.contains("窓を確認できず、お知らせを届けられない席 no-window"));
     assert!(output.contains("保存容量が足りず、お知らせを記録できなかった席 capacity"));
 }
