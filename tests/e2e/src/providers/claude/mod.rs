@@ -111,18 +111,19 @@ async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> i
     let release = env::var_os("AZAMI_E2E_HOLD_TURN_INPUT")
         .map(|_| UnixListener::bind(variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("turn.sock")))
         .transpose()?;
-    let mut held = Vec::<(String, String)>::new();
+    let mut held = release.as_ref().map(|_| Vec::<(String, String)>::new());
     loop {
         let (socket, _) = tokio::select! {
             result = listener.accept() => result?,
-            result = async { release.as_ref().ok_or_else(invalid)?.accept().await }, if release.is_some() => {
+            result = async { release.as_ref().ok_or_else(invalid)?.accept().await }, if held.is_some() => {
                 let (signal, _) = result?;
-                if held.is_empty() {
+                let queue = held.take().ok_or_else(invalid)?;
+                if queue.is_empty() {
                     return Err(io::Error::other("No input is held"));
                 }
                 let active = current.borrow().clone();
                 let mut released = Vec::new();
-                for (session, body) in held.drain(..) {
+                for (session, body) in queue {
                     if session == active {
                         accept_input(&body, &session).await?;
                         released.push(body);
@@ -146,8 +147,10 @@ async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> i
         if discards_input(body) {
             continue;
         }
-        if holds_input(body) {
-            held.push((session, body.to_owned()));
+        if let Some(queue) = held.as_mut()
+            && holds_input(body)
+        {
+            queue.push((session, body.to_owned()));
             let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
             write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
             continue;

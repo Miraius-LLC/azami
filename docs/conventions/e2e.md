@@ -109,6 +109,19 @@ Every scene has the same shape:
 - Name the event and the failed part in the failure message, so a reader
   knows what broke without opening the code.
 
+### Server restart negative control
+
+Run the ordinary-terminal substitute scene with the pre-shutdown Task
+discarded at the recipient boundary.
+
+```sh
+AZAMI_E2E_DROP_INPUT='Read your assigned Task after planned maintenance.' \
+  cargo xtask e2e server/restart --agents claude --substitute
+```
+
+Expect a nonzero exit at the held-input deadline. The Message can reach the
+gate, but that acknowledgement does not satisfy the missing Task.
+
 ## Do not add needless guards
 
 A check costs time on every run and has to be maintained. This applies to

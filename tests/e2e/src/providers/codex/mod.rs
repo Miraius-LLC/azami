@@ -95,7 +95,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let listener = UnixListener::bind(path)?;
     record_provider_socket(std::path::Path::new(path))?;
     let turns = Arc::new(Mutex::new(Vec::new()));
-    let held = Arc::new(Mutex::new(Vec::new()));
+    let held = Arc::new(Mutex::new(Some(Vec::new())));
     let release =
         UnixListener::bind(variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("turn.sock"))?;
     if busy {
@@ -115,7 +115,8 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
             },
             gate = release.accept() => {
                 let (reply, _) = gate?;
-                let queue = std::mem::take(&mut *held.lock().await);
+                let mut gate = held.lock().await;
+                let queue = gate.take().ok_or_else(invalid)?;
                 if queue.is_empty() {
                     return Err(io::Error::other("No accepted Message held behind this turn"));
                 }
@@ -127,6 +128,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                     .iter()
                     .filter_map(|params| params["input"][0]["text"].as_str())
                     .collect();
+                drop(gate);
                 write_turn_signal(reply, "released", &inputs).await?;
             },
             Some(result) = clients.join_next() => {
@@ -140,7 +142,7 @@ async fn respond(
     stream: UnixStream,
     session: String,
     turns: Arc<Mutex<Vec<Value>>>,
-    held: Arc<Mutex<Vec<Value>>>,
+    held: Arc<Mutex<Option<Vec<Value>>>>,
     drop_queue_reply: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let Ok(mut socket) = accept_async(stream).await else {
@@ -175,28 +177,38 @@ async fn respond(
                 let turns = turns.lock().await;
                 json!({"data": turns.iter().rev().collect::<Vec<_>>()})
             }
-            "thread/queue/list" => json!({"data": &*held.lock().await}),
-            // A queued item has not entered the conversation while this turn is held.
-            "thread/queue/add" if params["input"][0]["text"].as_str().is_some_and(holds_input) => {
-                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
-                held.lock().await.push(params.clone());
-                let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
-                if drop_queue_reply.swap(false, Ordering::Relaxed) {
-                    drop(socket);
-                    return write_turn_signal(signal, QueueReply::Drop.signal(), &[body]).await;
-                }
-                write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
-                json!({})
+            "thread/queue/list" => {
+                json!({"data": held.lock().await.as_deref().unwrap_or_default()})
             }
-            "thread/queue/add" if busy => json!({}),
+            // A queued item has not entered the conversation while this turn is held.
             "thread/queue/add" => {
                 let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
-                if !discards_input(body) {
+                let matches = holds_input(body);
+                let mut gate = held.lock().await;
+                if let Some(queue) = gate.as_mut()
+                    && matches
+                {
+                    if !discards_input(body) {
+                        queue.push(params.clone());
+                        drop(gate);
+                        let signal =
+                            UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
+                        if drop_queue_reply.swap(false, Ordering::Relaxed) {
+                            drop(socket);
+                            return write_turn_signal(signal, QueueReply::Drop.signal(), &[body])
+                                .await;
+                        }
+                        write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
+                    }
+                } else if (!busy || (gate.is_none() && matches)) && !discards_input(body) {
                     queued = Some(params.clone());
                 }
                 json!({})
             }
-            "turn/steer" if params["input"][0]["text"].as_str().is_some_and(holds_input) => {
+            "turn/steer"
+                if params["input"][0]["text"].as_str().is_some_and(holds_input)
+                    && held.lock().await.is_some() =>
+            {
                 socket.send(Message::Text(json!({
                     "id": request["id"],
                     "error": {

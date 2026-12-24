@@ -64,11 +64,7 @@ pub async fn run(binary: &Path, peer: &Path, providers: &[&Provider]) -> Result<
     let [first, second] = providers else {
         return Err(io::Error::other("Runner did not assign the restart seats").into());
     };
-    let (sender, recipient) = if first.holds_turn() {
-        (*second, *first)
-    } else {
-        (*first, *second)
-    };
+    let (sender, recipient) = (*first, *second);
     let previous = env::var_os(PREVIOUS_BINARY);
     let [server_only, server_first, worker_first] = RESTARTS;
     let ordinary = [
@@ -115,10 +111,10 @@ async fn run_world(
 }
 
 const HELD_PREFIX: &str = "Read your assigned Task ";
-const PENDING_MESSAGE: &str = "Read your assigned Task once the Server returns.";
 const PENDING_TASK: &str = "Read your assigned Task after planned maintenance.";
-const OUTAGE_MESSAGE: &str = "Send this note after the Server returns.";
-const OUTAGE_TASK: &str = "Start this work after the Server returns.";
+// The resubmitted inputs still match the gate prefix and must pass after release.
+const OUTAGE_MESSAGE: &str = "Read your assigned Task after the Server returns.";
+const OUTAGE_TASK: &str = "Read your assigned Task after the outage request was refused.";
 
 async fn exercise(
     world: &mut World,
@@ -151,16 +147,35 @@ async fn exercise(
         ]
     };
 
-    verifier.invoke(&note, Some(PENDING_MESSAGE)).await?;
+    let pending_message = format!(
+        "{HELD_PREFIX}once the Server returns. {}",
+        uuid::Uuid::new_v4()
+    );
+    let written = verifier.invoke(&note, Some(&pending_message)).await?;
+    let pending_message_id = written["result"]["message_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("Accepted Message has no ID"))?;
     let pending_task = task_id(&lead.invoke(&assignment(PENDING_TASK), None).await?)?;
     let queue = Signal::begin("pre-shutdown Message and Task accepted by the hold gate");
     let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
     timeout_at(deadline, async {
         let first = gate.wait_for_queue().await?;
-        record_held_input(reviewer, &first, &pending_task);
+        record_held_input(
+            reviewer,
+            &first,
+            pending_message_id,
+            &pending_message,
+            &pending_task,
+        );
         let second = gate.wait_for_queue().await?;
-        record_held_input(reviewer, &second, &pending_task);
-        expect_held_inputs(reviewer, &[first, second], &pending_task)
+        record_held_input(
+            reviewer,
+            &second,
+            pending_message_id,
+            &pending_message,
+            &pending_task,
+        );
+        expect_held_inputs(reviewer, &[first, second], &pending_message, &pending_task)
     })
     .await
     .map_err(|_| {
@@ -170,9 +185,11 @@ async fn exercise(
     })
     .and_then(|result| result.map_err(io::Error::other))
     .inspect_err(|_| queue.missing())?;
-    queue.seen(&format!("Message and Task {pending_task} queued"));
+    queue.seen(&format!(
+        "Message {pending_message_id} and Task {pending_task} queued"
+    ));
     assert!(
-        !reviewer.has_input_line(PENDING_MESSAGE)?,
+        !reviewer.has_input_line(&pending_message)?,
         "Pending Message entered before shutdown"
     );
     assert!(
@@ -198,8 +215,11 @@ async fn exercise(
     )?;
     let release = Signal::begin("hold gate released the pre-shutdown Message and Task");
     let released = gate.release().await.inspect_err(|_| release.missing())?;
-    expect_held_inputs(reviewer, &released, &pending_task).inspect_err(|_| release.missing())?;
-    release.seen(&format!("Message and Task {pending_task} released"));
+    expect_held_inputs(reviewer, &released, &pending_message, &pending_task)
+        .inspect_err(|_| release.missing())?;
+    release.seen(&format!(
+        "Message {pending_message_id} and Task {pending_task} released"
+    ));
 
     let messages = verifier
         .invoke(&["message", "list", "--team", &team.id], None)
@@ -244,12 +264,28 @@ async fn exercise(
         lead,
         reviewer,
         verifier,
-        PENDING_MESSAGE,
+        &pending_message,
         &pending_task,
         PENDING_TASK,
     )
     .await;
     if pending.is_ok() {
+        let received = reviewer
+            .invoke(
+                &["message", "read", pending_message_id, "--team", &team.id],
+                None,
+            )
+            .await?;
+        assert!(
+            received["result"]["messages"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["message_id"] == pending_message_id && row["body"] == pending_message
+                    })
+                }),
+            "Received Message did not match its recorded ID and body"
+        );
         println!("PASS pre-shutdown inputs entered once after restart");
     }
     let alive = team.check_alive(&mut windows, &[], &[], &[], &[]).await;
@@ -329,16 +365,16 @@ async fn check_inputs(
     Ok(())
 }
 
-fn is_pending_message(member: &Member, input: &str) -> bool {
+fn is_pending_message(member: &Member, input: &str, message: &str) -> bool {
     input_body(member, input)
         .lines()
-        .any(|line| line == PENDING_MESSAGE)
+        .any(|line| line == message)
 }
 
-fn record_held_input(member: &Member, input: &str, task: &str) {
+fn record_held_input(member: &Member, input: &str, message_id: &str, message: &str, task: &str) {
     let signal = Signal::begin("pre-shutdown input at the hold gate");
-    if is_pending_message(member, input) {
-        signal.seen("Message accepted");
+    if is_pending_message(member, input, message) {
+        signal.seen(&format!("Message {message_id} accepted"));
     } else if task_input_matches(member, input, task, PENDING_TASK) {
         signal.seen(&format!("Task {task} accepted"));
     } else {
@@ -346,10 +382,10 @@ fn record_held_input(member: &Member, input: &str, task: &str) {
     }
 }
 
-fn expect_held_inputs(member: &Member, inputs: &[String], task: &str) -> Result<()> {
+fn expect_held_inputs(member: &Member, inputs: &[String], message: &str, task: &str) -> Result<()> {
     let messages = inputs
         .iter()
-        .filter(|input| is_pending_message(member, input))
+        .filter(|input| is_pending_message(member, input, message))
         .count();
     let tasks = inputs
         .iter()
