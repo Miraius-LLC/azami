@@ -261,7 +261,6 @@ async fn exercise() {
         .await
         .unwrap();
     let worker_directory = root.path().join("azami/worker");
-    std::fs::create_dir_all(&worker_directory).unwrap();
     CredentialStore::new(Some(worker_directory.join("credentials")), OsKeyring)
         .save_enrollment(&worker_target, Ok(bearer.into()))
         .unwrap();
