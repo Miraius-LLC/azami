@@ -1,0 +1,383 @@
+//! Runs the Windows proof path with real process ancestry and a loopback Ledger.
+
+#[path = "../tests/support/fixture_operator.rs"]
+mod fixture_operator;
+
+use std::{
+    io,
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+
+use azami_client::{Client, Credential, SeatAdd, SeatTarget, StartRunRequest};
+use azami_config::{
+    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, OsKeyring,
+};
+use azami_plugin::{TargetId, windows_process::Process, worker::WindowsForeground};
+use clap::FromArgMatches as _;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::TcpListener,
+    process::{Child, Command},
+    sync::{mpsc, watch},
+    task::JoinSet,
+    time::timeout,
+};
+
+use crate::{
+    owned_mcp::{self, Hello},
+    owned_worker::{
+        self,
+        windows::{WindowsOwnedHost, WindowsTerminal},
+    },
+};
+
+const TEST: &str =
+    "windows_formation_cli::verified_windows_caller_writes_and_closes_a_task_and_team";
+const PANE: &str = "fixture-pane";
+const TEAM: &str = "run:windows-seat-fixture";
+const TASK: &str = "task:windows-task-fixture";
+const KEY: [u8; 32] = [11; 32];
+
+fn child(mode: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", TEST, "--ignored", "--nocapture"])
+        .env("AZAMI_WINDOWS_CLI_FIXTURE", mode)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+async fn read_marker(
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    prefix: &str,
+) -> String {
+    loop {
+        let line = lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("fixture ended before phase signal");
+        if let Some(marker) = line.strip_prefix(prefix) {
+            return marker.into();
+        }
+        eprintln!("{line}");
+    }
+}
+
+async fn signal(child: &mut Child) {
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"go\n")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "uses the owned Worker rendezvous in an isolated Windows logon"]
+async fn verified_windows_caller_writes_and_closes_a_task_and_team() {
+    timeout(Duration::from_secs(35), async {
+        match std::env::var("AZAMI_WINDOWS_CLI_FIXTURE").as_deref() {
+            Ok("owner") => owner().await,
+            Ok("provider") => provider().await,
+            Ok("tool") => {
+                let pipe = owned_worker::windows::rendezvous().unwrap();
+                let mut stream = owned_mcp::connect(&pipe, Hello::Tool { key: &KEY })
+                    .await
+                    .unwrap();
+                owned_mcp::acknowledged(&mut stream).await.unwrap();
+                std::future::pending::<()>().await;
+            }
+            Ok("command") => execute().await,
+            _ => exercise().await,
+        }
+    })
+    .await
+    .expect("Windows seated CLI fixture deadline");
+}
+
+async fn owner() {
+    let mut provider = child("provider").stdout(Stdio::inherit()).spawn().unwrap();
+    let pid = provider.id().unwrap();
+    println!("PROVIDER={pid}");
+    let mut gates = BufReader::new(tokio::io::stdin()).lines();
+    gates.next_line().await.unwrap().unwrap();
+    let pipe = owned_worker::windows::rendezvous().unwrap();
+    let image = owned_worker::windows::image(&std::env::current_exe().unwrap()).unwrap();
+    let epoch = std::env::var("AZAMI_WINDOWS_CLI_EPOCH").unwrap();
+    let mut stream = owned_mcp::connect(
+        &pipe,
+        Hello::Owner {
+            key: &KEY,
+            id: &[2; 16],
+            pane: PANE,
+            provider_pid: pid,
+            provider_image: image,
+            epoch: &epoch,
+            team: "",
+            member: "",
+            task_delivery_supported: false,
+            message_delivery_supported: false,
+            resume: false,
+        },
+    )
+    .await
+    .unwrap();
+    owned_mcp::acknowledged(&mut stream).await.unwrap();
+    signal(&mut provider).await;
+    stream.write_u8(1).await.unwrap();
+    owned_mcp::acknowledged(&mut stream).await.unwrap();
+    println!("OWNER_VERIFIED");
+    gates.next_line().await.unwrap().unwrap();
+    signal(&mut provider).await;
+    assert!(provider.wait().await.unwrap().success());
+}
+
+async fn provider() {
+    let mut gates = BufReader::new(tokio::io::stdin()).lines();
+    gates.next_line().await.unwrap().unwrap();
+    let _tool = child("tool").spawn().unwrap();
+    gates.next_line().await.unwrap().unwrap();
+    for (arguments, body) in [
+        (
+            vec![
+                "task",
+                "create",
+                "lead",
+                "--team",
+                TEAM,
+                "--summary",
+                "Check CLI",
+                "--acceptance",
+                "Result recorded",
+                "--command-id",
+                "windows-task-fixture",
+            ],
+            "",
+        ),
+        (
+            vec!["task", "write", TASK, "--team", TEAM, "--kind", "result"],
+            "Windows Result",
+        ),
+        (vec!["task", "close", TASK, "--team", TEAM], ""),
+        (vec!["team", "close", TEAM], ""),
+    ] {
+        let mut invocation = child("command")
+            .env(
+                "AZAMI_WINDOWS_CLI_ARGUMENTS",
+                serde_json::to_string(&arguments).unwrap(),
+            )
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = invocation.stdin.take().unwrap();
+        input.write_all(body.as_bytes()).await.unwrap();
+        drop(input);
+        let result = invocation.wait_with_output().await.unwrap();
+        assert!(
+            result.status.success(),
+            "{arguments:?}\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+async fn execute() {
+    let args: Vec<String> =
+        serde_json::from_str(&std::env::var("AZAMI_WINDOWS_CLI_ARGUMENTS").unwrap()).unwrap();
+    let matches = azami_cli::command_definition()
+        .try_get_matches_from(["azami".to_owned()].into_iter().chain(args))
+        .unwrap();
+    let command = azami_cli::Command::from_arg_matches(&matches).unwrap();
+    crate::run(
+        command,
+        true,
+        azami_cli::Language::English,
+        None,
+        &mut Default::default(),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{:?}", error.report()));
+}
+
+async fn loopback(parent: &Path, jobs: &mut JoinSet<()>) -> (String, String) {
+    let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let health = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen = api.local_addr().unwrap();
+    let origin = format!("http://{listen}");
+    let database = format!("sqlite://{}?mode=rwc", parent.join("fixture.db").display());
+    let config = parent.join("server.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "listen = '{listen}'\nhealth_port = {}\ndatabase_url = {database:?}\n",
+            health.local_addr().unwrap().port()
+        ),
+    )
+    .unwrap();
+    fixture_operator::FixtureOperator::register(&database, &origin, "fixture-operator").await;
+    let config = azami_server::Config::load(Some(&config), None, None).unwrap();
+    let (ready, mut started) = mpsc::unbounded_channel();
+    let mut hooks = azami_core::Hooks::default();
+    hooks.server_started.add(
+        0,
+        Box::new(move |_| {
+            let _ = ready.send(());
+        }),
+    );
+    jobs.spawn(async move {
+        azami_server::serve_with_listeners(config, &hooks, api, health)
+            .await
+            .unwrap();
+    });
+    started.recv().await.unwrap();
+    (origin, database)
+}
+
+async fn exercise() {
+    let root = azami_config::test_fixtures::windows_profile().unwrap();
+    let mut jobs = JoinSet::new();
+    let (origin, database) = loopback(root.path(), &mut jobs).await;
+    let worker_target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    let _cleanup =
+        core::mem::DropGuard::new(&worker_target, |target| OsKeyring.forget(target).unwrap());
+    let bearer = "fixture-windows-worker";
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(bearer.as_bytes()).into();
+    let node = format!("node:{}", hex::encode(digest));
+    let storage =
+        azami_storage::Storage::open_ledger(&database, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, &node, &origin, &digest)
+        .await
+        .unwrap();
+    let worker_directory = root.path().join("azami/worker");
+    std::fs::create_dir_all(&worker_directory).unwrap();
+    CredentialStore::new(Some(worker_directory.join("credentials")), OsKeyring)
+        .save_enrollment(&worker_target, Ok(bearer.into()))
+        .unwrap();
+    azami_config::save_worker_origin(&worker_directory.join("worker-origin"), &origin).unwrap();
+
+    let worker = Client::new(&origin, 2_000, Credential::Worker(bearer.into())).unwrap();
+    let operator = Client::new(
+        &origin,
+        2_000,
+        Credential::Client("fixture-operator".into()),
+    )
+    .unwrap();
+    let shell = Process::open(std::process::id()).unwrap();
+    let provider = Arc::new(AtomicU32::new(0));
+    let foreground = Arc::clone(&provider);
+    let host = Arc::new(
+        WindowsOwnedHost::new(
+            move |target: TargetId| {
+                assert_eq!(target.0, PANE);
+                let pid = foreground.load(Ordering::Acquire);
+                Ok(WindowsTerminal {
+                    instance: (shell.pid, shell.birth),
+                    foreground: Box::pin(std::future::ready(Ok(WindowsForeground {
+                        shell_pid: shell.pid,
+                        pids: vec![pid],
+                    }))),
+                    running: Box::new(|| true),
+                })
+            },
+            Box::new(|_, _| Box::pin(std::future::ready(Ok(None)))),
+            Duration::from_millis(10),
+        )
+        .unwrap(),
+    );
+    let (active, mut connected) = watch::channel(None);
+    let _relay =
+        owned_worker::start_windows_dispatch(host.clone(), worker.clone(), connected.clone())
+            .unwrap();
+    let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    jobs.spawn(async move {
+        azami_worker::run_foreground_worker(
+            &worker,
+            timing,
+            Some(Box::new(host)),
+            std::future::pending(),
+            (
+                |_| (),
+                |connection| {
+                    active.send_replace(Some(connection.clone()));
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let epoch = connected
+        .wait_for(Option::is_some)
+        .await
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .generation()
+        .to_owned();
+    let mut owner = child("owner")
+        .env("AZAMI_WINDOWS_CLI_EPOCH", epoch)
+        .env("LOCALAPPDATA", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("AZAMI_SERVER_URL", &origin)
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(owner.stdout.take().unwrap()).lines();
+    let pid = read_marker(&mut output, "PROVIDER=").await.parse().unwrap();
+    provider.store(pid, Ordering::Release);
+    signal(&mut owner).await;
+    read_marker(&mut output, "OWNER_VERIFIED").await;
+    assert!(
+        owned_mcp::native_caller().await.is_none(),
+        "the shell is outside the owned conversation"
+    );
+
+    let pane = loop {
+        let view = operator.read_picker_view(Default::default()).await.unwrap();
+        if let Some(pane) = view
+            .panes
+            .into_iter()
+            .find(|p| p.pane.pane_id == PANE && p.binding_revision.is_some())
+        {
+            break pane;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let team = operator.start_run(StartRunRequest {
+        command_id: "windows-seat-fixture".into(), team_name: "windows-seat-fixture".into(),
+        formation_toml: "version = 1\nid = 'windows-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
+        initial_seats: vec![SeatAdd {
+            role_id: "lead".into(), member_id: "lead".into(),
+            target: SeatTarget {
+                node_id: pane.node_id, pane_id: PANE.into(), session_id: pane.pane.session.session_id,
+                binding_revision: pane.binding_revision.unwrap(), ..Default::default()
+            }.into(), ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    assert_eq!(team.run_id, TEAM);
+    signal(&mut owner).await;
+    assert!(owner.wait().await.unwrap().success());
+    let run = azami_application::RunLifecycle::new(Arc::new(storage))
+        .load_run(&azami_formation::RunId(TEAM.into()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(run.is_ended());
+    assert!(
+        run.task(&azami_formation::TaskId(TASK.into()))
+            .unwrap()
+            .is_closed()
+    );
+}
