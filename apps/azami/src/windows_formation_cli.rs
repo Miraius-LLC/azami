@@ -248,15 +248,10 @@ async fn execute() {
     .await;
     if std::env::var_os("AZAMI_WINDOWS_CLI_EXPECT_OUTSIDE").is_some() {
         let error = result.expect_err("a caller outside the conversation must be rejected");
-        assert!(
-            matches!(
-                error,
-                azami_cli::Failure::MemberConnection(azami_client::ClientError::MemberBinding(
-                    azami_client::MemberBindingFailure::NoPaneContext
-                ))
-            ),
-            "{:?}",
-            error.report()
+        let report = serde_json::to_value(error.report()).unwrap();
+        assert_eq!(
+            report["diagnostic"]["reason"], "member_pane_context_missing",
+            "{report}"
         );
     } else {
         assert!(result.unwrap_or_else(|error| panic!("{:?}", error.report())));
