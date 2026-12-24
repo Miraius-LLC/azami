@@ -131,7 +131,7 @@ async fn measure_team_writes() {
             let elapsed = started.elapsed().as_nanos();
             let _ = trace.take_all();
             let (connections, rpcs) = trace.take_requests();
-            let code = body["code"].as_str().unwrap_or_default();
+            let code = body["code"].as_str().unwrap_or("-");
             writeln!(
                 out,
                 "{label}\t{index}\t{}\t{elapsed}\t{code}\t{connections}\t{rpcs}",
@@ -288,7 +288,7 @@ async fn measure_node_admin() {
             let elapsed = started.elapsed().as_nanos();
             let error =
                 serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap_or_default();
-            let code = error["code"].as_str().unwrap_or_default();
+            let code = error["code"].as_str().unwrap_or("-");
             writeln!(
                 out,
                 "{label}\t{index}\t{}\t{elapsed}\t{code}",
@@ -320,7 +320,7 @@ async fn measure_node_admin() {
             .unwrap();
         writeln!(
             out,
-            "server-node-add-pg\t{index}\t{}\t{}\t",
+            "server-node-add-pg\t{index}\t{}\t{}\t-",
             output.status.code().unwrap_or(-1),
             started.elapsed().as_nanos()
         )

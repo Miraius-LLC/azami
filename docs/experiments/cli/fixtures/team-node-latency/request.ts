@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 
 const [cli, root, output, driver] = process.argv.slice(2);
 const rounds = Number(process.env.AZAMI_SURVEY_ROUNDS ?? "20");
@@ -9,11 +9,32 @@ const url = new URL(database);
 if (url.hostname !== "127.0.0.1" || url.pathname !== "/azami_survey") {
   throw Error("the requester benchmark requires its disposable local database");
 }
+const homes = mkdtempSync(join(root, "request-cohort-"));
 const started = performance.now();
 for (let index = -2; index < rounds; index++) {
-  const home = join(root, "request", String(index));
+  const home = join(homes, String(index));
   const runtime = join(home, "run");
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  // The canceled terminal invocation can leave a pending request. Retire
+  // fixture-origin attempts outside timing using the Server's normal CLI.
+  const pending = Bun.spawnSync(["psql", database, "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
+    "SELECT id FROM azami_enrollment_attempts WHERE origin = 'https://127.0.0.1:49871' AND state = 1"], {
+    stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 1500,
+  });
+  if (pending.exitCode !== 0) throw Error("could not list disposable pending requests");
+  for (const id of pending.stdout.toString().trim().split("\n").filter(Boolean)) {
+    if (!/^[a-zA-Z0-9:_-]+$/.test(id)) throw Error("unexpected attempt identity");
+    const cancel = Bun.spawnSync([cli, "--lang", "en", "--json", "server", "node", "cancel", id,
+      "--config", join(root, "server-canonical.toml")], {
+      env: {
+        PATH: "/usr/bin:/bin", HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"),
+        XDG_STATE_HOME: join(root, "state"), XDG_DATA_HOME: join(root, "data"),
+        XDG_RUNTIME_DIR: join(root, "runtime"),
+      },
+      stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 1500,
+    });
+    if (cancel.exitCode !== 0) throw Error("could not cancel the disposable request");
+  }
   const reset = Bun.spawnSync(["psql", database, "-X", "-v", "ON_ERROR_STOP=1", "-c",
     "DELETE FROM azami_enrollment_budget WHERE kind = 'start'"], {
     stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 1500,

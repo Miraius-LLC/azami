@@ -1,0 +1,78 @@
+cohort	case	exit	n	attempts	p50_ms	p95_ms	p99_ms	min_ms	max_ms	threshold	revision	details	block_p50_ms
+live.tsv	team-show-seated	0	20	20	23.385	24.708	49.253	21.873	49.253		8c113feb		23.644/22.818
+live.tsv	team-list-seated	6	20	20	23.107	25.301	55.979	21.275	55.979		8c113feb	team_actor_required	23.661/22.849
+live.tsv	node-show-service	0	20	20	18.297	20.086	20.107	17.707	20.107		8c113feb		18.343/18.297
+live.tsv	team-show-explicit-id	0	20	20	21.857	50.707	54.316	20.566	54.316		8c113feb		21.877/21.423
+live.tsv	team-show-unknown	5	20	20	54.787	57.136	58.182	51.756	58.182		8c113feb	team_name_not_found	54.416/55.802
+local.tsv	root-empty	2	20	20	4.069	4.462	4.487	3.750	4.487		8c113feb	invalid_arguments	4.056/4.076
+local.tsv	cli-startup-version	0	20	20	3.715	4.236	4.880	3.555	4.880		8c113feb		3.643/3.745
+local.tsv	help-root	0	20	20	3.916	4.464	4.574	3.599	4.574		8c113feb		3.916/3.901
+local.tsv	help-setup-index	0	20	20	3.989	4.301	4.327	3.713	4.327		8c113feb		3.933/4.030
+local.tsv	help-team	0	20	20	3.744	4.154	4.654	3.505	4.654		8c113feb		3.727/3.744
+local.tsv	help-team-create	0	20	20	3.691	4.465	4.543	3.487	4.543		8c113feb		3.724/3.631
+local.tsv	help-team-show	0	20	20	3.749	4.464	4.579	3.459	4.579		8c113feb		3.827/3.635
+local.tsv	help-team-list	0	20	20	3.781	4.427	4.468	3.355	4.468		8c113feb		3.697/3.802
+local.tsv	help-team-close	0	20	20	3.694	4.225	4.696	3.524	4.696		8c113feb		3.673/3.750
+local.tsv	help-team-rename	0	20	20	3.726	4.406	4.886	3.544	4.886		8c113feb		3.672/3.769
+local.tsv	help-node	0	20	20	3.656	4.781	4.843	3.443	4.843		8c113feb		3.610/3.742
+local.tsv	help-node-add	0	20	20	3.703	4.417	4.423	3.481	4.423		8c113feb		3.683/3.716
+local.tsv	help-node-show	0	20	20	3.734	4.104	4.398	3.458	4.398		8c113feb		3.734/3.737
+local.tsv	help-node-delete	0	20	20	3.746	3.991	4.244	3.441	4.244		8c113feb		3.633/3.784
+local.tsv	help-server-node	0	20	20	3.630	4.047	4.165	3.404	4.165		8c113feb		3.619/3.732
+local.tsv	help-server-node-list	0	20	20	3.666	3.959	4.045	3.455	4.045		8c113feb		3.691/3.637
+local.tsv	help-server-node-add	0	20	20	3.627	4.146	4.303	3.421	4.303		8c113feb		3.612/3.648
+local.tsv	help-server-node-delete	0	20	20	3.684	4.454	4.501	3.432	4.501		8c113feb		3.631/3.706
+local.tsv	help-server-node-cancel	0	20	20	3.655	4.518	4.551	3.496	4.551		8c113feb		3.670/3.655
+local.tsv	help-setup	0	20	20	3.642	4.134	4.370	3.472	4.370		8c113feb		3.630/3.681
+local.tsv	help-skills	0	20	20	3.651	4.329	4.336	3.454	4.336		8c113feb		3.608/3.670
+local.tsv	help-skills-install	0	20	20	3.688	3.936	4.357	3.482	4.357		8c113feb		3.688/3.688
+local.tsv	help-skills-read	0	20	20	3.671	3.857	4.368	3.585	4.368		8c113feb		3.665/3.677
+local.tsv	help-skills-show	0	20	20	3.640	4.299	4.604	3.409	4.604		8c113feb		3.645/3.632
+local.tsv	help-skills-uninstall	0	20	20	3.664	4.243	4.575	3.506	4.575		8c113feb		3.665/3.664
+local.tsv	completion-unsupported-probe	2	20	20	3.966	4.371	4.768	3.727	4.768		8c113feb	invalid_arguments	3.968/3.933
+local.tsv	team-bare-group	2	20	20	3.933	4.056	4.159	3.749	4.159		8c113feb	invalid_arguments	3.970/3.882
+local.tsv	node-bare-group	2	20	20	3.978	4.139	4.239	3.731	4.239		8c113feb	invalid_arguments	4.079/3.951
+local.tsv	server-node-bare-group	2	20	20	3.945	4.103	4.257	3.745	4.257		8c113feb	invalid_arguments	3.945/3.935
+local.tsv	skills-bare-group	2	20	20	3.919	4.186	4.406	3.721	4.406		8c113feb	invalid_arguments	3.869/4.007
+local.tsv	skills-read-empty-role	0	20	20	3.839	4.545	4.561	3.553	4.561		8c113feb		3.808/3.839
+local.tsv	skills-read-coordinator	0	20	20	3.874	4.591	4.755	3.579	4.755		8c113feb		3.889/3.773
+local.tsv	skills-read-member	0	20	20	3.770	4.390	4.576	3.609	4.576		8c113feb		3.738/3.796
+local.tsv	skills-show-local	0	20	20	3.909	4.236	4.590	3.765	4.590		8c113feb		3.911/3.871
+local.tsv	skills-install-local	0	20	20	28.321	28.835	31.368	26.912	31.368		8c113feb		28.421/28.312
+local.tsv	setup-agent-local	0	20	20	32.508	34.845	42.171	29.638	42.171		8c113feb		32.635/32.184
+local.tsv	skills-uninstall-local	0	20	20	5.723	6.032	6.406	5.442	6.406		8c113feb		5.758/5.690
+local.tsv	setup-noninteractive-refusal	2	20	20	4.319	5.048	5.121	3.995	5.121		8c113feb	setup_terminal_required	4.318/4.324
+local.tsv	node-add-needs-terminal	2	20	20	4.119	4.408	4.669	3.942	4.669		8c113feb	enrollment_terminal_required	4.066/4.145
+local.tsv	server-node-add-needs-terminal	2	20	20	4.336	4.758	4.766	4.175	4.766		8c113feb	enrollment_terminal_required	4.340/4.332
+local.tsv	node-add-invalid-origin	10	20	20	4.031	4.406	4.587	3.799	4.587		8c113feb	client_endpoint_rejected	4.005/4.053
+team.tsv	team-create-pg	0	20	20	41.179	56.205	58.106	39.768	58.106		8c113feb	connections/RPC=4/7	43.353/40.292
+team.tsv	team-rename-pg	0	20	20	12.421	13.610	16.984	11.713	16.984		8c113feb	connections/RPC=1/2	12.773/12.305
+team.tsv	team-list-coordinator-pg	0	20	20	11.979	12.674	13.540	11.468	13.540		8c113feb	connections/RPC=1/2	12.512/11.709
+team.tsv	team-show-id-pg	0	20	20	11.114	11.803	12.404	10.614	12.404		8c113feb	connections/RPC=1/2	11.334/11.039
+team.tsv	team-show-unknown-pg	5	20	20	8.766	10.134	10.195	8.290	10.195		8c113feb	team_name_not_found connections/RPC=1/1	8.942/8.505
+team.tsv	team-close-pg	0	20	20	22.440	27.102	31.941	21.531	31.941		8c113feb	connections/RPC=1/2	22.512/22.391
+admin.tsv	server-node-list-pg	0	20	20	14.242	14.847	14.859	13.967	14.859		8c113feb		14.536/14.139
+admin.tsv	server-node-cancel-pg	0	20	20	9.811	10.505	10.881	9.462	10.881		8c113feb		9.965/9.767
+admin.tsv	server-node-delete-pg	0	20	20	9.180	9.395	10.760	8.709	10.760		8c113feb		9.187/9.160
+admin.tsv	server-node-add-pg	0	20	20	74.735	77.804	78.458	72.301	78.458		8c113feb		74.954/74.648
+admin.tsv	phase-admin-add-launch-to-code	0	20	20	10.396	10.939	11.996	9.517	11.996	component	8c113feb	PTY phases include terminal I/O	-/-
+admin.tsv	phase-admin-add-code-to-phrase	0	20	20	28.707	28.986	34.211	26.750	34.211	component	8c113feb	one preview call and stdin wait	-/-
+admin.tsv	phase-admin-add-phrase-to-exit	0	20	20	28.465	30.116	31.599	27.156	31.599	component	8c113feb	one decision call and stdin wait	-/-
+request.tsv	node-add-to-approval-prompt	0	20	20	25.378	27.324	28.968	24.351	28.968		8c113feb	fixture_cancel_after_prompt	25.443/25.235
+service-component.tsv	phase-node-show-launchctl	0	20	20	1.814	2.140	2.306	1.681	2.306	component	8c113feb		1.777/1.990
+sql.private	sql-inventory-1-5-execution	0	5	5	5.916	6.734	6.734	5.829	6.734	component	8c113feb	custom only; rows=8; g/c=0/1; custom only; rows=8; g/c=0/2; custom only; rows=8; g/c=0/3; custom only; rows=8; g/c=0/4; custom only; rows=8; g/c=0/5	-/-
+sql.private	sql-inventory-1-5-planning	0	5	5	0.292	0.586	0.586	0.228	0.586	component	8c113feb		-/-
+sql.private	sql-inventory-6-12-execution	0	7	7	5.687	5.761	5.761	5.636	5.761	component	8c113feb	generic used; rows=8; g/c=1/5; generic used; rows=8; g/c=2/5; generic used; rows=8; g/c=3/5; generic used; rows=8; g/c=4/5; generic used; rows=8; g/c=5/5; generic used; rows=8; g/c=6/5; generic used; rows=8; g/c=7/5	-/-
+sql.private	sql-inventory-6-12-planning	0	7	7	0.007	0.304	0.304	0.005	0.304	component	8c113feb		-/-
+sql.private	sql-suffix-1-5-execution	0	5	5	0.009	0.016	0.016	0.008	0.016	component	8c113feb	custom only; rows=1; g/c=0/1; custom only; rows=1; g/c=0/2; custom only; rows=1; g/c=0/3; custom only; rows=1; g/c=0/4; custom only; rows=1; g/c=0/5	-/-
+sql.private	sql-suffix-1-5-planning	0	5	5	0.042	0.106	0.106	0.033	0.106	component	8c113feb		-/-
+sql.private	sql-suffix-6-12-execution	0	7	7	0.007	0.009	0.009	0.007	0.009	component	8c113feb	generic used; rows=1; g/c=1/5; generic used; rows=1; g/c=2/5; generic used; rows=1; g/c=3/5; generic used; rows=1; g/c=4/5; generic used; rows=1; g/c=5/5; generic used; rows=1; g/c=6/5; generic used; rows=1; g/c=7/5	-/-
+sql.private	sql-suffix-6-12-planning	0	7	7	0.003	0.030	0.030	0.003	0.030	component	8c113feb		-/-
+sql.private	sql-seat-discovery-1-5-execution	0	5	5	0.005	0.007	0.007	0.004	0.007	component	8c113feb	custom only; rows=1; g/c=0/1; custom only; rows=1; g/c=0/2; custom only; rows=1; g/c=0/3; custom only; rows=1; g/c=0/4; custom only; rows=1; g/c=0/5	-/-
+sql.private	sql-seat-discovery-1-5-planning	0	5	5	0.023	0.038	0.038	0.020	0.038	component	8c113feb		-/-
+sql.private	sql-seat-discovery-6-12-execution	0	7	7	0.005	0.006	0.006	0.005	0.006	component	8c113feb	generic used; rows=1; g/c=1/5; generic used; rows=1; g/c=2/5; generic used; rows=1; g/c=3/5; generic used; rows=1; g/c=4/5; generic used; rows=1; g/c=5/5; generic used; rows=1; g/c=6/5; generic used; rows=1; g/c=7/5	-/-
+sql.private	sql-seat-discovery-6-12-planning	0	7	7	0.002	0.025	0.025	0.002	0.025	component	8c113feb		-/-
+sql.private	sql-named-team-miss-1-5-execution	0	5	5	0.005	0.010	0.010	0.004	0.010	component	8c113feb	custom only; rows=0; g/c=0/1; custom only; rows=0; g/c=0/2; custom only; rows=0; g/c=0/3; custom only; rows=0; g/c=0/4; custom only; rows=0; g/c=0/5	-/-
+sql.private	sql-named-team-miss-1-5-planning	0	5	5	0.027	0.039	0.039	0.024	0.039	component	8c113feb		-/-
+sql.private	sql-named-team-miss-6-12-execution	0	7	7	0.005	0.009	0.009	0.004	0.009	component	8c113feb	generic used; rows=0; g/c=1/5; generic used; rows=0; g/c=2/5; generic used; rows=0; g/c=3/5; generic used; rows=0; g/c=4/5; generic used; rows=0; g/c=5/5; generic used; rows=0; g/c=6/5; generic used; rows=0; g/c=7/5	-/-
+sql.private	sql-named-team-miss-6-12-planning	0	7	7	0.002	0.031	0.031	0.001	0.031	component	8c113feb		-/-

@@ -78,7 +78,7 @@ const run = (sample: Case, index: number) => {
     catch { code = result.stderr.toString().match(/^([a-z][a-z0-9_]+):/m)?.[1] ?? ""; }
   }
   if (!/^[a-z0-9_]*$/.test(code)) code = "";
-  lines.push([name, index, result.exitCode ?? -1, elapsed, code].join("\t"));
+  lines.push([name, index, result.exitCode ?? -1, elapsed, code || "-"].join("\t"));
 };
 for (const index of [-2, -1, ...Array.from({ length: Number(process.env.AZAMI_SURVEY_ROUNDS ?? "20") }, (_, i) => i)]) {
   for (const sample of cases) {

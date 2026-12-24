@@ -1,0 +1,9 @@
+case	index	exit	ns	code
+team-show-seated	-2	0	45769500	-
+team-list-seated	-2	6	38977208	team_actor_required
+node-show-service	-2	0	29409833	-
+team-show-unknown	-2	5	121801666	team_name_not_found
+team-show-seated	-1	0	40104917	-
+team-list-seated	-1	6	40143583	team_actor_required
+node-show-service	-1	0	24750833	-
+team-show-unknown	-1	5	129297833	team_name_not_found

@@ -1,0 +1,12 @@
+case	index	exit	ns	code
+phase	index	launch_us	preview_us	decision_us
+server-node-list-pg	-2	0	16584083	-
+server-node-cancel-pg	-2	0	11777625	-
+server-node-delete-pg	-2	0	15672209	-
+server-node-add-pg	-2	0	82474959	-
+phase-node-add	-2	12831	30919	28921
+server-node-list-pg	-1	0	17941625	-
+server-node-cancel-pg	-1	0	13674041	-
+server-node-delete-pg	-1	0	13693250	-
+server-node-add-pg	-1	0	86325042	-
+phase-node-add	-1	14182	32055	29398

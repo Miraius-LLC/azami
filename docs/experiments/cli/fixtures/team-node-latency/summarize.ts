@@ -60,7 +60,7 @@ for (const file of files) {
     } else if (/^[a-z][a-z-]+$/.test(name) && /^-?\d+$/.test(index) && /^-?\d+$/.test(exit) &&
                /^\d+$/.test(ns) && (reference || Number(index) >= 0)) {
       record(name, exit, Number(ns)/1e6, [
-        code, connections === undefined ? "" : `connections/RPC=${connections}/${rpcs}`,
+        code === "-" ? "" : code, connections === undefined ? "" : `connections/RPC=${connections}/${rpcs}`,
       ].filter(Boolean).join(" "), reference ? undefined : Number(index));
     }
   }
