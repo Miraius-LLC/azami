@@ -1516,7 +1516,7 @@ pub fn write_task_create_result(
     }
     write_recorded_command_result(
         &mut output,
-        ("task_id", "cli-assigned"),
+        ("task_id", "cli-assigned-short"),
         &recorded.recorded_id,
         &recorded.command_id,
         false,
@@ -1745,7 +1745,7 @@ pub fn write_task_report_result(
     let outcome = if kind != ReportKind::Result {
         write_recorded_command_result(
             &mut output,
-            ("report_id", "cli-reported"),
+            ("report_id", "cli-reported-short"),
             &recorded.recorded_id,
             &recorded.command_id,
             json,
@@ -1771,7 +1771,7 @@ pub fn write_task_report_result(
         } else {
             write_recorded_command_result(
                 &mut output,
-                ("report_id", "cli-reported"),
+                ("report_id", "cli-reported-short"),
                 &recorded.recorded_id,
                 &recorded.command_id,
                 false,
@@ -1846,7 +1846,7 @@ impl CloseArgs {
         };
         write_recorded_command_result(
             output,
-            ("task_id", "cli-task-closed"),
+            ("task_id", "cli-task-closed-short"),
             &recorded.recorded_id,
             &recorded.command_id,
             json,
@@ -2048,7 +2048,7 @@ impl CancelArgs {
         }
         write_recorded_command_result(
             &mut output,
-            ("task_id", "cli-task-canceled"),
+            ("task_id", "cli-task-canceled-short"),
             &recorded.recorded_id,
             &recorded.command_id,
             false,
