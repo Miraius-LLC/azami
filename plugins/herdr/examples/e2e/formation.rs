@@ -245,6 +245,19 @@ impl Window {
             .member
             .session_id()
             .ok_or_else(|| io::Error::other("fixture pane had no conversation to resume"))?;
+        let process = host
+            .invoke(&["pane", "process-info", "--pane", pane])
+            .await?;
+        if process["result"]["process_info"]["pane_id"] != pane
+            || process["result"]["process_info"]["shell_pid"]
+                .as_u64()
+                .is_none()
+        {
+            return Err(io::Error::other(format!(
+                "Herdr did not report a shell for {pane}: {process}"
+            ))
+            .into());
+        }
         let member = host
             .resume_member(
                 world,
