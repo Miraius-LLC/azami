@@ -211,3 +211,23 @@ unresolved state.
 
 [Matched work counts and elapsed times](fixtures/sent-message-receipt-lookup/shared-ranges-work.tsv),
 SHA-256 `11ef46080c120aca78f4037fbc08d5e78c22bc85993d937fbbaadc3623856531`.
+
+### Indexed notice lookup probe
+
+A December 21, 2026 exploratory arm at `24a5bb26b` used unique IDs
+to look up the notice and Message for each compact Receipt. It used
+the 2,000-notice unresolved cohort above. Both backends still scanned
+one range and returned an unresolved total of 1,750 in all three
+samples.
+
+| Backend | Recorded work per sample | Elapsed range (ms) |
+| --- | --- | ---: |
+| SQLite | 818,477 VM steps | 5.816–6.275 |
+| PostgreSQL | 17,162 local blocks | 70.244–73.419 |
+
+The original comparison arm used 16,122 PostgreSQL local blocks.
+Keep the join against the already selected candidates. The indexed
+variant increased PostgreSQL buffer work in the only tested cohort.
+The separate probe does not qualify an elapsed-time improvement
+under matched load. The restricted sample file has SHA-256
+`d744a706c0d1042204e203f99da9e3d837d76b9638ec579fa4751c5b47c84ad3`.

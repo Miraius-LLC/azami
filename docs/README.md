@@ -72,6 +72,7 @@
   - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
   - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
   - [CLI and client command-path audit](research/cli-pattern-sweep.md)
+  - [Antigravity invocation delivery trial](research/antigravity-invocation-delivery-trial.md)
   - [CLI selector defaults and shorter commands](research/cli-defaults.md)
   - [Coordinator announcement design](research/coordinator-announcements.md)
   - [Consolidated diagnostic decisions](research/error-explanations-2026-12-15.md)
