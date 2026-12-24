@@ -18,7 +18,7 @@ use tokio::{
 #[path = "../../support/pty.rs"]
 mod pty;
 
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub use crate::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentMode {

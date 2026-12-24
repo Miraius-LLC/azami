@@ -6,7 +6,9 @@ use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-use crate::{Member, Result};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::Member;
+use crate::Result;
 
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
@@ -22,6 +24,7 @@ pub trait Conversation {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Conversation for Member {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.invoke(args, stdin).await
