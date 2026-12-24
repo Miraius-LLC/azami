@@ -484,10 +484,13 @@ mod tests {
 
     #[test]
     fn team_create_help_shows_enrolled_worker_creation_first() {
-        let example = "azami team create example --formation formation.toml --seat lead=lead@lead";
+        let example = "azami team create example";
         for (language, direction) in [
-            (Language::English, "ready agent pane with no seat"),
-            (Language::Japanese, "まだ席のないエージェントの窓"),
+            (
+                Language::English,
+                "verified, unseated agent window on an enrolled Worker",
+            ),
+            (Language::Japanese, "登録済み Worker の確認済み・未着席の窓"),
         ] {
             let cli = command(language);
             let help = cli
@@ -496,6 +499,12 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(help.contains(direction), "{help}");
+            assert!(
+                help.contains("azami team create [OPTIONS] <NAME>"),
+                "{help}"
+            );
+            assert!(help.contains("--formation <FILE>"), "{help}");
+            assert!(help.contains("--seat <ROLE=MEMBER@LABEL>"), "{help}");
             assert!(
                 help.contains(match language {
                     Language::English => "A unique active Team name",
@@ -521,8 +530,14 @@ mod tests {
                 !help.contains("azami team create example --operator"),
                 "{help}"
             );
-            cli.try_get_matches_from(example.split_whitespace())
+            cli.clone()
+                .try_get_matches_from(example.split_whitespace())
                 .unwrap();
+            cli.try_get_matches_from(
+                "azami team create example --formation formation.toml --seat lead=lead@lead"
+                    .split_whitespace(),
+            )
+            .unwrap();
         }
     }
 

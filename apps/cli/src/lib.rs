@@ -1181,7 +1181,8 @@ mod tests {
             assert!(validate_command(Cli::try_parse_from(args).unwrap().command).is_ok());
         }
         assert!(Cli::try_parse_from(["azami", "task", "write", "--task", "task:a"]).is_err());
-        assert!(Cli::try_parse_from(["azami", "team", "create", "unexpected-name"]).is_err());
+        assert!(Cli::try_parse_from(["azami", "team", "create"]).is_err());
+        assert!(Cli::try_parse_from(["azami", "team", "create", "named-team"]).is_ok());
     }
 
     #[test]
