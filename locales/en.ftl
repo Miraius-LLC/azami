@@ -1226,6 +1226,7 @@ cli-enrollment-request =
     Approval code { $code }
     Verification phrase { $phrase }
     Ask the Server administrator to run azami server node add and compare this screen. Waiting for approval.
+cli-enrollment-confirm-registration = The Server rejected the saved Node credential. Type yes to request a new registration.
 cli-enrollment-enter-code = Approval code:
 cli-enrollment-enter-phrase = To approve this request, enter the verification phrase from the requester's live screen. Leave it blank to exit:
 cli-enrollment-preview =

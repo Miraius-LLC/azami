@@ -1226,6 +1226,7 @@ cli-enrollment-request =
     承認コード { $code }
     照合句 { $phrase }
     サーバーの管理者に azami server node add を実行し、この画面と照合してもらってください。承認を待っています。
+cli-enrollment-confirm-registration = Server が保存済みの Node 資格を拒否しました。新しく登録を申請するには yes と入力してください。
 cli-enrollment-enter-code = 承認コード:
 cli-enrollment-enter-phrase = この申請を承認するには、申請元の画面に表示された照合句を入力してください。空のまま Enter を押すと終了します。
 cli-enrollment-preview =
