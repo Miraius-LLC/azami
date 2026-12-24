@@ -4,8 +4,10 @@ use std::{future::Future, pin::Pin};
 
 use tokio::sync::mpsc;
 
+pub type Pending<T> = Pin<Box<dyn Future<Output = T>>>;
+
 pub struct Updates<T> {
-    read: Option<Pin<Box<dyn Future<Output = ()>>>>,
+    read: Option<Pending<()>>,
     updates: mpsc::UnboundedReceiver<T>,
 }
 
@@ -111,5 +113,32 @@ pub async fn finish_pane_read(
         None
     } else {
         panes.err().or_else(|| team.err())
+    }
+}
+
+pub enum ReadUpdate<Pane, Page> {
+    Pane(Pane),
+    Page(Page),
+}
+
+pub async fn next_ready<Pane, Page>(
+    panes: &mut Option<Updates<Pane>>,
+    directory: &mut Option<Pending<Page>>,
+) -> ReadUpdate<Pane, Page> {
+    let panes = async {
+        match panes {
+            Some(load) => load.next().await,
+            None => std::future::pending().await,
+        }
+    };
+    let directory = async {
+        match directory {
+            Some(read) => read.await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        update = panes => ReadUpdate::Pane(update),
+        page = directory => ReadUpdate::Page(page),
     }
 }

@@ -6,6 +6,7 @@ use azami_message::formation as notice;
 use azami_plugin_herdr::picker::{
     Activity,
     modal::{self, Modal},
+    reads::{self, ReadUpdate},
     terminal as view,
 };
 use crossterm::event::KeyCode;
@@ -58,9 +59,9 @@ impl view::Session for Session<'_> {
     }
 
     async fn apply_read(&mut self) {
-        tokio::select! {
-            update = poll_panes(&mut self.popup.pane_load) => self.popup.update_panes(update),
-            read = poll_read(&mut self.popup.team_load) => self.popup.finish_teams(read),
+        match reads::next_ready(&mut self.popup.pane_load, &mut self.popup.team_load).await {
+            ReadUpdate::Pane(update) => self.popup.update_panes(update),
+            ReadUpdate::Page(page) => self.popup.finish_teams(page),
         }
     }
 
@@ -70,22 +71,6 @@ impl view::Session for Session<'_> {
 
     async fn key(&mut self, key: KeyCode) -> bool {
         self.popup.key(key).await
-    }
-}
-
-async fn poll_panes(load: &mut Option<super::PaneLoad>) -> super::PaneUpdate {
-    match load {
-        Some(load) => load.next().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn poll_read<T>(
-    read: &mut Option<std::pin::Pin<Box<dyn std::future::Future<Output = T>>>>,
-) -> T {
-    match read {
-        Some(read) => read.await,
-        None => std::future::pending().await,
     }
 }
 

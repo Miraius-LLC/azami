@@ -9,10 +9,8 @@ mod tests;
 use std::{
     cell::OnceCell,
     collections::HashSet,
-    future::Future,
     io::{self, IsTerminal as _},
     path::{Path, PathBuf},
-    pin::Pin,
     sync::Arc,
 };
 
@@ -27,6 +25,7 @@ use azami_formation::FormationDefinition;
 use azami_i18n::{Catalog, CatalogError, MessageValue};
 use azami_plugin_herdr::picker::controls::{Action, Controls, Edit, Editing, Panel, Place};
 use azami_plugin_herdr::picker::panes::{self, Binding, Pane, PaneData};
+use azami_plugin_herdr::picker::reads::{self, Directory, Pending, Updates};
 use azami_plugin_herdr::picker::terminal::{PaneState, Tab};
 use azami_plugin_herdr::picker::{Activity, PickerAgent, PickerOrigin, PickerWindow};
 use create::{Enrolled, Outcome};
@@ -250,7 +249,7 @@ fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {
     }
 }
 
-type Teams = azami_plugin_herdr::picker::reads::Directory<ActiveTeam, ReadRunStatusResponse>;
+type Teams = Directory<ActiveTeam, ReadRunStatusResponse>;
 type TeamPage = (bool, Result<ListActiveTeamsResponse, &'static str>);
 
 struct Popup {
@@ -268,7 +267,7 @@ struct Popup {
     pane_load: Option<PaneLoad>,
     pane_data: PaneData,
     pane_refresh_interrupted: bool,
-    team_load: Option<Pin<Box<dyn Future<Output = TeamPage>>>>,
+    team_load: Option<Pending<TeamPage>>,
     origin: PickerOrigin,
     place: Place,
     seats: Vec<azami_client::DiscoveredMemberSeat>,
@@ -956,7 +955,7 @@ enum PaneUpdate {
     Finished(Option<&'static str>),
 }
 
-type PaneLoad = azami_plugin_herdr::picker::reads::Updates<PaneUpdate>;
+type PaneLoad = Updates<PaneUpdate>;
 
 struct PaneReader;
 
@@ -1064,7 +1063,7 @@ impl PaneReader {
                 Ok(Err(error)) => Err(picker_connection_error(&error)),
             }
         };
-        azami_plugin_herdr::picker::reads::finish_pane_read(panes, team, READ_TIMEOUT).await
+        reads::finish_pane_read(panes, team, READ_TIMEOUT).await
     }
 
     async fn load_legacy_team(
