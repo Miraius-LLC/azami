@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "latency"
 title = "Installed Team, Node and local CLI latency"
 status = "On hold"
-reason = "All 70 follow-up forms were below 100 ms p95. The deployed admin and successful plain-shell directory paths remain unmeasured."
+reason = "The 48 matched forms had one p95 slowdown and stayed under 100 ms; a separate missing-ID diagnostic reached 134 ms p95."
 revisit_when = "Use the same installed command, fixture and thresholds after a candidate change."
 +++
 
@@ -365,3 +365,95 @@ approval prompt, and Task guidance separately. Keep deployed operations
 read-only and exercise Message writes and Node enrollment against
 analyzed PostgreSQL 19 copies of the same stopped dump. Supplemental
 forms without a matching 4e47e7368 sample have no paired result.
+
+### Conditions
+
+The installed clean arm64 binary reported `0e1ec79da1afc9017695f9c45546dd89c948ad09`
+and had SHA-256 `a64f1a2e63f240a3872ae7e5264ab8c65cb2136d853ffb33acc6511ed94e460d`.
+The live and local cohorts ran at 18:48–18:49 JST after the other
+workspace check finished. The supplemental cohorts ran through 18:54.
+One-minute load at the recorded boundaries ranged from 1.11 to 2.67.
+Each boundary check observed zero cargo, rustc or nextest processes.
+Four independent restorations of the earlier stopped dump supplied the
+Node administration, connected Message, Team comparison and offline
+Message fixtures. Each restoration ran ANALYZE. Timed CLI, Server and
+Worker processes used the installed version. The Node setup harness was
+the same as the 4e47e7368 trial. The earlier credentials and state of the
+running deployment were used for live reads only.
+
+The offline cohort seated the recipient on a registered, disconnected
+fixture Worker, with the sender still connected. It checked pending
+delivery and the `worker_offline` reason in each write response and both
+sent lists. The reply cohort read a fixture Message and used the exact
+sender ID as the new destination. The Task refusal supplied a Command ID
+without a Task and checked the resulting `task write --help` guidance.
+Node add measured the requester through the approval prompt; the
+separate administrator measurement completed on isolated PG19.
+
+### Results
+
+All 48 matched CLI forms retained their earlier exit group. The 960
+warm samples had one matched slowdown at the preregistered cutoff.
+For the missing Team name, p95 went from 58.016 to 72.190 ms
+(+14.174 ms, +24.4%). The median went from 54.094 to 63.985 ms
+(+9.891 ms, +18.3%). The prior and current exit was 5 with
+`team_name_not_found`. The maximum p95 across the 48 main forms was
+72.190 ms. No main form crossed 100 ms p95 or 500 ms p50 or p95.
+All table rows below have 20 warm samples each. Times are p50 / p95 in
+milliseconds.
+
+| Form | Environment | Exit | 4e47e7368 | 0e1ec79da | Counted transport |
+| --- | --- | ---: | ---: | ---: | --- |
+| `--version` | Local | 0 | 3.627 / 4.401 | 3.541 / 3.727 | No connection |
+| Team show, seated | Deployed | 0 | 20.494 / 24.280 | 23.163 / 27.522 | — |
+| Team show, missing name | Deployed | 5 | 54.094 / 58.016 | 63.985 / 72.190 | — |
+| Team show, missing name | Isolated PG19 | 5 | 8.515 / 9.414 | 8.100 / 8.676 | 1 connection, 1 RPC |
+| Message reply to sender | Isolated PG19, connected | 0 | — | 19.458 / 22.302 | 1 connection, 3 RPCs |
+| Message write | Isolated PG19, offline recipient | 0 | — | 20.082 / 25.707 | 1 connection, 3 RPCs |
+| Message list | Isolated PG19, offline recipient | 0 | — | 10.888 / 12.034 | 1 connection, 2 RPCs |
+| Message list, undelivered | Isolated PG19, offline recipient | 0 | — | 10.779 / 11.561 | 1 connection, 2 RPCs |
+| Message list | Deployed | 0 | — | 24.532 / 59.861 | — |
+| Message list, undelivered | Deployed | 0 | — | 24.512 / 67.070 | — |
+| Message write, Command ID lookup | Deployed | 0 | — | 22.793 / 58.691 | — |
+| Node add, through approval prompt | Isolated PG19 | 0 | 24.039 / 25.642 | 23.749 / 25.784 | Prompt boundary |
+| Server Node add, full approval | Isolated PG19 | 0 | 73.383 / 74.206 | 73.341 / 74.984 | 2 local admin requests |
+| Task write, Command ID without Task | Local validation in isolated fixture | 2 | — | 4.429 / 4.681 | No connection |
+| Task read, invalid ID | Local validation in deployed CLI | 2 | — | 3.893 / 4.442 | — |
+
+The Node administrator's p95 split was 10.203 ms to the code prompt,
+28.821 ms for preview, and 28.519 ms from the approval phrase to exit.
+These separately ranked phase values do not sum to the operation p95.
+On the earlier 8c113feb deployment, Message list, undelivered list and
+Command ID lookup had p50/p95 values of 20.63/47.65, 21.30/25.29 and
+20.44/50.51 ms respectively. These are historical context from a
+different live Ledger state and 40 samples per form.
+[Message and Member survey](../message/message-and-member-latency-survey.md#results)
+
+In a separate current-version diagnostic, the missing name repeated at
+71.119 / 74.668 ms. A nonexistent immutable ID reached 75.010 / 134.145 ms,
+so that additional refusal crossed the 100 ms p95 line. In that same
+diagnostic the existing exact ID took 42.099 / 64.785 ms, compared with
+22.736 / 33.653 ms in the main cohort. Local startup was stable and the
+isolated missing-name route stayed below its earlier value with one
+Prepare RPC. The Server refuses the name after selecting matching
+seats. A missing immutable ID can also take the enrolled directory
+fallback after a failed seat lookup. The live samples do not distinguish
+caller observation, transport and Server time. The known-ID drift
+limits attribution of either live tail to the name or ID implementation.
+[Name selection](../../../../apps/server/src/workers/formation_entry.rs#L460) · [CLI fallback](../../../../apps/azami/src/main.rs#L1745)
+
+The sanitized [comparison](../fixtures/team-node-latency/evidence/follow-up-0e1e/comparison.tsv)
+has SHA-256 `9cbfb309797e682c5acd324ed2e40f544daee8c38e6e5a7832276a6db3232d0f`.
+The same directory contains sample and load records. The four isolated
+fixture runs all exited 0. Expected refusal exit codes remain in the
+sample rows.
+
+### Decision and revisit conditions
+
+Keep the missing-name slowdown and the diagnostic missing-ID tail on
+the latency map. A further comparison needs paired live samples and
+timestamps around caller verification, Prepare, and any enrolled
+directory fallback. The offline Message fixture shows the new reason
+without an extra transport call in the measured invocation. Full local
+Node enrollment and service teardown still require a separate login
+domain.

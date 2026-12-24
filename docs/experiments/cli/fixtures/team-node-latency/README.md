@@ -88,3 +88,28 @@ and test-runner processes at entry and exit.
 - For the 4e47e7368 data run `sh compare-follow-up.sh` from this directory.
   Its output joins the full follow-up summary to the original
   same-form/same-exit rows and to the equivalent historical SQL.
+
+## Installed 0e1ec79da recheck
+
+Repeat the 7 live and 41 local forms with `AZAMI_SURVEY_INCLUDE_MEMBER=1`.
+Run `follow-up-reads` for Message and Task samples, setting
+`AZAMI_SURVEY_MESSAGE_COMMAND` privately from a sent Message if available.
+Use `team-show-diagnostic` for the known-ID and missing-name/ID controls.
+
+The existing Team fixture also has two supplementary modes. Set
+`AZAMI_SURVEY_MESSAGE_FOCUS=1` for a reply, sent list and missing
+Task target. Set it to `offline` for a disconnected recipient; the
+fixture verifies the `worker_offline` reason in all three measured forms.
+Restore a separate disposable database for each mode. The installed
+binary is selected with `AZAMI_SURVEY_CLI`. The result includes the HTTP
+trace's connection and RPC counts.
+
+To regenerate the comparison from this directory:
+
+```sh
+d=evidence/follow-up-0e1e
+bun summarize.ts 0e1ec79da "$d/live.tsv" "$d/local.tsv" "$d/focus-live.tsv" \
+  "$d/admin.tsv" "$d/request.tsv" "$d/team.tsv" "$d/team-show-diagnostic.tsv" \
+  "$d/focus-pg.tsv" "$d/offline-pg.tsv" |
+  awk -f compare-installations.awk evidence/follow-up-4e47/comparison.tsv -
+```

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const [mode, cli, output] = process.argv.slice(2);
-if (!mode || !cli || !output) throw Error("Usage: bun run.ts live|unseated|admin-read|local|service-component CLI OUTPUT");
+if (!mode || !cli || !output) throw Error("Usage: bun run.ts MODE CLI OUTPUT");
 const privateRoot = process.env.AZAMI_SURVEY_HOME;
 type Case = [string, string[]];
 const cases: Case[] = [];
@@ -19,6 +19,24 @@ if (mode === "live") {
   if (process.env.AZAMI_SURVEY_INCLUDE_MEMBER === "1") {
     add("member-show-seated", "--json", "member", "show");
     add("member-list-seated", "--json", "member", "list");
+  }
+} else if (mode === "follow-up-reads") {
+  add("message-list", "--json", "message", "list");
+  add("message-list-undelivered", "--json", "message", "list", "--undelivered");
+  if (process.env.AZAMI_SURVEY_MESSAGE_COMMAND) {
+    add("message-write-lookup", "--json", "message", "write", "-c", process.env.AZAMI_SURVEY_MESSAGE_COMMAND);
+  }
+  add("task-list", "--json", "task", "list");
+  add("task-read-invalid-id", "--json", "task", "read", "not-a-task");
+  add("help-task", "task", "--help");
+  for (const action of ["create", "write", "read", "wait", "close"]) {
+    add("help-task-" + action, "task", action, "--help");
+  }
+} else if (mode === "team-show-diagnostic") {
+  add("team-show-unknown", "--json", "team", "show", "azami-latency-no-such-team");
+  add("team-show-unknown-id", "--json", "team", "show", "run:azami-latency-no-such-team");
+  if (process.env.AZAMI_SURVEY_TEAM_ID) {
+    add("team-show-explicit-id", "--json", "team", "show", process.env.AZAMI_SURVEY_TEAM_ID);
   }
 } else if (mode === "unseated") {
   add("team-list", "--json", "team", "list");
