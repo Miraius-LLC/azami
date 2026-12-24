@@ -130,8 +130,7 @@ impl Storage {
     /// unavailable launch evidence.
     pub async fn managed_restart_request(
         &self,
-        command: &str,
-        target: &MemberId,
+        (command, target): (&str, &MemberId),
         (team, coordinator, binding, credential): (
             &RunId,
             &MemberId,
@@ -139,6 +138,7 @@ impl Storage {
             WorkerCredential<'_>,
         ),
         intent: Option<RestartIntent<'_>>,
+        commit_gate: Option<&std::sync::Arc<tokio::sync::Mutex<()>>>,
         exited: impl FnOnce(&SeatBinding) -> Result<ExitedLaunch, LedgerError> + Send,
         confirm_actor: impl FnOnce(&str) -> Result<(), LedgerError> + Send,
     ) -> Result<Option<RestartReservation>, LedgerError> {
@@ -156,8 +156,7 @@ impl Storage {
             let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
             if let Some(mut existing) = by_command(&mut tx, command).await? {
                 if existing.run_id != team.0 || existing.member_id != target.0 {
-                    confirm_actor(coordinator_placement)?;
-                    return Ok(None);
+                    return Ok((None, coordinator_placement.to_owned()));
                 }
                 if existing.phase == "reserved"
                     && (!existing.matches_placement(&run, &rows)
@@ -169,12 +168,10 @@ impl Storage {
                     // a late parent report arrives.
                     "closed".clone_into(&mut existing.phase);
                 }
-                confirm_actor(coordinator_placement)?;
-                return Ok(Some(existing));
+                return Ok((Some(existing), coordinator_placement.to_owned()));
             }
             let Some(intent) = intent else {
-                confirm_actor(coordinator_placement)?;
-                return Ok(None);
+                return Ok((None, coordinator_placement.to_owned()));
             };
             if recorded_range(tx.connection(), command).await?.is_some() || target == coordinator {
                 return Err(LedgerError::InvalidCommand);
@@ -222,11 +219,22 @@ impl Storage {
             })
             .map_err(|_| LedgerError::Write)?
             .ok_or(LedgerError::CommandConflict)?;
-            confirm_actor(coordinator_placement)?;
-            Ok(Some(saved))
+            Ok((Some(saved), coordinator_placement.to_owned()))
         }
         .await;
-        tx.finish(result).await
+        let (saved, placement) = match result {
+            Ok(current) => current,
+            Err(error) => return tx.finish(Err(error)).await,
+        };
+        if let Some(gate) = commit_gate {
+            let guard = gate.clone().lock_owned().await;
+            let outcome = confirm_actor(&placement);
+            self.complete_with_guard(tx, guard, outcome.is_ok()).await?;
+            outcome?;
+            Ok(saved)
+        } else {
+            tx.finish(confirm_actor(&placement).map(|()| saved)).await
+        }
     }
 
     /// Claim at most one launch for this exact reaped child.

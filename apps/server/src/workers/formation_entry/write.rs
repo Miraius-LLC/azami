@@ -233,7 +233,13 @@ impl WorkerTransport {
                     },
                 )?;
                 let response = self
-                    .request_managed_restart(pending, placement, token, *request)
+                    .request_managed_restart(
+                        pending,
+                        placement,
+                        token,
+                        admission.commit_gate.as_ref(),
+                        *request,
+                    )
                     .await?;
                 Ok(WireResult::ManagedRestart(Box::new(response)))
             }
