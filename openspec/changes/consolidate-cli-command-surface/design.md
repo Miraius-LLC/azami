@@ -39,7 +39,7 @@ review settles them.
 | Add, delete, move, or show Members | `member add ROLE@LABEL ...`, `member delete MEMBER ...`, `member move MEMBER [PANE]`, `member show [MEMBER]`. Keep distinct creation of a role through `--new-role`. |
 | Select the Team being listed, shown, or changed | `member list [TEAM]`, `team show [TEAM]`, `team rename TEAM-ID`, `team close TEAM-ID`. The rename destination still uses `--name`. |
 | Select a source Team while creating a Team | `team create NAME --team SOURCE`. The source differs from the positional name. |
-| Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`, `message write @all-coordinators`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
+| Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
 | Read sent Messages | `message list [--undelivered]`. |
 | Discover panes and seating targets | `pane list`; use the Node selector and preserve the existing scope. |
 | Register a Node or replace its credential | `node add SERVER` or `node add SERVER --replace`. |
@@ -59,12 +59,9 @@ exact-Member spelling is `member id=MEMBER-ID`. It maps to the existing
 exact-Member destination and never consults a Role when the ID is absent.
 All other selectors retain the current Member-first, unique-Role
 fallback. Use the exact spelling in generated instructions when using a
-bare identifier could redirect the Message. An announcement uses the
-proposed reserved operand `@all-coordinators`. The leading character
-places it outside the Team-name and Team-ID grammars. Both announcement
-flag spellings are removed. Existing selected Team, audience authority,
-body, and lookup rules apply. No new wire shape is required for these
-spellings.
+bare identifier could redirect the Message. Retire both announcement flags
+and the cross-Team broadcast destination. Preserve explicit single-Team
+and Member destinations and their existing authority and lookup rules.
 
 ### Naming review for service, enrollment, and seat operations
 
@@ -129,7 +126,7 @@ enrollment. A Worker can restart using the same Node identity.
 | `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); hidden alias `node update`; `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
 | `worker status` | `node show` (approved) | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
 | `worker recover SERVER` | `node add SERVER` (approved) | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
-| `worker forget SERVER` | `node delete SERVER` (verb approved; origin operand proposed) | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
+| `worker forget SERVER` | `node delete` | Remove login startup and the protected credential for the selected origin. Server revocation remains a separate privileged operation. |
 | `worker trust-import FILE` | Remove without replacement (decision 22) | Install any required private CA in the operating system trust store before Node enrollment. |
 | `worker revoke SERVER NODE` | Remove; use `server node delete NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
 | `pane list --machine MACHINE-ID` and the same filter on the retired target listing | `pane list --node NODE-ID` | Select the same immutable identity with the common Node name. Preserve the filter input format and the existing authority and scope. |
