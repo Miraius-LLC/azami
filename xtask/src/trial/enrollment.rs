@@ -133,7 +133,11 @@ fn finish(
 pub fn check_image(container: &str, origin: &str) -> io::Result<()> {
     let mut processes = Processes::default();
     let result = check_enrollment(&mut processes, container, origin);
-    let cleanup = processes.cleanup();
+    let cleanup = if result.is_ok() {
+        processes.cleanup_completed()
+    } else {
+        processes.cleanup()
+    };
     result?;
     if cleanup.signal_failed || cleanup.inspection_failed || !cleanup.remaining_pids.is_empty() {
         return Err(io::Error::other(

@@ -87,7 +87,7 @@ request, as can behavior-preserving edits such as typo fixes and refactors.
    consolidated specification, check [OpenSpec specs](openspec/specs/) as well.
 2. Create a named change. For example, run
    `sh .config/openspec-ci new change improve-setup-guidance`.
-   Use the external OpenSpec version listed in `.config/openspec-version`.
+   See [Install OpenSpec](docs/development.md#install-openspec) for setup.
 3. Under `openspec/changes/improve-setup-guidance/`, explain the problem and
    scope in `proposal.md` and record the design and implementation tasks.
    Write the behavior and scenarios in a delta file at
