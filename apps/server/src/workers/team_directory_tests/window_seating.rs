@@ -1315,14 +1315,14 @@ async fn exercise_observed_rebind(url: &str) {
     ).await.unwrap(), Some((waiting_delivery.clone(), true)));
     assert_eq!(transport.connections.workers_with_direct_lease(sweep_at), Some(vec!["node".into()]));
     let sweep = || transport.sweep_disconnected_messages(sweep_at);
-    let notices = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
+    let notice_count = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
     sweep().await;
-    assert_eq!(notices(&stalled_delivery).await.unwrap(), 0);
+    assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 0);
     azami_storage::test_fixtures::age_fixture_direct_outcome(store, &stalled_delivery).await.unwrap();
     for _ in 0..2 {
         sweep().await;
-        assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
-        assert_eq!(notices(&waiting_delivery).await.unwrap(), 0);
+        assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 1);
+        assert_eq!(notice_count(&waiting_delivery).await.unwrap(), 0);
     }
     assert_eq!(azami_storage::test_fixtures::fixture_direct_message_receipt_count(store, &waiting_delivery).await.unwrap(), 1);
     let reference = digest("10000011");
@@ -1533,7 +1533,7 @@ async fn exercise_observed_rebind(url: &str) {
         "neither a repeated readiness result nor a different window gets a second offer"
     );
     drop(offers);
-    snapshot(4, old_panes).await;
+    snapshot(4, old_panes.clone()).await;
     assert!(inbox(&old).await.status().is_client_error());
     let history = store
         .read_run_events(&RunId("kept-window".into()))
@@ -1576,6 +1576,26 @@ async fn exercise_observed_rebind(url: &str) {
         intent, Some(&task.0), &report.command_id, report.clone().into(),
     ).await;
     assert!(current.status().is_success());
+
+    let cleared_late = "claude:tty:42:123:cleared-after-settlement";
+    let replaced_observation = old_panes.iter_mut().find(|pane| pane.pane_id == "unverified").unwrap();
+    *replaced_observation = observation("unverified", cleared_late, "unverified");
+    snapshot(5, old_panes).await;
+    let stalled_team = RunId("unverified".into());
+    let (rebound, _) = store.read_rebind_placement(
+        &stalled_team, &azami_storage::RebindAuthority::Owner("owner"), &native_member,
+    ).await.unwrap();
+    assert_eq!(rebound.seat_binding(&native_member).unwrap().session_id, cleared_late);
+    let seats = store.direct_seats_for_team(&stalled_team).await.unwrap();
+    assert_eq!(seats[&native_member.0].2.as_deref(), Some("unverified"));
+    assert_eq!(
+        store.claim_direct_offer(&stalled_delivery, "node", "unverified", cleared_late, &native_member, "10000015")
+            .await.unwrap(),
+        None,
+        "a settled unknown outcome must prevent another input offer after rebind",
+    );
+    sweep().await;
+    assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 1);
     }).await;
 }
 
