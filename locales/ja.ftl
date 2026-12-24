@@ -62,7 +62,7 @@ cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証
 cli-error-task-already-closed = この Task はすでに閉じられています。
 cli-error-task-not-found = 選択した Team にこの Task が見つかりません。
 cli-error-task-id-prefix-required = Task ID には task: の前置きが必要です。例は task:example です。
-cli-error-task-result-required = coordinator がこの Task を閉じるには、担当 Member が結果を記録する必要があります。
+cli-error-task-result-required = この Task を閉じるには担当 Member の Result が必要です。Result が来ない場合は、下の task cancel の REASON を取り消す理由に置き換えて実行してください。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
 cli-option-member = 対象の Member を選びます。実行する席の指定ではありません。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
@@ -336,6 +336,7 @@ cli-error-formation-file = Formation の TOML ファイルを読み込めませ�
 cli-error-team-create-seats-without-formation = --seat には --formation を指定してください。名前だけで Team を作り、後から member add --new-role で席を追加することもできます。
 cli-error-team-create-window-seated = この窓にはすでに Team の席があります（{ $seats }）。まだ席のない新しい窓で、下のコマンドを実行してください。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
+cli-error-member-delete-target-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Member ID を選んでください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。着席済みの窓では azami pane list でラベルを確認できます。席がない場合は、Operator に azami pane list --operator での確認を頼んでください。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-error-task-create-reconcile = サーバーがコマンド { $command } を記録した可能性があります。azami task create --command-id に元の ID を渡し、作成用の入力を省くと、Task を作成せずに照合できます。 必要なら azami --json task list --all の command_id で照合してください。next_after があれば --team と --after で次のページを確認できます。
@@ -344,7 +345,7 @@ cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能�
 cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
-cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
+cli-error-run-has-open-tasks = この Team には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM --reason REASON で処理してください。
 cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Server が結果を不明として記録します。
 cli-error-delivery-input-lease-active = Delivery の入力予約と猶予期間が続いています。窓が見えなくなっても、先に許可を得た Worker がまだ入力できる場合があります。Server が保存済みの予約を初めて確かめた場合は、その時点から予約と猶予の全期間を待ちます。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
@@ -352,16 +353,17 @@ cli-error-delivery-invalid-transition = Delivery の現在の状態では、こ�
 cli-error-ledger-command-conflict = このコマンド ID は別の操作で使用されています。新しい ID を選ぶ前に、元の操作を確認してください。
 cli-error-source-formation-mismatch = --formation に元の Team の Formation ファイルを指定してください。後続の Team には同じ Formation ID が必要です。
 cli-error-ledger-event-kind-unavailable = サーバーはこの種類の Event をまだ記録できません。 { -cli-server-check-ready-location }
-cli-error-seating-plan-stale = 配席案を更新し、確認してから再送してください。
+cli-error-seating-plan-stale = Team の配席が変わりました。azami team show で現在の席を確認してから、やり直してください。
 cli-error-seat-binding-changed = ペインの紐付けが変わりました。配席案を更新して確認してください。
 cli-error-seat-identity-pending = エージェントのセッションを待っています。窓には入力を送らないでください。人にその窓で初回のやり取りをしてもらってから、配席を更新してください。
 cli-error-selected-seat-identity-pending = { $seats }（Role @ 窓）のセッションを待っています。窓には入力を送らないでください。人に各窓で初回のやり取りをしてもらってから、同じコマンドを再実行してください。
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
-cli-error-role-occupant-changed = Role に配席された Member が変わりました。配席案を更新して確認してください。
-cli-error-seating-plan-conflict = 配席の変更が互いに競合しています。配席案を修正して確認してください。
-cli-error-member-has-open-tasks = 席を空ける前に、Member の未完了の Task に対処してください。
+cli-error-role-occupant-changed = その Role の Member が変わりました。azami team show で現在の Member ID を確認してから、やり直してください。
+cli-error-seating-plan-conflict = 指定した配席変更が重複しています。azami team show で確認し、Member と Role をそれぞれ一度ずつ指定してください。
+cli-error-member-has-open-tasks = この Member には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM --reason REASON で処理してください。
+cli-error-member-delete-open-tasks-and-input = { cli-error-member-has-open-tasks } 入力の結果も未確定です。Receipt が記録されるか、予約期限と猶予の後に Server が結果を不明として記録するまで待ってください。
 cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
-cli-error-coordinator-role-required = 配席案では Coordinator Role に担当者を置いてください。
+cli-error-coordinator-role-required = コーディネーターの Role は空席にできません。azami team show で現在のコーディネーターを確認してください。Team を解散するなら、Task を処理してから azami team close TEAM を実行してください。
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
@@ -549,8 +551,8 @@ cli-error-member-selection-candidates = 一致する席が複数あります。�
 cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
-cli-error-member-add-role-unavailable = その Role にはすでに席があります。team show で、選択した Team の空いている Role を確認してください。
-cli-error-member-add-role-unknown = 選択した Team にその Role はありません。team show で空いている Role を確認してください。
+cli-error-member-add-role-unavailable = その Role にはすでに Member がいます。azami team show で空いている Role を選んでください。
+cli-error-member-add-role-unknown = 選んだ Team にその Role はありません。azami team show で Role 名を確認してください。
 cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
 cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
 
@@ -572,7 +574,7 @@ cli-error-team-ended = この Team はすでに終了しています。
 cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Operator にストレージへの接続を確認してもらってください。 { -cli-server-check-ready-location }
 cli-error-ledger-history-unreadable = サーバーが記録済みの履歴から Team を復元できませんでした。再実行の前に Operator にサーバーログを確認してもらってください。 { -cli-server-check-ready-location }
 cli-error-target-member-not-seated = 対象に利用できる席がありません。Team の状態を確かめてから対象を選び直してください。
-cli-error-target-seat-unavailable = 選んだ窓に利用できる席がありません。利用できる窓を確認してから対象を選び直してください。
+cli-error-target-seat-unavailable = その窓には使える Member の席がありません。azami pane list で使える窓を確認してから、対象を選び直してください。
 cli-error-target-observation-stale = 窓の状態がまだ更新されていません。Worker が観測を更新してから、選び直して確定してください。
 cli-error-target-selection-changed = 観測した後に対象の窓かセッションが変わりました。Team の状態を確かめて対象を選び直してください。
 cli-error-worker-retirement-unsupported = サーバーまたは現在の Worker は、安全に配送を終了できるか確認する機能に対応していません。入れ替えの前に Worker の状態を確認してください。
@@ -581,7 +583,7 @@ cli-error-worker-retirement-pending = Receipt 待ちなど、結果が確定し�
 cli-worker-retirement-not-paused = 入れ替えは受付の一時停止を確認する前に止まりました。
 cli-worker-retirement-released = 受付の一時停止を解除し、現在の配送プロセスが受付を続けています。
 
-cli-error-team-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
+cli-error-team-has-open-tasks = { cli-error-run-has-open-tasks }
 
 cli-run-members-self = 以下は自分の分だけ（集計の公開範囲は従来どおり）
 cli-run-members-all = 以下はこのTeamのMember全員
@@ -957,7 +959,7 @@ cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run:
 cli-error-team-create-inspect-owner = 新しい Team に確認済みの席がない場合は、所有する Operator に、本人の端末から同じ Team ID を --operator 付きで確認するよう依頼してください。
 cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
 cli-error-team-name-conflict = この Operator の別の稼働中の Team が同じ名前を使用しています。別の名前を選んでください。
-cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。
+cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。azami team list で名前を確認するか、Team ID を選んでください。
 cli-error-team-name-ambiguous = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。
 cli-error-team-name-ambiguous-candidates = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。候補: { $candidates }
 cli-error-team-target-id-required = 書き込みは送信されていません。Team を ID で確認してください。以前の試行を調べる場合は、その試行の Team ID と Command ID を使ってください。元の ID が分からなければ記録を確認してください。
@@ -990,9 +992,9 @@ worker-delivery-input-reason = { $reason ->
 }
 
 cli-error-task-close-input-unresolved =
-    まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
-    入力の予約期限と猶予期間が終わっても結果が不明なら、Server が結果を不明として記録します。
-cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
+    入力の結果が未確定です。下の team show で Receipt を確認してください。
+    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は理由を指定して Task を取り消してください。
+cli-error-task-close-input-active = Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
 cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。

@@ -229,6 +229,9 @@ impl Failure {
                     run_guidance(*error, action, "azami task read --help")
                 })
             }
+            Self::MemberDeleteTargetNotFound { inspect, .. } => {
+                ("invalid_arguments", false, inspect, 2)
+            }
             Self::InvalidSeatingSelection {
                 subcommand: "start",
             } => ("invalid_arguments", false, "azami pane list --help", 2),
@@ -564,6 +567,30 @@ impl Failure {
             Self::RunWrite {
                 error,
                 inspect_command: Some(command),
+                subcommand: "close",
+                ..
+            } if error.code() == "assignment_result_required" => {
+                client_classification(*error, None, |_| command)
+            }
+            Self::RunWrite {
+                error,
+                inspect_command: Some(command),
+                subcommand: "member-delete",
+                ..
+            } if matches!(
+                error.code(),
+                "member_has_open_assignments"
+                    | "coordinator_role_required"
+                    | "role_occupant_changed"
+                    | "seating_plan_stale"
+                    | "seating_plan_conflict"
+            ) =>
+            {
+                client_classification(*error, None, |_| command)
+            }
+            Self::RunWrite {
+                error,
+                inspect_command: Some(command),
                 ..
             } if matches!(
                 error,
@@ -608,7 +635,12 @@ impl Failure {
                 inspect_command,
                 ..
             } if **error == ClientError::OutcomeUnknown
-                || error.code() == "ledger_command_conflict" =>
+                || matches!(
+                    error.code(),
+                    "ledger_command_conflict"
+                        | "run_has_open_assignments"
+                        | "closure_seats_changed"
+                ) =>
             {
                 client_classification(**error, None, |_| inspect_command)
             }
