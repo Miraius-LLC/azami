@@ -795,19 +795,40 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         .await
         .unwrap();
     use azami_protocol::azami::v1::{
-        ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
+        ApplySeatingPlanRequest, ExecuteFormationEntryRequest,
         FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
-        ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider, ReadPickerViewRequest,
-        ReadPickerViewResponse, SeatAdd, SeatTarget, SeatVacate, SeatingChange, StartRunRequest,
-        StartRunResponse,
+        ObservationSnapshot, OwnedLaunchObservation, OwnedLaunchProvider,
+        PrepareFormationEntryRequest, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd,
+        SeatTarget, SeatVacate, SeatingChange, StartRunRequest, StartRunResponse,
     };
     use azami_storage::MigrationMode;
 
     let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap();
-    let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
-    let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
+    let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let hashes = crate::config::TokenHashes {
+        client: Some(digest("fixture-operator")),
+        worker: None,
+    };
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest("fixture-worker"),
+    )
+    .await
+    .unwrap();
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+        hashes,
+    ));
+    let lifecycle = &transport.lifecycle;
+    let connections = &transport.connections;
+    let (_phase, view) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     connections.connect(
         "node",
         "generation",
@@ -890,17 +911,15 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         })),
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest("fixture-operator")),
-        worker: None,
-    };
-    let router = crate::run_commands::router(
-        Arc::clone(&lifecycle),
-        Arc::clone(&connections),
+    let router = crate::api_router(
+        Arc::clone(&transport),
         hashes,
-        None,
+        false,
+        crate::ApiAdmission {
+            reader,
+            phase: view,
+            active: Arc::new(tokio::sync::RwLock::new(())),
+        },
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1095,13 +1114,54 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(view.seating.role_ids, ["reviewer", "coordinator"]);
     assert_eq!(view.seating.seats[0].session_id, "new-session");
-    let vacate = |command_id: &str| {
-        unary(
-            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-            "fixture-operator",
+    let execute_seating = async |mut request: ApplySeatingPlanRequest, selection: &[u8]| {
+        use azami_protocol::{FORMATION_PREPARATION_HEADER, formation_entry::Intent};
+        let intent = Intent::MemberSeating(selection);
+        let prepared = unary(
+            "/azami.v1.WorkerService/PrepareFormationEntry",
+            "fixture-worker",
         )
         .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+            connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: request.run_id.clone(),
+                pane_id: "coordinator".into(),
+                session_id: "coordinator-session".into(),
+                command_id: request.command_id.clone(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        request.seating_intent = Some(selection.to_vec());
+        unary(
+            "/azami.v1.WorkerService/ExecuteFormationEntry",
+            "fixture-worker",
+        )
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(request.into()),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+    };
+    let vacate = async |command_id: &str| {
+        execute_seating(
+            ApplySeatingPlanRequest {
                 command_id: command_id.into(),
                 run_id: run.0.clone(),
                 seating_plan_revision: view.seating.seating_plan_revision.clone(),
@@ -1115,14 +1175,15 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            })
-            .unwrap(),
+            },
+            br#"[2,[],["reviewer-member"],[]]"#,
         )
+        .await
     };
-    let response = vacate("vacate-picker-fixture").send().await.unwrap();
+    let response = vacate("vacate-picker-fixture").await;
     assert_eq!(response.status(), StatusCode::OK);
     let event_count = storage.read_run_events(&run).await.unwrap().len();
-    let stale = vacate("stale-picker-fixture").send().await.unwrap();
+    let stale = vacate("stale-picker-fixture").await;
     assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
     assert!(stale.text().await.unwrap().contains("seating_plan_stale"));
     assert_eq!(
@@ -1142,12 +1203,15 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let vacated: ReadPickerViewResponse =
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     let apply = async |command_id: &str, seat: SeatAdd| {
-        unary(
-            FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-            "fixture-operator",
-        )
-        .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+        let selection = serde_json::to_vec(&serde_json::json!([
+            2,
+            [[seat.role_id, seat.member_id, seat.target.pane_id]],
+            [],
+            []
+        ]))
+        .unwrap();
+        execute_seating(
+            ApplySeatingPlanRequest {
                 command_id: command_id.into(),
                 run_id: run.0.clone(),
                 seating_plan_revision: vacated.seating.seating_plan_revision.clone(),
@@ -1156,12 +1220,10 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            })
-            .unwrap(),
+            },
+            &selection,
         )
-        .send()
         .await
-        .unwrap()
     };
     let rejected = apply("seat-pending", pending_seat).await;
     assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
