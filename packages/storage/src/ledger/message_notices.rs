@@ -74,6 +74,7 @@ impl DeliveryIssue {
             "Could not confirm delivery. The body may already be in the recipient's window."
             | "Codex did not confirm input."
             | "Could not confirm input in the original conversation."
+            | azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
             | "The agent's native route did not confirm input."
             | "expired"
             | "unconfirmed" => Self::Unconfirmed,

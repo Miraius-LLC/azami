@@ -1837,16 +1837,17 @@ impl Storage {
             };
             let notice = format!("{NON_DELIVERY_PREFIX}{delivery}");
             let row = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, Option<bool>)>(
+                sqlx::query_as::<_, (String, Option<bool>, bool)>(
                     "UPDATE azami_direct_deliveries AS d SET state = $2,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
+                         reason = CASE WHEN $19 AND d.reason = $20 THEN d.reason
+                                  WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
-                             WHEN $10 THEN 0
+                             WHEN $10 OR ($19 AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
                              WHEN d.kind = 'message' OR $11 OR (d.kind = 'report' AND $14) THEN 2
@@ -1871,7 +1872,8 @@ impl Storage {
                      RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
-                           AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END",
+                           AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
+                       COALESCE(reason = $20, FALSE)",
                 )
                 .bind(delivery)
                 .bind(state)
@@ -1900,12 +1902,19 @@ impl Storage {
                 ))
                 .bind(closing)
                 .bind(CODEX_RECONCILING)
+                .bind(
+                    matches!(outcome, DirectMessageOutcome::ReconcilingCodex)
+                        || failure
+                            == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
+                )
+                .bind(CODEX_QUEUED)
                 .fetch_optional(conn)
             })?;
-            let Some((kind, unoffered_notice)) = row else {
+            let Some((kind, unoffered_notice, accepted_queue)) = row else {
                 return Ok((false, None, false));
             };
             if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
+                && !accepted_queue
                 && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {

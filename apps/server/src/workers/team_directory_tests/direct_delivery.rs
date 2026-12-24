@@ -1358,7 +1358,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     direct_offer_reference: offer.direct_offer_reference.clone(),
                     outcome: DirectDeliveryOutcome::InputUnknown.into(),
                     route: DirectDeliveryRoute::SessionQueue.into(),
-                    reason: "Could not confirm input in the original conversation.".into(),
+                    reason: if pending {
+                        "Could not confirm input in the original conversation."
+                    } else {
+                        azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
+                    }.into(),
                     reconciliation_pending: Some(pending),
                     ..Default::default()
                 }).unwrap())
@@ -2026,6 +2030,18 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             assert_eq!(retry.short_reference, offer.short_reference);
             reconcile_at(generation, &retry, true).await;
             assert_stored_stage(&long, "awaiting_confirmation").await;
+            for outcome in [
+                azami_storage::messages::DirectMessageOutcome::ReconcilingCodex,
+                azami_storage::messages::DirectMessageOutcome::InputUnknown(
+                    azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED,
+                ),
+            ] {
+                let (_, notice, _) = storage.record_direct_message_outcome(
+                    &queued_offer.delivery_id, "node", ("recipient-window", None), source.credential, outcome,
+                ).await.unwrap();
+                assert!(notice.is_none());
+                assert_stored_stage(&queued, "waiting").await;
+            }
             let disconnected_at = Instant::now();
             transport.connections.request_disconnect("node", generation);
             transport.sweep_disconnected_messages(disconnected_at + lease).await;

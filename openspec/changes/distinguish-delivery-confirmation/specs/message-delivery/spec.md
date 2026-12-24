@@ -35,3 +35,10 @@ prevention SHALL continue to apply.
 
 - **WHEN** a Worker reconnects before its previous lease lapses and receives a read-only reoffer
 - **THEN** the sent list and lookup show confirmation pending without notifying the sender
+
+#### Scenario: The Codex endpoint stays unavailable on a connected Worker
+
+- **WHEN** the Codex endpoint stays unavailable throughout the delivery time budget for a read-only check
+- **THEN** the Worker ends the check on its existing heartbeat schedule and reports the unconfirmed outcome once
+- **AND** the Server preserves any recorded Codex queue acceptance
+- **AND** confirmation from a returning endpoint or a Receipt follows the existing outcome path
