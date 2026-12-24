@@ -825,7 +825,7 @@ async fn attach(
                 #[cfg(unix)]
                 streams,
                 #[cfg(unix)]
-                resume.then_some((restart_node.as_str(), restart_origin.as_str())),
+                (&restart_node, &restart_origin, resume),
                 #[cfg(windows)]
                 stream,
                 #[cfg(windows)]
@@ -914,16 +914,10 @@ async fn attach(
                     dispatch
                 },
             );
-            // Keep the registration alive until its reattach proof has been saved.
-            tokio::pin!(track);
             tokio::select! {
                 biased;
-                () = revoke => {
-                    #[cfg(unix)]
-                    host.remember_reconnect(&restart_node, &restart_origin, &pane, id, &epoch);
-                    Ok(())
-                }
-                result = &mut track => result.map_err(io::Error::other),
+                () = revoke => Ok(()),
+                result = track => result.map_err(io::Error::other),
             }
         }
         Hello::Tool { key } => {

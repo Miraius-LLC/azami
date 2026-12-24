@@ -40,9 +40,15 @@ pub(super) struct Launches {
     // A successful registration uses the PID for the rest of this generation.
     // An incomplete handshake reserves the PID only until that attempt ends.
     used: Mutex<HashMap<u32, NonZeroU64>>,
-    callers: Mutex<HashMap<TargetId, (OwnedLaunch, OwnedLaunchVerifier)>>,
+    callers: Mutex<HashMap<TargetId, Caller>>,
     previous: Mutex<VecDeque<WindowOwner>>,
     restarts: Mutex<Vec<RestartRecord>>,
+}
+
+struct Caller {
+    launch: OwnedLaunch,
+    verifier: OwnedLaunchVerifier,
+    restart: Option<RestartRecord>,
 }
 
 struct WindowOwner {
@@ -62,7 +68,7 @@ struct RestartRecord {
     launch: [u8; 16],
     generation: String,
     boot: u64,
-    issued: u64,
+    foreground: (u32, NonZeroU64),
     peers: Peers,
 }
 
@@ -74,9 +80,6 @@ impl RestartRecord {
         launch: &OwnedLaunch,
         verifier: &OwnedLaunchVerifier,
     ) -> Option<Self> {
-        if !verifier.peers.current() {
-            return None;
-        }
         #[cfg(target_os = "macos")]
         verifier.peers.pinned?;
         Some(Self {
@@ -87,20 +90,19 @@ impl RestartRecord {
             launch: launch.id,
             generation: launch.connection_generation.to_string(),
             boot: sysinfo::System::boot_time().ok()?,
-            issued: azami_client::suspend_aware_now()?.as_secs(),
+            foreground: verifier.instance,
             peers: verifier.peers,
         })
     }
 
-    fn pending(&self) -> bool {
-        sysinfo::System::boot_time().is_ok_and(|boot| {
-            azami_client::suspend_aware_now()
-                .is_some_and(|now| self.pending_at(boot, now.as_secs()))
-        })
+    fn live(&self) -> bool {
+        sysinfo::System::boot_time().is_ok_and(|boot| self.boot == boot) && self.peers.current()
     }
 
-    fn pending_at(&self, boot: u64, now: u64) -> bool {
-        self.boot == boot && now.checked_sub(self.issued).is_some_and(|age| age < 60)
+    fn ended(&self) -> bool {
+        [self.peers.owner, self.peers.provider, self.peers.tool]
+            .into_iter()
+            .any(|process| process.ended(self.peers.uid))
     }
 }
 
@@ -141,39 +143,19 @@ impl Launches {
             .callers
             .lock()
             .expect("owned terminal callers")
-            .iter()
-            .filter_map(|(pane, (launch, verifier))| {
-                (launch.connection_generation.as_ref() == generation)
-                    .then(|| RestartRecord::capture(node, origin, pane, launch, verifier))
-                    .flatten()
+            .values()
+            .filter_map(|caller| caller.restart.as_ref())
+            .filter(|record| {
+                record.node == node
+                    && record.origin == origin
+                    && record.generation == generation
+                    && record.live()
             })
+            .cloned()
             .collect::<Vec<_>>();
         close_admission();
         if let Ok(bytes) = serde_json::to_vec(&records) {
             let _ = crate::worker_service::save_owned_restart_records(&bytes);
-        }
-    }
-
-    pub(super) fn remember_reconnect(
-        &self,
-        node: &str,
-        origin: &str,
-        pane: &TargetId,
-        id: [u8; 16],
-        generation: &str,
-    ) {
-        let callers = self.callers.lock().expect("owned terminal callers");
-        let Some((launch, verifier)) = callers.get(pane) else {
-            return;
-        };
-        if launch.id != id || launch.connection_generation.as_ref() != generation {
-            return;
-        }
-        if let Some(record) = RestartRecord::capture(node, origin, pane, launch, verifier) {
-            let mut records = self.restarts.lock().expect("owned restart records");
-            records.retain(RestartRecord::pending);
-
-            records.push(record);
         }
     }
 
@@ -184,12 +166,16 @@ impl Launches {
             let callers = self.callers.lock().expect("owned terminal callers");
             let mut entries = callers
                 .iter()
-                .filter(|(_, (_, verifier))| peer.below(verifier.peers.provider, uid));
-            let (target, (launch, verifier)) = entries.next()?;
+                .filter(|(_, caller)| peer.below(caller.verifier.peers.provider, uid));
+            let (target, caller) = entries.next()?;
             if entries.next().is_some() {
                 return None;
             }
-            (target.clone(), launch.clone(), verifier.clone())
+            (
+                target.clone(),
+                caller.launch.clone(),
+                caller.verifier.clone(),
+            )
         };
         if !verifier.verify().await
             || !peer.below(verifier.peers.provider, uid)
@@ -287,7 +273,7 @@ impl Launches {
         if let Some(reserved) = &restart {
             let record = reserved.record.as_ref().ok_or(HostUnavailable)?;
             // The peers may have taken up to CHECK_BUDGET to confirm.
-            if !recheck(&record.window).await || !record.pending() {
+            if !recheck(&record.window).await {
                 return Err(HostUnavailable);
             }
         }
@@ -403,11 +389,24 @@ struct Registration<'a> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         self.live.send_replace(false);
-        self.launches
+        let mut callers = self
+            .launches
             .callers
             .lock()
-            .expect("owned terminal callers")
-            .remove(&self.pane);
+            .expect("owned terminal callers");
+        // The delivery relay may end before the connection watch observes a
+        // lost generation. The verified launch belongs to the registration.
+        if let Some(record) = callers.remove(&self.pane).and_then(|caller| caller.restart) {
+            let mut records = self
+                .launches
+                .restarts
+                .lock()
+                .expect("owned restart records");
+            records.retain(|record| !record.ended());
+            if !record.ended() {
+                records.push(record);
+            }
+        }
         self.launches.panes.send_if_modified(|panes| {
             if panes.get(&self.pane.0) != Some(&self.launch) {
                 return false;
@@ -682,7 +681,7 @@ impl Launches {
         launch: OwnedLaunch,
         provider: (u32, (u64, u64)),
         (mut owner, mut tool): (UnixStream, UnixStream),
-        restart: Option<(&str, &str)>,
+        (node, origin, resume): (&str, &str, bool),
         dispatch: impl FnOnce(UnixStream, UnixStream, watch::Receiver<bool>, OwnedLaunchVerifier) -> F
         + Send,
     ) -> Result<(), HostUnavailable>
@@ -690,14 +689,13 @@ impl Launches {
         F: std::future::Future<Output = ()> + Send,
     {
         let (provider_pid, provider_image) = provider;
-        let restart = if let Some((node, origin)) = restart {
+        let restart = if resume {
             let uid = worker_effective_uid().ok_or(HostUnavailable)?;
             let owner = Process::from_peer(&owner, uid).ok_or(HostUnavailable)?;
             let tool = Process::from_peer(&tool, uid).ok_or(HostUnavailable)?;
             let mut records = self.restarts.lock().expect("owned restart records");
             let matches = |record: &RestartRecord| {
-                record.pending()
-                    && record.node == node
+                record.node == node
                     && record.origin == origin
                     && record.pane == pane.0
                     && record.launch == launch.id
@@ -707,14 +705,17 @@ impl Launches {
                     && record.peers.provider.pid == provider_pid
                     && record.peers.provider_image == provider_image
                     && record.peers.uid == uid
+                    && record.live()
             };
-            if records.is_empty()
+            if !records.iter().any(&matches)
                 && let Some(bytes) = crate::worker_service::take_owned_restart_records(|bytes| {
                     serde_json::from_slice::<Vec<RestartRecord>>(bytes)
                         .is_ok_and(|records| records.iter().any(&matches))
                 })
             {
-                *records = serde_json::from_slice(&bytes).unwrap_or_default();
+                records.extend(
+                    serde_json::from_slice::<Vec<RestartRecord>>(&bytes).unwrap_or_default(),
+                );
             }
 
             Some(
@@ -742,8 +743,9 @@ impl Launches {
             launch_window: None,
         };
         let window = verifier.window_id().await;
-        if record.is_some_and(|record| window.as_deref() != Some(record.window.as_str()))
-            || !verifier.verify().await
+        if record.is_some_and(|record| {
+            window.as_deref() != Some(record.window.as_str()) || instance != record.foreground
+        }) || !verifier.verify().await
             || [&owner, &tool].into_iter().any(|socket| {
                 !socket
                     .try_read(&mut [0])
@@ -754,6 +756,7 @@ impl Launches {
         }
         verifier.launch_window.clone_from(&window);
 
+        let proof = RestartRecord::capture(node, origin, pane, &launch, &verifier);
         let registration = self
             .complete_registration(
                 pane,
@@ -766,7 +769,11 @@ impl Launches {
             .await?;
         self.callers.lock().expect("owned terminal callers").insert(
             pane.clone(),
-            (registration.launch.clone(), verifier.clone()),
+            Caller {
+                launch: registration.launch.clone(),
+                verifier: verifier.clone(),
+                restart: proof,
+            },
         );
         let dispatch = dispatch(owner, tool, registration.live.subscribe(), verifier.clone());
         tokio::pin!(dispatch);
@@ -813,6 +820,20 @@ mod tests {
             return;
         };
         if std::env::var_os("OWNED_TEST_TOOL_PROCESS").is_some() {
+            let _image = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+            if std::env::var_os("OWNED_TEST_TOOL_RECONNECT").is_some() {
+                for resume in [false, true] {
+                    let mut tool = std::os::unix::net::UnixStream::connect(&path).unwrap();
+                    let mut ack = [0];
+                    tool.read_exact(&mut ack).unwrap();
+                    assert_eq!(ack, [1]);
+                    if resume {
+                        tool.write_all(&[1]).unwrap();
+                    }
+                    assert_eq!(tool.read(&mut ack).unwrap(), 0);
+                }
+                return;
+            }
             let mut tool = std::os::unix::net::UnixStream::connect(path).unwrap();
             let mut received = [0];
             if tool.read(&mut received).unwrap() == 1 {
@@ -841,7 +862,7 @@ mod tests {
         );
     }
 
-    fn provider(path: &Path, other_session: bool) -> Child {
+    fn provider(path: &Path, other_session: bool, reconnect: bool) -> Child {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -853,6 +874,9 @@ mod tests {
             .kill_on_drop(true);
         if other_session {
             command.env("OWNED_TEST_OTHER_SESSION", "1");
+        }
+        if reconnect {
+            command.env("OWNED_TEST_TOOL_RECONNECT", "1");
         }
         command.spawn().unwrap()
     }
@@ -903,26 +927,21 @@ mod tests {
             launch: launch.id,
             generation: "retired".into(),
             boot: sysinfo::System::boot_time().unwrap(),
-            issued: azami_client::suspend_aware_now().unwrap().as_secs(),
+            foreground: (owner.pid, owner.birth),
             peers,
         };
         let boot = record.boot;
-        let issued = record.issued;
         launches.restarts.lock().unwrap().push(record);
-        let reserve = |now| {
+        let reserve = || {
             RestartReservation::take(
                 &launches.restarts,
                 &mut launches.restarts.lock().unwrap(),
-                |record| record.pending_at(boot, now),
+                |record| record.boot == boot,
             )
         };
-        assert!(
-            reserve(issued + 60).is_none(),
-            "expired records cannot be reserved"
-        );
         for (disconnected, window_changed) in [(true, false), (false, true), (false, false)] {
-            let reservation = reserve(issued + 59).expect("unexpired record is available");
-            assert!(reserve(issued).is_none(), "the reservation is exclusive");
+            let reservation = reserve().expect("the record is available");
+            assert!(reserve().is_none(), "the reservation is exclusive");
             let (mut owner, mut owner_peer) = UnixStream::pair().unwrap();
             let (mut tool, mut tool_peer) = UnixStream::pair().unwrap();
             let window = Cell::new("window");
@@ -965,17 +984,11 @@ mod tests {
                 );
                 assert!(launches.panes.borrow().is_empty());
                 assert!(!launches.used.lock().unwrap().contains_key(&peers.owner.pid));
-                assert!(
-                    reserve(issued + 59).is_some(),
-                    "the valid record was not consumed"
-                );
+                assert!(reserve().is_some(), "the valid record was not consumed");
             } else {
                 let registration = registration.unwrap();
                 assert_eq!(launches.panes.borrow()[&pane.0], launch);
-                assert!(
-                    reserve(issued).is_none(),
-                    "the confirmed record cannot be reused"
-                );
+                assert!(reserve().is_none(), "the confirmed record cannot be reused");
                 drop(registration);
                 assert!(launches.panes.borrow().is_empty());
                 assert!(launches.reserve_pid(peers.owner, uid, false).is_err());
@@ -985,6 +998,15 @@ mod tests {
 
     #[tokio::test]
     async fn herdr_pane_and_process_lifetimes_bound_the_owned_observation() {
+        exercise_herdr_owned_launch(false).await;
+    }
+
+    #[tokio::test]
+    async fn owned_launch_reattaches_when_input_reply_loss_ends_the_relay_first() {
+        exercise_herdr_owned_launch(true).await;
+    }
+
+    async fn exercise_herdr_owned_launch(reconnect: bool) {
         let root = tempfile::Builder::new()
             .prefix("az-owner-")
             .tempdir_in("/tmp")
@@ -1006,7 +1028,9 @@ mod tests {
                     assert_eq!(request["method"], "session.snapshot");
                     let reply = serde_json::json!({
                         "id": request["id"],
-                        "result": {"type": "session_snapshot", "snapshot": {"panes": []}}
+                        "result": {"type": "session_snapshot", "snapshot": {"panes": [
+                            {"pane_id":"verified", "terminal_id":"fixture-terminal"}
+                        ]}}
                     });
                     wire.get_mut()
                         .write_all(format!("{reply}\n").as_bytes())
@@ -1034,9 +1058,10 @@ mod tests {
         });
         let host = Arc::new(HerdrWorkerProvider::new(herdr_path).host(None).unwrap());
         let windows = host.clone();
+        let image = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
         let launches = Arc::new(
             Launches::new(
-                &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
+                &image,
                 Arc::new(move |pane, _owner| {
                     let host = Arc::clone(&host);
                     Box::pin(async move { host.terminal_foreground(&pane).await })
@@ -1045,6 +1070,11 @@ mod tests {
             )
             .unwrap(),
         );
+        if reconnect {
+            assert_reattaches_after_lost_reply(&launches, &tool_path, &tool_listener).await;
+            server.abort();
+            return;
+        }
         let mut observations = launches.subscribe();
         for (pane, other_session, wrong_image) in [
             ("adjacent", false, false),
@@ -1052,7 +1082,7 @@ mod tests {
             ("verified", false, true),
             ("verified", false, false),
         ] {
-            let mut provider = provider(&tool_path, other_session);
+            let mut provider = provider(&tool_path, other_session, false);
             let provider_pid = provider.id().unwrap();
             let image = if wrong_image {
                 "/bin/sh".into()
@@ -1083,7 +1113,7 @@ mod tests {
                         },
                         (provider_pid, image),
                         (worker, tool),
-                        None,
+                        ("fixture-node", "fixture-origin", false),
                         async move |mut owner, mut tool, live, verifier| {
                             assert!(*live.borrow());
                             assert!(verifier.verify().await);
@@ -1153,5 +1183,132 @@ mod tests {
             );
         }
         server.abort();
+    }
+
+    async fn assert_reattaches_after_lost_reply(
+        launches: &Arc<Launches>,
+        tool_path: &Path,
+        listener: &UnixListener,
+    ) {
+        use super::super::{
+            LocalDeliveryRequest, LocalOffer, MessageCheck, OwnedDeliveryRequest, OwnedTaskRelay,
+            read_delivery_frame,
+        };
+        use tokio::sync::oneshot;
+
+        timeout(Duration::from_secs(10), async {
+            let mut provider = provider(tool_path, false, true);
+            let provider_pid = provider.id().unwrap();
+            let image = launches.executable;
+            let relay = Arc::new(OwnedTaskRelay::new(tool_path.into()));
+            let mut views = launches.subscribe();
+            let pane = TargetId("verified".into());
+            let id = [11; 16];
+            let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
+            for (generation, resume) in [("old-generation", false), ("new-generation", true)] {
+                let (tool, _) = listener.accept().await.unwrap();
+                let (mut owner, peer) = UnixStream::pair().unwrap();
+                let tracking = Arc::clone(launches);
+                let task_relay = Arc::clone(&relay);
+                let key = (pane.0.clone(), session.clone(), generation.into());
+                let relay_key = key.clone();
+                let target = pane.clone();
+                let (serving, ready) = oneshot::channel();
+                let task = tokio::spawn(async move {
+                    tracking
+                        .track_owned_codex(
+                            &target,
+                            OwnedLaunch {
+                                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                                id,
+                                connection_generation: generation.into(),
+                                task_delivery_supported: false,
+                                message_delivery_supported: true,
+                                ended_launch_id: None,
+                            },
+                            (provider_pid, image),
+                            (peer, tool),
+                            ("node", "origin", resume),
+                            async move |owner, _tool, _live, _verifier| {
+                                serving.send(()).unwrap();
+                                let allow: MessageCheck =
+                                    Arc::new(|_, _, _, _| Box::pin(async { true }));
+                                task_relay
+                                    .serve(
+                                        owner,
+                                        relay_key,
+                                        false,
+                                        |_, _| Box::pin(async { false }),
+                                        Some(allow),
+                                    )
+                                    .await;
+                            },
+                        )
+                        .await
+                });
+                assert_eq!(owner.read_u8().await.unwrap(), 1);
+                if resume {
+                    owner.write_u8(1).await.unwrap();
+                }
+                ready.await.unwrap();
+                {
+                    let current = views.borrow_and_update();
+                    assert_eq!(current[&pane.0].id, id);
+                    assert_eq!(current[&pane.0].connection_generation.as_ref(), generation);
+                }
+                if resume {
+                    drop(owner);
+                } else {
+                    // Direct dispatch loses its Server connection after the owner
+                    // receives the body but before replying. Ending that request
+                    // must not make the live owner ineligible for the next generation.
+                    let (reply, response) = oneshot::channel();
+                    let sender = relay.owners.lock().unwrap()[&key].clone();
+                    assert!(
+                        sender
+                            .try_send(LocalOffer {
+                                team_id: "team".into(),
+                                member_id: "member".into(),
+                                request: LocalDeliveryRequest::SubmitMessage {
+                                    window: "window".into(),
+                                    placement: "placement".into(),
+                                    reference: "original".into(),
+                                    body: "one body".into(),
+                                    read_only: false,
+                                    expires: azami_client::suspend_aware_now().unwrap()
+                                        + Duration::from_secs(5),
+                                    reply,
+                                },
+                            })
+                            .is_ok()
+                    );
+                    let request = read_delivery_frame::<OwnedDeliveryRequest>(&mut owner)
+                        .await
+                        .unwrap();
+                    assert!(matches!(
+                        request,
+                        OwnedDeliveryRequest::SubmitMessage { body_bytes: 8, .. }
+                    ));
+                    let mut body = [0; 8];
+                    owner.read_exact(&mut body).await.unwrap();
+                    assert_eq!(&body, b"one body");
+                    drop(response);
+                    assert_eq!(owner.read(&mut [0]).await.unwrap(), 0);
+                }
+                task.await.unwrap().unwrap();
+                assert!(views.borrow_and_update().is_empty());
+            }
+            assert!(provider.wait().await.unwrap().success());
+            assert!(
+                launches
+                    .restarts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(RestartRecord::ended)
+            );
+        })
+        .await
+        .expect("the live launch reattaches after the interrupted input");
     }
 }

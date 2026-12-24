@@ -1038,10 +1038,7 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             let mut stream = stream;
             loop {
                 let _ = relay_worker_delivery(stream, offers.clone()).await;
-                stream = match launch.reattach(id, pid, tasks).await {
-                    Ok(next) => next,
-                    Err(_) => std::future::pending().await,
-                };
+                stream = launch.reattach(id, pid, tasks).await;
             }
         },
         deliveries,
