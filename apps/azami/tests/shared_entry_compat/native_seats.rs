@@ -423,7 +423,7 @@ async fn exercise_native_managed_restart(database: Option<&str>, fail_successor:
     let bin = root.join("native-bin");
     std::fs::create_dir(&bin).unwrap();
     executable_fixture::write_executable(
-        &bin.join("claude"),
+        bin.join("claude"),
         r#"#!/bin/sh
 set -eu
 test "$1" = --session-id
