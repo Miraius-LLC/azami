@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-24"
 topic = "check"
 trial_kind = "wall"
@@ -6,6 +7,17 @@ title = "Schedule independent E2E scenes concurrently"
 status = "Stopped"
 reason = "The shared host was released after one cold run whose product revision predates the ordinary-terminal fix."
 revisit_when = "Supply the approved current product executable, then establish a fresh warm baseline and repeat the quick stage at jobs 1, 2, 4, 8, and 16."
+anchor = "results"
+
+[[trials]]
+date = "2026-12-25"
+topic = "check"
+trial_kind = "wall"
+title = "Compare warm E2E job counts on Linux"
+status = "On hold"
+reason = "The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early."
+revisit_when = "Use the same product and harness with a stable one-job failure set."
+anchor = "linux-warm-sweep"
 +++
 
 # Schedule independent E2E scenes concurrently
@@ -86,8 +98,133 @@ dependence and A/A variation are unmeasured.
 
 ## Revisit conditions
 
-Use `--azami` with the approved product at `60ef504dc` or its approved
-successor. Establish a new baseline with that exact executable for all
-job counts. The pending warm order is 1, 2, 4, 8, 16, and 1. Apply the
-same 10% start threshold and compare normalized scene results before
-choosing a default.
+Pin the harness to `b395efcc551ca77285241e7855dcbda51d603a47`
+and the product to `801970acda5fa382c58713b6538ffdac1540fbf1` on each
+platform. Use jobs 1, 2, 4, and 1 on 10 logical CPUs for a descriptive
+macOS sweep. Use jobs 1, 2, 4, 8, 16, and 1 on 32 logical CPUs for Linux.
+The coordinator released a bounded Linux slot on December 25. Estimate the
+remaining duration from the first one-job sample and its longest scene.
+Use jobs 1, 4, 16, and 1 if the full sequence is projected to exceed the
+slot. Record omitted and interrupted samples. Pass the fixed release executable with
+`--azami` and explicitly select `--stage quick --agents claude,codex`.
+Build the harness before timing. Start each sweep after the shared host
+is released and its one-minute load is at most 10% of logical CPUs.
+Wait for explicit release of both workloads sharing the Linux machine.
+
+## Linux warm sweep
+
+CachyOS, Linux 7.3.6-3-cachyos, x86-64, AMD Ryzen 9 9955HX, 32 logical
+CPUs, and 54.59 GiB RAM. The one-minute load after compilation was 1.03.
+Claude Code 2.1.358, Codex CLI 0.180.0, Herdr 0.9.5, and PostgreSQL
+19.0 were installed. Every timed run used SQLite and substitutes, with a
+Claude coordinator and Codex Members, and the scene's default number of
+Members. Each run planned the same 39 scenes. The runner and host plugin
+were built before any timed run. The fixed release executable reported a
+clean source tree and commit `801970acda5fa382c58713b6538ffdac1540fbf1`.
+Its SHA-256 was
+`e40af8677f6680caabe2b8110cb042c164807679392d840abe882d22943ba2c5`.
+
+Wall and process CPU times were measured after acquiring the shared test
+slot. Host CPU and I/O pressure are the changes in Linux's `some total`
+counters over each run. The counters include host-wide stalls. Scene
+signal measurements report median milliseconds, completed waits, and
+unresolved waits. Simultaneous waits overlap in wall time.
+
+For each sample, report elapsed seconds, user and system CPU-seconds
+from the timed command, admission wait from the shared runner, and
+passed, failed, and unexecuted scenes. Report newly failed or recovered
+scenes against the first one-job run on that machine. Use paired
+begin/end traces to summarize window, conversation input, and Receipt
+waits with their missing-end counts. On Linux report host-wide CPU and
+I/O pressure deltas separately. Parallel traces overlap, so neither
+their sum nor elapsed time minus CPU time is a wall-time breakdown.
+Determine the effect against the two one-job samples in the same cohort.
+For changes against the earlier macOS baseline, annotate scenes whose
+prerequisites, checks, or failure classification changed in the harness
+integration. Both the harness and product changed between those cohorts.
+
+All six samples completed before the end of the reserved slot. Each used
+one execution per scene and exited 1. The service and its descendants
+were gone when the slot was returned. The first-sample scheduling estimate
+was corrected from the raw longest scene (67.821 s). The corrected
+estimate was 1,360 s with 1,814 s left. The full planned sequence fit.
+
+The wall times below give a rough speed estimate. Many ordinary-terminal
+scenes stopped at their first window-list request with exit 15. In the
+first one-job sample, several such requests failed about 80 ms after the
+scene began. Those scenes still spent time on fixture setup and teardown.
+
+| Sample | Jobs | Wall s | User / system CPU s | Slot wait s | Host CPU / I/O pressure s | Passed / failed / unexecuted | Exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1a | 1 | 427.84 | 27.04 / 21.62 | 0 | 0.213 / 4.938 | 18 / 21 / 0 | 1 |
+| 2 | 2 | 226.68 | 31.93 / 24.10 | 0 | 0.192 / 4.192 | 17 / 22 / 0 | 1 |
+| 4 | 4 | 104.26 | 26.34 / 20.64 | 0 | 0.125 / 2.696 | 17 / 22 / 0 | 1 |
+| 8 | 8 | 87.91 | 31.31 / 23.82 | 0 | 0.140 / 2.235 | 18 / 21 / 0 | 1 |
+| 16 | 16 | 73.07 | 39.46 / 30.28 | 0 | 0.176 / 1.384 | 23 / 16 / 0 | 1 |
+| 1b | 1 | 387.01 | 26.83 / 21.18 | 0 | 0.208 / 4.320 | 15 / 24 / 0 | 1 |
+
+| Sample | Window publication | Conversation input | Receipt |
+| --- | ---: | ---: | ---: |
+| 1a | 20.0/155/25 | 14.0/361/3 | 15.0/238/1 |
+| 2 | 20.0/177/24 | 14.5/392/3 | 15.0/259/1 |
+| 4 | 20.0/147/29 | 18.0/307/2 | 16.0/203/0 |
+| 8 | 22.0/169/20 | 15.0/378/5 | 16.0/248/0 |
+| 16 | 26.0/175/22 | 20.0/401/3 | 19.0/264/0 |
+| 1b | 20.0/137/31 | 17.5/308/1 | 15.0/207/0 |
+
+| Sample | Newly failed compared with 1a | No longer failed compared with 1a |
+| --- | --- | --- |
+| 2 | `message/write` (ordinary terminals), `pane/list` (ordinary terminals), `task/list` (ordinary terminals), `task/wait` (ordinary terminals) | `task/cancel` (ordinary terminals), `task/read` (ordinary terminals), `worker/start` (ordinary terminals) |
+| 4 | `message/write` (ordinary terminals), `task/list` (ordinary terminals), `task/wait` (ordinary terminals) | `task/read` (ordinary terminals), `worker/start` (ordinary terminals) |
+| 8 | `task/create` (herdr), `worker/restart` (herdr), `message/write` (ordinary terminals), `task/wait` (ordinary terminals) | `message/list` (ordinary terminals), `message/read` (ordinary terminals), `task/read` (ordinary terminals), `task/write` (ordinary terminals) |
+| 16 | `task/list` (ordinary terminals) | `message/list` (ordinary terminals), `task/cancel` (ordinary terminals), `task/read` (ordinary terminals), `task/write` (ordinary terminals), `worker/restart` (ordinary terminals), `worker/start` (ordinary terminals) |
+| 1b | `message/write` (ordinary terminals), `task/list` (ordinary terminals), `task/wait` (ordinary terminals) | — |
+
+- Herdr: `member/delete`, `member/move`, `member/show`, `server/restart`, `worker/start`.
+- ordinary terminals: `member/add`, `member/delete`, `member/move`, `member/show`, `message/list`, `message/read`, `server/restart`, `task/cancel`, `task/close`, `task/create`, `task/read`, `task/write`, `team/close`, `team/create`, `worker/restart`, `worker/start`.
+
+### Time by host suite
+
+Summed scene durations include overlapping runs. Passed-scene sums use
+all successes of each sample. The same-scene column uses only the scenes
+that passed in all six samples, keeping the comparison set fixed.
+
+| Sample | Suite | Planned | All scenes s | Passed | Passed scenes s | Same scenes | Same passed scenes s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1a | ordinary terminals | 20 | 244.487 | 4 | 25.688 | 0 | — |
+| 1a | Herdr | 19 | 182.973 | 14 | 115.870 | 12 | 93.441 |
+| 2 | ordinary terminals | 20 | 261.399 | 3 | 19.129 | 0 | — |
+| 2 | Herdr | 19 | 188.423 | 14 | 115.796 | 12 | 93.312 |
+| 4 | ordinary terminals | 20 | 220.942 | 3 | 18.600 | 0 | — |
+| 4 | Herdr | 19 | 179.196 | 14 | 118.202 | 12 | 94.966 |
+| 8 | ordinary terminals | 20 | 283.643 | 6 | 38.828 | 0 | — |
+| 8 | Herdr | 19 | 186.283 | 12 | 95.459 | 12 | 95.459 |
+| 16 | ordinary terminals | 20 | 269.423 | 9 | 70.763 | 0 | — |
+| 16 | Herdr | 19 | 201.791 | 14 | 128.887 | 12 | 103.871 |
+| 1b | ordinary terminals | 20 | 200.003 | 1 | 5.782 | 0 | — |
+| 1b | Herdr | 19 | 186.638 | 14 | 115.795 | 12 | 93.310 |
+
+Twelve Herdr scenes passed in every sample. Their summed time ranged
+from 93.310 to 103.871 s. No ordinary-terminal scene passed in every
+sample. Total wall time changed from 427.84 to 387.01 s across the two
+one-job samples, and the closing sample added three failures. Scenes
+with different outcomes also changed which work ran through completion.
+
+Keep the one-job default. The observed 5.85× wall-time difference at
+16 jobs includes this changing workload. Revisit a higher default on a
+baseline with stable outcomes and a fixed set of successful scenes.
+The same harness pins the first window-list result, task receipt, and
+end-of-delivery assertions across these Linux runs. The historical
+baseline used a different executable and test harness.
+
+SHA-256 of the original run logs is retained here. The logs are available
+from the project coordinator.
+
+| Log | SHA-256 |
+| --- | --- |
+| `jobs-16.log` | `8f6dab81583a73f8bc9dff64891a393bc0bd3f1c0d3052cf8aab8c7dfa42e888` |
+| `jobs-1a.log` | `62ac5840307eb32a0dc137400ac22a557094efe316803c11ac0afe2f83e3887f` |
+| `jobs-1b.log` | `d0817aa50c8dde954d1598e81de950f582719fcca9d87c42f6f419bdd2b5cc58` |
+| `jobs-2.log` | `21111a7e84429549b7efdcc042789c8e6ffa9cc53d506c4cffb4e0f2c08380b4` |
+| `jobs-4.log` | `6186421e9724b6475462d4fbcdbd7c715180d46f21643f3c9efc36bab8c9f474` |
+| `jobs-8.log` | `cd1833fba20ec075f0410099c8f3351d79414a51e962cd48f2d69265ffd26af6` |

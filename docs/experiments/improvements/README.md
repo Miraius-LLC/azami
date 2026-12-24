@@ -157,6 +157,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-25 | check | Compare warm E2E job counts on Linux | On hold | The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early. | [Record](../check/e2e-scene-parallelism.md#linux-warm-sweep) |
 | 2026-12-24 | check | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
 | 2026-12-24 | cli | Survey Message and Member latency after the command cutover | On hold | Successful command p95 stayed below 53 ms and idle Codex read-start p95 was 56.12 ms. Four prepared Message queries switched plans without a sustained slowdown. | [Record](../cli/message/message-and-member-latency-survey.md) |
 | 2026-12-24 | cli | Locate Message write timeouts at the shared deadline | On hold | Controlled delays reproduced slow success and an unknown outcome. The original call had no Command ID to correlate with a request phase. | [Record](../cli/message/message-write-outcome-boundaries.md#results) |
@@ -311,7 +312,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | check | Schedule independent E2E scenes concurrently | Stopped | The shared host was released after one cold run whose product revision predates the ordinary-terminal fix. | [Record](../check/e2e-scene-parallelism.md) |
+| 2026-12-24 | check | Schedule independent E2E scenes concurrently | Stopped | The shared host was released after one cold run whose product revision predates the ordinary-terminal fix. | [Record](../check/e2e-scene-parallelism.md#results) |
 | 2026-12-24 | cli | Qualify the close and cancel latency fixture | Stopped | The first two reference pilots hit argument validation and delivery-admission guards before the normal completion path. | [Record](../cli/task/task-latency-recheck.md#pilots-and-stopped-cases) |
 | 2026-12-24 | server | Start a local PostgreSQL cancellation-index cohort | Stopped | Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host. | [Record](../server/current-recovery-contention.md#stopped) |
 | 2026-12-21 | cli | Writer release measurement stop | Stopped | Two first-arm attempts saw active compilers at the admission point. There were zero timed commands. | [Record](../cli/historical-command-latency.md#writer-release-measurement-stop) |
@@ -367,7 +368,8 @@ for the source format.
 
 ## Revisit conditions
 
-- **Schedule independent E2E scenes concurrently** — Supply the approved current product executable, then establish a fresh warm baseline and repeat the quick stage at jobs 1, 2, 4, 8, and 16. ([Record](../check/e2e-scene-parallelism.md))
+- **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
+- **Schedule independent E2E scenes concurrently** — Supply the approved current product executable, then establish a fresh warm baseline and repeat the quick stage at jobs 1, 2, 4, 8, and 16. ([Record](../check/e2e-scene-parallelism.md#results))
 - **Count loopback connections in the Message read fixture** — If a fixture or product change proposes eliminating connections, repeat the exact serial case with route counts and verify the original authority and replacement assertions. ([Record](../check/message-read-fixture-connections.md))
 - **Survey Message and Member latency after the command cutover** — Repeat the seated reads, restored PostgreSQL writes and owned delivery under the same or a recorded busier workload if any successful p95 reaches 100 ms. ([Record](../cli/message/message-and-member-latency-survey.md))
 - **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
