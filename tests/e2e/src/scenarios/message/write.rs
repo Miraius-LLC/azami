@@ -50,7 +50,7 @@ fn recorded(response: &serde_json::Value, envelope: &Envelope<'_>) -> Result<Mes
     })
 }
 
-async fn sends_two(
+async fn check_send_batch(
     sender: &mut Member,
     recipient: &mut Member,
     other: &Member,
@@ -58,11 +58,10 @@ async fn sends_two(
     recipient_id: &str,
     parallel: bool,
 ) -> Result<()> {
-    let scene = if parallel { "C3" } else { "C2" };
-    let bodies = [
-        format!("{scene}: first Message."),
-        format!("{scene}: second Message."),
-    ];
+    let (scene, count) = if parallel { ("C3", 14) } else { ("C2", 10) };
+    let bodies: Vec<_> = (1..=count)
+        .map(|index| format!("{scene}: delivery probe {index:02}."))
+        .collect();
     let envelopes: Vec<_> = bodies
         .iter()
         .map(|body| Envelope {
@@ -118,7 +117,7 @@ async fn sends_two(
             "C2 Messages entered the conversation out of order"
         );
     }
-    println!("PASS {scene} two Messages with distinct receipts and one input each");
+    println!("PASS {scene} {count} Messages with distinct receipts and one input each");
     Ok(())
 }
 
@@ -291,7 +290,7 @@ pub(super) async fn replies_before_receipts(
     recipient_id: &str,
 ) -> Result<()> {
     let mut sent = Vec::new();
-    for index in 1..=2 {
+    for index in 1..=13 {
         let body = format!("Held receipt: C10 Message {index:02}.");
         let envelope = Envelope {
             team: source.team,
@@ -325,7 +324,7 @@ pub(super) async fn replies_before_receipts(
     for (body, _) in &sent {
         input_once(body, recipient, &[sender, other])?;
     }
-    println!("PASS C10 two replies preceded the original started receipts");
+    println!("PASS C10 thirteen replies preceded the original started receipts");
     Ok(())
 }
 
@@ -445,7 +444,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     println!("PASS message/write distinct Teams sharing a conversation");
 
     for parallel in [false, true] {
-        sends_two(
+        check_send_batch(
             &mut reviewer,
             &mut lead,
             &author,
