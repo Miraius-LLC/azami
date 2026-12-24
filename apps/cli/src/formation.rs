@@ -3553,7 +3553,7 @@ impl RunSubcommand {
                 &view,
                 Some((None, binding.0, binding.1)),
             )?;
-            let communication = crate::formation_communication_tag(None, language)?;
+            let communication = crate::formation_communication_tag(None, language);
             submit_enrolled_create(
                 client,
                 source,
@@ -3675,7 +3675,7 @@ impl RunSubcommand {
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
                 let toml = initial_formation(&name, formation.as_deref())?;
-                let communication = crate::formation_communication_tag(None, language)?;
+                let communication = crate::formation_communication_tag(None, language);
                 let result = start_run(
                     client,
                     &id,

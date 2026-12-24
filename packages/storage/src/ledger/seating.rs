@@ -165,9 +165,8 @@ pub(super) async fn validate_seating(
                 return Err(LedgerError::InvalidCommand);
             }
             let mut panes = std::collections::HashSet::new();
-            let mut changes = Vec::with_capacity(count);
             for (index, (id, seat)) in roles.iter().zip(seats).enumerate() {
-                let RunTransition::ChangeSeat(change @ SeatingChange::Add { role, binding, .. }) =
+                let RunTransition::ChangeSeat(SeatingChange::Add { role, binding, .. }) =
                     &seat.event.transition
                 else {
                     return Err(LedgerError::InvalidCommand);
@@ -186,11 +185,6 @@ pub(super) async fn validate_seating(
                         reason: SeatingError::Conflict,
                     }));
                 }
-                changes.push(change.clone());
-            }
-            let current_revision = run.seating_revision(&changes);
-            if preconditions.expected_revision != Some(current_revision.as_slice()) {
-                return Err(LedgerError::SeatingPlanStale { current_revision });
             }
         }
         RunTransition::SeatingPlanApplied { entries: count }
@@ -207,9 +201,16 @@ pub(super) async fn validate_seating(
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            let current_revision = run.seating_revision(&changes);
-            if preconditions.expected_revision != Some(current_revision.as_slice()) {
-                return Err(LedgerError::SeatingPlanStale { current_revision });
+            // Additions are validated against current Role and target availability
+            // in this writer. A withdrawal also depends on the reviewed plan.
+            if changes
+                .iter()
+                .any(|change| !matches!(change, SeatingChange::Add { .. }))
+            {
+                let current_revision = run.seating_revision(&changes);
+                if preconditions.expected_revision != Some(current_revision.as_slice()) {
+                    return Err(LedgerError::SeatingPlanStale { current_revision });
+                }
             }
         }
         _ => return Err(LedgerError::InvalidCommand),

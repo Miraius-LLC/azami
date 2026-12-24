@@ -703,16 +703,7 @@ impl Popup {
                 intent.communication = if self.draft.source.is_empty() {
                     self.language.tag().into()
                 } else {
-                    match azami_cli::formation_communication_tag(
-                        self.directory.as_deref(),
-                        self.language,
-                    ) {
-                        Ok(tag) => tag,
-                        Err(_) => {
-                            self.message = Some("herdr-picker-settings-invalid");
-                            return;
-                        }
-                    }
+                    azami_cli::formation_communication_tag(self.directory.as_deref(), self.language)
                 };
                 self.review = Some(intent);
             }

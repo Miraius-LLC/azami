@@ -5333,6 +5333,7 @@ mod worker_connection {
             command
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("AZAMI_LANG", "ja")
                 .env("HERDR_PANE_ID", pane)
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -5438,6 +5439,11 @@ mod worker_connection {
             "chair.toml",
             "version=1\nid='custom'\ncoordinator='chair'\n[[roles]]\nid='chair'\n",
         );
+        std::fs::create_dir(fixture.directory.0.join(".git")).unwrap();
+        fixture.directory.write(
+            ".azami.toml",
+            "version = 1\n[language]\ncommunication = 42\n",
+        );
         let custom = call(
             "test-pane",
             &[
@@ -5467,6 +5473,7 @@ mod worker_connection {
         .unwrap();
         let lead = azami_formation::MemberId("lead".into());
         assert_eq!(custom_team.member_role(&lead).unwrap().0, "chair");
+        assert_eq!(custom_team.communication_tag(), Some("ja"));
         assert_eq!(
             custom_team.seat_binding(&lead).unwrap().pane_id,
             "test-pane"

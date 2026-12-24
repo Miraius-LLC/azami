@@ -127,7 +127,6 @@ herdr-picker-notice-unavailable = The formation Message did not reach the coordi
 herdr-picker-notice-result-help = r check Message delivery  q close
 herdr-picker-add-role = New Role
 herdr-picker-add-role-invalid = Use a new, unique Role name.
-herdr-picker-settings-invalid = Could not read the Team language settings. Check azami config show, then review again.
 herdr-picker-connected = Worker connected
 herdr-picker-window = Window
 herdr-picker-agent = Agent

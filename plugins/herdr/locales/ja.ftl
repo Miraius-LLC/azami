@@ -127,7 +127,6 @@ herdr-picker-notice-unavailable = 司令塔に編成のメッセージが届き�
 herdr-picker-notice-result-help = r 配送を確認  q 閉じる
 herdr-picker-add-role = 新しい役割
 herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。
-herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config show を確認し、もう一度配席を確認してください。
 herdr-picker-connected = Worker 接続済み
 herdr-picker-window = 窓の名前
 herdr-picker-agent = エージェント
