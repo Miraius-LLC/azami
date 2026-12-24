@@ -203,6 +203,21 @@ async fn provider() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
+    let ended = cli(&["team", "show", TEAM])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .unwrap();
+    assert!(ended.status.success(), "{ended:?}");
+    let status = json_output(&ended.stdout);
+    let contexts = status["result"]["contexts"].as_array().unwrap();
+    let [coordinator] = contexts.as_slice() else {
+        panic!("expected the final coordinator's status: {status}");
+    };
+    assert_eq!(coordinator["actor"]["team_id"], TEAM);
+    assert_eq!(coordinator["actor"]["member_id"], "lead");
+    assert_eq!(coordinator["result"]["ended"], true);
 }
 
 async fn message_lookup() {
@@ -288,6 +303,16 @@ async fn execute() {
             .map(|()| true);
         }
         match &command {
+            azami_cli::Command::Run {
+                action: azami_cli::RunSubcommand::Status { run, .. },
+            } => Box::pin(crate::run_scoped_read(
+                None,
+                run.clone(),
+                true,
+                azami_cli::Language::English,
+            ))
+            .await
+            .map(|()| true),
             azami_cli::Command::Run { .. } => {
                 Box::pin(crate::formation_entry::dispatch_team_mutation(
                     &command,
