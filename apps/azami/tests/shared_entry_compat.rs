@@ -13007,7 +13007,6 @@ async fn stock_claude_round_trip(mode: &str) {
                                 pane_id: target.pane.pane_id.clone(),
                                 session_id: target.pane.session.session_id.clone(),
                                 binding_revision: target.binding_revision.clone()?,
-                                window_id: target.pane.window_id.clone(),
                                 ..Default::default()
                             }
                             .into(),
