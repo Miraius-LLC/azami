@@ -9,6 +9,8 @@ mod connection;
 pub mod continuation;
 mod delivery;
 pub mod diagnostics;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod foreground;
 mod host;
 pub mod managed_connection;
 mod member_credentials;
@@ -34,6 +36,8 @@ pub use delivery::{
 };
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use foreground::foreground_conversation;
 pub use host::{
     ActiveHost, IndependentLaunchChange, ObservationPayload, ObservationReports,
     ObservationSources, start_host,

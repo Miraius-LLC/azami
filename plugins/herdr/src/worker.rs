@@ -1,7 +1,7 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::{
-    ProcessConversation, claude_process_config, process_arguments, process_stamp,
-    qualify_foreground, worker_effective_uid,
+    ForegroundProcess, ObservedConversation, ProcessConversation, process_arguments, process_stamp,
+    worker_effective_uid,
 };
 use std::{
     env,
@@ -83,6 +83,10 @@ impl HerdrWorkerProvider {
             owned: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             codex_thread: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            foreground_session: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            claude_session: None,
         })
     }
 }
@@ -178,6 +182,18 @@ fn select_default_socket(unnamed: &Path) -> PathBuf {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) type CodexThreadProbe = for<'a> fn(&'a NativeSocket) -> HostFuture<'a, Option<String>>;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type ForegroundSessionProbe =
+    fn(u32, Option<&azami_plugin::claude_process::ProcessConversation>) -> Option<String>;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type ClaudeSessionProbe = for<'a> fn(
+    &'a (dyn Fn() -> HostFuture<'a, Result<Vec<ForegroundProcess>, NativeRouteRejection>> + Sync),
+) -> HostFuture<
+    'a,
+    Result<ObservedConversation, NativeRouteRejection>,
+>;
+
 /// A local Herdr host observing its selected session.
 pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
@@ -189,6 +205,10 @@ pub struct HerdrWorkerHost {
     owned: std::sync::OnceLock<tokio::sync::watch::Receiver<crate::observation::PaneLaunches>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     codex_thread: Option<CodexThreadProbe>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    foreground_session: Option<ForegroundSessionProbe>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) claude_session: Option<ClaudeSessionProbe>,
 }
 
 impl HerdrWorkerHost {
@@ -200,11 +220,18 @@ impl HerdrWorkerHost {
         self.observation.subscribe()
     }
 
-    /// Supply the application's native App Server probe for dedicated windows.
+    /// Supply the Worker's conversation checks for dedicated and foreground sessions.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[must_use]
-    pub fn with_codex_thread_probe(mut self, probe: CodexThreadProbe) -> Self {
-        self.codex_thread = Some(probe);
+    pub fn with_session_probes(
+        mut self,
+        codex_thread: CodexThreadProbe,
+        foreground: ForegroundSessionProbe,
+        claude: ClaudeSessionProbe,
+    ) -> Self {
+        self.codex_thread = Some(codex_thread);
+        self.foreground_session = Some(foreground);
+        self.claude_session = Some(claude);
         self
     }
 
@@ -219,11 +246,6 @@ impl HerdrWorkerHost {
         let selected = Arc::new(select_default_socket(default));
         *self.socket.lock().expect("Herdr socket path") = selected.clone();
         selected
-    }
-
-    /// Translate a caller's native conversation to the existing Herdr binding.
-    pub fn claude_member_binding(session: &str) -> azami_plugin::SessionId {
-        crate::observation::claude_binding(session)
     }
 }
 
@@ -315,18 +337,29 @@ impl WorkerHost for HerdrWorkerHost {
         expected: Option<&'a azami_plugin::SessionId>,
     ) -> HostFuture<'a, Result<Option<azami_plugin::SessionId>, HostUnavailable>> {
         Box::pin(async move {
-            Ok(
-                crate::observation::session_at(&self.socket_path(), target, expected)
-                    .await?
-                    .and_then(|pane| pane.session.map(|session| session.id)),
+            Ok(crate::observation::session_at(
+                &self.socket_path(),
+                target,
+                expected,
+                self.foreground_session,
+                self.claude_session,
             )
+            .await?
+            .and_then(|pane| pane.session.map(|session| session.id)))
         })
     }
 
     fn native_sessions(
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
-        Box::pin(async move { crate::observation::native_sessions(&self.socket_path()).await })
+        Box::pin(async move {
+            crate::observation::native_sessions(
+                &self.socket_path(),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                self.claude_session,
+            )
+            .await
+        })
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -349,7 +382,13 @@ impl WorkerHost for HerdrWorkerHost {
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(async move {
-            crate::observation::native_sessions_at(&self.socket_path(), target).await
+            crate::observation::native_sessions_at(
+                &self.socket_path(),
+                target,
+                self.foreground_session,
+                self.claude_session,
+            )
+            .await
         })
     }
 
@@ -363,8 +402,13 @@ impl WorkerHost for HerdrWorkerHost {
             let processes = crate::observation::foreground_processes(&socket, &identity.target)
                 .await
                 .map_err(|_| HostUnavailable)?;
-            let sessions =
-                crate::observation::native_sessions_at(&socket, &identity.target).await?;
+            let sessions = crate::observation::native_sessions_at(
+                &socket,
+                &identity.target,
+                self.foreground_session,
+                self.claude_session,
+            )
+            .await?;
             if sessions.as_slice() != std::slice::from_ref(identity) {
                 return Err(HostUnavailable);
             }
@@ -418,7 +462,11 @@ impl WorkerHost for HerdrWorkerHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
-        Box::pin(async move { resolve_claude(&self.socket_path(), target).await?.socket() })
+        Box::pin(async move {
+            resolve_claude(&self.socket_path(), target, self.claude_session)
+                .await?
+                .socket()
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -427,7 +475,7 @@ impl WorkerHost for HerdrWorkerHost {
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
         Box::pin(async move {
-            let observed = resolve_claude(&self.socket_path(), target).await?;
+            let observed = resolve_claude(&self.socket_path(), target, self.claude_session).await?;
             let identity = observed.identity.clone();
             Ok((observed.socket()?, identity))
         })
@@ -960,32 +1008,36 @@ impl ClaudeObservation {
 pub(crate) async fn resolve_claude(
     herdr: &Path,
     target: &azami_plugin::TargetId,
+    probe: Option<ClaudeSessionProbe>,
 ) -> Result<ClaudeObservation, NativeRouteRejection> {
-    resolve_claude_at(
-        herdr,
-        target,
-        Path::new("/private/tmp/cc-socks"),
-        claude_process_config,
-    )
-    .await
+    let probe = probe.ok_or(NativeRouteRejection::ObservationUnavailable)?;
+    let foreground = || -> HostFuture<'_, _> {
+        Box::pin(crate::observation::foreground_processes(herdr, target))
+    };
+    Ok(claude_observation(target, probe(&foreground).await?))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 async fn resolve_claude_at(
     herdr: &Path,
-    target: &azami_plugin::TargetId,
+    target: &TargetId,
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
 ) -> Result<ClaudeObservation, NativeRouteRejection> {
-    let observed = qualify_foreground(
+    let observed = azami_plugin::claude_process::qualify_foreground(
         || crate::observation::foreground_processes(herdr, target),
         root,
         process_config,
     )
     .await?;
+    Ok(claude_observation(target, observed))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn claude_observation(target: &TargetId, observed: ObservedConversation) -> ClaudeObservation {
     let registered = observed.registered;
     let conversation = registered.conversation;
-    Ok(ClaudeObservation {
+    ClaudeObservation {
         identity: crate::observation::claude_identity(target, conversation.session_id.clone()),
         foreground: ClaudeForeground {
             pid: conversation.pid,
@@ -994,7 +1046,7 @@ async fn resolve_claude_at(
         },
         conversation,
         continuity_only: observed.continuity_only,
-    })
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1033,7 +1085,13 @@ impl TerminalHost for HerdrWorkerHost {
         Box::pin(crate::observation::observe_qualified(
             self.observation_socket(),
             Arc::clone(&self.refresh),
-            (qualifier, self.owned.get().cloned(), self.codex_thread),
+            (
+                qualifier,
+                self.owned.get().cloned(),
+                self.codex_thread,
+                self.foreground_session,
+                self.claude_session,
+            ),
             self.observation.clone(),
         ))
     }
@@ -1185,7 +1243,7 @@ mod tests {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let config = dir.path().join("Claude test config");
         let mut child = spawn_claude_fixture(&config);
-        let result = claude_process_config(child.id());
+        let result = azami_plugin::claude_process::claude_process_config(child.id());
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         assert_eq!(result, Some(config));
