@@ -12855,6 +12855,18 @@ async fn stock_claude_round_trip(mode: &str) {
     let path = directory.as_path();
     let mut terminals = stock_claude::spawn(path, mode, &fixture.database_url, &fixture.socket);
     if matches!(mode, "herdr" | "mixed" | "alias-restart") {
+        #[cfg(feature = "bundled-herdr")]
+        {
+            let config = path.join("config");
+            herdr_registration::register(&config);
+            azami_config::save_worker_adapter(
+                &config.join("azami/config.toml"),
+                "herdr",
+                true,
+                None,
+            )
+            .unwrap();
+        }
         let socket = path.join("config/herdr/herdr.sock");
         timeout(Duration::from_secs(10), async {
             // This external fixture has no readiness pipe. A connection proves
@@ -12895,9 +12907,14 @@ async fn stock_claude_round_trip(mode: &str) {
             }
         }
     };
-    let seat_revisions = async |view: &azami_client::ReadPickerViewResponse| {
+    let seat_revisions = async |view: &azami_client::ReadPickerViewResponse,
+                                target: Option<&str>| {
         let mut revisions = std::collections::HashMap::with_capacity(view.panes.len());
-        for row in &view.panes {
+        for row in view
+            .panes
+            .iter()
+            .filter(|row| target.is_none_or(|target| row.pane.pane_id == target))
+        {
             let session = row.pane.session.as_option()?;
             let result = worker_client
                 .discover_member_seats(azami_client::DiscoverMemberSeatsRequest {
@@ -13066,7 +13083,7 @@ async fn stock_claude_round_trip(mode: &str) {
         let (_, previous) = leader_observations()
             .await
             .expect("registered Worker still observes the leader before replacement");
-        let revisions = seat_revisions(&previous)
+        let revisions = seat_revisions(&previous, None)
             .await
             .expect("both seats are verified before Worker replacement");
         stop(&mut worker).await;
@@ -13090,7 +13107,7 @@ async fn stock_claude_round_trip(mode: &str) {
                     .map(|row| (row.pane.pane_id.clone(), row.pane.window_id.clone()))
                     .collect::<std::collections::HashMap<_, _>>();
                 if current_windows == windows
-                    && let Some(current_revisions) = seat_revisions(&current).await
+                    && let Some(current_revisions) = seat_revisions(&current, None).await
                     && current_revisions
                         .iter()
                         .all(|(pane, (generation, revision))| {
@@ -13119,7 +13136,7 @@ async fn stock_claude_round_trip(mode: &str) {
         let (_, initial) = leader_observations()
             .await
             .expect("registered Worker observes the leader before the plugin stops");
-        let initial_revisions = seat_revisions(&initial)
+        let initial_revisions = seat_revisions(&initial, None)
             .await
             .expect("both seats are verified before the plugin stops");
         for checkpoint in ["plugin-stopped", "plugin-restarted"] {
@@ -13149,9 +13166,9 @@ async fn stock_claude_round_trip(mode: &str) {
             assert_eq!(matching.len(), 1, "{checkpoint}");
             assert_eq!(&matching[0].pane.window_id, plain.1);
             assert_eq!(
-                seat_revisions(&view)
+                seat_revisions(&view, Some(plain.0))
                     .await
-                    .expect("both seats remain verified")
+                    .expect("the native seat remains verified")
                     .get(plain.0),
                 initial_revisions.get(plain.0),
                 "{checkpoint}"
