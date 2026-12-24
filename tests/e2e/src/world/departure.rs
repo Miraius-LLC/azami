@@ -161,7 +161,7 @@ pub(crate) fn has_member(response: &Value, id: &str) -> bool {
     member_rows(response).any(|row| row["member_id"] == id && !row["seat"].is_null())
 }
 
-fn member_rows(response: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn member_rows(response: &Value) -> impl Iterator<Item = &Value> {
     response["result"]["contexts"]
         .as_array()
         .into_iter()
@@ -281,7 +281,7 @@ pub(crate) async fn send(
     field(&result["result"], "message_id")
 }
 
-async fn message_receipt(
+pub(crate) async fn message_receipt(
     member: &mut Member,
     team: &str,
     recipient: &str,

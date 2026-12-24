@@ -6,12 +6,12 @@ use crate::{Member, Result, World, providers::Provider};
 
 use super::{create, seat};
 
-pub(super) async fn get(member: &mut Member, all: bool) -> Result<Value> {
+pub(in crate::scenarios) async fn get(member: &mut Member, all: bool) -> Result<Value> {
     let args = ["task", "list", "--all"];
     member.invoke(&args[..if all { 3 } else { 2 }], None).await
 }
 
-pub(super) fn entry<'a>(report: &'a Value, id: &str) -> Result<&'a Value> {
+pub(in crate::scenarios) fn entry<'a>(report: &'a Value, id: &str) -> Result<&'a Value> {
     report["result"]["contexts"]
         .as_array()
         .into_iter()

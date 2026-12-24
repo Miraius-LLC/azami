@@ -2,7 +2,7 @@ use crate::{Member, Result, World, providers::Provider};
 
 use super::{create, list, seat, string};
 
-pub(super) async fn report(
+pub(in crate::scenarios) async fn report(
     reviewer: &mut Member,
     task: &str,
     kind: &str,
