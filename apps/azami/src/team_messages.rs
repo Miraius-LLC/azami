@@ -1,15 +1,15 @@
 //! Local stdin, seat selection and presentation for Message commands.
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 use azami_cli::team_messages::MessageFailure;
 #[cfg(all(test, unix))]
 use azami_cli::team_messages::render;
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
 use azami_cli::team_messages::{MessageCommand, message_failure};
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 use azami_client::team_messages::CoordinatorAnnouncementReceipt;
 use azami_client::team_messages::MessageCallError;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use azami_client::team_messages::{
     ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
     TeamMessageRequest, prepare_team_message::Destination, team_message_request::Action,
@@ -19,20 +19,20 @@ use azami_client::team_messages::{
 use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
 #[cfg(test)]
 use serde_json::Value;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 mod presentation;
 
 #[cfg(test)]
 use presentation::render_announcement;
 #[cfg(all(test, unix))]
 use presentation::render_message_notice;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use presentation::{write_announcement, write_receipt};
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 use presentation::{write_page, write_sent};
 
 #[cfg(test)]
@@ -40,7 +40,7 @@ use super::server_copy::window_task_notice;
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 const READ_HELP: &str = "azami message read --help";
 
 pub(super) async fn run(
@@ -61,7 +61,7 @@ pub(super) async fn run(
         }
         MessageCommand::Read(_) | MessageCommand::List(_) => None,
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (body, json, language);
         Err(message_failure(
@@ -69,7 +69,7 @@ pub(super) async fn run(
             "azami member show",
         ))
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let args = match command {
             MessageCommand::Write(args) if args.command_id.is_none() => args,
@@ -124,7 +124,7 @@ pub(super) async fn run(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn list_sent(
     args: azami_cli::team_messages::MessageListArgs,
     json: bool,
@@ -154,7 +154,7 @@ async fn list_sent(
     output.flush().map_err(Failure::OutputFailed)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn sent_list_unsupported() -> Failure {
     message_failure(
         MessageCallError::SentListUnsupported,
@@ -162,7 +162,7 @@ fn sent_list_unsupported() -> Failure {
     )
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn read_messages(
     args: azami_cli::team_messages::MessageReadArgs,
     json: bool,
@@ -226,7 +226,7 @@ async fn read_messages(
     output.flush().map_err(Failure::OutputFailed)
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn message_history_command(team: &str) -> String {
     format!(
         "azami message read --team={} --history",
@@ -234,7 +234,7 @@ fn message_history_command(team: &str) -> String {
     )
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn message_full_id_required(team: Option<&str>) -> Failure {
     let next = team.map_or_else(
         || "azami member show".to_owned(),
@@ -243,7 +243,7 @@ fn message_full_id_required(team: Option<&str>) -> Failure {
     message_failure(MessageCallError::FullIdRequired, next)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn send(
     args: azami_cli::team_messages::MessageWriteArgs,
     body: String,
@@ -353,7 +353,7 @@ async fn send(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn task_recipient_failure(
     team: &str,
     recipients: Vec<azami_client::formation_entry::MessageRecipient>,
@@ -375,7 +375,7 @@ pub(super) fn task_recipient_failure(
     Failure::Message(Box::new(failure))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn set_recipient_guidance(
     failure: &mut azami_cli::team_messages::MessageFailure,
     team: &str,
@@ -385,7 +385,7 @@ fn set_recipient_guidance(
     failure.candidates = candidates;
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) async fn complete_invalid_destination(mut failure: Failure) -> Failure {
     if let Failure::Message(message) = &mut failure
         && let Some((target, Some(team))) = &message.invalid_destination
@@ -396,7 +396,7 @@ pub(super) async fn complete_invalid_destination(mut failure: Failure) -> Failur
     failure
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn same_team_recipient_hint(team: &str, target: &str) -> Option<String> {
     let (team, candidates) = message_recipient_candidates(Some(team)).await?;
     let (member, role) = azami_formation::select_member(
@@ -422,7 +422,7 @@ async fn same_team_recipient_hint(team: &str, target: &str) -> Option<String> {
     ))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn message_recipient_candidates(
     team: Option<&str>,
 ) -> Option<(String, Vec<(String, String)>)> {
@@ -460,7 +460,7 @@ async fn message_recipient_candidates(
     Some((status.run_id.clone(), candidates))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn shared_read(
     action: Action,
     team: Option<&str>,
@@ -484,7 +484,7 @@ async fn shared_read(
     Ok((actor, result))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn message_seat_failure(error: Failure) -> Failure {
     match error {
         Failure::MemberConnection(ClientError::MemberBinding(
@@ -500,7 +500,7 @@ fn message_seat_failure(error: Failure) -> Failure {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn announcement_lookup_id<'a>(
     receipt: &'a CoordinatorAnnouncementReceipt,
     requested: &'a str,
@@ -516,7 +516,7 @@ fn announcement_lookup_id<'a>(
         .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), WRITE_HELP))
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn lookup_command(team: &str, command: &str) -> String {
     format!(
         "azami message write --team={} -c {} </dev/null",
@@ -525,7 +525,7 @@ fn lookup_command(team: &str, command: &str) -> String {
     )
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn write_failure(
     error: MessageCallError,
     inspect: &str,
@@ -565,7 +565,7 @@ fn write_failure(
     }))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>) -> Failure {
     Failure::Message(Box::new(MessageFailure {
         command_id: None,
@@ -580,7 +580,7 @@ pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>) -> Failure
     }))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     let next = match error {
         MessageCallError::Pending { .. }
