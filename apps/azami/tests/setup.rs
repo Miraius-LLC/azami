@@ -151,6 +151,7 @@ fn result(output: &Output) -> Value {
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
 }
 
+#[cfg(not(windows))]
 fn failed_setup(output: &Output) -> Value {
     assert_eq!(output.status.code(), Some(5), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
