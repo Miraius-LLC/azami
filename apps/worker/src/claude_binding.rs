@@ -1,18 +1,19 @@
-//! Compatibility codec for existing Claude bindings.
+//! The stored conversation binding used for verified Claude sessions.
 
 use azami_plugin::SessionId;
 
-const SOURCE: &str = "herdr:claude";
+// The same bytes identify existing seats, offers, and admission evidence.
+const STORED_SOURCE: &str = "herdr:claude";
 const AGENT: &str = "claude";
 
 #[cfg(unix)]
 pub(crate) fn encode(session: &str) -> SessionId {
-    SessionId(serde_json::json!([SOURCE, AGENT, session]).to_string())
+    SessionId(serde_json::json!([STORED_SOURCE, AGENT, session]).to_string())
 }
 
 pub(crate) fn parse(binding: &SessionId) -> Option<String> {
     let [source, agent, session] = serde_json::from_str::<[String; 3]>(&binding.0).ok()?;
-    (source == SOURCE && agent == AGENT).then_some(session)
+    (source == STORED_SOURCE && agent == AGENT).then_some(session)
 }
 
 /// Check that a configured Claude session names the current native binding.
