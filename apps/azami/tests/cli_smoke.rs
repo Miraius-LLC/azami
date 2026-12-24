@@ -4938,17 +4938,11 @@ mod worker_connection {
             .unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(created.stdout, replay.stdout);
-        for (language, expected, guidance) in [
-            (
-                "en",
-                "Created Team enrolled-team.",
-                "To add a Role and seat, replace WINDOW with a target from azami pane list:",
-            ),
-            (
-                "ja",
-                "Team enrolled-team を作成しました。",
-                "役割と席の追加（WINDOW は azami pane list の対象に置換）:",
-            ),
+        let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+        assert!(created.get("next_commands").is_none(), "{created}");
+        for (language, expected) in [
+            ("en", "Created Team enrolled-team."),
+            ("ja", "Team enrolled-team を作成しました。"),
         ] {
             let display = invoke(
                 &["--lang", language],
@@ -4961,15 +4955,7 @@ mod worker_connection {
             .unwrap();
             assert!(display.status.success(), "{display:?}");
             let text = String::from_utf8(display.stdout).unwrap();
-            assert_eq!(
-                text.lines().collect::<Vec<_>>(),
-                [
-                    expected,
-                    &format!(
-                        "{guidance} azami member add --new-role 'reviewer@WINDOW' --team 'enrolled-team'"
-                    )
-                ]
-            );
+            assert_eq!(text.trim_end(), expected);
         }
 
         let run = azami_client::start_run_id("enrolled-start");
@@ -5525,6 +5511,23 @@ mod worker_connection {
                 .unwrap()
                 .contains("member add --new-role")
         );
+        for (language, guidance) in [("en", "To add a Role and seat"), ("ja", "役割と席の追加")]
+        {
+            let display = invoke_from(
+                "docs-pane",
+                &["--lang", language],
+                &["team", "create", "unlabeled", "--command-id", command_id],
+            )
+            .await
+            .unwrap();
+            assert!(display.status.success(), "{display:?}");
+            let text = String::from_utf8(display.stdout).unwrap();
+            assert!(text.lines().nth(1).unwrap().starts_with(guidance), "{text}");
+            assert!(
+                text.contains("member add --new-role 'reviewer@WINDOW'"),
+                "{text}"
+            );
+        }
         let plain_retry = call("docs-pane", &["team", "create", "unlabeled"])
             .await
             .unwrap();
@@ -5720,6 +5723,8 @@ mod worker_connection {
         let started = attempt("coordinator desk").await.unwrap();
         assert!(started.status.success(), "{started:?}");
         let result = String::from_utf8(started.stdout).unwrap();
+        let created: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert!(created.get("next_commands").is_none(), "{created}");
         let run = result
             .split_once("\"team_id\":\"")
             .unwrap()

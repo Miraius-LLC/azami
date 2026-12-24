@@ -4805,6 +4805,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
 enum ReturningWindow {
     Unique,
     MixedKeepingWindow,
+    MixedReplacingWindow,
     VerifiedReplacement,
     Different,
     ReconnectAfterMissing,
@@ -4841,6 +4842,11 @@ async fn coordinator_message_uses_only_the_seated_window_in_a_mixed_snapshot() {
     waiting_message_after_window_return(ReturningWindow::MixedKeepingWindow).await;
 }
 
+#[tokio::test]
+async fn coordinator_message_waits_for_explicit_rebind_in_a_mixed_snapshot() {
+    waiting_message_after_window_return(ReturningWindow::MixedReplacingWindow).await;
+}
+
 async fn waiting_message_after_window_return(returning: ReturningWindow) {
     use azami_formation::{DeliveryId, RunEvent, Task, TaskId, message::MessageRoute};
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
@@ -4851,7 +4857,9 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         let storage = &transport.storage;
         let target = "run:recipient";
         let stored_session = r#"["herdr:claude","claude","recipient"]"#;
+        let replacement_session = r#"["herdr:claude","claude","replacement"]"#;
         let original_window = "recipient-window";
+        let replacement_window = "replacement-window";
         fixture.seed("a", "owner").await;
         fixture
             .seed_at_session(target, "owner", stored_session)
@@ -4974,6 +4982,17 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                 )
                 .await;
             }
+            ReturningWindow::MixedReplacingWindow => {
+                report(
+                    generation,
+                    2,
+                    snapshot(vec![
+                        pane(target, replacement_session, replacement_window),
+                        pane("tty:recipient", replacement_session, "tty:recipient"),
+                    ]),
+                )
+                .await;
+            }
             _ => report(generation, 2, snapshot(vec![])).await,
         }
 
@@ -5034,13 +5053,32 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         }
 
         let mut expected_window = original_window;
+        let mut expected_session = stored_session;
         match returning {
             ReturningWindow::MixedKeepingWindow => {}
             ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
+            ReturningWindow::MixedReplacingWindow => {
+                assert!(deliveries.next().now_or_never().is_none());
+                expected_window = replacement_window;
+                expected_session = replacement_session;
+                transport
+                    .execute_rebind(
+                        azami_protocol::azami::v1::RebindMember {
+                            team_id: recipient_team.0.clone(),
+                            member_id: recipient.0.clone(),
+                            target: target.into(),
+                            command_id: "replace-window".into(),
+                            ..Default::default()
+                        },
+                        azami_storage::RebindAuthority::Owner("owner"),
+                    )
+                    .await
+                    .unwrap();
+            }
             ReturningWindow::VerifiedReplacement => {
                 use azami_storage::{MemberRebind, RebindAuthority, RebindDelivery};
 
-                expected_window = "replacement-window";
+                expected_window = replacement_window;
                 let authority = RebindAuthority::Owner("owner");
                 let (_, placement) = storage
                     .read_rebind_placement(&recipient_team, &authority, &recipient)
@@ -5126,7 +5164,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         let offered = next_for(&mut deliveries, &delivery).await;
         assert_eq!(offered.pane_id, target);
         assert_eq!(offered.window_id.as_deref(), Some(expected_window));
-        assert_eq!(offered.expected_session_id, stored_session);
+        assert_eq!(offered.expected_session_id, expected_session);
         if check_task {
             let (run, _) = storage
                 .read_rebind_placement(

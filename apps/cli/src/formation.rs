@@ -313,20 +313,22 @@ fn write_created_team_result(
     command: &str,
     json: bool,
     language: Language,
+    name_only: bool,
 ) -> Result<(), Failure> {
-    let next = format!(
-        "azami member add --new-role 'reviewer@WINDOW' --team {}",
-        quote_shell_word(if json { team_id } else { team_name })
-    );
-    if json {
-        return write_json(
-            output,
-            &serde_json::json!({
-                "result": {"team_id": team_id, "team_name": team_name, "command_id": command},
-                "next_commands": [next]
-            }),
+    let next = name_only.then(|| {
+        format!(
+            "azami member add --new-role 'reviewer@WINDOW' --team {}",
+            quote_shell_word(if json { team_id } else { team_name })
         )
-        .map_err(Failure::OutputFailed);
+    });
+    if json {
+        let mut value = serde_json::json!({
+            "result": {"team_id": team_id, "team_name": team_name, "command_id": command}
+        });
+        if let Some(next) = next {
+            value["next_commands"] = serde_json::json!([next]);
+        }
+        return write_json(output, &value).map_err(Failure::OutputFailed);
     }
     let recorded = render_run_message(
         language,
@@ -335,9 +337,13 @@ fn write_created_team_result(
     )
     .unwrap_or_else(|| team_name.to_owned());
     writeln!(output, "{recorded}").map_err(Failure::OutputFailed)?;
-    let values = [("command", MessageValue::Text(&next))];
-    let message = render_run_message(language, "cli-team-created-next", &values).unwrap_or(next);
-    writeln!(output, "{message}").map_err(Failure::OutputFailed)
+    if let Some(next) = next {
+        let values = [("command", MessageValue::Text(&next))];
+        let message =
+            render_run_message(language, "cli-team-created-next", &values).unwrap_or(next);
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 fn status_command(run: &str) -> String {
@@ -3284,6 +3290,7 @@ impl RunSubcommand {
             &recorded.command_id,
             json,
             language,
+            formation.is_none(),
         )
         .map_err(|error| recorded.output_failure(error))?;
         Ok(Some(recorded))
@@ -3342,6 +3349,7 @@ impl RunSubcommand {
                     &recorded.command_id,
                     json,
                     language,
+                    false,
                 )
                 .map_err(|error| recorded.output_failure(error))?;
                 Ok(Some(recorded))

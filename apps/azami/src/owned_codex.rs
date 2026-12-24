@@ -2028,6 +2028,61 @@ mod tests {
         serde_json::from_str(&line).unwrap()
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manual_prompt_reaches_codex_while_the_owner_reconnects_to_the_relay() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, _provider_output) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (owner, worker) = tokio::net::UnixStream::pair().unwrap();
+        let (offers, deliveries) = mpsc::channel(1);
+        let (relay_lost, reconnecting) = oneshot::channel();
+        let (send, input) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let (_, outcome) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async {
+                    drop(worker);
+                    reconnecting.await.unwrap();
+                    send.send(Ok("manual after relay loss".into()))
+                        .await
+                        .unwrap();
+                    let prompt = provider_frame(&mut frames).await;
+                    assert_eq!(prompt["method"], "turn/start");
+                    assert_eq!(prompt["params"]["threadId"], THREAD);
+                    assert_eq!(
+                        prompt["params"]["input"][0]["text"],
+                        "manual after relay loss"
+                    );
+                    send.send(Ok("/exit".into())).await.unwrap();
+                },
+                interact_with_delivery_bridge(
+                    &mut connection,
+                    THREAD,
+                    &mut display,
+                    ConsoleInput::Lines(input),
+                    async {
+                        assert!(relay_worker_delivery(owner, offers).await.is_err());
+                        relay_lost.send(()).unwrap();
+                        std::future::pending().await
+                    },
+                    deliveries,
+                    || None,
+                ),
+            )
+        })
+        .await
+        .unwrap();
+        outcome.unwrap();
+    }
+
     fn offer(
         id: &str,
         expires: Duration,
