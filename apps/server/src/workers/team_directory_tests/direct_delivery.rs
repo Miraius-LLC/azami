@@ -1382,6 +1382,8 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
         let first_id = send("run:b", "First Message").await;
         let first = next(&mut worker).await;
+        let second_id = send("run:b", "Second Message").await;
+        let second = next(&mut worker).await;
         let storage = &fixture.transport.storage;
         let input_evidence = async |offer: &Delivery| {
             azami_storage::test_fixtures::direct_input_evidence(storage, &offer.delivery_id)
@@ -1408,8 +1410,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             input_evidence(&first).await, 2,
             "the original before-input refusal must resolve observation loss",
         );
-        let second_id = send("run:b", "Second Message").await;
-        let second = next(&mut worker).await;
         outcome("codex-worker", &second, State::HeldBeforeInput, "").await;
         lose_observation(&second).await;
         assert_eq!(input_evidence(&second).await, 2);
