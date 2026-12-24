@@ -173,9 +173,9 @@ fn worker_rpc(
         WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
         azami::v1::{
             HandshakeRequest, ReportObservationsRequest, ReportObservationsResponse,
-            WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC, WORKER_SERVICE_WORKER_HEARTBEAT_SPEC,
-            WorkerConnection, WorkerHeartbeatRequest, WorkerHeartbeatResponse,
-            report_observations_response,
+            WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC, WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC,
+            WORKER_SERVICE_WORKER_HEARTBEAT_SPEC, WorkerConnection, WorkerHeartbeatRequest,
+            WorkerHeartbeatResponse, report_observations_response,
         },
     };
 
@@ -215,6 +215,27 @@ fn worker_rpc(
                 outcome: Some(handshake_response::Outcome::NegotiatedVersion(1)),
                 ..Default::default()
             }))
+        }
+        value if value == WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC.procedure => {
+            // The hosted Worker opens this stream before publishing observations.
+            // Leave it open without offers while the fixture checks the restart.
+            struct IdleDeliveries;
+            impl connectrpc::client::Stream for IdleDeliveries {
+                type Item = Result<Bytes, std::convert::Infallible>;
+
+                fn poll_next(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Option<Self::Item>> {
+                    std::task::Poll::Pending
+                }
+            }
+            Some(
+                Response::builder()
+                    .header(header::CONTENT_TYPE, "application/connect+proto")
+                    .body(Body::from_stream(IdleDeliveries))
+                    .unwrap(),
+            )
         }
         value if value == WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC.procedure => {
             let request = ReportObservationsRequest::decode_from_slice(body).unwrap();
