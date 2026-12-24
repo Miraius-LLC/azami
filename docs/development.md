@@ -4,7 +4,8 @@
 
 Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
 checkout, first put the external OpenSpec version listed in
-`.config/openspec-version` on PATH. Then run these commands in order:
+`.config/openspec-version` on PATH. The checkout and CI checks run without
+Bun. Then run these commands in order:
 
 ```sh
 mise install

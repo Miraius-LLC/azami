@@ -8,16 +8,16 @@ evidence in the linked change, review, or experiment.
 This comes before every release item.
 
 - [ ] Deliver Messages, Tasks, and Reports with their whole body and notify the sender when handoff fails. Close when the [delivery cases](openspec/changes/deliver-directly/tasks.md) pass on installed builds, including receipt verification after a lost acknowledgement and withdrawal of undelivered failure notices. A full working day across repositories and machines must need no resends, polls, or manual checks.
-- [ ] Keep a seat usable through supported agent restarts and conversation changes. Close when the [continuation cases](openspec/changes/own-member-sessions/tasks.md) pass without having to bind a seat again.
+- [ ] Keep a seat usable through supported agent restarts and conversation changes. Close when the [continuation cases](openspec/changes/own-member-sessions/tasks.md) pass on installed builds, including automatic recovery for a verified conversation and seat transfer to the new Member after `member move --fresh`.
 - [ ] Verify the one-review start from Team creation through the first Task. The [native Codex round trip](apps/azami/tests/owned_codex_terminal_round_trip.rs) covers a named Team and first-Task pickup. Close when an installed-build run also verifies the coordinator's roster and each newly seated Member's role and first Task from the same [Picker review](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker).
 - [ ] Seat Codex from an ordinary Windows terminal and start its first Task automatically. Close when a verified Windows Member can receive its first Task and return a Result without Herdr or manual Task pickup. [Windows acceptance](openspec/changes/support-native-windows-worker/tasks.md)
-- [ ] Tell the coordinator when a Member stops without a Report. Close when the coordinator receives the notice without polling.
+- [ ] Tell the coordinator when a verified Member turn ends without a Report for its Task. Close when the [turn completion cases](openspec/changes/notify-member-turn-ended/tasks.md) confirm that the coordinator receives one notice without polling.
 
 ## Respond at once
 
-- [ ] Keep everyday commands responsive. Close when the median of each [baseline command](docs/experiments/cli/startup/command-latency-baseline.md) is about 0.1 seconds in everyday use or the record accounts for the remaining floor.
+- [ ] Keep everyday commands responsive. Close when the warm median and p95 of the [baseline commands](docs/experiments/cli/startup/command-latency-baseline.md) are below 0.5 seconds in representative successful runs, and entries with p95 at or above 0.1 seconds have a measured cause and a decision.
 
-- [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when the returned rows scale with placements needing recovery. Today each eligible heartbeat reads every distinct pane, window and session placement on that Node that has a window ID.
+- [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when each recovery scan returns rows proportional to the placements needing recovery.
 
 ## Keep contracts checked
 

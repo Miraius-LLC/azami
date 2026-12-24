@@ -21,7 +21,8 @@ git switch -c clarify-setup-docs
 ```
 
 Follow the [development setup](docs/development.md#set-up-and-check-a-checkout)
-to install the tools, enable the Git hooks, and run the initial workspace check.
+to install the tools, including the pinned external OpenSpec CLI, enable the
+Git hooks, and run the initial workspace check.
 
 ## Check your work and open a pull request
 

@@ -1,7 +1,10 @@
 # Experiments
 
 Find records by workspace area, performance decisions by outcome, and
-measurement evidence by workload.
+measurement evidence by workload. Historical fixture commands use the tools
+and source revision recorded for their trial. See the
+[development setup](../development.md#set-up-and-check-a-checkout) for current
+checkout requirements.
 
 <a id="topic-index"></a>
 

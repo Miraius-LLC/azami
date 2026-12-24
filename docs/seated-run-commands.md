@@ -147,7 +147,7 @@ If Herdr restarts and the Worker cannot connect the old seat to the new
 foreground, ask the current coordinator to [rebind the Member's seat](#restore-a-members-seat).
 For a coordinator seat, [restore the coordinator from the new window](#restore-the-coordinators-seat).
 
-To start a separate Team from that pane, run `azami team create` with the
+To start a separate Team from that pane, run `azami team create NAME` with the
 registered Worker. The new Team uses the verified current conversation.
 The old Team keeps its seat, Tasks, and Messages.
 
