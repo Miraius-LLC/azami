@@ -126,6 +126,15 @@ Then read the references for the work you are doing.
   its skill and settings. Keep
   host names and pane assumptions out of the core and the public contract.
   Follow [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
+- Follow [ADR 0019](docs/adr/0019-build-on-a-proven-foundation.md) for the
+  foundation. Reproduce a defect in a failing test before fixing it. Judge
+  delivery by the conversation that received the body. Keep host tests inside
+  the host's plugin. Define each agent once in
+  [`packages/agent-runtime`](packages/agent-runtime/) and ask for a capability
+  instead of branching on an agent name. Keep settings in
+  [`packages/config`](packages/config/). Remove a guard when one sentence
+  cannot name who it protects and from what harm. The CLI's commands,
+  arguments, and output are settled, so refactor behind them.
 - Derive CLI help and completion from clap. Keep one intent per invocation
   and resolve observable identifiers from the system. Read the CLI
   conventions for how flags, TOML, and output fit together.

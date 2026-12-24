@@ -18,3 +18,4 @@
 - [0016 — Native Windows Worker (proposed)](0016-native-windows-worker.md)
 - [0017 — Own Codex and Antigravity Member conversations (proposed)](0017-own-member-sessions.md)
 - [0018 — Keep Azami independent of host plugins](0018-keep-azami-independent-of-host-plugins.md)
+- [0019 — Build on a proven foundation](0019-build-on-a-proven-foundation.md)
