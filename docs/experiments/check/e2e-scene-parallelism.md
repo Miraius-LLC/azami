@@ -18,6 +18,16 @@ status = "On hold"
 reason = "The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early."
 revisit_when = "Use the same product and harness with a stable one-job failure set."
 anchor = "linux-warm-sweep"
+
+[[trials]]
+date = "2026-12-25"
+topic = "check"
+trial_kind = "wall"
+title = "Compare warm E2E job counts on macOS"
+status = "On hold"
+reason = "The repeated one-job sample gained one failed scene. Two and four jobs shortened wall time while changing which scenes failed."
+revisit_when = "Repeat the mixed workload with stable scene outcomes before considering a different default."
+anchor = "macos-warm-sweep"
 +++
 
 # Schedule independent E2E scenes concurrently
@@ -107,9 +117,12 @@ remaining duration from the first one-job sample and its longest scene.
 Use jobs 1, 4, 16, and 1 if the full sequence is projected to exceed the
 slot. Record omitted and interrupted samples. Pass the fixed release executable with
 `--azami` and explicitly select `--stage quick --agents claude,codex`.
-Build the harness before timing. Start each sweep after the shared host
-is released and its one-minute load is at most 10% of logical CPUs.
-Wait for explicit release of both workloads sharing the Linux machine.
+Build the harness before timing. For Linux, wait for explicit release of
+both workloads sharing the machine and a one-minute load at most 10% of
+logical CPUs. For the macOS sweep, leave normal interactive applications
+running and use the approved one-minute load target of at most 6. Record
+load immediately before and after each run. Use the two one-job samples
+to show variation on macOS and keep Linux times separate.
 
 ## Linux warm sweep
 
@@ -228,3 +241,74 @@ from the project coordinator.
 | `jobs-2.log` | `21111a7e84429549b7efdcc042789c8e6ffa9cc53d506c4cffb4e0f2c08380b4` |
 | `jobs-4.log` | `6186421e9724b6475462d4fbcdbd7c715180d46f21643f3c9efc36bab8c9f474` |
 | `jobs-8.log` | `cd1833fba20ec075f0410099c8f3351d79414a51e962cd48f2d69265ffd26af6` |
+
+## macOS warm sweep
+
+macOS 27.3, Darwin 27.3.0 arm64, Apple M1 Max, 10 logical CPUs, and
+64 GiB RAM. The runner and clean release executable were pinned to the same
+revisions as the Linux sweep. A fresh checkout built the runner and the
+host-plugin example before timing. The installed tools were Claude Code
+2.1.358, Codex CLI 0.180.0, Herdr 0.9.5, and PostgreSQL 19.0. The
+measured runs used SQLite. The macOS executable SHA-256 was
+`5a4b409cd64deaaa39406f4ad7ba506a6d1fccc51d0656416009f827a22bd330`.
+
+The coordinator approved an initial one-minute load of up to 6 with the
+usual interactive applications present. The measurement started at 5.09.
+The four mixed runs used a Claude coordinator and Codex Members. The
+Claude-only run supplies one role comparison and sits outside the four
+mixed runs. The first and last one-job mixed runs show within-machine
+variation. Compare only the macOS samples with each other. Linux and
+macOS wall times describe different machines and workloads.
+
+| Sample | Jobs | One-minute load before → after | Wall s | User / system CPU s | Passed / failed / unexecuted | Exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1a | 1 | 5.09 → 5.62 | 605.59 | 49.71 / 43.23 | 30 / 9 / 0 | 1 |
+| 2 | 2 | 5.62 → 6.30 | 302.53 | 48.05 / 41.36 | 29 / 10 / 0 | 1 |
+| 4 | 4 | 6.30 → 4.02 | 164.60 | 46.93 / 41.10 | 28 / 11 / 0 | 1 |
+| 1b | 1 | 4.02 → 4.11 | 597.03 | 50.77 / 42.97 | 29 / 10 / 0 | 1 |
+
+The closing one-job run was 8.56 s shorter than the opening run and added
+Herdr `task/wait` to the failure set. Two jobs were about 2.00× faster and
+four jobs were about 3.68× faster than the first one-job run. These
+ratios give a rough speed estimate and include early exits.
+
+| Jobs | Newly failed compared with the first run | No longer failed |
+| ---: | --- | --- |
+| 2 | Herdr `member/add`, Herdr `task/read` | Ordinary-terminal `member/add` |
+| 4 | Herdr `member/add`, ordinary-terminal `server/restart` | — |
+| 1 (repeat) | Herdr `task/wait` | — |
+
+Per-suite scene durations add the time of each scene, including overlapping
+runs. Passed scenes reached the end of their assertions. The last two
+columns use the fixed set of 15 ordinary-terminal and 11 Herdr scenes
+that passed in all four mixed runs.
+
+| Sample | Suite | All scenes s | Passed | Passed scenes s | Common passed scenes s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1a | ordinary terminals | 366.179 | 16 | 185.076 | 131.638 |
+| 1a | Herdr | 238.115 | 14 | 145.774 | 121.132 |
+| 2 | ordinary terminals | 360.175 | 17 | 193.414 | 129.782 |
+| 2 | Herdr | 237.860 | 12 | 137.053 | 128.913 |
+| 4 | ordinary terminals | 389.692 | 15 | 133.007 | 133.007 |
+| 4 | Herdr | 240.973 | 13 | 145.288 | 128.447 |
+| 1b | ordinary terminals | 363.380 | 16 | 181.428 | 128.091 |
+| 1b | Herdr | 232.279 | 13 | 138.014 | 122.042 |
+
+Keep the one-job default. The common ordinary-terminal scenes took
+128.091–133.007 summed seconds. The common Herdr scenes took
+121.132–128.913 summed seconds. One sample at each higher setting and
+changed failure sets leave workload-level equivalence unresolved.
+
+After the mixed runs, one Claude-only run took 471.91 s and exited 1
+with 27 passed, 10 failed, and two unexecuted. One-minute load moved from
+4.11 to 5.56. Both unexecuted cases were agent replacement scenes that
+require two distinct agents. The complete macOS sweep included five
+runs and left no measurement processes in the shared slot.
+
+| Log | SHA-256 |
+| --- | --- |
+| `jobs-1a.log` | `0cb1a06d59ba928a2d9649bd9b1afdbc49c0a2859d5aa12e1a77c1769ce4209a` |
+| `jobs-1b.log` | `e314cb7af5f1ad9f2848d82de799104fca5b3e0f5c8d068c143719e7d7b765cf` |
+| `jobs-2.log` | `268ab3c4a7b98731c7d2523723032b31c39373d754156438ddc3b2569ba53bab` |
+| `jobs-4.log` | `cf92009d4fbe5b0188c1b45424e0b7f76a04cace4ccf6dc1a22f4e73f4ed6373` |
+| `jobs-claude.log` | `d7303f9b20fc223a5d3b1e5e22e011e1cb7d21e5064828222925f8405845bef8` |
