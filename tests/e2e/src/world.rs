@@ -478,8 +478,11 @@ impl World {
             ));
         }
         for fault in ["AZAMI_E2E_DROP_INPUT", "AZAMI_E2E_DUPLICATE_INPUT"] {
-            if std::env::var(fault).as_deref() == Ok(name) {
-                environment.push((fault.into(), "1".into()));
+            if let Ok(target) = std::env::var(fault) {
+                let (window, body) = target.split_once(':').unwrap_or((&target, "1"));
+                if window == name {
+                    environment.push((fault.into(), body.into()));
+                }
             }
         }
         if let Ok(route) = std::env::var("AZAMI_E2E_MISROUTE_INPUT") {
@@ -1179,7 +1182,7 @@ impl Member {
         Ok(())
     }
 
-    fn inputs(&self) -> Result<Vec<String>> {
+    pub(crate) fn inputs(&self) -> Result<Vec<String>> {
         match &self.window {
             MemberWindow::Substitute(window) => conversation_inputs(&window.transcript),
             MemberWindow::Real(window) => Ok(window
