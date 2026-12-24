@@ -2,7 +2,7 @@
 
 ### Requirement: Distinguish past deferral from current recovery
 
-Terminal Team status SHALL show unresolved delivery issues, including deferred deliveries and undelivered cancellation notices, without displaying settled delivery history. It SHALL distinguish awaiting input confirmation from an unknown input outcome. Team status JSON SHALL retain its existing meanings.
+Terminal Team status SHALL show unresolved delivery issues, including deferred deliveries and undelivered cancellation notices, without displaying settled delivery history. It SHALL distinguish awaiting input confirmation from an unknown input outcome. Team status JSON SHALL retain its existing fields and visibility.
 
 #### Scenario: A deferred attempt recovered
 
@@ -13,8 +13,8 @@ Terminal Team status SHALL show unresolved delivery issues, including deferred d
 #### Scenario: Historical recovery rows fill the first page
 
 - **WHEN** confirmed rows would fill the recovery limit ahead of unresolved work
-- **THEN** the existing terminal read prioritizes unresolved work before applying that limit
-- **AND** a stopped delivery for an open Task remains visible
+- **THEN** the existing status read places unresolved deliveries and stopped deliveries for open Tasks ahead of history before applying that limit
+- **AND** the order within each group is preserved and a stopped delivery for an open Task remains visible
 
 #### Scenario: The caller needs a Receipt
 

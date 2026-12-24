@@ -229,11 +229,7 @@ pub(super) async fn read_status_with_entry(
     let count = |state: &str| recovery.iter().filter(|item| item.state == state).count() as u64;
     let waiting = count("waiting") + count("confirming_input");
     let (blocked, uncertain) = (count("blocked"), count("uncertain"));
-    let (recovery, more) = status_recovery_page(
-        recovery,
-        &member_overview,
-        request.prioritize_current_recovery,
-    );
+    let (recovery, more) = status_recovery_page(recovery, &member_overview);
     Response::ok(ReadRunStatusResponse {
         member_overview: Some(member_overview).into(),
         window_loss_notices: status
@@ -298,24 +294,21 @@ pub(super) async fn read_status_with_entry(
 fn status_recovery_page(
     mut recovery: Vec<azami_protocol::azami::v1::DeliveryRecoverySummary>,
     overview: &azami_protocol::azami::v1::RunMemberOverview,
-    prioritize_current: bool,
 ) -> (
     Vec<azami_protocol::azami::v1::DeliveryRecoverySummary>,
     bool,
 ) {
-    if prioritize_current {
-        let open: std::collections::HashSet<_> = overview
-            .members
-            .iter()
-            .flat_map(|member| &member.open_tasks)
-            .map(|task| task.task_id.as_str())
-            .collect();
-        recovery.retain(|row| match row.state.as_str() {
-            "recovered" => false,
-            "stopped" => open.contains(row.task_id.as_str()),
-            _ => true,
-        });
-    }
+    let open: std::collections::HashSet<_> = overview
+        .members
+        .iter()
+        .flat_map(|member| &member.open_tasks)
+        .map(|task| task.task_id.as_str())
+        .collect();
+    recovery.sort_by_key(|row| match row.state.as_str() {
+        "recovered" => true,
+        "stopped" => !open.contains(row.task_id.as_str()),
+        _ => false,
+    });
     let more = recovery.len() > 50;
     recovery.truncate(50);
     (recovery, more)
@@ -729,30 +722,57 @@ fn wire_recovery(
 
 #[cfg(test)]
 #[test]
-fn terminal_recovery_limit_does_not_hide_unknown_input_behind_confirmed_history() {
-    use azami_protocol::azami::v1::{DeliveryRecoverySummary, RunMemberOverview};
+fn recovery_limit_keeps_unknown_input_and_open_stopped_tasks_ahead_of_history() {
+    use azami_protocol::azami::v1::{
+        DeliveryRecoverySummary, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
+    };
 
     let mut recovery: Vec<_> = (0..50)
         .map(|index| DeliveryRecoverySummary {
-            task_id: format!("confirmed-{index:02}"),
-            state: "recovered".into(),
+            task_id: format!("historical-{index:02}"),
+            state: if index % 2 == 0 {
+                "recovered"
+            } else {
+                "stopped"
+            }
+            .into(),
             ..Default::default()
         })
         .collect();
-    recovery.push(DeliveryRecoverySummary {
-        task_id: "unknown-task".into(),
-        state: "uncertain".into(),
-        reason_code: "input_outcome_unknown".into(),
-        ..Default::default()
-    });
+    recovery.extend([
+        DeliveryRecoverySummary {
+            task_id: "unknown-task".into(),
+            state: "uncertain".into(),
+            reason_code: "input_outcome_unknown".into(),
+            ..Default::default()
+        },
+        DeliveryRecoverySummary {
+            task_id: "open-stopped".into(),
+            state: "stopped".into(),
+            ..Default::default()
+        },
+        DeliveryRecoverySummary {
+            task_id: "waiting-task".into(),
+            state: "waiting".into(),
+            ..Default::default()
+        },
+    ]);
 
-    let overview = RunMemberOverview::default();
-    let (history, more) = status_recovery_page(recovery.clone(), &overview, false);
+    let overview = RunMemberOverview {
+        members: vec![RunMemberStatus {
+            open_tasks: vec![OpenTaskStatus {
+                task_id: "open-stopped".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (page, more) = status_recovery_page(recovery.clone(), &overview);
     assert!(more);
-    assert_eq!(history, recovery[..50]);
-    let (current, more) = status_recovery_page(recovery.clone(), &overview, true);
-    assert!(!more);
-    assert_eq!(current, recovery[50..]);
+    assert_eq!(page.len(), 50);
+    assert_eq!(page[..3], recovery[50..]);
+    assert_eq!(page[3..], recovery[..47]);
 }
 
 #[cfg(test)]

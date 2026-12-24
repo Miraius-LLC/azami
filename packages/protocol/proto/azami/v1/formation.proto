@@ -1355,8 +1355,6 @@ message ReadRunStatusRequest {
   optional string team_name = 2;
   // Request only Message recipient IDs for an explicit active Team.
   bool message_recipients_only = 3;
-  // Prioritize current recovery for the terminal view while retaining the default history order.
-  bool prioritize_current_recovery = 4;
 }
 
 message ReadRunStatusResponse {

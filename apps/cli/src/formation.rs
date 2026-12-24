@@ -993,7 +993,6 @@ async fn write_status(
                 run
             },
             team_name,
-            prioritize_current_recovery: !json,
             ..Default::default()
         })
         .await

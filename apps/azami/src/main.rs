@@ -1730,7 +1730,7 @@ async fn run_scoped_read(
         .or(team.as_deref());
     let mut binding = None;
     #[cfg(any(unix, windows))]
-    let prepared = formation_entry::contexts_with_recovery(
+    let prepared = formation_entry::contexts(
         team,
         inbox
             .as_ref()
@@ -1741,7 +1741,6 @@ async fn run_scoped_read(
                 }
             }),
         &mut binding,
-        !json && inbox.is_none(),
     )
     .await;
     #[cfg(any(unix, windows))]

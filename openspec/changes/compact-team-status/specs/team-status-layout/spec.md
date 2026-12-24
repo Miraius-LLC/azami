@@ -2,7 +2,7 @@
 
 ### Requirement: Show current seats before Receipt history
 
-Terminal Team status SHALL focus on current Member seats, observation, open Tasks, and Delivery issues. Team status JSON SHALL retain its existing fields and values.
+Terminal Team status SHALL focus on current Member seats, observation, open Tasks, and Delivery issues. Team status JSON SHALL retain its existing fields and visibility.
 
 #### Scenario: A Team has seats and Receipts
 
