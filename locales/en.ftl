@@ -1133,9 +1133,9 @@ cli-details-agent = Targets and authority: agent create starts Claude Code in yo
 cli-command-operator = Manage the local Operator token for the configured server.
 cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
 cli-command-operator-forget = Remove the saved token for the configured server.
-cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
-cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
-cli-error-operator-credential-save-failed = The Operator token could not be saved. Check keyring access and the permissions of the local credential directory.
+cli-error-node-credential-invalid = Enter a token without whitespace or control characters.
+cli-error-node-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
+cli-error-node-credential-save-failed = The Node credential could not be saved. Check keyring access and the permissions of the local credential directory.
 
 cli-error-macos-keychain-save =
     Could not save the Operator token. Keychain failed while { $stage ->
@@ -1235,7 +1235,6 @@ cli-enrollment-preview =
     Server { $origin }
     Device label (unverified) { $label }
     Expires at { $deadline }
-cli-enrollment-operator-effect = Grant Operator Team management. Enrollment administration is excluded.
 cli-enrollment-worker-effect = Register Worker Node { $node }.
 cli-enrollment-replace-effect = Replace the Worker credential for Node { $node }.
 cli-enrollment-credential-id = Credential { $id }
@@ -1245,11 +1244,10 @@ cli-error-enrollment-terminal-required = An interactive terminal is required for
 cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
 cli-error-enrollment-https-required = Use an HTTPS Server URL to register this machine.
 cli-error-enrollment-https-required-windows = Use an HTTPS Server URL with { -node-registration-command } SERVER.
-cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
 cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
 cli-error-enrollment-worker-credential-save-unconfirmed = Credential Manager could not confirm the Worker credential. Check access under this Windows account and repeat the same registration command to resume.
 cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.
-cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
+cli-error-enrollment-pending-scope = Resume the registration with the original replacement option.
 cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
 cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. Use the original registration origin or clear the Server URL override to use the saved origin.
 cli-error-enrollment-worker-origin-changed-windows = The saved Worker belongs to another Server. Set the configured Server URL to the original registration origin, or clear the Server URL overrides to use the saved origin. Then start the Worker.

@@ -1224,7 +1224,7 @@ fn readiness_guidance_points_to_the_target_server_environment() {
 
 #[test]
 fn macos_keychain_save_identifies_the_failed_stage_and_status() {
-    let failure = Failure::OperatorCredentialSave {
+    let failure = Failure::NodeCredentialSave {
         error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Find,
             status: -25308,
@@ -1253,7 +1253,7 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         ),
     ] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.code, "node_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami config show"]);
@@ -1274,7 +1274,7 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
         (MacKeychainStage::Find, -25292, "permission_denied"),
         (MacKeychainStage::Update, -34018, "permission_denied"),
     ] {
-        let failure = Failure::OperatorCredentialSave {
+        let failure = Failure::NodeCredentialSave {
             error: CredentialError::Keyring(KeyringError::MacWrite { stage, status }),
             resume: None,
         };
@@ -1304,7 +1304,7 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
 #[test]
 fn missing_default_keychain_guides_registration_back_to_the_same_command() {
     let command = "azami node add https://fixture.example";
-    let failure = Failure::OperatorCredentialSave {
+    let failure = Failure::NodeCredentialSave {
         error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Open,
             status: -25307,
@@ -1313,7 +1313,7 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
     };
     for language in [Language::English, Language::Japanese] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.code, "operator_credential_save_unconfirmed");
+        assert_eq!(report.code, "node_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, [command]);

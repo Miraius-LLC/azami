@@ -1133,9 +1133,9 @@ cli-details-agent = 対象と権限: agent create は今の端末で Claude Code
 cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
 cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
 cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
-cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
-cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
-cli-error-operator-credential-save-failed = Operator トークンを保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
+cli-error-node-credential-invalid = 空白や制御文字を含まないトークンを入力してください。
+cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
+cli-error-node-credential-save-failed = Node の資格情報を保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
 
 cli-error-macos-keychain-save =
     Operator トークンを保存できませんでした。{ $stage ->
@@ -1235,7 +1235,6 @@ cli-enrollment-preview =
     サーバー { $origin }
     端末のラベル（未確認） { $label }
     有効期限 { $deadline }
-cli-enrollment-operator-effect = Operator に Team 管理権限を付与します。登録を承認する権限は含まれません。
 cli-enrollment-worker-effect = Worker Node { $node } を登録します。
 cli-enrollment-replace-effect = Node { $node } の Worker 資格情報を置き換えます。
 cli-enrollment-credential-id = 資格情報 { $id }
@@ -1245,11 +1244,10 @@ cli-error-enrollment-terminal-required = この登録コマンドは対話端末
 cli-error-enrollment-origin-mismatch = 有効なサーバーのアドレスを登録先と一致させてから再実行してください。
 cli-error-enrollment-https-required = この機械を登録するには HTTPS の Server URL を指定してください。
 cli-error-enrollment-https-required-windows = { -node-registration-command } SERVER には HTTPS のサーバー URL を指定してください。
-cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
 cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
 cli-error-enrollment-worker-credential-save-unconfirmed = 資格情報マネージャーで Worker の資格情報を確認できませんでした。この Windows アカウントでのアクセスを確認し、同じ登録コマンドで再開してください。
 cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
-cli-error-enrollment-pending-scope = 元のスコープと置き換えオプションで登録を再開してください。
+cli-error-enrollment-pending-scope = 元の置き換えオプションで登録を再開してください。
 cli-error-enrollment-worker-replacement-required = 既存の Worker 登録を確認してください。Node を維持して資格情報を置き換えるには --replace を使います。
 cli-error-enrollment-worker-origin-changed = 保存済みの Worker は別のサーバーに登録されています。登録時の URL に戻すか、URL の上書き設定を解除して保存済みの接続先を使ってください。
 cli-error-enrollment-worker-origin-changed-windows = 保存済みの Worker は別のサーバーに登録されています。接続先を登録時の URL に戻すか、URL の上書き設定を解除して保存済みの接続先を使い、Worker を起動してください。

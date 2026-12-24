@@ -190,7 +190,7 @@ pub enum Failure {
     MissingOperatorCredential,
     LegacyOperatorTokenConfigured,
     #[error("Could not save the Operator credential.")]
-    OperatorCredentialSave {
+    NodeCredentialSave {
         #[source]
         error: azami_config::CredentialError,
         resume: Option<String>,
@@ -1219,7 +1219,7 @@ impl Failure {
 
     fn macos_keychain_save(&self) -> Option<azami_config::MacKeychainDiagnostic> {
         match self {
-            Self::OperatorCredentialSave {
+            Self::NodeCredentialSave {
                 error: azami_config::CredentialError::Keyring(error),
                 ..
             } => error.macos_diagnostic(),
@@ -1243,7 +1243,7 @@ impl Failure {
             )
             .unwrap_or_else(|| error.to_string());
         }
-        if let Self::OperatorCredentialSave { resume, .. } = self
+        if let Self::NodeCredentialSave { resume, .. } = self
             && let Some(keychain) = self.macos_keychain_save()
         {
             return crate::team_messages::render(
@@ -1846,8 +1846,6 @@ pub enum EnrollmentFailure {
     Origin,
     #[error("Code registration requires HTTPS.")]
     HttpsRequired,
-    #[error("An explicit Operator credential overrides registration.")]
-    Override,
     #[error("The registration could not be saved or selected.")]
     Store,
     #[error("Could not confirm the Worker credential in Credential Manager.")]
@@ -1876,7 +1874,6 @@ impl EnrollmentFailure {
             Self::Terminal => ("enrollment_terminal_required", false, 2),
             Self::Origin => ("enrollment_origin_mismatch", false, 2),
             Self::HttpsRequired => ("enrollment_https_required", false, 2),
-            Self::Override => ("enrollment_credential_override", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
             Self::WorkerCredentialSave => {
                 ("enrollment_worker_credential_save_unconfirmed", true, 5)

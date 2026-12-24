@@ -433,23 +433,19 @@ impl Failure {
                 "azami config show",
                 12,
             ),
-            Self::OperatorCredentialSave { error, resume } => {
+            Self::NodeCredentialSave { error, resume } => {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
                     CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami setup --help", 2)
+                        ("node_credential_invalid", "azami setup --help", 2)
                     }
-                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
-                        "operator_credential_save_unconfirmed",
-                        "azami config show",
-                        78,
-                    ),
-                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
-                        "operator_credential_save_unconfirmed",
-                        "azami node show",
-                        78,
-                    ),
-                    _ => ("operator_credential_save_failed", "azami setup --help", 78),
+                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => {
+                        ("node_credential_save_unconfirmed", "azami config show", 78)
+                    }
+                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => {
+                        ("node_credential_save_unconfirmed", "azami node show", 78)
+                    }
+                    _ => ("node_credential_save_failed", "azami setup --help", 78),
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
             }
