@@ -372,7 +372,6 @@ service FormationService {
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
 
   // Record an unknown input outcome once the admission has expired.
-  rpc AbandonDeliveryInput(AbandonDeliveryInputRequest) returns (AbandonDeliveryInputResponse);
 
   // Read a Run's committed state visible to the authenticated caller.
   rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);
@@ -1352,17 +1351,6 @@ message EndRunResponse {
 message ClosureNoticeRefusal {
   // Seats whose correction was not confirmed at the time of the refusal.
   repeated string unconfirmed_correction_roles = 1;
-}
-
-message AbandonDeliveryInputRequest {
-  string command_id = 1;
-  string run_id = 2;
-  string delivery_id = 3;
-  string reason = 4;
-}
-
-message AbandonDeliveryInputResponse {
-  string delivery_id = 1;
 }
 
 // Identifies one unresolved input preventing a Run or Assignment from closing.

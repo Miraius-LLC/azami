@@ -1605,6 +1605,18 @@ mod tests {
                 assert_eq!(error["code"], code, "{rpc}");
             }
         }
+        phase.send_replace(ServerPhase::Ready);
+        let response = client
+            .post(format!(
+                "{base}/azami.v1.FormationService/AbandonDeliveryInput"
+            ))
+            .bearer_auth(token)
+            .header(header::CONTENT_TYPE, "application/proto")
+            .header("connect-protocol-version", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
         task.abort();
     }
 
