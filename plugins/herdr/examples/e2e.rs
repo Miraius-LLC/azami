@@ -11,6 +11,10 @@ mod formation;
 mod member_add;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/member/delete.rs"]
+mod member_delete;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/message/mod.rs"]
 mod message;
 
@@ -36,6 +40,7 @@ mod worker_restart;
 
 const TEAM_CREATE: &str = "team/create";
 const MEMBER_ADD: &str = "member/add";
+const MEMBER_DELETE: &str = "member/delete";
 const SERVER_RESTART: &str = "server/restart";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
@@ -71,7 +76,7 @@ async fn main() -> azami_e2e::Result<()> {
         (Some(scenario), None)
             if matches!(
                 scenario,
-                TEAM_CREATE | MEMBER_ADD | SERVER_RESTART | WORKER_RESTART
+                TEAM_CREATE | MEMBER_ADD | MEMBER_DELETE | SERVER_RESTART | WORKER_RESTART
             ) || MESSAGE_ACTIONS.contains(&scenario)
                 || TASK_ACTIONS.contains(&scenario) =>
         {
@@ -102,6 +107,7 @@ async fn main() -> azami_e2e::Result<()> {
             let peer = base.join("azami-e2e-peer");
             match scenario {
                 MEMBER_ADD => member_add::run(binary, &peer, &herdr, &providers).await,
+                MEMBER_DELETE => member_delete::run(binary, &peer, &herdr, &providers).await,
                 SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
                 TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
@@ -136,6 +142,7 @@ fn main() {
 
 fn list_scenarios() {
     println!("{MEMBER_ADD}");
+    println!("{MEMBER_DELETE}");
     println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");

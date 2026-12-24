@@ -429,8 +429,9 @@ mod tests {
             .unwrap();
         let after = session.invoke(&["pane", "get", &pane]).await.unwrap();
         assert_eq!(after["result"]["pane"]["label"], "before-restart");
+        let restored = after["result"]["pane"]["pane_id"].as_str().unwrap();
         let new_process = session
-            .invoke(&["pane", "process-info", "--pane", &pane])
+            .invoke(&["pane", "process-info", "--pane", restored])
             .await
             .unwrap();
         println!(
@@ -439,6 +440,28 @@ mod tests {
             new_process["result"]["process_info"]["shell_pid"]
                 == old_process["result"]["process_info"]["shell_pid"],
         );
+        println!("Herdr restart pane ID: {pane} -> {restored}, process info: {new_process}");
+        session
+            .invoke(&[
+                "pane",
+                "run",
+                restored,
+                "printf '%s%s\\n' restored- fixture-shell",
+            ])
+            .await
+            .unwrap();
+        session
+            .invoke(&[
+                "pane",
+                "wait-output",
+                restored,
+                "--match",
+                "restored-fixture-shell",
+                "--timeout",
+                "1000",
+            ])
+            .await
+            .unwrap();
         session.stop().await.unwrap();
     }
 }

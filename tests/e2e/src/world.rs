@@ -23,7 +23,7 @@ use crate::trace::Signal;
 #[path = "../../support/pty.rs"]
 mod pty;
 
-pub(crate) mod departure;
+pub mod departure;
 pub mod formation;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
