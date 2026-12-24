@@ -46,9 +46,9 @@ async fn sqlite_window_seating_retries_an_unchanged_session_on_heartbeat() {
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_window_seating_retries_an_unchanged_session_on_heartbeat() {
+async fn postgres_window_seating_attaches_a_late_seat_on_heartbeat() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    exercise(database.url(), Arrival::HeartbeatRetry).await;
+    exercise(database.url(), Arrival::SeatAfterObservation).await;
 }
 
 #[tokio::test]
@@ -2346,6 +2346,7 @@ enum Arrival {
     Immediate,
     HeartbeatRetry,
     ReplacedBeforeCommit,
+    SeatAfterObservation,
 }
 
 async fn exercise(url: &str, arrival: Arrival) {
@@ -2916,7 +2917,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .error_for_status()
                     .unwrap();
             }
-            if arrival != Arrival::Immediate {
+            if matches!(
+                arrival,
+                Arrival::HeartbeatRetry | Arrival::ReplacedBeforeCommit
+            ) {
                 heartbeat().await;
             } else {
                 observe(8, observing(current)).await;
@@ -3008,7 +3012,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                 RunTransition::AdmitDeliveryInput { .. }
                     | RunTransition::RecordDeliveryReceipt { .. }
             )));
-            if arrival == Arrival::HeartbeatRetry {
+            if matches!(
+                arrival,
+                Arrival::HeartbeatRetry | Arrival::SeatAfterObservation
+            ) {
                 let mut panes = fresh();
                 panes[1] = pane("reader", "w-reader", Some(current));
                 panes.push(pane("late", "w-late", Some("late-session")));
@@ -3036,8 +3043,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                             run: &run,
                             command_id: "seat-after-observation",
                             occurred_at: 11,
-                            actor: &SeatingActor::Operator {
-                                operator_id: "directory-operator".into(),
+                            actor: &SeatingActor::Member {
+                                member: MemberId("lead-member".into()),
+                                role: RoleId("lead".into()),
+                                session_id: "lead-session".into(),
                             },
                         },
                         &projection.seating_revision(&changes),
