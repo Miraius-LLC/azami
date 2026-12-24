@@ -14,9 +14,9 @@ date = "2026-12-24"
 topic = "server"
 trial_kind = "latency"
 title = "Index the current cancellation discovery query"
-status = "On hold"
-reason = "The partial index improved cancellation query p95 from 2.440 to 0.005 ms on SQLite and from 4.700 to 0.226 ms on PostgreSQL 19. Adoption needs an additive migration policy for existing Ledgers."
-revisit_when = "Rehearse an additive index build on a retained Ledger with writers stopped and confirm ordered pages and the migration boundary."
+status = "Declined"
+reason = "At 65,000 Events PostgreSQL 19 discovery p95 improved from 4.700 to 0.226 ms, below the threshold that justifies adding migration policy and write overhead."
+revisit_when = "Reopen if the same cancellation discovery query exceeds 20 ms p95 on a representative Ledger. Recheck write overhead and rehearse an additive migration."
 anchor = "index"
 
 [[trials]]
@@ -28,6 +28,16 @@ status = "Stopped"
 reason = "Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host."
 revisit_when = "Use a complete local PostgreSQL 19 distribution and repeat the exact fixture if a macOS PostgreSQL result is needed."
 anchor = "stopped"
+
+[[trials]]
+date = "2026-12-24"
+topic = "server"
+trial_kind = "latency"
+title = "Measure unpaused reoffer history on PostgreSQL 19"
+status = "On hold"
+reason = "The 3,753-Event restored Ledger had 284.823 ms cold p95. A concentrated 65,000-Event Team had 87.437 ms p95, above the 20 ms threshold. Advance the narrow scheduling proposal."
+revisit_when = "Verify the standalone scan, cancellation and Task ordering, and identify the cause of the two latency bands before attributing the result to replay alone."
+anchor = "unpaused-reoffer"
 +++
 
 # Recovery contention and cancellation discovery
@@ -202,17 +212,15 @@ instrumentation. Removing the probe puts the implementation at about
 The broader deferred discovery and schema changes in `7f26ceef6`
 were outside the measured comparison.
 
-Recommend the partial index as a separate storage change, subject to an
-additive migration rehearsal. The index itself takes three SQL lines
-per backend. The current release validator expects one frozen
-migration in `packages/storage/src/compatibility.rs:34`. Reusing the
-existing migration therefore changes a recorded checksum. Keep
-`0001` intact and budget a few dozen lines of explicit forward
-migration and validation code plus upgrade tests. The full build's
-maintenance duration and exact implementation size remain unmeasured.
+Decline the cancellation index. The savings at 65,000 Events do not
+justify an additive migration and the extra work on matching writes.
+The index takes three SQL lines per backend, but the current release
+validator expects one frozen migration in
+`packages/storage/src/compatibility.rs:34`. An additive implementation
+must retain the recorded checksum of `0001`. Neither migration time
+nor durable mixed-workload commit cost was measured.
 
-Both recommendations are pending implementation decisions. The
-scheduling invariant is independent of machine speed, but the
+The scheduling invariant is independent of machine speed, but the
 measurements and query plans depend on the workload, platform and
 database statistics.
 
@@ -224,7 +232,8 @@ Also cover generation replacement during the read and failure of the
 background read. Use a representative measured reoffer overlap if
 estimating production latency.
 
-Before integrating the index, build it on a disposable retained Ledger
+Reopen the index only when the same discovery query exceeds 20 ms p95
+on a representative Ledger. Then build it on a disposable retained Ledger
 with the writers stopped. Confirm identical pages at cursor zero,
 between notices and after the last notice, and report build duration and
 durable mixed-workload commit cost.
@@ -236,3 +245,134 @@ PostgreSQL fixture stopped its listener, removed the disposable cluster,
 and retained its initialization and shutdown logs outside the repository.
 The documented byte digests cover the publishable originals. The Server
 prototype was restored after preserving the overlay.
+
+<a id="unpaused-reoffer"></a>
+
+## Unpaused PostgreSQL 19 read
+
+### Preregistration
+
+Call the same `Storage::pending_delivery_reoffers` as the recovery stream
+on `8c113febf` in an optimized build. Use a private restored Ledger copy
+of roughly 3,800 Events and two 65,000-Event synthetic layouts. The
+first puts roughly 1,000 Events in the eligible Team and the rest in an
+unrelated Team. The second puts all 65,000 in one eligible Team, an
+explicit upper-stress layout. On the restored copy, choose the Node
+whose eligible active Teams have the most total Event rows. Emit only
+aggregate counts and timestamps. Never emit Ledger contents, paths,
+credentials, identifiers, or candidate payloads.
+
+Measure the first scan at cursor zero with an empty Server history cache
+and a warmed database connection. Also measure cursor zero with the
+same cached history, then a no-change poll at the returned watermark.
+Keep PostgreSQL and OS page caches warm and leave the fixture idle.
+Use two warm-up rounds and 20 measured rounds per layout. Rotate the
+layout order each round and retain first-half and second-half results
+as same-condition controls. Report median, nearest-rank p95, and
+maximum. Bound the measurement process to one minute after fixture
+preparation. Stop on an unreadable Team or inconsistent results.
+
+A synthetic 65,000-Event cold first scan at or above 20 ms p95 advances
+the smallest scheduling proposal. If both layouts are below 20 ms p95,
+decline the split and revisit on a representative read of at least
+20 ms p95. Independently decline the cancellation index. Revisit its
+exact discovery query after a representative p95 above 20 ms and
+compare write and migration costs again.
+
+### Reproduction
+
+Use the [test-only probe](fixtures/current-recovery-contention/unpaused-probe.rs)
+in a disposable checkout of the baseline. The restored database must
+have default read-only transactions. Initialize two separate empty
+databases for the synthetic layouts. Supply their loopback connection
+URLs in the three fixture variables read by the probe. Keep the backup
+and connection values outside the repository.
+
+```sh
+cat "$probe" >> packages/storage/src/ledger/delivery_scan_tests.rs
+cargo test --locked --release -p azami-storage --lib --features test-fixtures --no-run
+timeout 60s "$test_binary" --exact ledger::delivery_scan_tests::measure_unpaused_postgres_reoffers --ignored --nocapture
+```
+
+Run the build before reserving the measurement slot. The sample file
+includes only aggregate timing and counts, and excludes the private
+restoration and test diagnostics.
+
+### Conditions and results
+
+PostgreSQL 19.0 on an x86-64 Linux shared test runner, AMD Ryzen 9
+9955HX, 32 logical CPUs. One-minute system load was 4.65 before
+measurement and 4.49 after. The runner slot acquired immediately.
+The release-profile test executable used Rust 1.100.1 and SHA-256
+`1190363d081d44b358babbc5707eb035631ee453325e952e22d26fab918dfc46`.
+We restored the snapshot to a private read-only database. One Node
+and one active Team qualified, accounting for all 3,753 Event rows.
+The test ran the current read-only storage function against a local
+PostgreSQL connection with no artificial wait or concurrent writer.
+No production process or Ledger was contacted.
+
+All nine cases completed 20 samples after two warm-ups, for 180 timed
+observations. Sampling took 12.037 s. The slot finished in 13 s,
+including synthetic fixture setup. Connection setup and restore time
+were outside the scan timers. Preparation attempts stopped on a tool
+shim requiring trust and on a malformed string literal in the
+test-only fixture. Neither produced timing samples.
+
+| Ledger | Scan mode | p50 (ms) | p95 (ms) | Max (ms) | Min (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Restored, 3,753 Events | Cold cursor zero | 276.037 | 284.823 | 288.585 | 13.173 |
+| Restored, 3,753 Events | Cached cursor zero | 263.485 | 270.913 | 271.381 | 1.696 |
+| Restored, 3,753 Events | Unchanged watermark | 0.427 | 0.498 | 0.514 | 0.274 |
+| Synthetic, 65,000 Events spread across Teams | Cold cursor zero | 12.126 | 13.380 | 16.271 | 10.285 |
+| Synthetic, 65,000 Events spread across Teams | Cached cursor zero | 8.800 | 9.642 | 12.285 | 8.068 |
+| Synthetic, 65,000 Events spread across Teams | Unchanged watermark | 0.328 | 0.455 | 0.775 | 0.247 |
+| Synthetic, 65,000 Events in one Team | Cold cursor zero | 81.743 | 87.437 | 88.282 | 75.425 |
+| Synthetic, 65,000 Events in one Team | Cached cursor zero | 9.649 | 10.182 | 10.348 | 7.893 |
+| Synthetic, 65,000 Events in one Team | Unchanged watermark | 0.352 | 0.487 | 0.510 | 0.303 |
+
+Cold scans replayed exactly 3,753, 1,000 and 65,000 rows respectively.
+Cached and unchanged scans performed zero cold replays. All scans
+returned zero reoffer candidates and skipped no Team. The first and
+second ten cold samples had p95 of 280.920 and 288.585 ms on the
+restored copy, 12.799 and 16.271 ms on the spread layout, and 88.282
+and 87.437 ms on the concentrated layout. With ten samples p95 is
+the maximum.
+
+The restored copy showed a step change from roughly 13–17 ms on the
+early cold calls to roughly 269–289 ms later. Its cached calls showed
+the same shift without a history replay. A prepared-plan change is
+one possible cause. The trial did not collect per-statement timings
+or private query plans, so it does not assign the difference to
+history decoding or database planning. Repeating cursor zero is a
+controlled diagnostic. These timings estimate how long a concurrent
+recovery offer could have to wait behind that scan. They do not give
+the fraction of production offers that overlap it or the time to
+reach an agent.
+
+### Decision and revisit conditions
+
+Advance the one-scan Server proposal. The concentrated synthetic
+layout crossed the 20 ms threshold, and the restored copy did so at
+its current size. The spread layout and unchanged polls stayed below
+the threshold. Start with one abortable reoffer read per recovery
+stream, merge its cursor, skipped Teams and candidates on completion,
+and keep cancellation and due recovery checks able to advance on
+other destinations. Preserve generation checks, per-window ordering,
+and publication fences. Estimate roughly 50 added and 25–30 removed
+registry lines plus focused tests from the measured overlay.
+Investigate the two bands in the restored copy separately. An observed
+query-plan correction could change how often separating the read helps.
+
+The cancellation index remains declined. Reopen it if the exact
+cancellation discovery query exceeds 20 ms p95 on a representative
+Ledger, then compare durable writes and migration time again.
+
+| Original | SHA-256 |
+| --- | --- |
+| [Aggregate samples](fixtures/current-recovery-contention/unpaused-samples.txt) | `a9d4fc52124d5e50b53dd60385d49534070382507fec6de4c02e685d1a017e47` |
+| [Test-only timing probe](fixtures/current-recovery-contention/unpaused-probe.rs) | `2b7306fb0883d8a3281fd7c6d5467f786a87ce01a10edfd82bd4d83c359a2ad9` |
+
+The temporary PostgreSQL listener was stopped and its database
+directory, transferred backup, and connection settings were removed.
+The original backup stayed in its original private location. The
+journal contains only timings and aggregate counts.
