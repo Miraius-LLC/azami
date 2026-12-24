@@ -2559,11 +2559,12 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         .unwrap()
         .unwrap();
     let receipt = storage
-        .submit_announcement(
+        .submit_direct_announcement(
             AnnouncementScope::Member(lead.scope()),
             &id,
             BODY,
             || Ok(()),
+            &|_| false,
         )
         .await
         .unwrap();
@@ -2643,6 +2644,70 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
                 .is_empty()
         );
     }
+
+    let delivery = format!("delivery:{}", original.receipt.id);
+    let window = "announcement-expiry-window";
+    storage
+        .remember_direct_window(
+            node,
+            &other.binding.pane_id,
+            &other.binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .claim_direct_offer(
+                &delivery,
+                node,
+                window,
+                &other.binding.session_id,
+                &other.placement.seat.member,
+                "abcd0123",
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let (_, early_notice, _) = storage
+        .record_direct_message_outcome(
+            &delivery,
+            node,
+            (window, None),
+            other.scope().credential,
+            DirectMessageOutcome::ReconcilingCodex,
+        )
+        .await
+        .unwrap();
+    assert!(early_notice.is_none());
+    crate::test_fixtures::expire_fixture_message(storage, &delivery)
+        .await
+        .unwrap();
+    let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
+    assert_eq!(
+        notified
+            .iter()
+            .filter(
+                |sender| sender.team == lead.team() && sender.member == lead.placement.seat.member
+            )
+            .count(),
+        1
+    );
+    let notice = format!("non-delivery:{delivery}");
+    assert!(
+        crate::test_fixtures::direct_input_evidence(storage, &notice)
+            .await
+            .is_ok()
+    );
+    assert!(
+        storage
+            .sweep_messages_with_notices()
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
 }
 
 async fn announcement_notices_share_a_binding(storage: &Storage) {

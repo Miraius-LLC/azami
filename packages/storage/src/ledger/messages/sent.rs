@@ -132,7 +132,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
     };
     let selection = if undelivered {
         "SELECT classified.*, COUNT(*) OVER () AS total FROM classified
-         WHERE stage IN ('waiting', 'unknown')
+         WHERE stage IN ('waiting', 'awaiting_confirmation', 'unknown')
          ORDER BY accepted_ms DESC, sequence DESC LIMIT 20"
     } else {
         "SELECT classified.*, CAST(0 AS BIGINT) AS total FROM classified"
@@ -203,7 +203,9 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN state = 'handed_off' OR exact_handoff_ms IS NOT NULL
                             OR compact_handoffs.handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
-                       WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
+                       WHEN expires_ms <= $3 THEN 'unknown'
+                       WHEN direct_reason = '{reconciling}' THEN 'awaiting_confirmation'
+                       WHEN input_unknown THEN 'unknown'
                        WHEN legacy_reason IN ('legacy_pending', 'legacy_expired_waiting') THEN 'waiting'
                        WHEN legacy_reason IS NOT NULL THEN 'unknown'
                        ELSE 'waiting'
@@ -233,7 +235,8 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                      THEN unresolved_node END AS awaiting_outcome_at
          FROM selected
          LEFT JOIN azami_message_bodies b ON b.sequence = selected.sequence AND expires_ms > $3
-         ORDER BY accepted_ms DESC, selected.sequence DESC"
+         ORDER BY accepted_ms DESC, selected.sequence DESC",
+        reconciling = direct::CODEX_RECONCILING
     )
 }
 

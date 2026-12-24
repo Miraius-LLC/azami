@@ -25,6 +25,29 @@ pub(super) enum DirectOfferOutcome {
 }
 
 impl WorkerTransport {
+    pub(crate) async fn sweep_disconnected_messages(&self, now: Instant) {
+        match self
+            .storage
+            .notice_disconnected_messages(async {
+                // Keep generation publication outside the notice transaction.
+                let guard = self.connections.create_observations.read().await;
+                self.connections
+                    .workers_with_direct_lease(now)
+                    .map(|protected| (guard, protected))
+            })
+            .await
+        {
+            Ok(senders) => {
+                for sender in senders {
+                    self.wake_direct(sender);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not settle disconnected Message confirmations")
+            }
+        }
+    }
+
     pub(super) async fn notice_lost_windows(
         &self,
         node: &str,
@@ -1397,7 +1420,7 @@ impl DirectDeliveryService for WorkerTransport {
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
             );
         let (outcome, offer_outcome) = match outcome {
-            DirectMessageOutcome::InputUnknown(reason)
+            DirectMessageOutcome::InputUnknown(_)
                 if message
                     && request.reconciliation_pending == Some(true)
                     && matches!(
@@ -1406,7 +1429,7 @@ impl DirectDeliveryService for WorkerTransport {
                     ) =>
             {
                 (
-                    DirectMessageOutcome::ReconcilingCodex(reason),
+                    DirectMessageOutcome::ReconcilingCodex,
                     DirectOfferOutcome::ReconcilingCodex,
                 )
             }

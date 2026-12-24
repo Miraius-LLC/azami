@@ -129,7 +129,7 @@ impl WorkerConnections {
             .filter(|offer| !offer.withdrawn)
             .and_then(|offer| match offer.outcome {
                 None if !offer.retransmission => Some("waiting"),
-                Some(DirectOfferOutcome::ReconcilingCodex) => Some("awaiting_confirmation"),
+                None | Some(DirectOfferOutcome::ReconcilingCodex) => Some("awaiting_confirmation"),
                 _ => None,
             })
     }

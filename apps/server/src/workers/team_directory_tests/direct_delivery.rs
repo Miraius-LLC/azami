@@ -1338,12 +1338,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .error_for_status()
                 .unwrap();
         };
-        let reconcile = async |offer: &Delivery, pending: bool| {
+        let reconcile_at = async |generation: &str, offer: &Delivery, pending: bool| {
             fixture
                 .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
                 .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
                     delivery_id: offer.delivery_id.clone(),
-                    connection_generation: "codex-after-input".into(),
+                    connection_generation: generation.into(),
                     window_id: offer.window_id.clone(),
                     direct_offer_reference: offer.direct_offer_reference.clone(),
                     outcome: DirectDeliveryOutcome::InputUnknown.into(),
@@ -1357,6 +1357,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .error_for_status()
                 .unwrap();
+        };
+        let reconcile = async |offer: &Delivery, pending: bool| {
+            reconcile_at("codex-after-input", offer, pending).await
         };
         let mut worker = connect("codex-worker");
         observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
@@ -1913,6 +1916,84 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             assert_ne!(frame.delivery_id, offer.delivery_id);
         }
         assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
+
+        Box::pin(async {
+            use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+
+            let transport = &fixture.transport;
+            let lease = transport.connections.lease_timeout;
+            let rows = async || azami_storage::test_fixtures::direct_delivery_row_counts(storage).await.unwrap().0;
+            let source = MessageScope {
+                team: &RunId("a".into()),
+                member: &MemberId("leader".into()),
+                binding: &SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: "a".into(),
+                    session_id: "a".into(),
+                    window_id: None,
+                },
+                credential: (&fixture.origin, &digest("directory-worker")),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+            let assert_stored_stage = async |id: &str, expected: &str| {
+                let MessageOutcome::Recorded(message) = storage
+                    .lookup_message(source, id.strip_prefix("message:").unwrap()).await.unwrap()
+                else {
+                    panic!("expected the stored Message");
+                };
+                let MessageNotice::Direct { stage, .. } = message.notice else {
+                    panic!("expected a direct Message");
+                };
+                assert_eq!(stage, expected, "stored lookup for {id}");
+                for undelivered in [false, true] {
+                    let page = storage.sent_messages(source, undelivered).await.unwrap();
+                    let sent = page.messages.iter().find(|item| item.message_id == id).unwrap();
+                    assert_eq!(sent.stage, expected);
+                }
+            };
+            observe("codex-after-input", 7, "run:b", "run:b", "recipient-window").await;
+            let short = send("run:b", "Reconnect before the lease ends").await;
+            let offer = next_for(&mut replacement, &format!("delivery:{short}")).await;
+            reconcile(&offer, true).await;
+            let before = rows().await;
+            let disconnected_at = Instant::now();
+            transport.connections.request_disconnect("node", "codex-after-input");
+            transport.sweep_disconnected_messages(disconnected_at + Duration::from_secs(2)).await;
+            assert_eq!(rows().await, before);
+            assert_stored_stage(&short, "awaiting_confirmation").await;
+            let generation = "reconnected-before-lease";
+            let mut resumed = connect(generation);
+            observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+            let read_only = next_for(&mut resumed, &offer.delivery_id).await;
+            assert!(read_only.retransmission);
+            assert_eq!(read_only.short_reference, offer.short_reference);
+            assert_sender_stage(&short, "awaiting_confirmation").await;
+            transport.sweep_disconnected_messages(disconnected_at + lease).await;
+            assert_eq!(rows().await, before);
+            hook(generation, &read_only, "run:b").await.error_for_status().unwrap();
+            assert_eq!(lookup(&short).await.delivery_stage.as_deref(), Some("started"));
+
+            let long = send("run:b", "Worker does not reconnect").await;
+            let offer = next_for(&mut resumed, &format!("delivery:{long}")).await;
+            reconcile_at(generation, &offer, true).await;
+            let before = rows().await;
+            let disconnected_at = Instant::now();
+            transport.connections.request_disconnect("node", generation);
+            transport.sweep_disconnected_messages(disconnected_at + Duration::from_secs(2)).await;
+            assert_eq!(rows().await, before);
+            assert_stored_stage(&long, "awaiting_confirmation").await;
+            for _ in 0..2 {
+                transport.sweep_disconnected_messages(disconnected_at + lease).await;
+                assert_eq!(rows().await, before + 1);
+            }
+            assert_stored_stage(&long, "unknown").await;
+            let generation = "reconnected-after-notice";
+            let mut resumed = connect(generation);
+            observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+            let notice = next_for(&mut resumed, &format!("non-delivery:{}", offer.delivery_id)).await;
+            assert!(notice.message.body.contains("Worker disconnected before confirming input"));
+        }).await;
         return;
     }
 
@@ -2261,7 +2342,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     assert_eq!(retry.message.body, original.message.body);
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
-        Some("unknown")
+        Some("awaiting_confirmation")
     );
     let failure = replay
         .remove(&format!("non-delivery:{}", original.delivery_id))

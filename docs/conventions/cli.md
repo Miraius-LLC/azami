@@ -705,7 +705,9 @@ sent from your current Member seat. An announcement has one row per recipient.
 Each row shows when the delivery last changed and whether it is waiting,
 awaiting confirmation, handed off to the window, started, or unknown.
 While the Worker checks the original offer, the list and lookup show
-`awaiting_confirmation` and there is no unknown-outcome notification.
+`awaiting_confirmation`. If the Worker disconnects and its connection lease
+lapses, the next maintenance sweep can mark the outcome unknown and notify
+the sender.
 An older delivery may be unconfirmed
 in this list when its input was permitted but the list finds no receipt. The
 body preview is limited to its first 240 bytes and is omitted once the body

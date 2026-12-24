@@ -70,6 +70,7 @@ pub struct WorkerConnections {
     recovery_unavailable: Mutex<HashSet<DeliveryId>>,
     owned_delivery_events_active: AtomicBool,
     pub(super) lease_timeout: Duration,
+    direct_lease_startup: Instant,
     #[cfg(test)]
     pub(super) recovery_clock: Mutex<Option<Instant>>,
     #[cfg(test)]
@@ -186,9 +187,17 @@ struct SeatingPause {
 struct Node {
     projection: ObservationProjection,
     connection: Option<Connection>,
+    last_lease_deadline: Option<Instant>,
 }
 
 impl Node {
+    fn disconnect(&mut self, generation: &str) {
+        if let Some(connection) = self.connection.take() {
+            self.last_lease_deadline = Some(*connection.deadline.borrow());
+            self.projection.expire(generation);
+        }
+    }
+
     fn has_live_connection(&self, now: Instant) -> bool {
         self.connection
             .as_ref()
@@ -405,6 +414,7 @@ impl WorkerConnections {
             owned_delivery_events_active: AtomicBool::new(false),
             input_admissions: Mutex::default(),
             lease_timeout,
+            direct_lease_startup: Instant::now() + lease_timeout,
             #[cfg(test)]
             recovery_clock: Mutex::default(),
             #[cfg(test)]
@@ -563,8 +573,8 @@ impl WorkerConnections {
             if connection.disconnect_pending || *connection.deadline.borrow() > now {
                 blocked = true;
             } else {
-                node.projection.expire(&connection.generation);
-                node.connection = None;
+                let generation = connection.generation.clone();
+                node.disconnect(&generation);
             }
         }
         if blocked {
@@ -591,6 +601,7 @@ impl WorkerConnections {
         let node = nodes.entry(node_id.to_owned()).or_insert_with(|| Node {
             projection: ObservationProjection::new(node_id, generation),
             connection: None,
+            last_lease_deadline: None,
         });
         node.projection.reconnect(generation);
         if self.stock_codex_retired() {
@@ -2405,9 +2416,33 @@ impl WorkerConnections {
                 .as_ref()
                 .is_some_and(|connection| connection.generation == generation)
         {
-            node.projection.expire(generation);
-            node.connection = None;
+            node.disconnect(generation);
         }
+    }
+
+    pub(super) fn workers_with_direct_lease(&self, now: Instant) -> Option<Vec<String>> {
+        // A fresh Server has no previous generation deadlines. Give the
+        // existing Worker lease a full period to reconnect.
+        if now < self.direct_lease_startup {
+            return None;
+        }
+        Some(
+            self.nodes()
+                .iter()
+                .filter(|(_, node)| {
+                    node.connection.as_ref().map_or_else(
+                        || {
+                            node.last_lease_deadline
+                                .is_some_and(|deadline| deadline > now)
+                        },
+                        |connection| {
+                            connection.disconnect_pending || *connection.deadline.borrow() > now
+                        },
+                    )
+                })
+                .map(|(node, _)| node.clone())
+                .collect(),
+        )
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", test))]
@@ -2523,8 +2558,7 @@ fn current<'a>(
         return Err(fenced());
     }
     if *connection.deadline.borrow() <= Instant::now() {
-        node.projection.expire(generation);
-        node.connection = None;
+        node.disconnect(generation);
         return Err(fenced());
     }
     node.connection.as_mut().ok_or_else(fenced)

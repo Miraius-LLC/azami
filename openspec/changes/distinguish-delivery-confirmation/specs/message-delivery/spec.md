@@ -14,5 +14,10 @@ prevention SHALL continue to apply.
 
 #### Scenario: Reconciliation ends without confirmation
 
-- **WHEN** no Receipt confirms the input and the Worker reports that reconciliation ended or the existing retention deadline is reached
+- **WHEN** no Receipt confirms the input and the check ends, the disconnected Worker fails to renew its connection before its existing lease lapses, or the existing retention deadline is reached
 - **THEN** the sender can see the unknown outcome and receives at most one notification
+
+#### Scenario: A Worker reconnects within its lease
+
+- **WHEN** a Worker reconnects before its previous lease lapses and receives a read-only reoffer
+- **THEN** the sent list and lookup show confirmation pending without notifying the sender

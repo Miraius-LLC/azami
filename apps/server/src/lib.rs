@@ -477,6 +477,15 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
         }
         if timeout(
             REPORT_PURGE_BUDGET,
+            workers.sweep_disconnected_messages(Instant::now()),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("Disconnected Message confirmation sweep reached its deadline");
+        }
+        if timeout(
+            REPORT_PURGE_BUDGET,
             input_expiries.sweep(workers, Instant::now()),
         )
         .await
