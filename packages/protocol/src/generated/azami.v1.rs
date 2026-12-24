@@ -18737,7 +18737,7 @@ impl ::buffa::ExtensionSet for CloseAssignmentResponse {
         &mut self.__buffa_unknown_fields
     }
 }
-/// Cancels open work under the Operator or current coordinator's authority.
+/// Cancels open work through a prepared entry for the current coordinator.
 #[derive(Clone, PartialEq, Default)]
 pub struct CancelAssignmentRequest {
     /// Caller-chosen command ID. Reuse it when retrying the same operation.
@@ -18750,10 +18750,6 @@ pub struct CancelAssignmentRequest {
     pub assignment_id: ::buffa::alloc::string::String,
     /// Field 4: `reason`
     pub reason: ::buffa::alloc::string::String,
-    /// Exact active Team name, only available to the owning Operator.
-    ///
-    /// Field 5: `team_name`
-    pub team_name: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18764,7 +18760,6 @@ impl ::core::fmt::Debug for CancelAssignmentRequest {
             .field("run_id", &self.run_id)
             .field("assignment_id", &self.assignment_id)
             .field("reason", &self.reason)
-            .field("team_name", &self.team_name)
             .finish()
     }
 }
@@ -18774,18 +18769,6 @@ impl CancelAssignmentRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.CancelAssignmentRequest";
-}
-impl CancelAssignmentRequest {
-    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
-    #[inline]
-    ///Sets [`Self::team_name`] to `Some(value)`, consuming and returning `self`.
-    pub fn with_team_name(
-        mut self,
-        value: impl Into<::buffa::alloc::string::String>,
-    ) -> Self {
-        self.team_name = Some(value.into());
-        self
-    }
 }
 ::buffa::impl_default_instance!(CancelAssignmentRequest);
 impl ::buffa::MessageName for CancelAssignmentRequest {
@@ -18820,9 +18803,6 @@ impl ::buffa::Message for CancelAssignmentRequest {
         if !self.reason.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.reason) as u64;
         }
-        if let Some(ref v) = self.team_name {
-            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18844,9 +18824,6 @@ impl ::buffa::Message for CancelAssignmentRequest {
         }
         if !self.reason.is_empty() {
             ::buffa::types::put_string_field(4u32, &self.reason, buf);
-        }
-        if let Some(ref v) = self.team_name {
-            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18889,18 +18866,6 @@ impl ::buffa::Message for CancelAssignmentRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.reason, buf)?;
             }
-            5u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(
-                    self
-                        .team_name
-                        .get_or_insert_with(::buffa::alloc::string::String::new),
-                    buf,
-                )?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18913,7 +18878,6 @@ impl ::buffa::Message for CancelAssignmentRequest {
         self.run_id.clear();
         self.assignment_id.clear();
         self.reason.clear();
-        self.team_name = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -67631,7 +67595,7 @@ pub mod __buffa {
             type View<'a> = CloseAssignmentResponseView<'a>;
             type ViewHandle = CloseAssignmentResponseOwnedView;
         }
-        /// Cancels open work under the Operator or current coordinator's authority.
+        /// Cancels open work through a prepared entry for the current coordinator.
         #[derive(Clone, Debug, Default)]
         pub struct CancelAssignmentRequestView<'a> {
             /// Caller-chosen command ID. Reuse it when retrying the same operation.
@@ -67644,10 +67608,6 @@ pub mod __buffa {
             pub assignment_id: &'a str,
             /// Field 4: `reason`
             pub reason: &'a str,
-            /// Exact active Team name, only available to the owning Operator.
-            ///
-            /// Field 5: `team_name`
-            pub team_name: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for CancelAssignmentRequestView<'a> {
@@ -67714,13 +67674,6 @@ pub mod __buffa {
                         )?;
                         view.reason = ::buffa::types::borrow_str(&mut cur)?;
                     }
-                    5u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.team_name = Some(::buffa::types::borrow_str(&mut cur)?);
-                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -67754,7 +67707,6 @@ pub mod __buffa {
                     run_id: self.run_id.to_string(),
                     assignment_id: self.assignment_id.to_string(),
                     reason: self.reason.to_string(),
-                    team_name: self.team_name.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -67791,9 +67743,6 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.reason) as u64;
                 }
-                if let Some(ref v) = self.team_name {
-                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -67816,9 +67765,6 @@ pub mod __buffa {
                 }
                 if !self.reason.is_empty() {
                     ::buffa::types::put_string_field(4u32, &self.reason, buf);
-                }
-                if let Some(ref v) = self.team_name {
-                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -67938,13 +67884,6 @@ pub mod __buffa {
             #[must_use]
             pub fn reason(&self) -> &'_ str {
                 self.0.reborrow().reason
-            }
-            /// Exact active Team name, only available to the owning Operator.
-            ///
-            /// Field 5: `team_name`
-            #[must_use]
-            pub fn team_name(&self) -> ::core::option::Option<&'_ str> {
-                self.0.reborrow().team_name
             }
         }
         impl ::core::convert::From<
@@ -103516,14 +103455,6 @@ pub type OwnedRenameTeamRequestView = ::buffa::view::OwnedView<
 pub type OwnedRenameTeamResponseView = ::buffa::view::OwnedView<
     __buffa::view::RenameTeamResponseView<'static>,
 >;
-///Shorthand for `OwnedView<CancelAssignmentRequestView<'static>>`.
-pub type OwnedCancelAssignmentRequestView = ::buffa::view::OwnedView<
-    __buffa::view::CancelAssignmentRequestView<'static>,
->;
-///Shorthand for `OwnedView<CancelAssignmentResponseView<'static>>`.
-pub type OwnedCancelAssignmentResponseView = ::buffa::view::OwnedView<
-    __buffa::view::CancelAssignmentResponseView<'static>,
->;
 ///Shorthand for `OwnedView<ApplySeatingPlanRequestView<'static>>`.
 pub type OwnedApplySeatingPlanRequestView = ::buffa::view::OwnedView<
     __buffa::view::ApplySeatingPlanRequestView<'static>,
@@ -104326,38 +104257,6 @@ for __buffa::view::RenameTeamResponseView<'_> {
 }
 impl ::connectrpc::Encodable<RenameTeamResponse>
 for ::buffa::view::OwnedView<__buffa::view::RenameTeamResponseView<'static>> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
-impl ::connectrpc::Encodable<CancelAssignmentResponse>
-for __buffa::view::CancelAssignmentResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<CancelAssignmentResponse>
-for ::buffa::view::OwnedView<__buffa::view::CancelAssignmentResponseView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -108121,12 +108020,6 @@ pub const FORMATION_SERVICE_RENAME_TEAM_SPEC: ::connectrpc::Spec = ::connectrpc:
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `CancelAssignment` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.FormationService/CancelAssignment",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `ApplySeatingPlan` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.FormationService/ApplySeatingPlan",
@@ -108257,26 +108150,6 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 RenameTeamResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Requires Operator authority. Seated Members use shared Formation entry.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn cancel_assignment<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, CancelAssignmentRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                CancelAssignmentResponse,
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
@@ -108504,31 +108377,6 @@ impl<S: FormationService> FormationServiceExt for S {
                 },
             )
             .with_spec(FORMATION_SERVICE_RENAME_TEAM_SPEC)
-            .route_view(
-                FORMATION_SERVICE_SERVICE_NAME,
-                "CancelAssignment",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::CancelAssignmentRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                CancelAssignmentRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.cancel_assignment(ctx, sreq)
-                                .await?
-                                .encode::<CancelAssignmentResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC)
             .route_view(
                 FORMATION_SERVICE_SERVICE_NAME,
                 "ApplySeatingPlan",
@@ -108770,12 +108618,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         .with_spec(FORMATION_SERVICE_RENAME_TEAM_SPEC),
                 )
             }
-            "CancelAssignment" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC),
-                )
-            }
             "ApplySeatingPlan" => {
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -108864,24 +108706,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         RenameTeamRequest,
                     >::from_parts(&req, &body);
                     svc.rename_team(ctx, req).await?.encode::<RenameTeamResponse>(format)
-                })
-            }
-            "CancelAssignment" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        CancelAssignmentRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::CancelAssignmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        CancelAssignmentRequest,
-                    >::from_parts(&req, &body);
-                    svc.cancel_assignment(ctx, req)
-                        .await?
-                        .encode::<CancelAssignmentResponse>(format)
                 })
             }
             "ApplySeatingPlan" => {
@@ -109213,47 +109037,6 @@ where
                 &self.transport,
                 &self.config,
                 FORMATION_SERVICE_RENAME_TEAM_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
-    /// Call the CancelAssignment RPC. Sends a request to /azami.v1.FormationService/CancelAssignment.
-    pub async fn cancel_assignment(
-        &self,
-        request: CancelAssignmentRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<
-                __buffa::view::CancelAssignmentResponseView<'static>,
-            >,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.cancel_assignment_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the CancelAssignment RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn cancel_assignment_with_options(
-        &self,
-        request: CancelAssignmentRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<
-                __buffa::view::CancelAssignmentResponseView<'static>,
-            >,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

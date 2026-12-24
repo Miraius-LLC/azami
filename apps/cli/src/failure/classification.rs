@@ -446,7 +446,7 @@ impl Failure {
                     ),
                     CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
                         "operator_credential_save_unconfirmed",
-                        "azami operator --help",
+                        "azami node show",
                         78,
                     ),
                     _ => ("operator_credential_save_failed", "azami setup --help", 78),

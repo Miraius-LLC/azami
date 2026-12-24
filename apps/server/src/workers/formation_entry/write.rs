@@ -306,15 +306,12 @@ impl WorkerTransport {
                         reason: &request.reason,
                     },
                 )?;
-                if request.team_name.is_some() {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                }
                 let response = cancel_task_with_authority(
                     &self.lifecycle,
                     &self.connections,
                     principal,
                     *request,
-                    Some(admission),
+                    admission,
                 )
                 .await?;
                 Ok(WireResult::CanceledTask(Box::new(response.body)))

@@ -1175,8 +1175,8 @@ pub(super) async fn dispatch_single_task(
             .map_err(|error| error.for_member(&selected))?;
             (selected, Some(recorded))
         }
-        Command::Task(TaskCommand::Cancel(args)) if args.member_actor().is_some() => {
-            let selector = args.member_actor().ok_or(Failure::InvalidArguments)?;
+        Command::Task(TaskCommand::Cancel(args)) => {
+            let selector = args.member_actor();
             let request = args.prepare_request();
             let (selected, id, result) = complete_task(
                 &selector,

@@ -11874,40 +11874,40 @@ mod worker_connection {
                 "{inspected:?}"
             );
 
-            // A clean Operator environment has no pane context to fall back to.
             let mut cancel = fixture.directory.azami();
-            cancel.args([
-                "--json",
-                "task",
-                "cancel",
-                "--operator",
-                "--team",
-                run,
-                task,
-                "--reason",
-                "Inspection complete",
-                "--command-id",
-                "operator-output",
-            ]);
+            cancel
+                .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args([
+                    "--json",
+                    "task",
+                    "cancel",
+                    "--team",
+                    run,
+                    task,
+                    "--reason",
+                    "Inspection complete",
+                    "--command-id",
+                    "coordinator-output",
+                ]);
             let output = broken_stdout(cancel).await.unwrap();
             assert_eq!(output.status.code(), Some(74), "{output:?}");
             let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
             assert_eq!(failure["code"], "output_failed");
             assert_eq!(failure["retry_safe"], false);
-            assert_eq!(failure["actor"]["mode"], "operator");
+            assert_eq!(failure["actor"]["mode"], "member");
             assert_eq!(
                 failure["next_commands"],
-                serde_json::json!([format!("azami team show --operator '{run}'")])
+                serde_json::json!([format!("azami team show '{run}'")])
             );
-            let mut inspect = fixture.directory.azami();
-            inspect.args(["--json", "team", "show", "--operator", run]);
-            let output = tokio::task::spawn_blocking(move || inspect.output().unwrap())
+            let output = invoke_seated("lead-pane", &["team", "show", run])
                 .await
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
             let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(
-                status["result"]["latest_task_cancellation"]["task_id"],
+                status["result"]["contexts"][0]["result"]["latest_task_cancellation"]["task_id"],
                 task
             );
         }

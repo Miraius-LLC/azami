@@ -638,9 +638,7 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
     let operator_needs_team = operator
         && matches!(
             (object, verb),
-            ("team", "show")
-                | ("member", "show" | "list" | "add" | "delete" | "move")
-                | ("task", "cancel")
+            ("team", "show") | ("member", "show" | "list" | "add" | "delete" | "move")
         );
     let selectors: &[(&str, &[&str], bool)] = &[
         ("--team", team.as_slice(), operator_needs_team),
@@ -739,7 +737,6 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
-        Command::Task(TaskCommand::Cancel(args)) => args.normalize_authority(),
         Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
         _ => {}
     }

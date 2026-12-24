@@ -250,13 +250,12 @@ write. An active lease advises retrying the same close after expiry. Without a
 current Result, the existing `delivery_input_unresolved` guidance identifies
 the blocking Delivery when available and explains automatic settlement.
 
-The Team Operator or current coordinator can cancel an open Task
-without a Result Report. The Operator runs
-`azami task cancel <TASK> --operator --team <TEAM> --reason <REASON> --command-id <COMMAND>`.
-The current coordinator omits `--operator` and uses its verified pane. Cancellation
-records the reason, preserves existing Reports and Delivery evidence, and
-rejects later Reports. If the command returns `delivery_input_unresolved`, check the Delivery ID in Team status. The coordinator or Operator can cancel
-after the Server settles the input.
+The current coordinator can cancel an open Task without a Result Report
+using `azami task cancel <TASK> --team <TEAM> --reason <REASON> --command-id <COMMAND>`
+from the verified coordinator pane. Cancellation records the reason, preserves
+existing Reports and Delivery evidence, and rejects later Reports. If the
+command returns `delivery_input_unresolved`, check the Delivery ID in Team
+status. The coordinator can cancel after the Server settles the input.
 
 Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.

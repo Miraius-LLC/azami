@@ -2550,26 +2550,6 @@ impl Client {
         })
     }
 
-    /// Cancel open work as its Run Operator.
-    pub async fn cancel_task(
-        &self,
-        request: CancelAssignmentRequest,
-    ) -> Result<CancelAssignmentResponse, TaskCompletionError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| match client
-                .cancel_assignment_with_options(request.clone(), options)
-                .await
-            {
-                Ok(response) => Ok(Ok(response.into_owned())),
-                Err(error) => task_completion_rejection(error),
-            },
-        )
-        .await?
-    }
-
     /// The validated, credential-free origin selected for this client.
     pub fn origin(&self) -> &Uri {
         &self.origin

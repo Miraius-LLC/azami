@@ -57,7 +57,7 @@ pub fn operator_client<K: CredentialKeyring>(
                 .map_err(|error| match error {
                     azami_config::CredentialError::ProtectedStorageUnsupported => {
                         Failure::LocalProtectedStateUnsupported {
-                            next_command: "azami operator --help",
+                            next_command: "azami node show",
                         }
                     }
                     error => Failure::InvalidConfiguration {
@@ -1718,7 +1718,7 @@ pub fn task_completion_failure(
     }
 }
 
-/// Cancel open work as its Operator or current coordinator.
+/// Cancel open work as the current coordinator.
 #[derive(Args)]
 pub struct CancelArgs {
     /// Select the Task by its ID.
@@ -1734,9 +1734,7 @@ pub struct CancelArgs {
     run: String,
     /// Act through the verified coordinator seat.
     #[arg(skip)]
-    as_member: Option<String>,
-    #[arg(long)]
-    operator: bool,
+    as_member: String,
     /// Record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_name = "REASON", value_parser = nonblank_reason)]
     reason: String,
@@ -1750,84 +1748,24 @@ pub struct CancelArgs {
 }
 
 impl CancelArgs {
-    pub(crate) fn normalize_authority(&mut self) {
-        self.as_member = (!self.operator).then(String::new);
-    }
-
-    pub fn set_member_actor(&mut self, actor: &MemberArgs) {
-        self.run = actor.run.clone();
-        self.as_member = Some(actor.as_member.clone());
-    }
-    pub fn has_run(&self) -> bool {
-        !self.run.is_empty()
-    }
-
-    /// Return the verified Member actor requested for this operation, if any.
-    pub fn member_actor(&self) -> Option<MemberArgs> {
-        self.as_member.as_ref().map(|member| MemberArgs {
+    pub fn member_actor(&self) -> MemberArgs {
+        MemberArgs {
             run: self.run.clone(),
-            as_member: member.clone(),
-        })
+            as_member: self.as_member.clone(),
+        }
     }
 
     pub fn prepare_request(&self) -> CancelAssignmentRequest {
-        let team_name = self
-            .operator
-            .then(|| azami_formation::TeamName::parse(&self.run).ok())
-            .flatten()
-            .map(Into::into);
         CancelAssignmentRequest {
             command_id: self
                 .command_id
                 .clone()
                 .unwrap_or_else(|| new_command_id("cancel")),
-            run_id: if team_name.is_some() {
-                String::new()
-            } else {
-                self.run.clone()
-            },
-            team_name,
+            run_id: self.run.clone(),
             assignment_id: self.task.clone(),
             reason: self.reason.clone(),
             ..Default::default()
         }
-    }
-
-    /// Record and render the cancellation.
-    ///
-    /// # Errors
-    /// Returns a typed failure for a rejected or uncertain write or failed output.
-    pub async fn execute(
-        self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let inspect = self
-            .member_actor()
-            .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
-        let operator_inspect = self
-            .operator
-            .then(|| format!("azami team show --operator {}", quote_shell_word(&self.run)));
-        let request = self.prepare_request();
-        let id = request.command_id.clone();
-        let result = client.cancel_task(request).await.map_err(|error| {
-            let failure = task_completion_failure(error, "cancel", &id, inspect.clone());
-            if self.operator {
-                failure.for_operator()
-            } else {
-                failure
-            }
-        })?;
-        Self::write_result(
-            output,
-            result,
-            id,
-            operator_inspect.unwrap_or(inspect),
-            json,
-            language,
-        )
     }
 
     /// Render a committed cancellation and its notice state.

@@ -977,15 +977,6 @@ async fn run_with_context(
                 selected = Some(actor);
             }
         }
-        Command::Task(TaskCommand::Cancel(args)) => {
-            if let Some(mut actor) = args.member_actor() {
-                resolve_member_selection(&mut actor, &mut binding).await?;
-                args.set_member_actor(&actor);
-                selected = Some(actor);
-            } else if !args.has_run() {
-                return Err(Failure::InvalidArguments);
-            }
-        }
         _ => {}
     }
     let inferred = match &mut command {
@@ -1669,15 +1660,9 @@ async fn run_command(
         Command::Task(TaskCommand::Close(_)) => Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         )),
-        Command::Task(TaskCommand::Cancel(args)) => {
-            let client = if let Some(actor) = args.member_actor() {
-                configured_member_client(&actor, &mut binding).await?
-            } else {
-                configured_operator_client()?
-            };
-            *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
-            Ok(())
-        }
+        Command::Task(TaskCommand::Cancel(_)) => Err(Failure::MemberConnection(
+            ClientError::MemberCredentialRejected,
+        )),
         Command::Task(TaskCommand::Reports(args)) => {
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await

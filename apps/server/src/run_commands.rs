@@ -17,14 +17,14 @@ use azami_protocol::azami::v1::{
     CancelAssignmentResponse, CloseAssignmentRequest, CloseAssignmentResponse,
     CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
     DeliveryInputLeaseActive, EndRunRequest, EndRunResponse,
-    FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
-    FORMATION_SERVICE_RENAME_TEAM_SPEC, FORMATION_SERVICE_START_RUN_SPEC, ListMemberPanesResponse,
-    MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest,
-    ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse, ReportKind as WireReportKind,
-    SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice, StartRunRequest,
-    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
-    WorkerCreateSource, seating_change::Action,
+    FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_END_RUN_SPEC,
+    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
+    FORMATION_SERVICE_START_RUN_SPEC, ListMemberPanesResponse, MemberPane, Message,
+    ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse,
+    RenameTeamRequest, RenameTeamResponse, ReportKind as WireReportKind, SeatTarget,
+    SeatingChange as WireSeatingChange, SeatingNotice, StartRunRequest, StartRunResponse,
+    SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus, WorkerCreateSource,
+    seating_change::Action,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
@@ -82,7 +82,6 @@ pub(crate) fn router(
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
-    let cancel = FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC;
     let service =
         connectrpc::Router::new()
             .route(
@@ -139,19 +138,6 @@ pub(crate) fn router(
                 }),
             )
             .route(
-                cancel.service(),
-                cancel.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move { cancel_task(&lifecycle, &workers, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
                 seat.service(),
                 seat.method(),
                 FnHandler::new(move |context, request| {
@@ -169,7 +155,6 @@ pub(crate) fn router(
         .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
-        .route_service(cancel.procedure, service.clone())
         .route_service(seat.procedure, service)
 }
 
@@ -1348,25 +1333,14 @@ pub(crate) async fn close_task_with_authority(
     }))
 }
 
-async fn cancel_task(
-    lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: CancelAssignmentRequest,
-) -> ServiceResult<CancelAssignmentResponse> {
-    let principal = require_run_operator(hashes, &context).await?;
-    cancel_task_with_authority(lifecycle, workers, principal, request, None).await
-}
-
 pub(crate) async fn cancel_task_with_authority(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
     principal: RunPrincipal,
     request: CancelAssignmentRequest,
-    admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    admission: azami_storage::MemberWriteAdmission<'_>,
 ) -> ServiceResult<CancelAssignmentResponse> {
-    if (request.run_id.trim().is_empty() == request.team_name.is_none())
+    if request.run_id.trim().is_empty()
         || request.assignment_id.trim().is_empty()
         || request.command_id.trim().is_empty()
         || request.reason.trim().is_empty()
@@ -1374,34 +1348,19 @@ pub(crate) async fn cancel_task_with_authority(
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }
     let task = TaskId(request.assignment_id);
-    let result = if let Some(name) = request.team_name {
-        let name = azami_formation::TeamName::parse(&name)
-            .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-        lifecycle
-            .cancel_named_task(
-                &principal,
-                &name,
-                &request.command_id,
-                now()?,
-                task.clone(),
-                request.reason,
-            )
-            .await
-    } else {
-        lifecycle
-            .cancel_task_with_entry(
-                &RunCommand {
-                    run: &RunId(request.run_id),
-                    command_id: &request.command_id,
-                    occurred_at: now()?,
-                },
-                &principal,
-                task.clone(),
-                request.reason,
-                admission,
-            )
-            .await
-    };
+    let result = lifecycle
+        .cancel_task_with_entry(
+            &RunCommand {
+                run: &RunId(request.run_id),
+                command_id: &request.command_id,
+                occurred_at: now()?,
+            },
+            &principal,
+            task.clone(),
+            request.reason,
+            Some(admission),
+        )
+        .await;
     let result = match result {
         Ok(result) => result,
         Err(RunCommandError::Authorization(RunAuthorizationError::Denied)) => {
@@ -2642,18 +2601,15 @@ pub(crate) mod tests {
             },
         );
 
+        let retired_cancel = unary("FormationService/CancelAssignment", coordinator_token)
+            .body(connectrpc::codec::encode_proto(&CancelAssignmentRequest::default()).unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retired_cancel.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(retired_cancel.bytes().await.unwrap().is_empty());
+
         for (procedure, body) in [
-            (
-                "FormationService/CancelAssignment",
-                connectrpc::codec::encode_proto(&CancelAssignmentRequest {
-                    command_id: "cancel-retired".into(),
-                    run_id: run_id.0.clone(),
-                    assignment_id: close_request.assignment_id.clone(),
-                    reason: "Fixture cancellation".into(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            ),
             (
                 "FormationService/RenameTeam",
                 connectrpc::codec::encode_proto(&RenameTeamRequest {
