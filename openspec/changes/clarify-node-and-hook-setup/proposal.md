@@ -4,5 +4,5 @@ Reusing a saved Worker credential can silently change this Node's Server. Window
 
 ## What Changes
 
-- Check the existing Node registration before reusing a saved credential. Tell the user to run `azami node delete` before switching Servers.
+- Check the existing Node registration before switching Servers. Show how to delete the old registration, correct any conflicting URL settings, and add the requested Server.
 - Mark receipt hooks unavailable on Windows during setup. Refuse direct installation and keep removal available.

@@ -468,7 +468,16 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     }
     let saved_origin = home.join("config/azami/worker-origin");
     let different = "https://127.0.0.1:1";
+    let previous = CredentialTarget::new(different, CredentialScope::Worker).unwrap();
+    store
+        .save_enrollment(&previous, Ok("fixture-previous-worker".into()))
+        .unwrap();
     azami_config::save_worker_origin(&saved_origin, different).unwrap();
+    let config = saved_origin.with_file_name("config.toml");
+    let settings = |server: &str| format!("version = 1\nserver_url = '{server}'\n");
+    fs::write(&config, settings(different)).unwrap();
+    let add = format!("azami node add '{origin}'");
+    let mut next_commands = Vec::new();
     let wrong_ca = FixtureCa::new();
     for (trusted, bundle) in [
         (
@@ -480,6 +489,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
         // The wrong root would cause a TLS error if the old registration were tried.
         import(&home, &bundle, origin);
         let output = azami(&home)
+            .env("AZAMI_SERVER_URL", different)
             .args(["node", "add", origin])
             .output()
             .await
@@ -491,26 +501,98 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
         );
         let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(failure["code"], "enrollment_worker_origin_changed");
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap()
+                .contains("AZAMI_SERVER_URL")
+        );
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap()
+                .contains(config.to_str().unwrap())
+        );
         assert_eq!(
             failure["next_commands"],
-            serde_json::json!(["azami node delete"])
+            serde_json::json!(["azami node delete", add])
         );
+        next_commands =
+            serde_json::from_value::<Vec<String>>(failure["next_commands"].clone()).unwrap();
         assert!(store.pending_enrollment(origin).unwrap().is_none());
         assert_eq!(
             azami_config::load_worker_origin(&saved_origin).unwrap(),
             different
         );
     }
-    success(
+    store.forget_worker(origin).unwrap();
+    for (language, instruction) in [
+        ("en", "for the requested Server"),
+        ("ja", "切り替え先を指定して"),
+    ] {
+        let output = tokio::process::Command::from(super::azami_command(&home))
+            .env("AZAMI_SERVER_URL", different)
+            .args(["--lang", language, "node", "add", origin])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        for expected in [instruction, "AZAMI_SERVER_URL", config.to_str().unwrap()] {
+            assert!(message.contains(expected), "{message}");
+        }
+        assert!(
+            message.ends_with(&format!("next: azami node delete\nnext: {add}\n")),
+            "{message}"
+        );
+    }
+    let output = azami(&home)
+        .args(["node", "add", origin])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure["code"], "enrollment_worker_origin_changed");
+    store.save_enrollment(&worker, Ok(bearer.into())).unwrap();
+
+    let deleted = success(
         azami(&home)
-            .args(["node", "delete"])
+            .args(next_commands[0].split_whitespace().skip(1))
             .output()
             .await
             .unwrap(),
     );
+    assert_eq!(deleted["result"]["next_command"], "azami node add --help");
+    assert!(store.resolve(&previous).unwrap().is_none());
+    assert_eq!(fs::read_to_string(&config).unwrap(), settings(different));
+    let blocked = azami(&home)
+        .env("AZAMI_SERVER_URL", different)
+        .args(["node", "add", origin])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+    let failure: serde_json::Value = serde_json::from_slice(&blocked.stderr).unwrap();
+    assert_eq!(failure["code"], "enrollment_origin_mismatch");
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains(config.to_str().unwrap())
+    );
+    assert!(
+        failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("AZAMI_SERVER_URL")
+    );
+    fs::write(&config, settings(origin)).unwrap();
+    let next_origin = next_commands[1].strip_prefix("azami node add '").unwrap();
     success(
         azami(&home)
-            .args(["node", "add", origin])
+            .env_remove("AZAMI_SERVER_URL")
+            .args(["node", "add", next_origin.strip_suffix('\'').unwrap()])
             .output()
             .await
             .unwrap(),
@@ -790,9 +872,8 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             .await
             .unwrap(),
     );
-    let next = format!("azami node add '{origin}'");
     assert_eq!(forgotten["result"]["origin"], *origin);
-    assert_eq!(forgotten["result"]["next_command"], next);
+    assert_eq!(forgotten["result"]["next_command"], "azami node add --help");
     assert!(store.resolve(&worker).unwrap().is_none());
     assert!(store.resolve(&other).unwrap().is_some());
     assert!(store.resolve(&client_target).unwrap().is_some());

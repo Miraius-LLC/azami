@@ -685,6 +685,23 @@ impl Failure {
             _ => None,
         };
         let mut message = self.message(code, language);
+        if let Self::Enrollment {
+            error:
+                EnrollmentFailure::ConfiguredOrigin { sources }
+                | EnrollmentFailure::WorkerOriginSwitch {
+                    sources: Some(sources),
+                },
+            ..
+        } = self
+        {
+            let sources = crate::formation::escape_terminal_text(sources, false);
+            message.push(' ');
+            message.push_str(&crate::diagnostics::render(
+                language,
+                "cli-error-enrollment-origin-settings",
+                &[("sources", MessageValue::Text(&sources))],
+            ));
+        }
         if let Some(seconds) = retry_after_seconds {
             let blocked = matches!(self, Self::TaskInputUnresolved { closing: false, .. });
             let key = match (blocked, seconds) {
@@ -770,6 +787,10 @@ impl Failure {
                 _ => None,
             },
             next_commands: match self {
+                Self::Enrollment {
+                    error: EnrollmentFailure::WorkerOriginSwitch { .. },
+                    ..
+                } => vec!["azami node delete", next_command],
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
                 Self::SeatingWindowOccupied {
                     move_command,
@@ -932,11 +953,9 @@ impl Failure {
                 ..
             } => "cli-error-code-enrollment-unsupported-windows".to_owned(),
             Self::Enrollment {
-                error: EnrollmentFailure::WorkerOrigin,
-                next,
-            } if next == "azami node delete" => {
-                "cli-error-enrollment-worker-origin-change-refused".to_owned()
-            }
+                error: EnrollmentFailure::WorkerOriginSwitch { .. },
+                ..
+            } => "cli-error-enrollment-worker-origin-change-refused".to_owned(),
             #[cfg(windows)]
             Self::Enrollment {
                 error: EnrollmentFailure::WorkerOrigin,
@@ -1859,6 +1878,8 @@ pub enum EnrollmentFailure {
     Terminal,
     #[error("The effective server origin is different.")]
     Origin,
+    #[error("The configured Server URL differs from the requested Server.")]
+    ConfiguredOrigin { sources: String },
     #[error("Code registration requires HTTPS.")]
     HttpsRequired,
     #[error("The registration could not be saved or selected.")]
@@ -1873,6 +1894,8 @@ pub enum EnrollmentFailure {
     Replacement,
     #[error("The selected Worker registration belongs to another Server.")]
     WorkerOrigin,
+    #[error("Delete the existing Node registration before switching Servers.")]
+    WorkerOriginSwitch { sources: Option<String> },
     #[error("The current Worker registration could not be verified.")]
     WorkerIdentity,
     #[error("Registration did not activate.")]
@@ -1887,7 +1910,9 @@ impl EnrollmentFailure {
     fn classify(&self) -> (&'static str, bool, u8) {
         match self {
             Self::Terminal => ("enrollment_terminal_required", false, 2),
-            Self::Origin => ("enrollment_origin_mismatch", false, 2),
+            Self::Origin | Self::ConfiguredOrigin { .. } => {
+                ("enrollment_origin_mismatch", false, 2)
+            }
             Self::HttpsRequired => ("enrollment_https_required", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
             Self::WorkerCredentialSave => {
@@ -1896,7 +1921,9 @@ impl EnrollmentFailure {
             Self::Busy => ("enrollment_slot_busy", true, 5),
             Self::PendingScope => ("enrollment_pending_scope", false, 5),
             Self::Replacement => ("enrollment_worker_replacement_required", false, 5),
-            Self::WorkerOrigin => ("enrollment_worker_origin_changed", false, 5),
+            Self::WorkerOrigin | Self::WorkerOriginSwitch { .. } => {
+                ("enrollment_worker_origin_changed", false, 5)
+            }
             Self::WorkerIdentity => ("enrollment_worker_identity_unconfirmed", false, 5),
             Self::Inactive => ("enrollment_inactive", false, 5),
             Self::CodeExpired => ("enrollment_code_expired", false, 5),

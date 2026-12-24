@@ -736,14 +736,15 @@ async fn windows_origin_mismatch_explains_how_to_switch_servers() {
         "{diagnostic}"
     );
     assert!(
+        diagnostic.contains(&format!("next: azami node add '{}'", fixture.peer.origin)),
+        "{diagnostic}"
+    );
+    assert!(
         !diagnostic.contains("--replace") && !diagnostic.contains("legacy"),
         "{diagnostic}"
     );
     assert_eq!(fs::read(saved).unwrap(), before);
-    assert_eq!(
-        *fixture.peer.calls.lock().unwrap(),
-        [HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure]
-    );
+    assert!(fixture.peer.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

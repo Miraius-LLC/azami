@@ -147,12 +147,14 @@ pub(crate) async fn register_node(
             paths: &paths,
             origin,
         };
-        let needs_enrollment =
-            replace || local.active()?.is_none() || store.pending_enrollment(origin)?.is_some();
+        let pending = parse_pending(store.pending_enrollment(origin)?)?;
+        if !pending.as_ref().is_some_and(Pending::may_have_completed) {
+            local.check_origin()?;
+        }
+        let needs_enrollment = replace || local.active()?.is_none() || pending.is_some();
+        drop(pending);
         if needs_enrollment {
             require_terminal(json)?;
-        } else {
-            local.check_origin()?;
         }
         // An incompatible Server must not create local enrollment state.
         #[cfg(windows)]
@@ -262,8 +264,10 @@ pub(crate) async fn register_node(
             Error::Registry(CodeEnrollmentError::Connection(ClientError::TlsFailed))
         ) {
             "azami node add --help".to_owned()
-        } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
-            "azami node delete".to_owned()
+        } else if matches!(error, Error::Local(LocalError::WorkerOriginSwitch { .. })) {
+            canonical_hint(server).map_or(next, |origin| {
+                azami_cli::node_registration_command(&origin, false)
+            })
         } else {
             next
         };
@@ -412,7 +416,7 @@ impl Pending {
 #[cfg(any(unix, windows))]
 pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), Failure> {
     let check = || -> Result<()> {
-        Paths::capture()?.check_registration_origin(Some(origin))?;
+        Paths::capture()?.check_registration_origin(origin)?;
         Ok(())
     };
     check().map_err(setup_registration_failure)
@@ -421,7 +425,9 @@ pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), 
 #[cfg(any(unix, windows))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
-        Error::Local(LocalError::Origin) => "azami config show",
+        Error::Local(LocalError::Origin | LocalError::ConfiguredOrigin { .. }) => {
+            "azami config show"
+        }
         Error::Local(LocalError::WorkerOrigin) => "azami node show",
         _ => "azami setup",
     };

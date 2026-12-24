@@ -9,7 +9,7 @@ use azami_cli::Failure;
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
-    load_worker_origin, resolve, save_worker_origin, user_config_path,
+    Origin, load_worker_origin, resolve, save_worker_origin, user_config_path,
 };
 use secrecy::ExposeSecret as _;
 
@@ -52,27 +52,44 @@ impl Paths {
             .ok_or_else(|| LocalError::Store.into())
     }
 
-    pub(super) fn configured(&self) -> Result<Option<String>> {
-        self.resolve_origin(&self.environment)
-    }
-
-    pub(super) fn check_registration_origin(&self, origin: Option<&str>) -> Result<Option<String>> {
-        if let Some(origin) = origin {
-            self.check_worker_origin(origin)?;
-        }
+    pub(super) fn check_registration_origin(&self, origin: &str) -> Result<Option<String>> {
+        self.check_worker_origin(origin)?;
         self.check_scope_origin(origin)
     }
 
-    fn check_scope_origin(&self, origin: Option<&str>) -> Result<Option<String>> {
-        let configured = self.configured()?;
-        let saved = self.resolve_origin(&Environment::default())?;
-        if let Some(origin) = origin
-            && [configured.as_deref(), saved.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|bound| bound != origin)
+    fn check_scope_origin(&self, origin: &str) -> Result<Option<String>> {
+        let xdg = self
+            .config
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(LocalError::Origin)?;
+        let local =
+            azami_cli::LocalConfig::load(Some(xdg), None).map_err(|_| LocalError::Origin)?;
+        let configured = resolve(local.inputs(), &self.environment, &Invocation::default())
+            .map_err(|_| LocalError::Origin)?;
+        let saved = resolve(
+            local.inputs(),
+            &Environment::default(),
+            &Invocation::default(),
+        )
+        .map_err(|_| LocalError::Origin)?
+        .server_url
+        .map(|url| url.value.origin().ascii_serialization());
+        let mut sources = Vec::new();
+        if let Some(url) = configured.server_url
+            && let Origin::Environment(variable) = url.origin
+            && url.value.origin().ascii_serialization() != origin
         {
-            return Err(LocalError::Origin.into());
+            sources.push(variable.to_owned());
+        }
+        if saved.as_deref().is_some_and(|bound| bound != origin) {
+            sources.push(format!("server_url ({})", self.config.display()));
+        }
+        if !sources.is_empty() {
+            return Err(LocalError::ConfiguredOrigin {
+                sources: sources.join(", "),
+            }
+            .into());
         }
         Ok(saved)
     }
@@ -85,21 +102,6 @@ impl Paths {
             Err(_) => Err(LocalError::Store.into()),
         }
     }
-
-    fn resolve_origin(&self, environment: &Environment) -> Result<Option<String>> {
-        let xdg = self
-            .config
-            .parent()
-            .and_then(Path::parent)
-            .ok_or(LocalError::Origin)?;
-        let local =
-            azami_cli::LocalConfig::load(Some(xdg), None).map_err(|_| LocalError::Origin)?;
-        let settings = resolve(local.inputs(), environment, &Invocation::default())
-            .map_err(|_| LocalError::Origin)?;
-        Ok(settings
-            .server_url
-            .map(|origin| origin.value.origin().ascii_serialization()))
-    }
 }
 
 pub(super) struct LocalStores<'a, K> {
@@ -110,7 +112,8 @@ pub(super) struct LocalStores<'a, K> {
 
 impl<K: CredentialKeyring> LocalStores<'_, K> {
     pub(super) fn check_origin(&self) -> Result<Option<String>> {
-        self.paths.check_registration_origin(Some(self.origin))
+        self.check_worker_origin()?;
+        self.paths.check_scope_origin(self.origin)
     }
 
     pub(super) fn active(&self) -> Result<Option<azami_config::ResolvedCredential>> {
@@ -119,7 +122,23 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
     }
 
     fn check_worker_origin(&self) -> Result<()> {
-        self.paths.check_worker_origin(self.origin)
+        self.paths
+            .check_worker_origin(self.origin)
+            .map_err(|error| {
+                if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
+                    self.origin_switch()
+                } else {
+                    error
+                }
+            })
+    }
+
+    fn origin_switch(&self) -> Error {
+        let sources = match self.paths.check_scope_origin(self.origin) {
+            Err(Error::Local(LocalError::ConfiguredOrigin { sources })) => Some(sources),
+            _ => None,
+        };
+        LocalError::WorkerOriginSwitch { sources }.into()
     }
 
     pub(super) async fn replacement(&self, replace: bool) -> Result<Option<String>> {
@@ -160,7 +179,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         let path = self.paths.worker()?;
         match load_worker_origin(path) {
             Ok(origin) if origin == self.origin => {}
-            Ok(_) => return Err(LocalError::WorkerOrigin.into()),
+            Ok(_) => return Err(self.origin_switch()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?;
             }
@@ -223,7 +242,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         self.check_worker_origin()?;
         let worker = self.paths.worker()?;
         save_worker_origin(worker, self.origin).map_err(|_| LocalError::Store)?;
-        let configured = self.paths.check_scope_origin(Some(self.origin))?;
+        let configured = self.paths.check_scope_origin(self.origin)?;
         let saved = load_worker_origin(worker).map_err(|_| LocalError::Store)?;
         let effective = if cfg!(windows) {
             &saved

@@ -584,12 +584,12 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
     let mut resumed = load_pending(&slot).unwrap().unwrap();
     assert!(matches!(
         activate(&registry, &local, &slot, &mut resumed, None, &terminal).await,
-        Err(Error::Local(LocalError::WorkerOrigin))
+        Err(Error::Local(LocalError::WorkerOriginSwitch { .. }))
     ));
     assert_eq!(registry.complete.get(), 0);
     assert!(matches!(
         local.promote(pending.bearer().unwrap()),
-        Err(Error::Local(LocalError::WorkerOrigin))
+        Err(Error::Local(LocalError::WorkerOriginSwitch { .. }))
     ));
     assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), OTHER);
     assert_eq!(
@@ -671,7 +671,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
             origin: ORIGIN,
         }
         .check_origin(),
-        Err(Error::Local(LocalError::Origin))
+        Err(Error::Local(LocalError::ConfiguredOrigin { .. }))
     ));
     paths.environment = Environment::default();
     let local = LocalStores {
@@ -701,7 +701,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     let mut pending = load_pending(&slot).unwrap().unwrap();
     assert!(matches!(
         activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
-        Err(Error::Local(LocalError::Origin))
+        Err(Error::Local(LocalError::ConfiguredOrigin { .. }))
     ));
     assert_eq!(registry.complete.get(), 0);
     std::fs::remove_file(&paths.config).unwrap();
