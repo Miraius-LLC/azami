@@ -26,10 +26,14 @@ fn main() -> ExitCode {
     let binary = args.next();
     let selection = args.next();
     if selection.as_deref().is_some_and(|value| value == "--list") {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         azami_e2e::providers::list();
         for scenario in SCENARIOS {
             print!("{scenario}");
+            #[cfg(windows)]
+            if *scenario != "team/create" {
+                print!("\t@skip=Windows needs a verified seat before this scene is connected");
+            }
             if scenario.starts_with("task/") {
                 print!("\t@members");
             }
@@ -173,8 +177,47 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn run(_: Option<&std::path::Path>, selection: &str) -> ExitCode {
     eprintln!("{selection}: the scenario runner requires Unix controlling terminals.");
     ExitCode::FAILURE
+}
+
+#[cfg(windows)]
+fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
+    if selection != "team/create" {
+        println!("SKIP {selection}: establish Windows seating with team/create first.");
+        return ExitCode::from(77);
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("TOOL {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result: azami_e2e::Result<()> = runtime.block_on(async {
+        use azami_e2e::{World, providers::SUBSTITUTE, windows_team_create};
+        let runner = env::current_exe()?;
+        let default_binary = runner.with_file_name("azami.exe");
+        let binary = binary.unwrap_or(&default_binary);
+        let peer = runner.with_file_name("azami-e2e-peer.exe");
+        let mut world = World::start(binary, &peer).await?;
+        let scene = async {
+            world.start_worker().await?;
+            windows_team_create::exercises(&world, &SUBSTITUTE, &SUBSTITUTE).await
+        }
+        .await;
+        let finish = world.finish().await;
+        scene.and(finish)
+    });
+    if let Err(error) = result {
+        eprintln!("{selection}: {error}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

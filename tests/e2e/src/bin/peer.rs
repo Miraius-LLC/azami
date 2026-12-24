@@ -7,7 +7,14 @@ async fn main() -> std::io::Result<()> {
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> azami_e2e::Result<()> {
-    azami_e2e::platform::windows::run_relay().await
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|mode| mode == "app-server")
+    {
+        azami_e2e::providers::run().await
+    } else {
+        azami_e2e::platform::windows::run_relay().await
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

@@ -329,8 +329,13 @@ fn check(options: &Options) -> io::Result<bool> {
             let mut distinct = false;
             let mut substitute = false;
             let mut sized = false;
+            let mut unsupported = None;
             let mut events = Vec::new();
             for event in fields {
+                if let Some(reason) = event.strip_prefix("@skip=") {
+                    unsupported = Some(reason.to_owned());
+                    continue;
+                }
                 match event {
                     "@distinct" => {
                         distinct = true;
@@ -370,6 +375,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     distinct,
                     substitute,
                     sized,
+                    unsupported,
                 });
             }
         }
@@ -415,12 +421,16 @@ fn check(options: &Options) -> io::Result<bool> {
             distinct,
             substitute,
             sized,
+            unsupported,
         } in selected
         {
             let distinct = if distinct { " | distinct agents" } else { "" };
             let substitute = if substitute { " | substitute only" } else { "" };
             let members = if sized { " | supports --members" } else { "" };
             println!("{name}\t{}{distinct}{substitute}{members}", suite.label());
+            if let Some(reason) = unsupported {
+                println!("  SKIP {reason}");
+            }
             for event in events {
                 println!("  {event}");
             }
@@ -463,7 +473,11 @@ fn check(options: &Options) -> io::Result<bool> {
     let hosts = hosts
         .iter()
         .map(|(suite, tool)| {
-            let probe = tool.probe();
+            let probe = if cfg!(windows) {
+                Err(io::Error::other("Windows has no Herdr E2E launcher"))
+            } else {
+                tool.probe()
+            };
             print_tool(&tool.executable, &probe);
             (*suite, probe)
         })
@@ -472,7 +486,15 @@ fn check(options: &Options) -> io::Result<bool> {
         .plans
         .iter()
         .any(|plan| plan.ledger == "postgres")
-        .then(inventory::postgres);
+        .then(|| {
+            if cfg!(windows) {
+                Err(io::Error::other(
+                    "Windows World requires a forwarded SQLite Server",
+                ))
+            } else {
+                inventory::postgres()
+            }
+        });
     if let Some(probe) = &postgres {
         print_tool("PostgreSQL 19", probe);
     }
@@ -619,6 +641,7 @@ struct Scenario<'a> {
     distinct: bool,
     substitute: bool,
     sized: bool,
+    unsupported: Option<String>,
 }
 
 struct Scheduled<'a> {
@@ -778,11 +801,21 @@ fn prepare<'a>(
         distinct,
         substitute,
         sized,
+        unsupported,
     } in selected
     {
         let mut reasons = Vec::new();
-        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             reasons.push("the scenario runner requires Unix controlling terminals".into());
+        }
+        if let Some(reason) = unsupported {
+            reasons.push(reason.to_owned());
+        }
+        if cfg!(windows)
+            && matches!(suite, Suite::Plain(_))
+            && std::env::var_os("AZAMI_E2E_WINDOWS_HANDOFF").is_none()
+        {
+            reasons.push("no isolated Windows Server handoff was configured".into());
         }
         let host = hosts.get(suite.label());
         for probe in [host, database].into_iter().flatten() {

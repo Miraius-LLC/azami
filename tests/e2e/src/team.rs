@@ -616,7 +616,7 @@ pub(crate) async fn wait_for_conversation_input(
     result
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(crate) fn one_input(count: usize) -> Result<bool> {
     match count {
         0 => Ok(false),

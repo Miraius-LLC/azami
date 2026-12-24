@@ -12,7 +12,8 @@ pub(crate) const PENDING: &str = "Departure fixture: pending before the seat cha
 pub(crate) const BEFORE: &str = "Departure fixture: received before the seat change.";
 const AFTER: &str = "Departure fixture: received after the seat change.";
 
-use super::formation::SeatedTeam;
+pub(crate) use super::formation::assert_unseated;
+use super::formation::{SeatedTeam, target_rows};
 use crate::world::PausedDelivery;
 
 pub struct Neighbor {
@@ -174,31 +175,6 @@ pub(crate) fn member_rows(response: &Value) -> impl Iterator<Item = &Value> {
         })
 }
 
-pub(crate) async fn assert_unseated(member: &mut Member) -> Result<()> {
-    let output = member.cli_response(&["member", "show"], None).await?;
-    if output["status"] == 6 || output["status"] == 15 {
-        let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
-        if report["diagnostic"]["reason"] == "member_pane_context_missing"
-            || report["code"] == "team_actor_required"
-        {
-            return Ok(());
-        }
-        return Err(io::Error::other(format!(
-            "could not verify that the terminal is unseated: {report}"
-        ))
-        .into());
-    }
-    assert_eq!(output["status"], 0, "{output}");
-    let view: Value = serde_json::from_str(output["stdout"].as_str().unwrap_or(""))?;
-    let result = &view["result"];
-    let rows = result["seats"]
-        .as_array()
-        .or_else(|| result["contexts"].as_array())
-        .ok_or_else(|| io::Error::other(format!("missing member show result: {view}")))?;
-    assert!(rows.is_empty(), "{view}");
-    Ok(())
-}
-
 pub(crate) async fn own_pane(member: &mut Member, team: &str, id: &str) -> Result<String> {
     let response = team_status(member, team).await?;
     let row = member_rows(&response)
@@ -257,15 +233,6 @@ pub(crate) async fn wait_for_departure(
     })
     .await
     .map_err(|_| io::Error::other(format!("departed target {id} remained in the inventory")))?
-}
-
-pub(crate) fn target_rows(response: &Value) -> Result<&[Value]> {
-    let result = &response["result"];
-    result["targets"]
-        .as_array()
-        .or_else(|| result["contexts"][0]["result"]["targets"].as_array())
-        .map(Vec::as_slice)
-        .ok_or_else(|| io::Error::other(format!("missing target inventory: {response}")).into())
 }
 
 pub(crate) async fn send(

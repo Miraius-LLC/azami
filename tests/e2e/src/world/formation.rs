@@ -8,7 +8,10 @@ use crate::{
     team::{Seat, TeamCheck, assert_team_alive, verify_closed_team},
 };
 
-use super::departure::{assert_unseated, ready_seating_target};
+#[cfg(not(windows))]
+use super::departure::ready_seating_target;
+#[cfg(windows)]
+use super::ready_target as ready_seating_target;
 
 pub struct SeatedTeam {
     pub id: String,
@@ -27,6 +30,7 @@ impl SeatedTeam {
     }
 
     /// Form a Team using the Member labels from the public window inventory.
+    #[cfg(not(windows))]
     pub async fn create_for_labels(
         lead: &mut Member,
         name: &str,
@@ -176,4 +180,38 @@ pub async fn starts_team(lead: &mut Member, name: &str) -> Result<String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| io::Error::other(format!("missing Team ID: {created}")).into())
+}
+
+pub(crate) async fn assert_unseated(member: &mut Member) -> Result<()> {
+    let output = member.cli_response(&["member", "show"], None).await?;
+    if output["status"] == 6 || output["status"] == 15 {
+        let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
+        if report["diagnostic"]["reason"] == "member_pane_context_missing"
+            || report["code"] == "team_actor_required"
+        {
+            return Ok(());
+        }
+        return Err(io::Error::other(format!(
+            "could not verify that the terminal is unseated: {report}"
+        ))
+        .into());
+    }
+    assert_eq!(output["status"], 0, "{output}");
+    let view: Value = serde_json::from_str(output["stdout"].as_str().unwrap_or(""))?;
+    let result = &view["result"];
+    let rows = result["seats"]
+        .as_array()
+        .or_else(|| result["contexts"].as_array())
+        .ok_or_else(|| io::Error::other(format!("missing member show result: {view}")))?;
+    assert!(rows.is_empty(), "{view}");
+    Ok(())
+}
+
+pub(crate) fn target_rows(response: &Value) -> Result<&[Value]> {
+    let result = &response["result"];
+    result["targets"]
+        .as_array()
+        .or_else(|| result["contexts"][0]["result"]["targets"].as_array())
+        .map(Vec::as_slice)
+        .ok_or_else(|| io::Error::other(format!("missing target inventory: {response}")).into())
 }
