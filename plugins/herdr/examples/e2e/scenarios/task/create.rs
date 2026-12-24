@@ -4,6 +4,7 @@ use std::{io, path::Path};
 
 use azami_e2e::{
     Result, World, providers::Provider, scenarios::task::create::check_seating_notice,
+    team::await_task_delivery,
 };
 
 use crate::{formation::TeamPanes, real::Session};
@@ -52,7 +53,15 @@ pub(super) async fn first_task(
             let task = received["result"]["task_id"].as_str().ok_or_else(|| {
                 io::Error::other(format!("task create omitted the ID: {received}"))
             })?;
-            if let Err(error) = main.members[0].member.await_input_line(body).await {
+            if let Err(error) = await_task_delivery(
+                &mut main.lead.member,
+                &main.members[0].member,
+                &team.id,
+                task,
+                body,
+            )
+            .await
+            {
                 eprintln!("First Task {task} has no input: {error}");
                 main.capture(&world, &host, &team).await;
                 return Err(error);
@@ -167,9 +176,16 @@ async fn real_trial(
         let summary = "First Task for the new pane.";
         let id = issue(&mut main, formed, summary).await?;
         let evidence = Signal::begin("first Task in the unprompted conversation");
-        if let Err(error) = main.members[0].member.await_task_input(&id, summary).await {
+        if let Err(error) = await_task_delivery(
+            &mut main.lead.member,
+            &main.members[0].member,
+            &formed.id,
+            &id,
+            summary,
+        )
+        .await
+        {
             evidence.missing();
-            task_status(&mut main, formed, &id).await;
             first_task = Some((id, summary));
             return Err(error);
         }
@@ -213,11 +229,18 @@ async fn real_trial(
             (issue(&mut main, &team, summary).await?, summary)
         }
     };
-    match main.members[0].member.await_task_input(&id, summary).await {
+    match await_task_delivery(
+        &mut main.lead.member,
+        &main.members[0].member,
+        &team.id,
+        &id,
+        summary,
+    )
+    .await
+    {
         Ok(()) => warm.seen("the Task appeared after the control turn"),
         Err(error) => {
             warm.missing();
-            task_status(&mut main, &team, &id).await;
             return Err(error);
         }
     }

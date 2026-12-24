@@ -135,6 +135,13 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     }
     println!("PASS J1 rebuilt the Team {REBUILD_ROUNDS} times in the same conversations");
 
+    if world.agents() == crate::world::AgentMode::Real {
+        println!("SKIP J3: the real ordinary-terminal launcher cannot reuse the original terminal");
+        for window in windows.into_iter().chain(neighboring) {
+            window.stop().await?;
+        }
+        return Ok(());
+    }
     println!("RUN J3 reopen the coordinator in the same terminal");
     let [lead, reviewer, verifier] = windows;
     let previous_session = lead.session_id().map(str::to_owned);

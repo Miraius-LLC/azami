@@ -35,7 +35,7 @@ fn main() -> ExitCode {
                 print!("\t@members");
             }
             if scenario.starts_with("member/")
-                || scenario.starts_with("worker/")
+                || *scenario == "worker/start"
                 || *scenario == "server/restart"
                 || *scenario == "team/close"
             {

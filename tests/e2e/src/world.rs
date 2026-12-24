@@ -988,7 +988,7 @@ pub struct Member {
 enum MemberWindow {
     Substitute(SubstituteWindow),
     Real(crate::real::TerminalConversation),
-    ExternalReal(Box<crate::real::RealConversation<'static>>),
+    ExternalReal(Box<crate::real::RealConversation<'static>>, String),
 }
 
 struct SubstituteWindow {
@@ -1022,13 +1022,14 @@ impl Member {
         provider: &'static str,
         conversation: crate::real::RealConversation<'static>,
         pid: u32,
+        label: String,
         world: &World,
     ) -> Self {
         Self {
             provider: Some(provider),
             session_id: None,
             pid,
-            window: MemberWindow::ExternalReal(Box::new(conversation)),
+            window: MemberWindow::ExternalReal(Box::new(conversation), label),
             deadline: world.deadline,
             seat_history: world.seat_history.clone(),
         }
@@ -1037,7 +1038,7 @@ impl Member {
     fn substitute(&self) -> Result<&SubstituteWindow> {
         match &self.window {
             MemberWindow::Substitute(window) => Ok(window),
-            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => {
                 Err(io::Error::other("requires a substitute window").into())
             }
         }
@@ -1059,7 +1060,7 @@ impl Member {
     pub(crate) fn agent_mode(&self) -> AgentMode {
         match self.window {
             MemberWindow::Substitute(_) => AgentMode::Substitute,
-            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => AgentMode::Real,
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => AgentMode::Real,
         }
     }
 
@@ -1083,7 +1084,7 @@ impl Member {
                 invoke_peer(&mut window.cli, self.deadline, args, stdin).await
             }
             MemberWindow::Real(window) => window.conversation.cli_response(args, stdin).await,
-            MemberWindow::ExternalReal(window) => window.cli_response(args, stdin).await,
+            MemberWindow::ExternalReal(window, _) => window.cli_response(args, stdin).await,
         }
     }
 
@@ -1328,6 +1329,9 @@ impl Member {
     }
 
     pub(crate) fn external_label(&self) -> Option<&str> {
+        if let MemberWindow::ExternalReal(_, label) = &self.window {
+            return Some(label);
+        }
         let window = self.substitute().ok()?;
         window
             .terminal
@@ -1338,7 +1342,7 @@ impl Member {
     pub(crate) fn provider_pid(&self) -> Result<u32> {
         if matches!(
             self.window,
-            MemberWindow::Real(_) | MemberWindow::ExternalReal(_)
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(..)
         ) {
             return Ok(self.pid);
         }
@@ -1357,7 +1361,7 @@ impl Member {
         let terminal = match self.window {
             MemberWindow::Substitute(window) => window.terminal,
             MemberWindow::Real(window) => return window.stop().await,
-            MemberWindow::ExternalReal(_) => return Ok(()),
+            MemberWindow::ExternalReal(..) => return Ok(()),
         };
         let Some(terminal) = terminal else {
             return Ok(());
@@ -1434,7 +1438,7 @@ impl Member {
 
     pub async fn await_turn_after(&self, text: &str) -> Result<()> {
         match &self.window {
-            MemberWindow::ExternalReal(window) => window.await_turn_after(text).await,
+            MemberWindow::ExternalReal(window, _) => window.await_turn_after(text).await,
             MemberWindow::Real(window) => window.conversation.await_turn_after(text).await,
             MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
         }
@@ -1479,7 +1483,7 @@ impl Member {
                     MemberWindow::Substitute(window) => {
                         window.input.accept().await?;
                     }
-                    MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+                    MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => {
                         flush.tick().await;
                     }
                 }
@@ -1546,7 +1550,7 @@ impl Member {
                 .into_iter()
                 .map(|input| input.text)
                 .collect()),
-            MemberWindow::ExternalReal(window) => Ok(window
+            MemberWindow::ExternalReal(window, _) => Ok(window
                 .inputs()?
                 .into_iter()
                 .map(|input| input.text)

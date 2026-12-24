@@ -69,6 +69,17 @@ impl Session {
                         .ok_or_else(|| io::Error::other("the terminal host was stopped"))?;
                     let pane = host.workspace_pane(world.root()).await?;
                     host.invoke(&["pane", "rename", &pane, name]).await?;
+                    if world.agents() == azami_e2e::world::AgentMode::Real {
+                        if !environment.is_empty() {
+                            return Err(io::Error::other(
+                                "the real hosted agent does not support substitute controls",
+                            )
+                            .into());
+                        }
+                        return host
+                            .start_real_member(world, provider, name, &pane, false)
+                            .await;
+                    }
                     let launch = |command| -> std::pin::Pin<
                         Box<dyn std::future::Future<Output = Result<()>> + '_>,
                     > { Box::pin(host.launch(&pane, command)) };
@@ -563,7 +574,7 @@ impl Session {
             deadline,
         )
         .with_turn_completion(launch.finish_turn);
-        Ok(provider.external_conversation(conversation, pid, world))
+        Ok(provider.external_conversation(conversation, pid, name.to_owned(), world))
     }
 
     pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {

@@ -125,9 +125,6 @@ async fn main() -> azami_e2e::Result<()> {
                     worker_start::run(binary, &peer, &herdr, providers[0], providers[1]).await
                 }
                 TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
-                "message/write" if mode == AgentMode::Real => {
-                    message::write::real_message(binary, &peer, &herdr, &providers).await
-                }
                 TASK_CREATE if mode == AgentMode::Real => {
                     task_create::first_real_task(binary, &peer, &herdr, &providers).await
                 }
@@ -168,9 +165,9 @@ fn list_scenarios() {
     println!("{MEMBER_DELETE}\t@substitute");
     println!("{MEMBER_MOVE}\t@substitute\t@distinct");
     println!("{MEMBER_SHOW}\t@substitute");
-    println!("{SERVER_RESTART}\t@substitute");
+    println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
-    println!("{WORKER_RESTART}\t@substitute");
+    println!("{WORKER_RESTART}");
     println!("{WORKER_START}\t@substitute");
     for scenario in TASK_ACTIONS {
         if scenario == TASK_CREATE {
