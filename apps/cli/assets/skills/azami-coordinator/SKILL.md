@@ -18,7 +18,7 @@ Verify your seat with `azami member show` and the Formation. Disambiguate with `
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
+Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. A successful close or membership batch is committed. Old delivery offers may still reach the prior seat until withdrawal. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
 azami --json task create --team '[TEAM ID]' '[ROLE OR MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'

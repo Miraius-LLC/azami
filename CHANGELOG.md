@@ -28,6 +28,8 @@
 
 ### Improvements
 
+- **Get closure and seating results without waiting for delivery cleanup.** Team close and membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
+
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
 - **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.

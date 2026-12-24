@@ -759,6 +759,46 @@ impl Storage {
         Ok(windows.into_iter().collect())
     }
 
+    /// Find tracked placements retired before the given seating command.
+    ///
+    /// # Errors
+    /// Returns a storage error if placement history cannot be read.
+    pub async fn retired_direct_placements(
+        &self,
+        placements: &HashSet<String>,
+        before: i64,
+    ) -> Result<HashSet<String>, MessageError> {
+        if placements.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut read = self.begin_ledger_read().await?;
+        let result = async {
+            let mut retired = HashSet::new();
+            for placement in placements {
+                let is_retired = query!(&mut read, |conn| {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (
+                             SELECT 1 FROM azami_ledger_events e
+                             WHERE e.event_id = $1 AND e.sequence < $2
+                               AND NOT EXISTS (SELECT 1 FROM azami_delivery_seats s
+                                   WHERE s.team_id = e.run_id AND s.placement_event_id = e.event_id)
+                         )",
+                    )
+                    .bind(placement)
+                    .bind(before)
+                    .fetch_one(conn)
+                })
+                .map_err(|_| LedgerError::Read)?;
+                if is_retired {
+                    retired.insert(placement.clone());
+                }
+            }
+            Ok(retired)
+        }
+        .await;
+        read.finish(result).await.map_err(Into::into)
+    }
+
     /// Read current placements for withdrawing stale direct offers after seating changes.
     ///
     /// # Errors

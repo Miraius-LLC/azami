@@ -68,6 +68,9 @@ order. They preserve each Member and session. Azami validates a swap as one
 plan and rejects the whole batch if any entry fails validation. Unfinished
 Tasks and unresolved input still block Role changes. Delete removes the
 explicitly named seats and preserves their history. Retired Member IDs cannot be reused.
+Azami confirms the committed plan before waiting for delivery cleanup. A Message
+already offered to an old seat may still arrive before its withdrawal reaches
+the Worker.
 
 The CLI has no command to apply a combined replacement plan, load a plan
 file, or hand over Tasks.
@@ -187,7 +190,11 @@ azami team close 'run:example' --command-id close-team-1
 ```
 
 The target is required even with one seat. All Tasks must be terminal and input
-uncertainty resolved. For Operator use, add `--operator` and explicit scoped
+uncertainty resolved. Success confirms the Team closed. The Server withdraws
+old delivery offers separately. New claims cannot use the closed Team's seats.
+A Message offered before closure can still arrive until withdrawal.
+
+For Operator use, add `--operator` and explicit scoped
 targets; missing Member authority never selects an available Operator token.
 Input abandonment is Operator-only and documented under
 [CLI recovery](conventions/cli.md#failure-codes-and-recovery).

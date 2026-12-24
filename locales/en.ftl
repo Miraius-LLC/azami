@@ -645,7 +645,7 @@ cli-example-team-create =
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
 cli-command-team-rename = Rename a Team using its immutable Team ID.
-cli-command-team-close = Close an explicit Team that satisfies its closure conditions.
+cli-command-team-close = Close an explicit Team that satisfies its closure conditions. Success confirms closure while withdrawal of old deliveries continues.
 
 cli-command-team-list = List active same-owner Teams across machines.
 
@@ -658,7 +658,7 @@ cli-message-recipient-candidates = Available recipients (Member | Role)
 
 cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use team show for vacant Roles from the Formation and later additions. Use pane list for window labels.
 
-cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
+cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs. Success confirms removal while withdrawal of old deliveries continues.
 
 cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
 cli-option-member-move-command-id = For a seat move or fresh launch, use the original Command ID only to look up the result. For a Role move, use the same ID and inputs to reconcile the batch.
