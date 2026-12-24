@@ -1,8 +1,5 @@
 //! Runs the Windows proof path with real process ancestry and a loopback Ledger.
 
-#[path = "../tests/support/fixture_operator.rs"]
-mod fixture_operator;
-
 use std::{
     path::Path,
     process::Stdio,
@@ -42,6 +39,7 @@ const PANE: &str = "fixture-pane";
 const TEAM: &str = "run:windows-seat-fixture";
 const TASK: &str = "task:windows-task-fixture";
 const KEY: [u8; 32] = [11; 32];
+const LAUNCH: [u8; 16] = [2; 16];
 
 fn child(mode: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
@@ -132,7 +130,7 @@ async fn owner() {
         &pipe,
         Hello::Owner {
             key: &KEY,
-            id: &[2; 16],
+            id: &LAUNCH,
             pane: PANE,
             provider_pid: pid,
             provider_image: image,
@@ -361,7 +359,6 @@ async fn loopback(parent: &Path, jobs: &mut JoinSet<()>) -> (String, String) {
         ),
     )
     .unwrap();
-    fixture_operator::FixtureOperator::register(&database, &origin, "fixture-operator").await;
     let config = azami_server::Config::load(Some(&config), None, None).unwrap();
     let (ready, mut started) = mpsc::unbounded_channel();
     let mut hooks = azami_core::Hooks::default();
@@ -413,12 +410,6 @@ async fn exercise() {
     );
 
     let worker = Client::new(&origin, 2_000, Credential::Worker(bearer.into())).unwrap();
-    let operator = Client::new(
-        &origin,
-        2_000,
-        Credential::Client("fixture-operator".into()),
-    )
-    .unwrap();
     let shell = Process::open(std::process::id()).unwrap();
     let provider = Arc::new(AtomicU32::new(0));
     let foreground = Arc::clone(&provider);
@@ -488,22 +479,24 @@ async fn exercise() {
         "the shell is outside the owned conversation"
     );
 
+    let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(LAUNCH));
+    let source =
+        azami_cli::enrolled_create_source((PANE, &session), &"windows-seat-fixture").unwrap();
     let pane = loop {
-        let view = operator.read_picker_view(Default::default()).await.unwrap();
-        if let Some(pane) = view
-            .panes
-            .into_iter()
-            .find(|p| p.pane.pane_id == PANE && p.binding_revision.is_some())
-        {
-            break pane;
+        match azami_cli::read_enrolled_panes(&worker, &source).await {
+            Ok(view) => {
+                break view
+                    .panes
+                    .into_iter()
+                    .find(|pane| pane.pane.pane_id == PANE)
+                    .unwrap();
+            }
+            Err(azami_client::ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationUnavailable(_),
+            )) => tokio::time::sleep(Duration::from_millis(25)).await,
+            Err(error) => panic!("reading enrolled fixture panes: {error:?}"),
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
     };
-    let source = azami_cli::enrolled_create_source(
-        (PANE, &pane.pane.session.session_id),
-        &"windows-seat-fixture",
-    )
-    .unwrap();
     let team = worker.start_run(StartRunRequest {
         command_id: "windows-seat-fixture".into(), team_name: "windows-seat-fixture".into(),
         formation_toml: "version = 1\nid = 'windows-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
