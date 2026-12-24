@@ -1,7 +1,38 @@
 use std::path::Path;
 
 use crate::world::{departure::*, formation::SeatedTeam};
-use crate::{Result, providers::Provider};
+use crate::{Member, Result, providers::Provider};
+
+/// Verify the saved Member, its published pane and the original waiting Message.
+pub async fn verify_reopened_member(
+    coordinator: &mut Member,
+    reopened: &mut Member,
+    team: &str,
+    member: &str,
+    pane: &str,
+    delivery: (&str, &str),
+) -> Result<()> {
+    let status = reopened
+        .invoke(&["member", "show", "--team", team], None)
+        .await?;
+    let actor = &status["result"]["contexts"][0]["actor"];
+    if actor["member_id"] != member || actor["team_id"] != team {
+        return Err(std::io::Error::other(format!(
+            "the reopened conversation did not show Member {member}: {status}"
+        ))
+        .into());
+    }
+    let observed = own_pane(reopened, team, member).await?;
+    if observed != pane {
+        return Err(std::io::Error::other(format!(
+            "reopened Member {member} has pane {observed}, expected {pane}"
+        ))
+        .into());
+    }
+    let (message, body) = delivery;
+    reopened.await_input_line(body).await?;
+    confirm_delivery(coordinator, team, member, message).await
+}
 
 pub(crate) async fn close_window(
     binary: &Path,

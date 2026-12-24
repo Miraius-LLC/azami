@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use crate::world::{departure::*, formation::SeatedTeam};
-use crate::{Result, providers::Provider};
+use crate::{
+    Member, Result, World,
+    providers::{HeldTurn, Provider},
+};
 
 pub(crate) async fn run(
     binary: &Path,
@@ -106,15 +109,6 @@ async fn replace_agent(
     destination: &Provider,
     incident: Incident,
 ) -> Result<()> {
-    use crate::scenarios::task::{create, list, write};
-    use crate::{World, providers::has_task_input};
-
-    const ACTIVE: &str = "Replacement fixture: Task already underway.";
-    const WAITING: &str = "Replacement fixture: Task awaiting first input.";
-    const MESSAGE: &str = "Replacement fixture: Message awaiting first input.";
-    const PROGRESS: &str = "Replacement fixture: original agent started work.";
-    const REPORT: &str = "Replacement fixture: replacement finished the same Task.";
-
     let mut world = World::start(binary, peer).await?;
     world.start_worker().await?;
     let accepted = matches!(incident, Incident::Accepted);
@@ -130,6 +124,70 @@ async fn replace_agent(
         destination.start(&world, "observer").await?,
     ];
     let team = SeatedTeam::create(&world, &mut windows, "replacement").await?;
+    let checked = check_replacement(
+        &world,
+        windows,
+        team,
+        incident,
+        held,
+        Destination::Ordinary(destination),
+    )
+    .await;
+    let finished = world.finish().await;
+    checked.and(finished)
+}
+
+const MESSAGE: &str = "Replacement fixture: Message awaiting first input.";
+
+enum Destination<'a> {
+    Ordinary(&'a Provider),
+    External {
+        member: Box<Member>,
+        label: String,
+        pane: String,
+    },
+}
+
+/// Move active work to an already published replacement in an external terminal.
+pub async fn replace_live_agent(
+    world: &World,
+    windows: [Member; 3],
+    team: SeatedTeam,
+    replacement: Member,
+    label: String,
+    pane: String,
+) -> Result<()> {
+    check_replacement(
+        world,
+        windows,
+        team,
+        Incident::Live,
+        None,
+        Destination::External {
+            member: Box::new(replacement),
+            label,
+            pane,
+        },
+    )
+    .await
+}
+
+async fn check_replacement(
+    world: &World,
+    windows: [Member; 3],
+    team: SeatedTeam,
+    incident: Incident,
+    held: Option<Box<dyn HeldTurn>>,
+    destination: Destination<'_>,
+) -> Result<()> {
+    use crate::providers::has_task_input;
+    use crate::scenarios::task::{create, list, write};
+    const ACTIVE: &str = "Replacement fixture: Task already underway.";
+    const WAITING: &str = "Replacement fixture: Task awaiting first input.";
+    const PROGRESS: &str = "Replacement fixture: original agent started work.";
+    const REPORT: &str = "Replacement fixture: replacement finished the same Task.";
+
+    let accepted = matches!(incident, Incident::Accepted);
     let [mut lead, mut old, observer] = windows;
     let id = &team.id;
     let member = &team.reviewer_id;
@@ -148,7 +206,7 @@ async fn replace_agent(
 
     if matches!(incident, Incident::SendWhileAbsent) {
         old.end_conversation().await?;
-        wait_for_departure(&world, &mut lead, &old_target).await?;
+        wait_for_departure(world, &mut lead, &old_target).await?;
     }
     // Park the endpoint without ending the conversation so pending input is
     // distinct from the Task already started by the original agent.
@@ -172,12 +230,12 @@ async fn replace_agent(
     }
     if accepted {
         old.end_conversation().await?;
-        wait_for_departure(&world, &mut lead, &old_target).await?;
+        wait_for_departure(world, &mut lead, &old_target).await?;
     }
     let waiting_task = create::issue(&mut lead, &recipient, WAITING).await?;
     if matches!(incident, Incident::ExitWithPending) {
         old.end_conversation().await?;
-        wait_for_departure(&world, &mut lead, &old_target).await?;
+        wait_for_departure(world, &mut lead, &old_target).await?;
     }
     let view = team_status(&mut lead, id).await?;
     let original_seat = member_rows(&view).find(|row| row["member_id"] == *member);
@@ -192,14 +250,21 @@ async fn replace_agent(
     let waiting_task_row = list::entry(&tasks, &waiting_task)?;
     println!("EVIDENCE waiting Message {sent}; waiting Task {waiting_task_row}");
 
-    let mut next = destination.start(&world, "next").await?;
-    let next_target = ready_target(&world, &mut next).await?;
+    let (mut next, next_target, selector) = match destination {
+        Destination::Ordinary(provider) => {
+            let mut next = provider.start(world, "next").await?;
+            let target = ready_target(world, &mut next).await?;
+            (next, target.clone(), target)
+        }
+        Destination::External {
+            member,
+            label,
+            pane,
+        } => (*member, pane, label),
+    };
     assert_unseated(&mut next).await?;
     let moved = lead
-        .invoke(
-            &["member", "move", member, &next_target, "--team", id],
-            None,
-        )
+        .invoke(&["member", "move", member, &selector, "--team", id], None)
         .await;
     let mut final_windows = [lead, next, observer];
     let [lead, next, ..] = &mut final_windows;
@@ -320,7 +385,6 @@ async fn replace_agent(
     for window in final_windows.into_iter().chain([old]) {
         window.stop().await?;
     }
-    world.finish().await?;
     outcome.and(common).and(isolated)
 }
 
