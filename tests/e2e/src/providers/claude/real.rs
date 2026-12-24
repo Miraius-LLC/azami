@@ -1,9 +1,9 @@
 //! Launch and observe a foreground Claude Code conversation.
 
-#[path = "../../../support/mock_model/claude.rs"]
+#[path = "../../../../support/mock_model/claude.rs"]
 mod messages;
 
-use super::{ConversationInput, ModelState, completed_lines, rollout_files};
+use crate::real::{ConversationInput, ModelState, completed_lines, rollout_files};
 use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
 use std::{fs, io, net::SocketAddr, os::unix::fs::DirBuilderExt as _, path::Path, sync::Arc};

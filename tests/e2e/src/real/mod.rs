@@ -1,7 +1,5 @@
 //! Local models and launch isolation for real provider adapters.
 
-pub mod claude;
-pub mod codex;
 mod conversation;
 
 pub use conversation::RealConversation;
@@ -117,7 +115,7 @@ impl ModelState {
             .any(|prompt| prompt.contains(body))
     }
 
-    async fn next(&self, user_text: &[&str]) -> Option<(String, String)> {
+    pub(crate) async fn next(&self, user_text: &[&str]) -> Option<(String, String)> {
         self.seen
             .lock()
             .unwrap()
@@ -184,7 +182,7 @@ pub struct ConversationInput {
     pub text: String,
 }
 
-fn rollout_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn rollout_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
     if !directory.exists() {
         return Ok(Vec::new());
     }
@@ -202,7 +200,9 @@ fn rollout_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn completed_lines(contents: &str) -> impl Iterator<Item = io::Result<serde_json::Value>> + '_ {
+pub(crate) fn completed_lines(
+    contents: &str,
+) -> impl Iterator<Item = io::Result<serde_json::Value>> + '_ {
     contents
         .split_inclusive('\n')
         .filter(|line| line.ends_with('\n'))

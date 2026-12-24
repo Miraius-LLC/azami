@@ -1,3 +1,5 @@
+pub mod real;
+
 use std::{env, ffi::OsString, io, sync::Arc};
 
 use futures_util::{SinkExt as _, StreamExt as _};

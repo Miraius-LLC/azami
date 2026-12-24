@@ -2,8 +2,8 @@ use std::{ffi::OsString, future::Future, io, path::Path, pin::Pin};
 
 use crate::{Member, Result, World, world::AgentMode};
 
-mod claude;
-mod codex;
+pub mod claude;
+pub mod codex;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 type Launch = for<'a> fn(&'a World, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;

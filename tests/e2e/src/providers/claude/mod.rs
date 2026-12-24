@@ -1,3 +1,5 @@
+pub mod real;
+
 use std::{env, ffi::OsString, io, process::Stdio};
 
 use serde_json::{Value, json};

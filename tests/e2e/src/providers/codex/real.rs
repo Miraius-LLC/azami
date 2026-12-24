@@ -1,9 +1,9 @@
 //! Launch and observe an Azami-owned Codex conversation.
 
-#[path = "../../../support/mock_model/codex.rs"]
+#[path = "../../../../support/mock_model/codex.rs"]
 mod responses;
 
-use super::{ConversationInput, ModelState, completed_lines, rollout_files};
+use crate::real::{ConversationInput, ModelState, completed_lines, rollout_files};
 use axum::{
     Json, Router,
     extract::State,

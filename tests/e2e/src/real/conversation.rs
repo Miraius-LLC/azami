@@ -86,7 +86,7 @@ impl Conversation for RealConversation<'_> {
             // The model request and the agent's transcript may be written in either order.
             let mut flush = tokio::time::interval(Duration::from_millis(20));
             loop {
-                if self.contains(marker)? {
+                if self.input_count(|text| text.contains(marker))? {
                     return Ok(());
                 }
                 tokio::select! {
@@ -97,10 +97,6 @@ impl Conversation for RealConversation<'_> {
         })
         .await
         .map_err(|_| io::Error::other("recorded input did not reach the real conversation"))?
-    }
-
-    fn contains(&self, marker: &str) -> Result<bool> {
-        self.input_count(|text| text.contains(marker))
     }
 
     fn has_input_line(&self, body: &str) -> Result<bool> {
