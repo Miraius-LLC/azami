@@ -7,8 +7,6 @@ use tokio::{
     process::Command,
 };
 
-use crate::providers::{claude, codex};
-
 pub async fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().collect();
     let first = args.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
@@ -18,14 +16,8 @@ pub async fn run() -> io::Result<()> {
             rustix::process::ioctl_tiocsctty(io::stdin())?;
             Err(std::process::Command::new(&args[2]).args(&args[3..]).exec())
         }
-        "claude-peer" => claude::serve().await,
-        "app-server" => codex::serve(args[3].to_str().ok_or_else(invalid)?).await,
         "--remote" => cli_control().await,
-        "queue" => {
-            println!("Add an item to the Codex queue");
-            Ok(())
-        }
-        _ => Err(invalid()),
+        _ => crate::providers::peer(&args[1..]).await,
     }
 }
 

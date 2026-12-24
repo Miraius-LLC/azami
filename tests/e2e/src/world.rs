@@ -45,6 +45,7 @@ pub struct World {
     pub peer: PathBuf,
     pub deadline: Instant,
     origin: String,
+    agents: AgentMode,
     postgres: Option<Child>,
     root: tempfile::TempDir,
 }
@@ -79,8 +80,7 @@ impl World {
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
         if agents == AgentMode::Substitute {
-            rustix::fs::link(&peer, path.join("bin/codex"))?;
-            rustix::fs::link(&peer, path.join("bin/claude"))?;
+            crate::providers::stage_substitutes(&path, &peer)?;
         }
         #[cfg(target_os = "macos")]
         fs::write(
@@ -146,6 +146,7 @@ impl World {
             peer,
             deadline,
             origin,
+            agents,
             postgres,
             root,
         };
@@ -155,6 +156,10 @@ impl World {
 
     pub fn origin(&self) -> &str {
         &self.origin
+    }
+
+    pub fn agents(&self) -> AgentMode {
+        self.agents
     }
 
     pub fn binary(&self) -> &Path {
@@ -337,7 +342,6 @@ impl World {
             .env("AZAMI_E2E_BINARY", &self.binary)
             .env("AZAMI_E2E_TRANSCRIPT", &transcript)
             .env("AZAMI_E2E_INPUT_EVENT", directory.join("input.sock"))
-            .env("AZAMI_E2E_CLAUDE_SOCKET", directory.join("claude.sock"))
             .stdout(fs::File::create(directory.join("stdout.log"))?)
             .stderr(fs::File::create(directory.join("stderr.log"))?);
         if std::env::var("AZAMI_E2E_DROP_INPUT").as_deref() == Ok(name) {

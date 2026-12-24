@@ -1,4 +1,4 @@
-use std::{env, io, process::Stdio};
+use std::{env, ffi::OsString, io, process::Stdio};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -9,7 +9,22 @@ use tokio::{
 
 use crate::peer::{cli_control, discards_input, invalid, record_input, variable};
 
-#[path = "../../../support/claude_peer.rs"]
+use super::{PeerResult, Provider};
+
+pub(super) const PROVIDER: Provider = Provider {
+    id: "claude-code",
+    name: "Claude Code",
+    substitute: "claude",
+    launch: |world, name, environment| Box::pin(start(world, name, environment)),
+    real: None,
+    peer,
+};
+
+fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
+    (args.first()?.as_os_str() == "claude-peer").then(|| Box::pin(serve()) as PeerResult<'_>)
+}
+
+#[path = "../../../../support/claude_peer.rs"]
 mod registration;
 
 pub(crate) async fn serve() -> io::Result<()> {
@@ -64,12 +79,17 @@ use crate::{Member, Result, World};
 
 pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> Result<Member> {
     let session = uuid::Uuid::new_v4().to_string();
+    let socket = world.root().join(name).join("claude.sock");
+    let socket = socket.to_str().ok_or_else(invalid)?;
     let mut environment = environment.to_vec();
-    environment.push(("CLAUDE_CODE_SESSION_ID", session.as_str()));
+    environment.extend([
+        ("CLAUDE_CODE_SESSION_ID", session.as_str()),
+        ("AZAMI_E2E_CLAUDE_SOCKET", socket),
+    ]);
     world
         .member(
             name,
-            &world.root().join("bin/claude"),
+            &world.root().join("bin").join(PROVIDER.substitute),
             &["claude-peer"],
             &environment,
         )

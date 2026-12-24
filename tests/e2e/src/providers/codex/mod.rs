@@ -1,4 +1,4 @@
-use std::{env, io, sync::Arc};
+use std::{env, ffi::OsString, io, sync::Arc};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
@@ -10,6 +10,34 @@ use tokio::{
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use crate::peer::{discards_input, invalid, record_input};
+
+use super::{PeerResult, Provider};
+
+pub(super) const PROVIDER: Provider = Provider {
+    id: "codex",
+    name: "Codex",
+    substitute: "codex",
+    launch: |world, name, environment| Box::pin(start(world, name, environment)),
+    real: None,
+    peer,
+};
+
+fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
+    match args.first()?.to_str()? {
+        "app-server" => Some(Box::pin(async {
+            let address = args
+                .get(2)
+                .and_then(|value| value.to_str())
+                .ok_or_else(invalid)?;
+            serve(address).await
+        })),
+        "queue" => Some(Box::pin(async {
+            println!("Add an item to the Codex queue");
+            Ok(())
+        })),
+        _ => None,
+    }
+}
 
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;

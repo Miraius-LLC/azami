@@ -1,16 +1,21 @@
-use std::{future::Future, pin::Pin};
+use std::{ffi::OsString, future::Future, io, path::Path, pin::Pin};
 
-use crate::{Member, Result, World};
+use crate::{Member, Result, World, world::AgentMode};
 
-pub(crate) mod claude;
-pub(crate) mod codex;
+mod claude;
+mod codex;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 type Launch = for<'a> fn(&'a World, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;
+type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 
 pub struct Provider {
+    id: &'static str,
     pub name: &'static str,
+    substitute: &'static str,
     launch: Launch,
+    real: Option<Launch>,
+    peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
 }
 
 impl Provider {
@@ -24,17 +29,59 @@ impl Provider {
         name: &str,
         environment: &[(&str, &str)],
     ) -> Result<Member> {
-        (self.launch)(world, name, environment).await
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
+        launch(world, name, environment).await
+    }
+
+    fn launcher(&self, mode: AgentMode) -> Option<Launch> {
+        match mode {
+            AgentMode::Substitute => Some(self.launch),
+            AgentMode::Real => self.real,
+        }
     }
 }
 
-pub const PROVIDERS: &[Provider] = &[
-    Provider {
-        name: "Claude",
-        launch: |world, name, environment| Box::pin(claude::start(world, name, environment)),
-    },
-    Provider {
-        name: "Codex",
-        launch: |world, name, environment| Box::pin(codex::start(world, name, environment)),
-    },
-];
+pub const PROVIDERS: &[Provider] = &[claude::PROVIDER, codex::PROVIDER];
+
+/// Select adapters by the names of the product's data files, without loading
+/// an Azami library or parsing agent-specific configuration.
+pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
+    let definitions =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/agent-runtime/definitions");
+    let mut files = std::fs::read_dir(definitions)?.collect::<io::Result<Vec<_>>>()?;
+    files.sort_by_key(std::fs::DirEntry::file_name);
+    let mut available = Vec::new();
+    for entry in files {
+        let path = entry.path();
+        if path.extension().is_none_or(|suffix| suffix != "toml") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|id| id.to_str()) else {
+            continue;
+        };
+        match PROVIDERS
+            .iter()
+            .find(|provider| provider.id == id && provider.launcher(mode).is_some())
+        {
+            Some(provider) => available.push(provider),
+            None => println!("SKIP {id}: no {mode:?} agent launcher is registered"),
+        }
+    }
+    Ok(available)
+}
+
+pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<()> {
+    for provider in PROVIDERS {
+        rustix::fs::link(peer, root.join("bin").join(provider.substitute))?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
+    match PROVIDERS.iter().find_map(|provider| (provider.peer)(args)) {
+        Some(run) => run.await,
+        None => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
