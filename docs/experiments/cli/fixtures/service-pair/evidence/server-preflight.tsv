@@ -1,0 +1,48 @@
+sample	server-restart	0	base	0	14179667	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-restart	0	base	58231875
+sample	server-stop	0	base	0	7863542	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-stop	0	base	10783292
+sample	server-restart	0	candidate	0	13507333	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-restart	0	candidate	56590458
+sample	server-stop	0	candidate	0	7495500	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-stop	0	candidate	10304500
+sample	server-restart	1	candidate	0	12935875	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-restart	1	candidate	54556250
+sample	server-stop	1	candidate	0	7304166	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-stop	1	candidate	9992041
+sample	server-restart	1	base	0	13107708	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-restart	1	base	55439875
+sample	server-stop	1	base	0	7362458	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-stop	1	base	10326708
+sample	server-restart	2	base	0	13272209	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-restart	2	base	54491250
+sample	server-stop	2	base	0	7372625	7.75 7.36 6.68	7.75 7.36 6.68
+complete	server-stop	2	base	10296291
+sample	server-restart	2	candidate	0	13115583	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	2	candidate	55863750
+sample	server-stop	2	candidate	0	7600375	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	2	candidate	10624250
+sample	server-restart	3	candidate	0	13306167	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	3	candidate	56228667
+sample	server-stop	3	candidate	0	7425708	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	3	candidate	10337375
+sample	server-restart	3	base	0	12979208	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	3	base	55410625
+sample	server-stop	3	base	0	7364125	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	3	base	10418708
+sample	server-restart	4	base	0	13396416	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	4	base	55207666
+sample	server-stop	4	base	0	7454709	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	4	base	10482459
+sample	server-restart	4	candidate	0	13002417	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	4	candidate	55174708
+sample	server-stop	4	candidate	0	7426042	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	4	candidate	10445625
+sample	server-restart	5	candidate	0	12981917	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	5	candidate	54948209
+sample	server-stop	5	candidate	0	7359041	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	5	candidate	10278916
+sample	server-restart	5	base	0	13142000	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-restart	5	base	55764000
+sample	server-stop	5	base	0	7464208	7.29 7.27 6.65	7.29 7.27 6.65
+complete	server-stop	5	base	10346667
