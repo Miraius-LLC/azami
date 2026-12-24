@@ -1209,9 +1209,10 @@ async fn committed_member_command(
             if !registered {
                 return Ok(None);
             }
-            let role_alias = if let Some(selector) =
-                task_recipient.filter(|selector| *selector != task.member.0)
-            {
+            let role_alias = if let Some(selector) = task_recipient.filter(|selector| {
+                let (value, exact) = azami_formation::split_member_selector(selector);
+                !exact && value != task.member.0
+            }) {
                 let original = Run::replay(
                     &rows[..index]
                         .iter()

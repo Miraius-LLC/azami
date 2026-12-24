@@ -2773,6 +2773,10 @@ async fn check_recipient_roles(database: Option<&str>) {
     assert_eq!(recovered["result"]["task_id"], task["result"]["task_id"]);
     let retried = successful_member(&fixture, binary, PANE, &scoped, None).await;
     assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
+    let mut exact = scoped;
+    exact[2] = "id=reviewer";
+    let retried = successful_member(&fixture, binary, PANE, &exact, None).await;
+    assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
     let store = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -3732,6 +3736,59 @@ async fn unknown_report_keeps_the_task_history_command() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn closure_refusals_offer_commands_for_the_selected_team_and_task() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let task = "task:matrix-task";
+    let inspect = format!("azami team show '{TEAM}'");
+    let cancel = format!("azami task cancel '{task}' --team='{TEAM}' --reason 'REASON'");
+    for (args, code, next, copy) in [
+        (
+            &["task", "close", task, "--team", TEAM][..],
+            "task_result_required",
+            cancel.as_str(),
+            "replace REASON",
+        ),
+        (
+            &["team", "close", TEAM],
+            "team_has_open_tasks",
+            inspect.as_str(),
+            "azami task cancel",
+        ),
+        (
+            MEMBER_DELETE,
+            "member_has_open_tasks",
+            inspect.as_str(),
+            "azami task close",
+        ),
+        (
+            &["member", "delete", "missing", "--team", TEAM],
+            "invalid_arguments",
+            inspect.as_str(),
+            "No seated Member in this Team matches missing",
+        ),
+    ] {
+        let (status, failure) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert!(!status.success(), "{failure}");
+        assert_eq!(failure["code"], code, "{failure}");
+        assert_eq!(
+            failure["next_commands"],
+            serde_json::json!([next]),
+            "{failure}"
+        );
+        assert!(
+            failure["message"].as_str().unwrap().contains(copy),
+            "{failure}"
+        );
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_close_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3812,10 +3869,24 @@ async fn task_create_uses_input_not_team_selection_to_choose_lookup() {
     assert_eq!(history(&storage).await.len(), before.len());
 
     let no_team: Vec<_> = CREATE[..2].iter().chain(&CREATE[4..]).copied().collect();
-    let created = successful_member(&fixture, binary, PANE, &no_team, None).await;
+    let mut exact = no_team.clone();
+    exact[2] = "id=reviewer";
+    exact.extend(["--team", "entry-compat"]);
+    let mut role_as_id = exact.clone();
+    role_as_id[2] = "id=review";
+    let (rc, error) = fixture
+        .invoke_from(binary, PANE, &role_as_id, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(5), "{error}");
+    assert_eq!(error["code"], "message_destination_unavailable", "{error}");
+    assert_eq!(history(&storage).await.len(), before.len());
+
+    let created = successful_member(&fixture, binary, PANE, &exact, None).await;
     assert_eq!(created["result"]["task_id"], "task:matrix-task");
-    let replay = successful_member(&fixture, binary, PANE, CREATE, None).await;
-    assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);
+    for args in [&exact, &no_team] {
+        let replay = successful_member(&fixture, binary, PANE, args, None).await;
+        assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);
+    }
 
     for team in [None, Some(TEAM), Some("entry-compat")] {
         let mut args = lookup.to_vec();

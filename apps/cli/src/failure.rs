@@ -127,6 +127,10 @@ pub enum Failure {
         flag: &'static str,
         help: String,
     },
+    #[error(
+        "Provide at least one nonempty --acceptance for a new Task. Omit it when looking up a prior Task using only its Command ID."
+    )]
+    TaskAcceptanceRequired,
     #[error("Task creation accepts its details in --summary.")]
     TaskCreateInput,
 
@@ -242,6 +246,10 @@ pub enum Failure {
     },
     InvalidSeatingSelection {
         subcommand: &'static str,
+    },
+    MemberDeleteTargetNotFound {
+        target: String,
+        inspect: String,
     },
     SeatingObservationStale {
         subcommand: &'static str,
@@ -605,14 +613,14 @@ impl Failure {
                 inspect_command: Some(command),
                 ..
             }
-            | Self::RunStatus { command, .. } => {
-                command.push_str(" --operator");
+            | Self::RunStatus { command, .. }
+            | Self::TaskInputUnresolved {
+                inspect_command: command,
+                ..
             }
-            Self::TaskInputUnresolved {
-                inspect_command, ..
-            } => {
-                inspect_command.push_str(" --operator");
-            }
+            | Self::MemberDeleteTargetNotFound {
+                inspect: command, ..
+            } => command.push_str(" --operator"),
             Self::RunEnd {
                 inspect_command,
                 retry_command,
@@ -1006,6 +1014,10 @@ impl Failure {
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()
             }
+            Self::TaskInputUnresolved {
+                member_has_open_tasks: true,
+                ..
+            } => "cli-error-member-delete-open-tasks-and-input".to_owned(),
             Self::TaskInputUnresolved { closing: false, .. } => {
                 "cli-error-input-blocks-mutation".to_owned()
             }
@@ -1061,6 +1073,9 @@ impl Failure {
             } => "cli-error-invalid-initial-seating-selection".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
+            }
+            Self::MemberDeleteTargetNotFound { .. } => {
+                "cli-error-member-delete-target-not-found".to_owned()
             }
             Self::RunWrite {
                 error: ClientError::RoleAdditionUnsupported,
@@ -1140,6 +1155,10 @@ impl Failure {
                 "cli-error-positional-team-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
             )),
+            Self::MemberDeleteTargetNotFound { target, .. } => Some((
+                "cli-error-member-delete-target-not-found",
+                vec![("target", MessageValue::Text(target))],
+            )),
             Self::TeamNameAmbiguous { candidates } => Some((
                 "cli-error-team-name-ambiguous-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
@@ -1186,6 +1205,7 @@ impl Failure {
                 "cli-error-missing-target",
                 vec![("flag", MessageValue::Text(flag))],
             )),
+            Self::TaskAcceptanceRequired => Some(("cli-error-task-acceptance-required", vec![])),
             Self::ConflictingTarget { flag, .. } => Some((
                 "cli-error-conflicting-target",
                 vec![("flag", MessageValue::Text(flag))],
@@ -1474,6 +1494,7 @@ fn task_code(code: &'static str) -> &'static str {
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
+        "member-delete" => "azami member delete --help",
         "member-rebind" => "azami member move --help",
         "member-restart" => "azami member move --help",
         "start" => "azami team create --help",

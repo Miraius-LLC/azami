@@ -65,11 +65,9 @@ pub struct MessageReadArgs {
 impl MessageWriteArgs {
     /// The explicit Member destination and whether it requires an exact ID.
     pub fn recipient(&self) -> Option<(&str, bool)> {
-        self.member_target.as_deref().map(|target| {
-            target
-                .strip_prefix("id=")
-                .map_or((target, false), |id| (id, true))
-        })
+        self.member_target
+            .as_deref()
+            .map(azami_formation::split_member_selector)
     }
 }
 
