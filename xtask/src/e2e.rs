@@ -474,7 +474,7 @@ enum SceneResult {
     Skipped,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct SignalRecord {
     id: usize,
     elapsed_ms: u64,
@@ -519,20 +519,21 @@ fn failure_evidence(stdout: &str) -> String {
             }
             "missing" | "tool" | "product" => {
                 pending.remove(&record.id);
-                blocked = Some(record);
+                blocked = Some((record, last_seen.clone()));
             }
             _ => {}
         }
     }
-    let unresolved = blocked.as_ref().or_else(|| pending.values().next_back());
+    let (unresolved, observed) = match &blocked {
+        Some((failure, observed)) => (Some(failure), observed.as_ref()),
+        None => (pending.values().next_back(), last_seen.as_ref()),
+    };
     let class = match unresolved.map(|record| record.state.as_str()) {
         Some("tool") => "tool",
         Some("product") => "product",
         _ => "undetermined",
     };
-    let observed = last_seen
-        .as_ref()
-        .map_or_else(|| String::from("none recorded"), SignalRecord::describe);
+    let observed = observed.map_or_else(|| String::from("none recorded"), SignalRecord::describe);
     let missing = unresolved.map_or_else(
         || String::from("no specific signal recorded"),
         SignalRecord::describe,
@@ -661,6 +662,7 @@ mod tests {
         let fixture = concat!(
             "TRACE {\"id\":1,\"elapsed_ms\":10,\"signal\":\"fixture control prompt\",\"state\":\"seen\",\"detail\":\"submitted\"}\n",
             "TRACE {\"id\":2,\"elapsed_ms\":30,\"signal\":\"fixture CLI connection\",\"state\":\"tool\",\"detail\":\"listener closed\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":31,\"signal\":\"CLI pane/list result\",\"state\":\"seen\",\"detail\":\"exit 0\"}\n",
         );
         assert_eq!(
             failure_evidence(fixture),
