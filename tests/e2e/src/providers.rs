@@ -21,9 +21,15 @@ type Launch = for<'a> fn(
 ) -> LaunchResult<'a>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
-type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str) -> HeldLaunchResult<'a>;
+type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str, QueueReply) -> HeldLaunchResult<'a>;
 
-pub(crate) trait HeldTurn {
+#[derive(Clone, Copy)]
+enum QueueReply {
+    Send,
+    Drop,
+}
+
+pub trait HeldTurn {
     fn wait_for_queue(&self) -> ActionResult<'_>;
     fn release(&self) -> ActionResult<'_>;
 }
@@ -69,7 +75,22 @@ impl Provider {
         let launch = self
             .held_launch
             .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
-        launch(world, name, prefix).await
+        launch(world, name, prefix, QueueReply::Send).await
+    }
+
+    /// Start a substitute whose matching queue request is kept while its reply is lost.
+    /// The returned gate signals after the queue insertion and the reply connection closes.
+    pub async fn start_with_lost_queue_reply(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_launch
+            .filter(|_| world.agents() == AgentMode::Substitute)
+            .ok_or_else(|| io::Error::other("provider cannot lose a queue reply"))?;
+        launch(world, name, prefix, QueueReply::Drop).await
     }
 
     pub(crate) async fn start_with_held_receipts(
@@ -107,6 +128,21 @@ impl Provider {
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
         launch(world, name, environment, None, None).await
+    }
+
+    /// Reopen an existing session in a new or retained ordinary terminal.
+    pub async fn resume(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Option<Terminal>,
+        session: &str,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} cannot resume in this mode", self.name)))?;
+        let terminal = terminal.map(|terminal| LaunchTerminal::Reuse(Box::new(terminal)));
+        launch(world, name, &[], terminal, Some(session)).await
     }
 
     pub async fn start_in<'a>(
