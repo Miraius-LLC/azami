@@ -31,6 +31,7 @@ pub async fn departures(
         }};
     }
     match selection {
+        "member/add" => run!("reject an occupied Role", member::add::run),
         "member/delete" => run!("E18 member delete", member::delete::run),
         "member/move" => run!("E19 member move", member::r#move::run),
         "member/show" => {

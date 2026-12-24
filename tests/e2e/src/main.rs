@@ -9,6 +9,7 @@ const SCENARIOS: &[&str] = &[
     "task/read",
     "task/wait",
     "task/write",
+    "member/add",
     "member/delete",
     "member/move",
     "member/show",

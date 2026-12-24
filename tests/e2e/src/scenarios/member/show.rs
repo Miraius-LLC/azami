@@ -41,6 +41,7 @@ async fn lose_conversation(
         pending,
         ..
     } = Fixture::start(binary, peer, sender, receiver).await?;
+    let previous_session = b.session_id().map(str::to_owned);
     let terminal = if keep_window {
         Some(b.end_agent().await?)
     } else {
@@ -54,6 +55,7 @@ async fn lose_conversation(
     } else {
         receiver.start(&world, "next").await?
     };
+    assert_ne!(next.session_id(), previous_session.as_deref());
     assert_unseated(&mut next).await?;
     assert!(!next.has_input_line(PENDING)?);
     // A different conversation does not inherit authority simply by opening.
