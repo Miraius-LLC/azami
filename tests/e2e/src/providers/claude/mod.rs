@@ -27,8 +27,12 @@ pub(super) const PROVIDER: Provider = Provider {
     real: None,
     peer,
     task_prompt: None,
-    holds_turn: false,
-    defers_receipts: true,
+    held_launch: None,
+    receipt_gate: Some(super::ReceiptGate {
+        environment: defer_receipts,
+        release: |member, marker| Box::pin(release_receipt(member, marker)),
+    }),
+    input_body,
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
@@ -120,7 +124,7 @@ pub(super) async fn start(
         .map(|member| member.with_identity("claude-code", session))
 }
 
-pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {
+async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {
     let session = member
         .session_id()
         .ok_or_else(|| io::Error::other("No Claude session"))?;
@@ -134,6 +138,14 @@ pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result
         .await
 }
 
-pub(crate) fn defer_receipts(prefix: &str) -> (&str, &str) {
+fn defer_receipts(prefix: &str) -> (&str, &str) {
     ("AZAMI_E2E_DEFER_RECEIPTS", prefix)
+}
+
+fn input_body(input: &str) -> &str {
+    input
+        .split_once('\n')
+        .filter(|(opening, _)| opening.starts_with("<cross-session-message "))
+        .and_then(|(_, body)| body.strip_suffix("\n</cross-session-message>"))
+        .unwrap_or(input)
 }

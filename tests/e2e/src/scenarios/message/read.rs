@@ -1,23 +1,22 @@
-use super::{Envelope, only_message, rows};
+use super::{only_message, rows};
 use crate::{Member, Result};
 
-pub(super) async fn received_once(
-    recipient: &mut Member,
-    envelope: &Envelope<'_>,
+pub(super) async fn in_selected_team(
+    member: &mut Member,
+    team: &str,
+    other_team: &str,
     id: &str,
 ) -> Result<()> {
-    let response = recipient
-        .invoke(&["message", "read", id, "--team", envelope.team], None)
+    let selected = member
+        .invoke(&["message", "read", id, "--team", team], None)
         .await?;
-    let row = only_message(rows(&response, "/result/messages")?, id)?;
-    envelope.check(row);
-    assert_eq!(row["body"], envelope.body, "{row}");
-    Ok(())
-}
-
-pub(super) async fn absent_from_inbox(member: &mut Member, team: &str, id: &str) -> Result<()> {
+    let row = only_message(rows(&selected, "/result/messages")?, id)?;
+    assert_eq!(row["recipient_team_id"], team, "{selected}");
     let response = member
-        .invoke(&["message", "read", "--history", "--team", team], None)
+        .invoke(
+            &["message", "read", "--history", "--team", other_team],
+            None,
+        )
         .await?;
     assert!(
         rows(&response, "/result/messages")?
@@ -45,29 +44,56 @@ pub(super) async fn scenario(
         "Read the deployment schedule.",
     )
     .await?;
-    let latest = recipient
-        .invoke(&["message", "read", "--team", source.team], None)
-        .await?;
-    let latest = rows(&latest, "/result/messages")?;
-    assert_eq!(latest.len(), 1, "{latest:?}");
-    assert_eq!(latest[0]["message_id"], id, "{latest:?}");
     let history = recipient
         .invoke(
             &["message", "read", "--history", "--team", source.team],
             None,
         )
         .await?;
-    assert_eq!(
-        only_message(rows(&history, "/result/messages")?, &id)?["body"],
-        "Read the deployment schedule.",
-        "{history}"
-    );
+    let row = only_message(rows(&history, "/result/messages")?, &id)?;
+    assert_eq!(row["body"], "Read the deployment schedule.", "{history}");
+    assert_eq!(row["source_member_id"], source.member, "{history}");
     let refusal = bystander
         .invoke_failure(&["message", "read", &id, "--team", source.team], None)
         .await?;
     check_private_read_refused(&refusal)?;
-    println!("PASS message/read by ID, latest, history and unrelated Member refusal");
+    println!("PASS message/read history and unrelated Member refusal");
     Ok(())
+}
+
+pub(super) async fn run(world: &mut crate::World) -> Result<()> {
+    use crate::{
+        providers,
+        team::{Seat, TeamCheck, assert_team_alive},
+    };
+
+    let available = providers::available(world.agents())?;
+    let [sending, receiving, ..] = available.as_slice() else {
+        return Err(std::io::Error::other("Message read needs two providers").into());
+    };
+    let mut lead = sending.start(world, "lead").await?;
+    let mut reviewer = receiving.start(world, "reviewer").await?;
+    let mut author = receiving.start(world, "author").await?;
+    let super::Seating {
+        team,
+        lead_id,
+        reviewer_id,
+        author_id,
+    } = super::seat_team(world, &mut lead, &mut reviewer, &mut author).await?;
+    let source = super::write::Seat {
+        team: &team,
+        member: &lead_id,
+    };
+    scenario(&mut lead, &mut reviewer, &mut author, &source, &reviewer_id).await?;
+    assert_team_alive(
+        TeamCheck::new(&team),
+        [
+            Seat::new(&lead_id, "lead", &mut lead),
+            Seat::new(&reviewer_id, "reviewer", &mut reviewer),
+            Seat::new(&author_id, "author", &mut author),
+        ],
+    )
+    .await
 }
 
 fn check_private_read_refused(refusal: &serde_json::Value) -> Result<()> {

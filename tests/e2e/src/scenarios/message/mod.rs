@@ -1,0 +1,273 @@
+pub mod list;
+pub mod read;
+pub mod write;
+
+use std::io;
+
+use serde_json::Value;
+
+use crate::team::{Seat, TeamCheck, assert_team_alive};
+use crate::{
+    Member, Result, World,
+    providers::{self, Provider},
+    world::{departure::ready_target, formation::starts_team},
+};
+
+fn rows<'a>(value: &'a Value, pointer: &str) -> Result<&'a [Value]> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .ok_or_else(|| {
+            io::Error::other(format!("Missing Message rows at {pointer}: {value}")).into()
+        })
+}
+
+fn only_message<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {
+    let mut matching = rows.iter().filter(|row| row["message_id"] == id);
+    match (matching.next(), matching.next()) {
+        (Some(row), None) => Ok(row),
+        _ => Err(io::Error::other(format!("Expected exactly one row for {id}: {rows:?}")).into()),
+    }
+}
+
+struct Envelope<'a> {
+    team: &'a str,
+    sender: &'a str,
+    recipient: &'a str,
+    body: &'a str,
+}
+
+impl Envelope<'_> {
+    fn check(&self, row: &Value) {
+        assert_eq!(row["source_team_id"], self.team, "{row}");
+        assert_eq!(row["source_member_id"], self.sender, "{row}");
+        assert_eq!(row["recipient_team_id"], self.team, "{row}");
+        assert_eq!(row["recipient_member_id"], self.recipient, "{row}");
+    }
+}
+
+fn message_payload(input: &str) -> Option<(&str, &str)> {
+    let (text, reference) = input.rsplit_once("\n\n[azami-delivery:v3 ")?;
+    let reference = reference.strip_suffix(']')?;
+    if reference.len() != 8 || !reference.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    let body = text
+        .strip_prefix("azami message write ")
+        .map_or(Some(text), |reply| {
+            reply.split_once("\n\n").map(|(_, body)| body)
+        })?;
+    let body = body
+        .strip_prefix("[再送 / Resent delivery ")
+        .map_or(Some(body), |header| {
+            header.split_once("]\n\n").map(|(_, body)| body)
+        })?;
+    Some((body, reference))
+}
+
+fn has_message_input(member: &Member, body: &str) -> Result<bool> {
+    member
+        .has_matching_input(|input| {
+            message_payload(providers::input_body(member, input))
+                .is_some_and(|(actual, _reference)| actual == body)
+        })
+        .map_err(|error| io::Error::other(format!("Message input {body:?}: {error}")).into())
+}
+
+async fn await_message_input(member: &Member, body: &str) -> Result<()> {
+    member
+        .await_input(|| has_message_input(member, body), body)
+        .await
+}
+
+fn input_once(body: &str, recipient: &Member, other_windows: &[&Member]) -> Result<()> {
+    let copies = has_message_input(recipient, body);
+    for window in other_windows {
+        window_has_no_input(window, body)?;
+    }
+    assert!(
+        copies?,
+        "Message did not reach its destination conversation: {body}"
+    );
+    Ok(())
+}
+
+fn window_has_no_input(member: &Member, body: &str) -> Result<()> {
+    if has_message_input(member, body)? {
+        return Err(
+            io::Error::other(format!("Message reached an unrelated conversation: {body}")).into(),
+        );
+    }
+    Ok(())
+}
+
+pub async fn run(action: &str, world: &mut World) -> Result<()> {
+    match action {
+        "message/write" => write::run(world).await,
+        "message/read" => read::run(world).await,
+        "message/list" => list::run(world).await,
+        _ => Err(io::Error::other(format!("Unknown Message scene: {action}")).into()),
+    }
+}
+
+fn receipt_provider<'a>(available: &[&'a Provider]) -> Result<&'a Provider> {
+    available
+        .iter()
+        .copied()
+        .find(|provider| provider.defers_receipts())
+        .ok_or_else(|| io::Error::other("no fixture can defer a Receipt").into())
+}
+
+async fn start_author_with_held_receipts(provider: &Provider, world: &World) -> Result<Member> {
+    provider
+        .start_with_held_receipts(world, "author", "Held receipt:")
+        .await
+}
+
+struct Seating {
+    team: String,
+    lead_id: String,
+    reviewer_id: String,
+    author_id: String,
+}
+
+async fn seat_team(
+    world: &mut World,
+    lead: &mut Member,
+    reviewer: &mut Member,
+    author: &mut Member,
+) -> Result<Seating> {
+    world.start_worker().await?;
+    ready_target(world, lead).await?;
+    let team = starts_team(lead, "first-team").await?;
+    let lead_id = current_seat(lead, &team).await?;
+    let reviewer_id = seat_at(world, lead, reviewer, &team, "reviewer").await?;
+    let author_id = seat_at(world, lead, author, &team, "author").await?;
+    Ok(Seating {
+        team,
+        lead_id,
+        reviewer_id,
+        author_id,
+    })
+}
+
+async fn check_team(
+    source: &write::Seat<'_>,
+    lead: &mut Member,
+    (reviewer_id, reviewer): (&str, &mut Member),
+    (author_id, author): (&str, &mut Member),
+    check: TeamCheck<'_, Member>,
+) -> Result<()> {
+    assert_team_alive(
+        check,
+        [
+            Seat::new(source.member, "lead", lead),
+            Seat::new(reviewer_id, "reviewer", reviewer),
+            Seat::new(author_id, "author", author),
+        ],
+    )
+    .await
+}
+
+async fn current_seat(member: &mut Member, team: &str) -> Result<String> {
+    let response = member
+        .invoke(&["member", "show", "--team", team], None)
+        .await?;
+    let contexts = rows(&response, "/result/contexts")?;
+    match contexts {
+        [context] if context["actor"]["team_id"] == team => {
+            required_string(context, "/actor/member_id")
+        }
+        _ => Err(io::Error::other(format!("Expected one seat in {team}: {response}")).into()),
+    }
+}
+
+fn required_string(value: &Value, pointer: &str) -> Result<String> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("Missing value at {pointer}: {value}")).into())
+}
+
+async fn seat_at(
+    world: &World,
+    lead: &mut Member,
+    member: &mut Member,
+    team: &str,
+    role: &str,
+) -> Result<String> {
+    assign_role(world, lead, member, team, role, &["--new-role"]).await
+}
+
+async fn assign_role(
+    world: &World,
+    lead: &mut Member,
+    member: &mut Member,
+    team: &str,
+    role: &str,
+    options: &[&str],
+) -> Result<String> {
+    let target = ready_target(world, member).await?;
+    let role_at_target = format!("{role}@{target}");
+    let mut args = vec!["member", "add", "--team", team];
+    args.extend_from_slice(options);
+    args.push(&role_at_target);
+    let response = lead.invoke(&args, None).await?;
+    required_string(&response, "/result/added/0/member_id")
+}
+
+fn inventory_targets(inventory: &Value) -> Result<&[Value]> {
+    if inventory.pointer("/result/targets").is_some() {
+        return rows(inventory, "/result/targets");
+    }
+    let [context] = rows(inventory, "/result/contexts")? else {
+        return Err(io::Error::other("Expected one scoped terminal inventory").into());
+    };
+    rows(context, "/result/targets")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::message_payload;
+
+    #[test]
+    fn matches_the_whole_framed_payload() {
+        let body = "Read these notes.\nThey have two lines.";
+        let input = format!(
+            "azami message write member id='lead'\n\n{body}\n\n[azami-delivery:v3 3a827fab]"
+        );
+        assert_eq!(message_payload(&input), Some((body, "3a827fab")));
+        assert_ne!(
+            message_payload(&input).map(|(actual, _)| actual),
+            Some("Read these notes.")
+        );
+        let notice = format!(
+            "The delivery could not be confirmed.\n\n{body}\n\n[azami-delivery:v3 db9a39c5]"
+        );
+        assert_ne!(
+            message_payload(&notice).map(|(actual, _)| actual),
+            Some(body)
+        );
+        assert_eq!(message_payload(body), None);
+    }
+
+    #[test]
+    fn counts_repeated_payloads_even_when_the_delivery_reference_changes() {
+        let body = "Read these notes.";
+        let original = format!("{body}\n\n[azami-delivery:v3 3a827fab]");
+        let resend =
+            format!("[再送 / Resent delivery probe]\n\n{body}\n\n[azami-delivery:v3 db9a39c5]");
+        let inputs = [&original, &resend];
+        assert_eq!(
+            inputs
+                .into_iter()
+                .filter(|input| {
+                    message_payload(input).is_some_and(|(actual, _)| actual == body)
+                })
+                .count(),
+            2
+        );
+    }
+}
