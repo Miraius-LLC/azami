@@ -1001,8 +1001,13 @@ fn failure_evidence(stdout: &str) -> String {
     let mut last_seen = None;
     let mut blocked = None;
     let mut seat_failure = None;
+    let mut first_failed_event = None;
     for line in stdout.lines() {
-        if line.starts_with("EVENT BEGIN ") || line.starts_with("EVENT PASS ") {
+        let beginning = line.starts_with("EVENT BEGIN ");
+        if beginning || line.starts_with("EVENT PASS ") {
+            if beginning && first_failed_event.is_none() {
+                first_failed_event = seat_failure.take().or_else(|| blocked.take());
+            }
             pending.clear();
             last_seen = None;
             blocked = None;
@@ -1027,14 +1032,25 @@ fn failure_evidence(stdout: &str) -> String {
                 if (record.signal == "seat temporarily unavailable" && record.state == "product")
                     || (record.signal == "seated conversation" && record.state == "tool")
                 {
-                    seat_failure = Some((record.clone(), last_seen.clone()));
+                    seat_failure.get_or_insert_with(|| (record.clone(), last_seen.clone()));
                 }
-                blocked = Some((record, last_seen.clone()));
+                if blocked
+                    .as_ref()
+                    .is_none_or(|(failure, _): &(SignalRecord, _)| {
+                        failure.state == "missing" && record.state != "missing"
+                    })
+                {
+                    blocked = Some((record, last_seen.clone()));
+                }
             }
             _ => {}
         }
     }
-    let (unresolved, observed) = match seat_failure.as_ref().or(blocked.as_ref()) {
+    let (unresolved, observed) = match first_failed_event
+        .as_ref()
+        .or(seat_failure.as_ref())
+        .or(blocked.as_ref())
+    {
         Some((failure, observed)) => (Some(failure), observed.as_ref()),
         None => (pending.values().next_back(), last_seen.as_ref()),
     };
@@ -1155,12 +1171,36 @@ mod tests {
         assert!(result.contains("previously verified seat refused the CLI"));
         assert!(
             failure_evidence(&format!("{stderr_trace}EVENT BEGIN another\n"))
-                .starts_with("undetermined")
+                .starts_with("product (rebuild stage 2)")
         );
         let fixture = stderr_trace
             .replace("seat temporarily unavailable", "seated conversation")
             .replace("\"state\":\"product\"", "\"state\":\"tool\"");
         assert!(failure_evidence(&fixture).starts_with("tool |"));
+    }
+
+    #[test]
+    fn failure_evidence_keeps_the_first_failed_event() {
+        let trace = concat!(
+            "EVENT BEGIN cold\n",
+            "TRACE {\"id\":1,\"elapsed_ms\":1,\"signal\":\"cold evidence\",\"state\":\"product\",\"detail\":\"\"}\n",
+            "EVENT BEGIN warm\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":2,\"signal\":\"recovered probe\",\"state\":\"missing\",\"detail\":\"\"}\n",
+            "EVENT PASS warm\n",
+            "EVENT BEGIN later\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":3,\"signal\":\"later failure\",\"state\":\"tool\",\"detail\":\"\"}\n",
+        );
+        assert!(failure_evidence(trace).ends_with("cold evidence (+1 ms)"));
+        let recovered = trace
+            .split_once("EVENT BEGIN later")
+            .expect("later event")
+            .0;
+        assert!(failure_evidence(recovered).ends_with("cold evidence (+1 ms)"));
+        let warm_only = recovered
+            .split_once("EVENT BEGIN warm")
+            .expect("warm event")
+            .1;
+        assert!(failure_evidence(warm_only).ends_with("no specific signal recorded"));
     }
 
     #[test]
