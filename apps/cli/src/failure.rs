@@ -611,27 +611,21 @@ impl Failure {
         match &mut self {
             Self::RunWrite {
                 inspect_command: Some(command),
-                subcommand,
                 ..
-            } if *subcommand != "member-delete" => command.push_str(" --operator"),
-            Self::RunStatus { command, .. } => command.push_str(" --operator"),
-            Self::TaskInputUnresolved {
-                inspect_command,
-                member_has_open_tasks: false,
-                ..
-            } => {
-                inspect_command.push_str(" --operator");
             }
+            | Self::RunStatus { command, .. }
+            | Self::TaskInputUnresolved {
+                inspect_command: command,
+                ..
+            }
+            | Self::MemberDeleteTargetNotFound {
+                inspect: command, ..
+            } => command.push_str(" --operator"),
             Self::RunEnd {
-                error,
                 inspect_command,
                 retry_command,
                 ..
-            } if !matches!(
-                error.code(),
-                "run_has_open_assignments" | "closure_seats_changed"
-            ) =>
-            {
+            } => {
                 inspect_command.push_str(" --operator");
                 retry_command.push_str(" --operator");
             }

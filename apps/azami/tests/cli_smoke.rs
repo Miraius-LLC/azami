@@ -11065,7 +11065,18 @@ mod worker_connection {
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
 
-        let close_pending = ["task", "close", "task:assign-input-fixture", "--team", run];
+        let close_pending = [
+            "task",
+            "close",
+            "task:assign-input-fixture",
+            "--team",
+            run,
+            "--command-id",
+            "close-pending-fixture",
+        ];
+        let close_retry = format!(
+            "azami task close 'task:assign-input-fixture' --team='{run}' --command-id='close-pending-fixture'"
+        );
         let (close_json, close_en, close_ja) = tokio::join!(
             invoke("lead-pane", &close_pending, None),
             invoke_with_format("lead-pane", &["--lang", "en"], &close_pending, None),
@@ -11082,22 +11093,23 @@ mod worker_connection {
             report["next_commands"],
             serde_json::json!([format!("azami team show '{run}'")])
         );
+        assert_eq!(report["retry_same_command"], close_retry);
         for (output, wait, retry) in [
             (
                 close_en,
-                "Check the Receipt with the command below",
-                "run the same command again once it is recorded",
+                "check the Receipt",
+                "with the original Command ID",
             ),
             (
                 close_ja,
-                "下のコマンドで Receipt を確かめ",
-                "記録されていたら同じコマンドをもう一度",
+                "team show で Receipt を確認",
+                "元の Command ID のまま実行",
             ),
         ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
-            for expected in [delivery, wait, retry, "azami team show"] {
+            for expected in [delivery, wait, retry, "azami team show", &close_retry] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
             }
             assert!(

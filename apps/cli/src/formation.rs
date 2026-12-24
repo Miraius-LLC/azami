@@ -4369,9 +4369,14 @@ async fn seat_run_in_view(
     for target in vacate {
         let member = occupant(&target).map_err(|error| {
             if deleting {
-                Failure::MemberDeleteTargetNotFound {
+                let failure = Failure::MemberDeleteTargetNotFound {
                     target,
                     inspect: status_command(&run),
+                };
+                if operator {
+                    failure.for_operator()
+                } else {
+                    failure
                 }
             } else {
                 error
