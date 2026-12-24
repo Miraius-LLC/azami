@@ -390,26 +390,29 @@ impl World {
         Ok(())
     }
 
-    pub(crate) async fn stop_server_for_restart(&mut self) -> Result<()> {
-        let server = self
-            .server
-            .as_mut()
-            .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
-        stop_process(server, self.deadline, "Server").await?;
-        self.seat_history.restarted();
-        Ok(())
-    }
-
-    pub async fn restart_server(&mut self) -> Result<()> {
-        let signal = Signal::begin("Server restart");
+    pub async fn stop_server(&mut self) -> Result<()> {
         let server = self
             .server
             .as_mut()
             .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
         if server.id().is_some() {
-            server.kill().await?;
+            stop_process(server, self.deadline, "Server").await?;
             self.seat_history.restarted();
         }
+        Ok(())
+    }
+
+    pub async fn restart_server(&mut self) -> Result<()> {
+        self.stop_server().await?;
+        self.start_server().await
+    }
+
+    pub async fn start_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server start");
+        let server = self
+            .server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
         self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
         *server = start_server(
             self.root.path(),
