@@ -845,11 +845,22 @@ impl DirectDispatcher {
             // The first current observation after reconnect will wake dispatch.
             return true;
         };
-        let mut failed = false;
+        // Missing keys are unobserved windows. A present key with no target
+        // identifies a duplicate and cannot bind a seat or receive an offer.
+        let mut windows_by_id = HashMap::new();
         for (target, observation) in &windows {
-            if pane.is_none_or(|pane| pane == target)
-                && let (Some(session), Some(window)) =
-                    (&observation.session, &observation.window_id)
+            if let Some(window) = observation.window_id.as_deref() {
+                windows_by_id
+                    .entry(window)
+                    .and_modify(|candidate| *candidate = None)
+                    .or_insert(Some((target, observation)));
+            }
+        }
+        let mut failed = false;
+        for (window, candidate) in &windows_by_id {
+            if let Some((target, observation)) = *candidate
+                && pane.is_none_or(|pane| pane == target)
+                && let Some(session) = &observation.session
                 && let Err(error) = self
                     .storage
                     .remember_direct_window(node, target, session, window)
@@ -905,13 +916,11 @@ impl DirectDispatcher {
             if message.require_loaded_codex || codex_in_flight.contains(&message.delivery_id) {
                 blocked_codex.insert(window.to_owned());
             }
-            let mut matching = windows
-                .iter()
-                .filter(|(_, pane)| pane.window_id.as_deref() == Some(window));
-            let candidate = matching.next();
-            if matching.next().is_some() {
-                continue;
-            }
+            let candidate = match windows_by_id.get(window) {
+                Some(None) => continue,
+                Some(Some(candidate)) => Some(*candidate),
+                None => None,
+            };
             if let Some((pane, observation)) = candidate {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
