@@ -1,11 +1,7 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "peer/unix.rs"]
-mod unix;
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
-    unix::run().await
+    azami_e2e::run_peer().await
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

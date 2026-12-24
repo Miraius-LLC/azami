@@ -3,8 +3,6 @@ use std::io;
 use crate::{Member, Result};
 
 pub async fn seating_and_messages(a: &mut Member, b: &mut Member) -> Result<()> {
-    eprintln!("A inventory: {}", a.invoke(&["pane", "list"], None).await?);
-    eprintln!("B inventory: {}", b.invoke(&["pane", "list"], None).await?);
     let team = starts_team(a, "example").await?;
     println!("PASS starts_team");
     let reviewer = adds(a, b, &team).await?;
@@ -28,7 +26,7 @@ pub async fn seating_and_messages(a: &mut Member, b: &mut Member) -> Result<()> 
     Ok(())
 }
 
-async fn starts_team(a: &mut Member, name: &str) -> Result<String> {
+pub async fn starts_team(a: &mut Member, name: &str) -> Result<String> {
     let response = a.invoke(&["team", "create", name], None).await?;
     let id = response["result"]["team_id"]
         .as_str()
@@ -38,7 +36,7 @@ async fn starts_team(a: &mut Member, name: &str) -> Result<String> {
     Ok(id.to_owned())
 }
 
-async fn adds(a: &mut Member, b: &mut Member, team: &str) -> Result<String> {
+pub async fn adds(a: &mut Member, b: &mut Member, team: &str) -> Result<String> {
     let response = a
         .invoke(
             &["member", "add", "--team", team, "--new-role", "reviewer"],
@@ -57,7 +55,7 @@ async fn adds(a: &mut Member, b: &mut Member, team: &str) -> Result<String> {
     Ok(id.into())
 }
 
-async fn reads(member: &mut Member, id: &str, body: &str) -> Result<()> {
+pub async fn reads(member: &mut Member, id: &str, body: &str) -> Result<()> {
     let report = member.invoke(&["message", "read", id], None).await?;
     assert_eq!(report["result"]["messages"][0]["body"], body, "{report}");
     Ok(())

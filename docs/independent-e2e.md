@@ -8,7 +8,11 @@ or provider uses. Its only Cargo dependencies are external libraries.
 
 Run it locally with `cargo xtask e2e` when changing window identity, seating,
 delivery, receipts, restart or replacement. The normal check compiles and
-lints the harness. The scenarios run through the dedicated entry point.
+lints the harness. Use `cargo xtask e2e --list` to list scenarios, `cargo xtask e2e team` to
+select a command family, or `cargo xtask e2e team/create` to select one action.
+A plugin provides an `e2e` example that takes the Azami executable followed
+by `--list` or a scenario name. The example prints a reason and exits 77
+when it cannot run the selected scenario.
 
 ## First scenario
 
@@ -41,4 +45,4 @@ with the existing terminal fixtures where the contracts match.
 | Storage | Disposable SQLite |
 | Terminal | Two ordinary terminals |
 | Providers | Claude and Codex substitutes, each receiving a Message |
-| Later scenarios | PostgreSQL, Herdr, real agents, busy input, Task and Report, restart, replacement, conversation change and close |
+| Later scenarios | PostgreSQL, terminal plugins (in their own packages), real agents, busy input, Task and Report, restart, replacement, conversation change and close |

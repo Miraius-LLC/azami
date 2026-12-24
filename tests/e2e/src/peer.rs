@@ -7,8 +7,7 @@ use tokio::{
     process::Command,
 };
 
-mod claude;
-mod codex;
+use crate::providers::{claude, codex};
 
 pub async fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().collect();

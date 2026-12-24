@@ -113,7 +113,7 @@ fn main() -> ExitCode {
         args.next().as_deref(),
         args.next(),
     ) {
-        (Some("e2e"), suite @ (None | Some("plain" | "herdr")), None, None) => e2e::run(suite),
+        (Some("e2e"), selector, None, None) => e2e::run(selector),
         (Some("trial"), None, None, None) => trial::run(),
         (Some("skill-revisions"), write @ (None | Some("--write")), None, None) => {
             if check_skill_revisions(write.is_some()) {

@@ -1,7 +1,13 @@
-use std::process::{Command, ExitCode};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
+};
 
-pub fn run(suite: Option<&str>) -> ExitCode {
-    match check(suite) {
+use serde::Deserialize;
+
+pub fn run(selector: Option<&str>) -> ExitCode {
+    match check(selector) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -11,54 +17,187 @@ pub fn run(suite: Option<&str>) -> ExitCode {
     }
 }
 
-fn check(suite: Option<&str>) -> std::io::Result<bool> {
-    let cargo = |args: &[&str]| {
-        Command::new("cargo")
-            .current_dir(super::workspace_root())
-            .args(args)
-            .status()
+#[derive(Deserialize)]
+struct Metadata {
+    target_directory: PathBuf,
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    manifest_path: PathBuf,
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+}
+
+enum Suite {
+    Plain(PathBuf),
+    Plugin(String),
+}
+
+impl Suite {
+    fn command(&self, azami: &Path, selection: &str) -> Command {
+        let mut command = match self {
+            Self::Plain(executable) => Command::new(executable),
+            Self::Plugin(package) => {
+                let mut cargo = cargo();
+                cargo.args([
+                    "run",
+                    "--quiet",
+                    "--locked",
+                    "-p",
+                    package,
+                    "--example",
+                    "e2e",
+                    "--",
+                ]);
+                cargo
+            }
+        };
+        command.arg(azami).arg(selection);
+        command
+    }
+
+    fn label(&self) -> &str {
+        match self {
+            Self::Plain(_) => "ordinary terminals",
+            Self::Plugin(package) => package,
+        }
+    }
+}
+
+fn cargo() -> Command {
+    let mut command = Command::new("cargo");
+    command.current_dir(super::workspace_root());
+    command
+}
+
+fn check(selector: Option<&str>) -> io::Result<bool> {
+    if selector.is_some_and(|value| value != "--list" && !valid_selector(value)) {
+        return Err(io::Error::other(
+            "Use a CLI family, family/verb, or --list.",
+        ));
+    }
+    let metadata = cargo()
+        .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+        .output()?;
+    if !metadata.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&metadata.stderr).into_owned(),
+        ));
+    }
+    let metadata: Metadata = serde_json::from_slice(&metadata.stdout)?;
+    if !cargo()
+        .args(["build", "--locked", "-p", "azami-e2e", "--bins"])
+        .status()?
+        .success()
+    {
+        return Ok(false);
+    }
+    let executable = |name: &str| {
+        metadata
+            .target_directory
+            .join("debug")
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
     };
-    if !cargo(&[
-        "build",
-        "--locked",
-        "-p",
-        "azami",
-        "-p",
-        "azami-e2e",
-        "--bins",
-    ])?
-    .success()
+    let azami = executable("azami");
+    let mut suites = vec![Suite::Plain(executable("azami-e2e"))];
+    let plugins = super::workspace_root().join("plugins");
+    suites.extend(
+        metadata
+            .packages
+            .into_iter()
+            .filter(|package| {
+                package.manifest_path.starts_with(&plugins)
+                    && package.targets.iter().any(|target| {
+                        target.name == "e2e" && target.kind.iter().any(|kind| kind == "example")
+                    })
+            })
+            .map(|package| Suite::Plugin(package.name)),
+    );
+
+    let mut selected = Vec::new();
+    let mut discovery_failed = false;
+    for suite in &suites {
+        let output = suite
+            .command(&azami, "--list")
+            .stderr(Stdio::inherit())
+            .output()?;
+        if !output.status.success() {
+            eprintln!("FAIL listing {}", suite.label());
+            discovery_failed = true;
+            continue;
+        }
+        let list = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+        for name in list.lines().map(str::trim).filter(|name| !name.is_empty()) {
+            if !name.contains('/') || !valid_selector(name) {
+                return Err(io::Error::other(format!(
+                    "Invalid scenario label from {}: {name:?}",
+                    suite.label()
+                )));
+            }
+            if selector.is_none_or(|filter| filter == "--list" || matches_selector(name, filter)) {
+                selected.push((suite, name.to_owned()));
+            }
+        }
+    }
+    if selected.is_empty() {
+        eprintln!("No end-to-end scenarios matched.");
+        return Ok(false);
+    }
+    if selector == Some("--list") {
+        for (suite, name) in selected {
+            println!("{name}\t{}", suite.label());
+        }
+        return Ok(!discovery_failed);
+    }
+    if !cargo()
+        .args(["build", "--locked", "-p", "azami", "--bin", "azami"])
+        .status()?
+        .success()
     {
         return Ok(false);
     }
-    let dir = std::env::current_exe()?
-        .parent()
-        .ok_or_else(|| std::io::Error::other("Cannot locate the end-to-end executables"))?
-        .to_owned();
-    let executable = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    if suite != Some("herdr")
-        && !Command::new(executable("azami-e2e"))
-            .arg(executable("azami"))
-            .status()?
-            .success()
-    {
-        return Ok(false);
+    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    for (suite, name) in selected {
+        match suite.command(&azami, &name).status() {
+            Ok(status) if status.success() => {
+                println!("PASS {name} ({})", suite.label());
+                passed += 1;
+            }
+            Ok(status) if status.code() == Some(77) => {
+                println!("SKIP {name} ({})", suite.label());
+                skipped += 1;
+            }
+            outcome => {
+                eprintln!("FAIL {name} ({}): {outcome:?}", suite.label());
+                eprintln!("  cargo xtask e2e {name}");
+                failed += 1;
+            }
+        }
     }
-    if suite != Some("plain") {
-        return Ok(Command::new("cargo")
-            .current_dir(super::workspace_root())
-            .args([
-                "run",
-                "--locked",
-                "-p",
-                "azami-plugin-herdr",
-                "--example",
-                "e2e",
-                "--",
-            ])
-            .arg(executable("azami"))
-            .status()?
-            .success());
-    }
-    Ok(true)
+    println!("{passed} passed, {failed} failed, {skipped} skipped.");
+    Ok(passed != 0 && failed == 0 && !discovery_failed)
+}
+
+fn valid_selector(value: &str) -> bool {
+    let part = |value: &str| {
+        !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    };
+    value
+        .split_once('/')
+        .map_or_else(|| part(value), |(family, verb)| part(family) && part(verb))
+}
+
+fn matches_selector(name: &str, selector: &str) -> bool {
+    name == selector
+        || name
+            .split_once('/')
+            .is_some_and(|(family, _)| family == selector)
 }

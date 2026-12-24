@@ -9,3 +9,8 @@ pub use world::{Member, Result, World};
 pub mod providers;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod scenarios;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod peer;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use peer::run as run_peer;
