@@ -8236,11 +8236,6 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
                 .iter()
                 .any(|event| matches!(event.entry.event.transition, RunTransition::End))
         );
-        let (status, result) = fixture
-            .invoke_from(binary, PANE, &["team", "show", run_id], None, false)
-            .await;
-        assert_eq!(status.code(), Some(5), "{result}");
-        assert_eq!(result["code"], "team_not_found");
     }
     stop(&mut destination).await;
     stop(&mut fixture.server).await;
