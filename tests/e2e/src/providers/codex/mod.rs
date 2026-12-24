@@ -31,6 +31,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real_executable_override: "AZAMI_TEST_CODEX",
     stage_real: Some(ordinary::stage_codex),
     real_unprompted: ordinary::launch,
+    reset_substitute: None,
+    reset_real: None,
     peer,
     task_prompt: Some(|task| {
         format!(

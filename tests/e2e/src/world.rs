@@ -929,6 +929,34 @@ impl Member {
         self.session_id.as_deref()
     }
 
+    pub(crate) fn agent_mode(&self) -> AgentMode {
+        match self.window {
+            MemberWindow::Substitute(_) => AgentMode::Substitute,
+            MemberWindow::Real(_) => AgentMode::Real,
+        }
+    }
+
+    pub(crate) fn record_conversation_reset(&mut self, session: String) -> Result<()> {
+        if session.is_empty() || self.session_id() == Some(session.as_str()) {
+            return Err(io::Error::other("provider did not return a new conversation ID").into());
+        }
+        self.session_id = Some(session);
+        Ok(())
+    }
+
+    pub(crate) async fn provider_event(&mut self, event: &str) -> Result<Value> {
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(io::Error::other("provider events require a substitute window").into());
+        };
+        exchange_with_peer(
+            &mut window.cli,
+            self.deadline,
+            json!({"provider_event": event}),
+            &[event],
+        )
+        .await
+    }
+
     pub(crate) async fn cli_response(
         &mut self,
         args: &[&str],

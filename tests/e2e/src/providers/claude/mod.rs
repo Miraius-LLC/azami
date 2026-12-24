@@ -9,10 +9,11 @@ use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::UnixListener,
     process::Command,
+    sync::watch,
 };
 
 use crate::peer::{
-    cli_control, discards_input, invalid, record_input, record_provider_socket, variable,
+    cli_control_with, discards_input, invalid, record_input, record_provider_socket, variable,
 };
 
 use super::{PeerResult, Provider};
@@ -28,6 +29,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real_executable_override: "AZAMI_TEST_CLAUDE",
     stage_real: None,
     real_unprompted: ordinary::launch_unprompted,
+    reset_substitute: Some(|member| Box::pin(reset_conversation(member))),
+    reset_real: None,
     peer,
     task_prompt: None,
     held_launch: None,
@@ -51,17 +54,50 @@ mod registration;
 
 pub(crate) async fn serve() -> io::Result<()> {
     let session = env::var("CLAUDE_CODE_SESSION_ID").map_err(io::Error::other)?;
+    let source = env::var("AZAMI_E2E_CLAUDE_SESSION_SOURCE").map_err(io::Error::other)?;
     let socket = variable("AZAMI_E2E_CLAUDE_SOCKET")?;
     let listener = registration::listen(&socket)?;
     record_provider_socket(&socket)?;
-    registration::register(&variable("HOME")?.join(".claude"), &socket, &session)?;
-    tokio::select! {
-        result = cli_control() => result,
-        result = receive(&listener, &session) => result,
+    let config = variable("HOME")?.join(".claude");
+    registration::register(&config, &socket, &session)?;
+    send_hook(json!({"hook_event_name":"SessionStart","session_id":session,"source":source}))
+        .await?;
+    let (current, observed) = watch::channel(session);
+    let result = tokio::select! {
+        result = cli_control_with(
+            |command| {
+                command.env("CLAUDE_CODE_SESSION_ID", current.borrow().as_str());
+            },
+            async |event| {
+                if event != "clear-session" {
+                    return Err(invalid());
+                }
+                let old = current.borrow().clone();
+                send_hook(json!({"hook_event_name":"SessionEnd","session_id":old,"reason":"clear"})).await?;
+                let session = uuid::Uuid::new_v4().to_string();
+                registration::register(&config, &socket, &session)?;
+                current.send_replace(session.clone());
+                send_hook(json!({"hook_event_name":"SessionStart","session_id":session,"source":"clear"})).await?;
+                Ok(json!({"session":session}))
+            },
+        ) => result,
+        result = receive(&listener, observed) => result,
+    };
+    if result.is_ok() {
+        let session = current.borrow().clone();
+        send_hook(json!({"hook_event_name":"SessionEnd","session_id":session,"reason":"exit"}))
+            .await?;
+        std::fs::remove_file(
+            config
+                .join("sessions")
+                .join(format!("{}.json", std::process::id())),
+        )?;
+        std::fs::remove_file(socket)?;
     }
+    result
 }
 
-async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
+async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> io::Result<()> {
     loop {
         let (socket, _) = listener.accept().await?;
         let mut line = String::new();
@@ -69,8 +105,9 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
             continue;
         }
         let input: Value = serde_json::from_str(&line)?;
+        let session = current.borrow().clone();
         if input["session_id"] != session {
-            return Err(invalid());
+            continue;
         }
         let body = input["message"]["content"].as_str().ok_or_else(invalid)?;
         if discards_input(body) {
@@ -82,28 +119,38 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
         {
             continue;
         }
-        let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
-            .arg("hook-receipt")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        hook.stdin
-            .take()
-            .ok_or_else(invalid)?
-            .write_all(
-                json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":body})
-                    .to_string()
-                    .as_bytes(),
-            )
+        send_hook(json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":body}))
             .await?;
-        if !hook.wait().await?.success() {
-            return Err(io::Error::other("Claude receipt hook failed"));
-        }
     }
 }
 
+async fn send_hook(event: Value) -> io::Result<()> {
+    let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
+        .arg("hook-receipt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    hook.stdin
+        .take()
+        .ok_or_else(invalid)?
+        .write_all(event.to_string().as_bytes())
+        .await?;
+    if !hook.wait().await?.success() {
+        return Err(io::Error::other("Claude receipt hook failed"));
+    }
+    Ok(())
+}
+
 use crate::{Member, Result, World, world::LaunchTerminal};
+
+async fn reset_conversation(member: &mut Member) -> Result<String> {
+    let response = member.provider_event("clear-session").await?;
+    response["session"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("Claude did not return the new session ID").into())
+}
 
 pub(super) async fn start(
     world: &World,
@@ -112,6 +159,11 @@ pub(super) async fn start(
     terminal: Option<LaunchTerminal<'_>>,
     requested_session: Option<&str>,
 ) -> Result<Member> {
+    let source = if requested_session.is_some() {
+        "resume"
+    } else {
+        "startup"
+    };
     let session = requested_session
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -121,6 +173,7 @@ pub(super) async fn start(
     environment.extend([
         ("CLAUDE_CODE_SESSION_ID", session.as_str()),
         ("AZAMI_E2E_CLAUDE_SOCKET", socket),
+        ("AZAMI_E2E_CLAUDE_SESSION_SOURCE", source),
     ]);
     world
         .member_in_terminal(

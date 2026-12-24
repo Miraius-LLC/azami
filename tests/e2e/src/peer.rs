@@ -101,13 +101,21 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
 }
 
 pub(super) async fn cli_control() -> io::Result<()> {
+    cli_control_with(|_| {}, async |_| Err(invalid())).await
+}
+
+pub(super) async fn cli_control_with(
+    configure: impl Fn(&mut Command),
+    provider_event: impl AsyncFn(&str) -> io::Result<Value>,
+) -> io::Result<()> {
+    let control = serve_cli_control(configure, provider_event);
     if env::var_os("AZAMI_E2E_CAPTURE_TERMINAL_INPUT").is_some() {
         tokio::select! {
-            result = serve_cli_control() => result,
+            result = control => result,
             result = capture_terminal_input() => result,
         }
     } else {
-        serve_cli_control().await
+        control.await
     }
 }
 
@@ -144,7 +152,10 @@ fn read_terminal_input() -> io::Result<()> {
     }
 }
 
-async fn serve_cli_control() -> io::Result<()> {
+async fn serve_cli_control(
+    configure: impl Fn(&mut Command),
+    provider_event: impl AsyncFn(&str) -> io::Result<Value>,
+) -> io::Result<()> {
     let mut stream = BufReader::new(UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?);
     let mut line = String::new();
     while stream.read_line(&mut line).await? != 0 {
@@ -152,17 +163,19 @@ async fn serve_cli_control() -> io::Result<()> {
         if request["exit"] == true {
             return Ok(());
         }
-        let output = if let Some(requests) = request.as_array() {
+        let output = if let Some(event) = request["provider_event"].as_str() {
+            provider_event(event).await?
+        } else if let Some(requests) = request.as_array() {
             let start = Barrier::new(requests.len());
             let results = futures_util::future::try_join_all(
                 requests
                     .iter()
-                    .map(|request| invoke_cli(request, Some(&start))),
+                    .map(|request| invoke_cli(request, Some(&start), &configure)),
             )
             .await?;
             Value::Array(results)
         } else {
-            invoke_cli(&request, None).await?
+            invoke_cli(&request, None, &configure).await?
         };
         let mut response = output.to_string();
         response.push('\n');
@@ -172,10 +185,15 @@ async fn serve_cli_control() -> io::Result<()> {
     Ok(())
 }
 
-async fn invoke_cli(request: &Value, start: Option<&Barrier>) -> io::Result<Value> {
+async fn invoke_cli(
+    request: &Value,
+    start: Option<&Barrier>,
+    configure: &impl Fn(&mut Command),
+) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
     let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
     command.args(["--lang", "en", "--json"]);
+    configure(&mut command);
     for arg in args {
         command.arg(arg.as_str().ok_or_else(invalid)?);
     }
