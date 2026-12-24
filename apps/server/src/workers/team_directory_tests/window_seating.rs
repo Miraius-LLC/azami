@@ -1944,6 +1944,15 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
 #[tokio::test]
 async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinator() {
+    check_pending_window_notice(false).await;
+}
+
+#[tokio::test]
+async fn heartbeat_recovers_pending_window_notice_after_writer_contention() {
+    check_pending_window_notice(true).await;
+}
+
+async fn check_pending_window_notice(contended: bool) {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
@@ -2160,7 +2169,7 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
         .connections
         .subscribe("node", "replacement")
         .unwrap();
-    let ((), release) = tokio::time::timeout(Duration::from_secs(2), async {
+    let ((), (release, settled)) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(observe("replacement", 1, vec![pane("other")]), async {
             preparing.await.unwrap()
         },)
@@ -2197,7 +2206,31 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
         },
     )
     .await;
-    observe("replacement", 2, vec![pane("other"), pane("lead")]).await;
+    let observer = observe("replacement", 2, vec![pane("other"), pane("lead")]);
+    if contended {
+        let (seen, waking) = tokio::sync::oneshot::channel();
+        *transport.direct_dispatch.before_pending_window_notice.lock().unwrap() = Some(seen);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let ((), (start_write, failed)) = tokio::time::timeout_at(deadline, async {
+            tokio::join!(observer, async { waking.await.unwrap() })
+        }).await.unwrap();
+        azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
+            start_write.send(()).unwrap();
+            assert!(!tokio::time::timeout_at(deadline, failed).await.unwrap().unwrap());
+        }).await.unwrap();
+        assert_eq!(
+            lifecycle.read_status(&operator, &run).await.unwrap().window_notices,
+            pending,
+        );
+        fixture.rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+            .body(encode_proto(&azami_protocol::azami::v1::WorkerHeartbeatRequest {
+                connection_generation: "replacement".into(),
+                ..Default::default()
+            }).unwrap())
+            .send().await.unwrap().error_for_status().unwrap();
+    } else {
+        observer.await;
+    }
     let notice = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
         .await
         .expect("seating the coordinator wakes the original notice")
@@ -2210,6 +2243,7 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
     assert_eq!(notice.member_id, "returned-lead");
     assert_eq!(notice.message.body, "Window closed during task:work");
     release.send(()).unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(2), settled).await.unwrap().unwrap());
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
         .read_status(&operator, &run)

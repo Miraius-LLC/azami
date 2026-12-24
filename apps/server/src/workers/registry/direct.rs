@@ -10,6 +10,7 @@ pub(super) struct DirectSubscription {
     seating_notices: HashMap<String, (i64, Delivery)>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
     retry: Arc<Mutex<DirectRetry>>,
+    pending_window_notice_failed: bool,
 }
 
 #[derive(Default)]
@@ -107,6 +108,7 @@ impl Connection {
             seating_notices: HashMap::new(),
             dispatch: Arc::new(tokio::sync::Mutex::new(())),
             retry: Arc::default(),
+            pending_window_notice_failed: false,
         });
         Some(receiver)
     }
@@ -269,6 +271,29 @@ impl WorkerConnections {
                 })
                 .collect(),
         )
+    }
+
+    pub(in crate::workers) fn mark_pending_window_notice_failed(
+        &self,
+        node: &str,
+        generation: &str,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            direct.pending_window_notice_failed = true;
+        }
+    }
+
+    pub(in crate::workers) fn take_pending_window_notice_failure(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_mut())
+            .is_some_and(|direct| std::mem::take(&mut direct.pending_window_notice_failed))
     }
 
     pub(in crate::workers) fn direct_gate(
