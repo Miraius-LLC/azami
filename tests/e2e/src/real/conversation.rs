@@ -96,7 +96,8 @@ impl<'a> RealConversation<'a> {
         stdin: Option<&str>,
     ) -> Result<Value> {
         if let Some((finished, previous)) = self.turn_finished.zip(self.last_prompt.as_deref()) {
-            timeout_at(self.deadline, async {
+            let signal = crate::trace::Signal::begin("previous conversation turn");
+            let finished = timeout_at(self.deadline, async {
                 let mut flush = tokio::time::interval(Duration::from_millis(20));
                 while !finished(&self.profile, previous)? {
                     flush.tick().await;
@@ -106,7 +107,12 @@ impl<'a> RealConversation<'a> {
             .await
             .map_err(|_| {
                 io::Error::other(format!("{args:?}: previous fixture turn did not finish"))
-            })??;
+            });
+            match &finished {
+                Ok(Ok(())) => signal.seen("previous fixture turn ended"),
+                _ => signal.missing(),
+            }
+            finished??;
         }
         let prompt = crate::trace::Signal::begin("fixture control prompt");
         let marker = format!("Run the fixture CLI tool {}", uuid::Uuid::new_v4());
@@ -130,27 +136,22 @@ impl Conversation for RealConversation<'_> {
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
-        let signal = crate::trace::Signal::begin("complete conversation input");
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        timeout_at(deadline, async {
-            // The model request and the agent's transcript may be written in either order.
-            let mut flush = tokio::time::interval(Duration::from_millis(20));
-            loop {
-                if self.input_count(|text| usize::from(text.contains(marker)))? {
-                    signal.seen("matching input recorded");
-                    return Ok(());
-                }
+        // The model request and the agent's transcript may be written in either order.
+        let mut flush = tokio::time::interval(Duration::from_millis(20));
+        crate::team::wait_for_conversation_input(
+            deadline,
+            || self.input_count(|text| usize::from(text.contains(marker))),
+            async || {
                 tokio::select! {
                     () = self.model.state.input_changed.notified() => {}
                     _ = flush.tick() => {}
                 }
-            }
-        })
+                Ok(())
+            },
+            || io::Error::other("recorded input did not reach the real conversation"),
+        )
         .await
-        .map_err(|_| {
-            signal.missing();
-            io::Error::other("recorded input did not reach the real conversation")
-        })?
     }
 
     fn has_input_line(&self, body: &str) -> Result<bool> {
