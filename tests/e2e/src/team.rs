@@ -373,6 +373,49 @@ async fn task(
 
 type Route = (usize, usize, Message);
 
+/// Confirm the Task in the intended conversation and in the sender's public history.
+pub async fn await_task_delivery(
+    sender: &mut impl Conversation,
+    recipient: &impl Conversation,
+    team: &str,
+    task: &str,
+    summary: &str,
+) -> Result<()> {
+    recipient.await_task_input(task, summary).await?;
+    let receipt = Signal::begin("public Task receipt");
+    timeout_at(Instant::now() + Duration::from_secs(8), async {
+        loop {
+            let listed = sender
+                .invoke(&["task", "list", "--all", "--team", team], None)
+                .await?;
+            let row = one(rows(&scoped(&listed, team)?["entries"])?, "task_id", task)?;
+            if task_has_receipt(row)? {
+                check(
+                    recipient.has_task_input(task, summary)?,
+                    "the Task input was not present after its receipt",
+                )?;
+                receipt.seen("sender sees the Task receipt");
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        receipt.missing();
+        io::Error::other(format!("Task {task} has no confirmed receipt"))
+    })?
+}
+
+fn task_has_receipt(row: &Value) -> Result<bool> {
+    Ok(rows(&row["delivery_receipts"])?.iter().any(|receipt| {
+        matches!(
+            receipt["stage_code"].as_str(),
+            Some("received" | "turn_started")
+        )
+    }))
+}
+
 pub(crate) async fn wait_for_message_receipts(
     sender: &mut impl Conversation,
     team: &str,
@@ -459,14 +502,7 @@ async fn outcome(
         &task.command,
     )?;
     check(
-        row["task_id"] == task.id
-            && row["status"] == "closed"
-            && rows(&row["delivery_receipts"])?.iter().any(|receipt| {
-                matches!(
-                    receipt["stage_code"].as_str(),
-                    Some("received" | "turn_started")
-                )
-            }),
+        row["task_id"] == task.id && row["status"] == "closed" && task_has_receipt(row)?,
         "sender cannot see a confirmed Task delivery",
     )?;
     receipt.seen("sender sees the Task receipt");
