@@ -30,6 +30,7 @@ pub enum MemberCommand {
 pub enum ReconnectFailure {
     WorkerUnavailable,
     Unsupported,
+    CoordinatorTeamIdRequired,
     CallerUnverified,
     DestinationPending,
     SourceAlive,
@@ -46,6 +47,7 @@ impl ReconnectFailure {
         match self {
             Self::WorkerUnavailable => "reconnect_worker_unavailable",
             Self::Unsupported => "reconnect_unsupported",
+            Self::CoordinatorTeamIdRequired => "reconnect_coordinator_team_id_required",
             Self::CallerUnverified => "reconnect_caller_unverified",
             Self::DestinationPending => "reconnect_destination_pending",
             Self::SourceAlive => "reconnect_source_alive",

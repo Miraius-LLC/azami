@@ -86,7 +86,7 @@ pub(crate) fn member_overview(
                 }
                 Some(StatusReport {
                     task: task.clone(),
-                    task_state: if state.cancellation_reason().is_some() {
+                    task_state: if state.is_canceled() {
                         "canceled"
                     } else if state.is_closed() {
                         "closed"

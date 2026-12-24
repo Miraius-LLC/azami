@@ -263,16 +263,15 @@ fn list_hides_identifiers_and_review_distinguishes_duplicate_pane_labels() {
     popup.draft.focus = 1;
     popup.draft.cycle(&popup.panes, false);
     let list = frame(&popup);
-    assert!(list.contains("Editor"));
+    assert!(list.contains("#1") && list.contains("#2"));
     assert_eq!(list.matches("Editor").count(), 2);
     assert!(
         !list.contains("node-east") && !list.contains("node-west") && !list.contains("pane-01")
     );
     popup.begin_review();
     let review = frame(&popup);
-    assert!(review.contains("Lead  →  Editor") && review.contains("Verify  →  Editor"));
-    assert!(review.contains("#1  node-east / pane-01"));
-    assert!(review.contains("#2  node-west / pane-01"));
+    assert!(review.contains("#1  Lead  →  Editor") && review.contains("#2  Verify  →  Editor"));
+    assert!(review.contains("node-east / pane-01") && review.contains("node-west / pane-01"));
     assert!(!review.contains("session-one") && !review.contains("fixture-revision"));
 }
 

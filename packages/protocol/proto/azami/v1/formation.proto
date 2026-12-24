@@ -1130,6 +1130,16 @@ message ReadSelectionCandidates {
   repeated string ids = 1;
 }
 
+message TaskCloseCandidates {
+  repeated TaskCloseCandidate tasks = 1;
+}
+
+message TaskCloseCandidate {
+  string task_id = 1;
+  string summary = 2;
+  string member_id = 3;
+}
+
 message RecipientSelection {
   string team_id = 1;
   repeated MessageRecipient recipients = 2;
@@ -1352,6 +1362,12 @@ message EndRunResponse {
 
   // Roles whose notice could not be recorded because storage capacity was exhausted.
   repeated string notice_roles_over_capacity = 5;
+}
+
+// Identifies the existing Member that holds the requested window in this Team.
+message SeatingWindowOccupied {
+  string member_id = 1;
+  string team_id = 2;
 }
 
 // Identifies one unresolved input preventing a Run or Assignment from closing.

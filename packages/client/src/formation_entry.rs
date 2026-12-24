@@ -88,6 +88,7 @@ pub struct PreparedReportReader {
 pub enum SelectionCandidates {
     Ids(Vec<String>),
     Recipients(RecipientSelection),
+    Tasks(Vec<azami_protocol::azami::v1::TaskCloseCandidate>),
 }
 
 impl Client {
@@ -179,7 +180,8 @@ impl Client {
                     )
                 ) {
                     use azami_protocol::azami::v1::{
-                        CoordinatorAnnouncementReceipt, ReadSelectionCandidates, TeamNameCandidates,
+                        CoordinatorAnnouncementReceipt, ReadSelectionCandidates,
+                        TaskCloseCandidates, TeamNameCandidates,
                     };
                     use buffa::Message as _;
                     if let Some(found) = error.details.iter().find_map(|detail| {
@@ -211,6 +213,13 @@ impl Client {
                                 RecipientSelection::decode_from_slice(&raw)
                                     .ok()
                                     .map(SelectionCandidates::Recipients)
+                            }
+                            "azami.v1.TaskCloseCandidates"
+                                if error.message.as_deref() == Some("task_selection_ambiguous") =>
+                            {
+                                TaskCloseCandidates::decode_from_slice(&raw)
+                                    .ok()
+                                    .map(|found| SelectionCandidates::Tasks(found.tasks))
                             }
                             "azami.v1.ReadSelectionCandidates" => {
                                 ReadSelectionCandidates::decode_from_slice(&raw)
@@ -634,7 +643,7 @@ impl PreparedFormationEntry {
             }
             let unsent = connect_failed_before_dispatch(&error);
             if completion {
-                *unresolved = super::unresolved_delivery(&error);
+                *unresolved = super::completion_failure_detail(&error);
             }
             let failure = if message_submit {
                 super::team_messages::shared_rejection(&error)
@@ -704,7 +713,7 @@ impl PreparedFormationEntry {
         }
         let unsent = connect_failed_before_dispatch(&error);
         if let Some(unresolved) = unresolved {
-            *unresolved = super::unresolved_delivery(&error);
+            *unresolved = super::completion_failure_detail(&error);
         }
         let failure = if message_submit {
             super::team_messages::shared_rejection(&error)

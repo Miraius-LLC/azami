@@ -55,19 +55,20 @@ cli-task-reports-more = 続きは --page-token={ $token } を指定してくだ�
 cli-option-close-command-id = コマンド ID を指定します。例は --command-id close-review-1 です。{ -cli-command-id-recovery }
 cli-task-closed = Task { $id } を閉じました（command { $command }）。
 cli-option-cancel-command-id = コマンド ID を指定します。{ -cli-command-id-recovery }
-cli-option-cancel-reason = Task を取り消す理由を記録します。
+cli-option-cancel-reason = 必要に応じて Task を取り消す理由を記録します。
 cli-task-cancellation = Task { $id } は取り消されました。理由は「{ $reason }」です。
+cli-task-cancellation-no-reason = Task { $id } を取り消しました。理由の記載なし。
 cli-task-canceled = Task { $id } を取り消しました（command { $command }）。
 cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証情報を取り除いてください。
 cli-error-task-already-closed = この Task はすでに閉じられています。
 cli-error-task-not-found = 選択した Team にこの Task が見つかりません。
 cli-error-task-id-prefix-required = Task ID には task: の前置きが必要です。例は task:example です。
-cli-error-task-result-required = この Task を閉じるには担当 Member の Result が必要です。Result が来ない場合は、下の task cancel の REASON を取り消す理由に置き換えて実行してください。
+cli-error-task-result-required = この Task を閉じるには担当 Member の Result が必要です。Result が来ない場合は、下の task cancel を実行してください。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
 cli-option-member = 対象の Member を選びます。実行する席の指定ではありません。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
-cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
+cli-option-acceptance = 必要に応じて Result を受け入れる条件を指定します。複数の条件は --acceptance を繰り返します。
 cli-option-task = Task を ID で指定します。
 cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
@@ -345,7 +346,7 @@ cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能�
 cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
-cli-error-run-has-open-tasks = この Team には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM --reason REASON で処理してください。
+cli-error-run-has-open-tasks = この Team には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM で処理してください。
 cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Server が結果を不明として記録します。
 cli-error-delivery-input-lease-active = Delivery の入力予約と猶予期間が続いています。窓が見えなくなっても、先に許可を得た Worker がまだ入力できる場合があります。Server が保存済みの予約を初めて確かめた場合は、その時点から予約と猶予の全期間を待ちます。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
@@ -359,8 +360,10 @@ cli-error-seat-identity-pending = エージェントのセッションを待っ�
 cli-error-selected-seat-identity-pending = { $seats }（Role @ 窓）のセッションを待っています。窓には入力を送らないでください。人に各窓で初回のやり取りをしてもらってから、同じコマンドを再実行してください。
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
 cli-error-role-occupant-changed = その Role の Member が変わりました。azami team show で現在の Member ID を確認してから、やり直してください。
+cli-error-seating-window-occupied = この窓には既に別の Member が着席しています。
+cli-error-seating-window-occupied-member = この窓には既に Member { $member } が着席しています。前の会話が終わったあと、席と Task を引き継ぐには、着席中のコーディネーターが WINDOW を移動先の pane ID に置き換えて member move を実行してください。コーディネーター自身の席を復旧するときは、移動先の窓で WINDOW を省いて member move を実行してください。コーディネーター以外の席を空けるには、未完了の Task を終了または取り消してから member delete を実行してください。
 cli-error-seating-plan-conflict = 指定した配席変更が重複しています。azami team show で確認し、Member と Role をそれぞれ一度ずつ指定してください。
-cli-error-member-has-open-tasks = この Member には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM --reason REASON で処理してください。
+cli-error-member-has-open-tasks = この Member には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM で処理してください。
 cli-error-member-delete-open-tasks-and-input = { cli-error-member-has-open-tasks } 入力の結果も未確定です。Receipt が記録されるか、予約期限と猶予の後に Server が結果を不明として記録するまで待ってください。
 cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = コーディネーターの Role は空席にできません。azami team show で現在のコーディネーターを確認してください。Team を解散するなら、Task を処理してから azami team close TEAM を実行してください。
@@ -553,10 +556,10 @@ cli-error-positional-team-selection-candidates = 一致する席が複数あり�
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = その Role にはすでに Member がいます。azami team show で空いている Role を選んでください。
 cli-error-member-add-role-unknown = 選んだ Team にその Role はありません。azami team show で Role 名を確認してください。
-cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
-cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
+cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE[@LABEL] は既存の空き Role を埋めます。別々に実行してください。
+cli-error-member-add-missing-target = 空き Role を埋めるには ROLE[@LABEL] を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE[@LABEL] を使ってください。
 
-cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
+cli-option-add = 空き Role に着席させます。着席できる窓が 1 つなら窓のラベルを省略できます。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
@@ -645,7 +648,8 @@ cli-example-team-create =
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
-cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
+cli-command-team-close = 名前か ID で指定した Team が終了条件を満たしていれば閉じます。
+ 成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
@@ -676,9 +680,9 @@ cli-command-task-list =
     未完了の Task を表示します。範囲と受け入れ条件は --json で確認できます。
     --all は終了・取り消しと配送の履歴を含みます。同じ Task が複数行に出るため、件数は task_id の重複を除いて数えます。
 
-cli-command-task-close = 結果を受理し、明示した Task を閉じます。
+cli-command-task-close = Result が記録された Task を閉じます。該当が 1 件だけなら Task ID を省略できます。
 
-cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
+cli-command-task-cancel = 明示した Task を取り消します。理由は任意です。
 
 cli-command-task-wait =
     会話に報告が届く席では、待つ間はターンを終えてください。直接届かないコーディネーターの席やスクリプトでは azami task wait -p で待てます。待機中に追加された Task も含みます。必要なら --team を付けてください。
@@ -788,7 +792,7 @@ cli-service-delivery-child = 配送を担当する Worker の PID
 cli-service-activation-pending = 確定した Worker の切り替えが完了していません。
 cli-service-receipt-intake-fault = Worker ホストが hook の受け取り記録を保存できませんでした。
 
-cli-option-new-role = 新しい Role と最初の Member の席を追加します。組ごとに --new-role ROLE@LABEL を指定します。
+cli-option-new-role = Role を新設して最初の Member を着席させます。着席できる窓が 1 つなら窓のラベルを省略できます。
 cli-error-member-add-role-exists = その Role はすでにあります。新しい Role ID を選ぶか、既存の空き Role には --new-role なしで member add を使ってください。
 cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
@@ -872,13 +876,15 @@ cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します�
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
 cli-option-message-member = 宛先を役名または Member ID で指定します。Member ID の完全一致で指定するには id=MEMBER_ID を使います。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
-cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
+cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は端末か null デバイスにしてください。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
     本文を送るには --command-id を外してください。
         azami message write DESTINATION --team=TEAM < message.txt
     照合には元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
+    Windows PowerShell では空のパイプラインを使ってください。
+        @() | azami message write --team=TEAM --command-id=COMMAND
 cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member に続けて id=MEMBER_ID で完全な Member ID を指定します。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
@@ -993,7 +999,7 @@ worker-delivery-input-reason = { $reason ->
 
 cli-error-task-close-input-unresolved =
     入力の結果が未確定です。下の team show で Receipt を確認してください。
-    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は理由を指定して Task を取り消してください。
+    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は Task を取り消してください。
 cli-error-task-close-input-active = Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
@@ -1353,6 +1359,7 @@ cli-service-member-reconnect-list-tasks = 残っている Task の確認コマ�
 cli-error-reconnect-worker-unavailable = ローカルの Worker が要求を受け付けられませんでした。再接続する前に Worker の状態を確認してください。
 
 cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
+cli-error-reconnect-coordinator-team-id-required = 司令塔の席を復旧するには、新しい登録済みの窓から --team に run: で始まる完全な Team ID を指定してください。Member の席は司令塔に移動先の窓を指定してもらってください。
 
 cli-error-reconnect-caller-unverified = 呼び出し元を前景の Claude 会話として確認できませんでした。Worker が観測できる状態になってから、その会話内でコマンドを実行してください。
 
@@ -1393,3 +1400,14 @@ cli-service-coordinator-recovery-recorded = 司令塔を復旧しました。
 cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認できないか、この窓を移動先にできません。
 cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。
+
+cli-error-task-close-target-id-required = この Command ID で完了した Task を確認できませんでした。元の Team を確認し、元の Task ID を指定して打ち直してください。
+cli-error-no-task-ready-to-close = 選択した Team に、現在の担当の Result が記録された未完了の Task はありません。
+cli-error-task-close-candidates =
+    現在の担当の Result が記録された未完了の Task が複数あります。Task ID を指定してください。
+    { $candidates }
+cli-option-task-close-target = Task ID。現在の担当の Result がある未完了 Task が 1 件だけなら省略できます。Command ID を指定して省略すると、記録済みの完了だけを照会します。
+cli-error-member-add-no-window = 着席できる空き窓がありません。
+cli-error-member-add-window-candidates =
+    着席できる窓が複数あります。下の Node と窓 ID で目的の窓を確認してください。同じラベルの窓があるときは目的の窓に固有のラベルを付け、ROLE@LABEL で指定してください。
+    { $candidates }

@@ -184,7 +184,18 @@ pub enum Failure {
     MemberAddRoleExists,
     MemberAddMixedModes,
     MemberAddMissingTarget,
+    MemberAddNoEligibleWindow,
+    MemberAddAmbiguousWindow {
+        candidates: String,
+    },
     TaskSelection(crate::task_selection::SelectionError),
+    NoTaskReadyToClose,
+    TaskCloseTargetIdRequired {
+        inspect: String,
+    },
+    TaskCloseAmbiguous {
+        candidates: String,
+    },
     ReadTaskAmbiguous {
         candidates: String,
     },
@@ -228,6 +239,11 @@ pub enum Failure {
     InboxRead {
         error: ClientError,
         command: String,
+    },
+    SeatingWindowOccupied {
+        member: String,
+        move_command: String,
+        delete_command: String,
     },
     TaskInputUnresolved {
         delivery_id: String,
@@ -602,27 +618,25 @@ impl Failure {
         match &mut self {
             Self::RunWrite {
                 inspect_command: Some(command),
-                subcommand,
                 ..
-            } if *subcommand != "member-delete" => command.push_str(" --operator"),
-            Self::RunStatus { command, .. } => command.push_str(" --operator"),
-            Self::TaskInputUnresolved {
-                inspect_command,
-                member_has_open_tasks: false,
-                ..
-            } => {
-                inspect_command.push_str(" --operator");
             }
+            | Self::RunStatus { command, .. }
+            | Self::SeatingWindowOccupied {
+                delete_command: command,
+                ..
+            }
+            | Self::TaskInputUnresolved {
+                inspect_command: command,
+                ..
+            }
+            | Self::MemberDeleteTargetNotFound {
+                inspect: command, ..
+            } => command.push_str(" --operator"),
             Self::RunEnd {
-                error,
                 inspect_command,
                 retry_command,
                 ..
-            } if !matches!(
-                error.code(),
-                "run_has_open_assignments" | "closure_seats_changed"
-            ) =>
-            {
+            } => {
                 inspect_command.push_str(" --operator");
                 retry_command.push_str(" --operator");
             }
@@ -810,6 +824,11 @@ impl Failure {
             },
             next_commands: match self {
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
+                Self::SeatingWindowOccupied {
+                    move_command,
+                    delete_command,
+                    ..
+                } => vec![move_command, delete_command],
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
@@ -1027,6 +1046,7 @@ impl Failure {
             Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
+            Self::MemberAddNoEligibleWindow => "cli-error-member-add-no-window".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
             }
@@ -1115,6 +1135,15 @@ impl Failure {
             Self::SeatingIdentityPending { seats, .. } => Some((
                 "cli-error-selected-seat-identity-pending",
                 vec![("seats", MessageValue::Text(seats))],
+            )),
+            Self::MemberAddAmbiguousWindow { candidates } => Some((
+                "cli-error-member-add-window-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::NoTaskReadyToClose => Some(("cli-error-no-task-ready-to-close", vec![])),
+            Self::TaskCloseAmbiguous { candidates } => Some((
+                "cli-error-task-close-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
             )),
             Self::ReadTaskAmbiguous { candidates } => Some((
                 "cli-error-task-selection-candidates",
@@ -1302,6 +1331,14 @@ impl Failure {
             let stage = product_message(language, stage_key).unwrap_or_default();
             let cause = product_message(language, &message_key_for_code(code)).unwrap_or_default();
             return format!("{stage} {cause}");
+        }
+        if let Self::SeatingWindowOccupied { member, .. } = self {
+            let member = crate::formation::escape_terminal_text(member, false);
+            return crate::diagnostics::render(
+                language,
+                "cli-error-seating-window-occupied-member",
+                &[("member", MessageValue::Text(&member))],
+            );
         }
         if let Self::ReportTooLarge { bytes, .. } = self {
             let bytes = bytes.to_string();

@@ -31,7 +31,7 @@ pub use ledger::rebind::{
     MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
     RebindOutcome,
 };
-pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
+pub use ledger::seating::{ObservedSeatingWindow, SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::writer_history::HistoryEvents;

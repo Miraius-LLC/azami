@@ -2571,6 +2571,9 @@ pub mod native_input {
                 ],
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
+        if message.body.is_empty() {
+            return Ok(append_frame(&header));
+        }
         Ok(append_frame(&format!("{header}\n\n{}", message.body)))
     }
 
@@ -4751,6 +4754,14 @@ pub mod native_input {
                 assert!(text.contains("azami task list") && text.contains(" --all"));
                 assert!(!text.contains("azami task write"));
                 assert!(!text.contains("--kind result"));
+                assert_eq!(
+                    DeliveryFrame::parse(&text).unwrap().delivery_id(),
+                    offer.delivery_id
+                );
+                offer.message.get_or_insert_default().body.clear();
+                let text = render_delivery_text(&offer, &"a".repeat(64), &catalog).unwrap();
+                assert!(!text.contains(reason));
+                assert!(text.contains("azami task list") && text.contains(" --all"));
                 assert_eq!(
                     DeliveryFrame::parse(&text).unwrap().delivery_id(),
                     offer.delivery_id

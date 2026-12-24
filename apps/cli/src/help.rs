@@ -270,18 +270,20 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("team") && name == "rename" && id == "name" => "team-rename-name",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
+            Some("MEMBER") if parent == Some("task") && name == "create" => "message-member",
             Some("MEMBER") => "member",
             Some("TASK")
                 if parent == Some("task") && matches!(name.as_str(), "read" | "write" | "wait") =>
             {
                 "task-reference"
             }
+            Some("TASK") if parent == Some("task") && name == "close" => "task-close-target",
             Some("TASK") => "task",
             Some("DESTINATION") if parent == Some("message") && name == "write" => {
                 "message-destination"
             }
             Some("MESSAGE") if parent == Some("message") && name == "read" => "message-id",
-            Some("ROLE@LABEL") if id == "entries" => "add",
+            Some("ROLE[@LABEL]") if id == "entries" => "add",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if parent == Some("member") && name == "move" && id == "command_id" => {

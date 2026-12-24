@@ -329,12 +329,6 @@ fn invalid_stage_one_targets_stop_before_credentials() {
             "azami task read --help",
         ),
         (
-            &["task", "close"][..],
-            "missing_target",
-            "TASK",
-            "azami task close --help",
-        ),
-        (
             &["task", "close", "task:one", "--task", "task:other"][..],
             "invalid_arguments",
             "Unknown argument",
@@ -433,7 +427,7 @@ fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             let error = String::from_utf8(output.stderr).unwrap();
             assert!(
-                error.contains("ROLE@LABEL") && error.contains("--new-role"),
+                error.contains("ROLE[@LABEL]") && error.contains("--new-role"),
                 "{error}"
             );
             assert!(error.contains("azami member add --help"), "{error}");
@@ -909,7 +903,7 @@ fn executable_localizes_nested_assignment_close_help() {
         (
             "en",
             "Give a Member a bounded Task",
-            "Accept the result",
+            "Omit the Task ID",
             "Describe the work the receiving Member should do",
             "Repeat --acceptance for each condition",
             "recover an unknown result",
@@ -922,9 +916,9 @@ fn executable_localizes_nested_assignment_close_help() {
         (
             "ja",
             "Member に範囲を決めた Task を割り当てます",
-            "結果を受理",
+            "Task ID を省略できます",
             "受け取る Member が行う作業を説明",
-            "条件ごとに --acceptance を指定",
+            "複数の条件は --acceptance を繰り返します",
             "結果が不明な場合",
             [
                 "--summary \"パッチをレビューする\"",
@@ -960,9 +954,9 @@ fn executable_localizes_nested_assignment_close_help() {
         assert!(cancel.status.success(), "{cancel:?}");
         let cancel = String::from_utf8(cancel.stdout).unwrap();
         let reason_help = if lang == "ja" {
-            "Task を取り消す理由を記録します"
+            "必要に応じて Task を取り消す理由を記録します"
         } else {
-            "Record why the Task is canceled"
+            "Optionally record why the Task is canceled"
         };
         for item in ["azami task cancel", "<TASK>", "--reason", reason_help] {
             assert!(cancel.contains(item), "{cancel}");
@@ -977,7 +971,7 @@ fn executable_localizes_nested_assignment_close_help() {
         for item in [
             close,
             "azami task close",
-            "<TASK>",
+            "[TASK]",
             "--team",
             "--command-id <COMMAND_ID>",
             "--command-id close-review-1",
@@ -1052,7 +1046,7 @@ fn executable_localizes_team_help_from_the_command_tree() {
         for text in [&delete, &moving] {
             assert!(text.contains("Task"), "{text}");
         }
-        assert!(help("team", "close").contains("TEAM-ID"));
+        assert!(help("team", "close").contains("NAME-OR-ID"));
         for text in [create, add, delete, moving] {
             for raw in [
                 "--node-id",
@@ -4657,10 +4651,11 @@ mod worker_connection {
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
                                 {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
-                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{
+                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "renamed test desk" } else { "test desk" },"cwd":cwd,"agent_status":"blocked","agent_session":{
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
                                 }},
+                                {"pane_id":"other-pane","workspace_id":"work","tab_id":"team","label":"other desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"other-session"}},
                                 {"pane_id":"operator-pane","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
                                 {"pane_id":"self-pane","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
                             ]
@@ -5338,6 +5333,7 @@ mod worker_connection {
             command
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("AZAMI_LANG", "ja")
                 .env("HERDR_PANE_ID", pane)
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -5510,43 +5506,41 @@ mod worker_connection {
             "chair.toml",
             "version=1\nid='custom'\ncoordinator='chair'\n[[roles]]\nid='chair'\n",
         );
-        let custom = call(
-            "test-pane",
-            &[
-                "team",
-                "create",
-                "formation-only",
-                "--formation",
-                "chair.toml",
-            ],
-        )
-        .await
-        .unwrap();
-        assert!(custom.status.success(), "{custom:?}");
-        let custom: serde_json::Value = serde_json::from_slice(&custom.stdout).unwrap();
+        std::fs::create_dir(fixture.directory.0.join(".git")).unwrap();
         let storage = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();
-        let custom_id =
-            azami_formation::RunId(custom["result"]["team_id"].as_str().unwrap().into());
-        let custom_team = storage.read_run_events(&custom_id).await.unwrap();
-        let custom_team = azami_formation::Run::replay(
-            &custom_team
-                .into_iter()
-                .map(|event| event.entry.event)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
         let lead = azami_formation::MemberId("lead".into());
-        assert_eq!(custom_team.member_role(&lead).unwrap().0, "chair");
-        assert_eq!(
-            custom_team.seat_binding(&lead).unwrap().pane_id,
-            "test-pane"
-        );
-        let closed = call("test-pane", &["team", "close", &custom_id.0])
-            .await
+        for (pane, name, tag) in [
+            ("test-pane", "invalid-tag", r#""bad tag""#),
+            ("other-pane", "invalid-type", "42"),
+        ] {
+            fixture.directory.write(
+                ".azami.toml",
+                &format!("version = 1\n[language]\ncommunication = {tag}\n"),
+            );
+
+            let custom = call(pane, &["team", "create", name, "--formation", "chair.toml"])
+                .await
+                .unwrap();
+            assert!(custom.status.success(), "{custom:?}");
+            let custom: serde_json::Value = serde_json::from_slice(&custom.stdout).unwrap();
+            let custom_id =
+                azami_formation::RunId(custom["result"]["team_id"].as_str().unwrap().into());
+            let custom_team = storage.read_run_events(&custom_id).await.unwrap();
+            let custom_team = azami_formation::Run::replay(
+                &custom_team
+                    .into_iter()
+                    .map(|event| event.entry.event)
+                    .collect::<Vec<_>>(),
+            )
             .unwrap();
-        assert!(closed.status.success(), "{closed:?}");
+            assert_eq!(custom_team.member_role(&lead).unwrap().0, "chair");
+            assert_eq!(custom_team.communication_tag(), Some("ja"));
+            assert_eq!(custom_team.seat_binding(&lead).unwrap().pane_id, pane);
+            let closed = call(pane, &["team", "close", &custom_id.0]).await.unwrap();
+            assert!(closed.status.success(), "{closed:?}");
+        }
         let after_close = call("test-pane", &["team", "create", "after-close"])
             .await
             .unwrap();
@@ -5636,7 +5630,7 @@ mod worker_connection {
             .filter(|team| team.team_name.as_deref() == Some("unlabeled"))
             .map(|team| team.team_id)
             .collect::<Vec<_>>();
-        assert_eq!(matching_teams, std::slice::from_ref(&id.0));
+        assert_eq!(matching_teams.as_slice(), std::slice::from_ref(&id.0));
         assert_eq!(storage.read_run_events(&id).await.unwrap(), history);
         let team = azami_formation::Run::replay(
             &history
@@ -10124,14 +10118,14 @@ mod worker_connection {
         };
         let no_result = close("lead-pane", "leader").await.unwrap();
         assert!(!no_result.status.success(), "{no_result:?}");
-        let diagnostic = String::from_utf8_lossy(&no_result.stderr);
-        assert!(diagnostic.contains("task_result_required"), "{diagnostic}");
-        let diagnostic: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+        let diagnostic: serde_json::Value = serde_json::from_slice(&no_result.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "task_result_required", "{diagnostic}");
         assert_eq!(
             diagnostic["next_commands"],
             serde_json::json!([format!(
-                "azami task cancel 'task:assign-fixture' --team='{run}' --reason 'REASON'"
-            )])
+                "azami task cancel 'task:assign-fixture' --team='{run}'"
+            )]),
+            "{diagnostic}"
         );
 
         let progress_args = [
@@ -11065,7 +11059,18 @@ mod worker_connection {
             assert!(json.contains(r#""delivery_receipts":[]"#), "{json}");
         }
 
-        let close_pending = ["task", "close", "task:assign-input-fixture", "--team", run];
+        let close_pending = [
+            "task",
+            "close",
+            "task:assign-input-fixture",
+            "--team",
+            run,
+            "--command-id",
+            "close-input-fixture",
+        ];
+        let repeat_close = format!(
+            "azami task close 'task:assign-input-fixture' --team='{run}' --command-id='close-input-fixture'"
+        );
         let (close_json, close_en, close_ja) = tokio::join!(
             invoke("lead-pane", &close_pending, None),
             invoke_with_format("lead-pane", &["--lang", "en"], &close_pending, None),
@@ -11082,6 +11087,7 @@ mod worker_connection {
             report["next_commands"],
             serde_json::json!([format!("azami team show '{run}'")])
         );
+        assert_eq!(report["retry_same_command"], repeat_close);
         for (output, wait, retry) in [
             (
                 close_en,
@@ -11093,7 +11099,7 @@ mod worker_connection {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
-            for expected in [delivery, wait, retry, "azami team show"] {
+            for expected in [delivery, wait, retry, "azami team show", &repeat_close] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
             }
             let close_command = format!(
@@ -11118,9 +11124,9 @@ mod worker_connection {
             invoke_with_format("lead-pane", &["--lang", "en"], &cancel_args, None),
             invoke_with_format("lead-pane", &["--lang", "ja"], &delete_args, None),
         );
-        for (output, code) in [
-            (cancel.unwrap(), "delivery_input_unresolved"),
-            (delete.unwrap(), "member_has_open_tasks"),
+        for (output, code, actor) in [
+            (cancel.unwrap(), "delivery_input_unresolved", "member"),
+            (delete.unwrap(), "member_has_open_tasks", "operator"),
         ] {
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -11133,9 +11139,15 @@ mod worker_connection {
                     .as_u64()
                     .is_some_and(|seconds| seconds <= 7)
             );
+            assert_eq!(report["actor"]["mode"], actor, "{report}");
+            let authority = if actor == "operator" {
+                " --operator"
+            } else {
+                ""
+            };
             assert_eq!(
                 report["next_commands"],
-                serde_json::json!([format!("azami team show '{run}'")]),
+                serde_json::json!([format!("azami team show '{run}'{authority}")]),
                 "{report}"
             );
         }
@@ -14534,7 +14546,7 @@ fn team_selectors_explain_invalid_input_and_reject_old_flags() {
     for (action, placeholder) in [
         ("show", "NAME-OR-ID"),
         ("create", "NAME-OR-ID"),
-        ("close", "TEAM-ID"),
+        ("close", "NAME-OR-ID"),
         ("rename", "TEAM-ID"),
     ] {
         let output = fixture

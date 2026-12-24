@@ -201,14 +201,14 @@ async fn exercise_local_server_restart(replace_executable: bool) {
         async move {
             timeout(Duration::from_secs(15), async {
                 loop {
-                    if let Ok(current) = fs::read(instance)
+                    if command("show", config)
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                        && let Ok(current) = fs::read(instance)
                         && previous.as_ref() != Some(&current)
-                        && command("show", config)
-                            .output()
-                            .await
-                            .unwrap()
-                            .status
-                            .success()
                     {
                         return current;
                     }

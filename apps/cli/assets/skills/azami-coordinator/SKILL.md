@@ -7,21 +7,19 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Start when asked from a verified, unseated agent on an enrolled Worker: `azami team create TEAM`. This seats your window as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add a Role and seat with `azami member add --new-role 'ROLE@WINDOW' --team TEAM` using a current selector from `azami pane list`. Use `--formation FILE` to start with predefined Roles; only use initial `--seat` with a Formation file.
+From a verified, unseated window on an enrolled Worker, use `azami team create TEAM`. This seats you as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW' --team TEAM` with a selector from `azami pane list`. If exactly one window is eligible, use `--new-role ROLE`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
-Send instructions through Azami Messages and Tasks.
-
-Verify your seat with `azami member show` and the Formation. Disambiguate with `--team` or the intended conversation.
+Verify your seat with `azami member show` and the Formation. Select the intended conversation or use `--team`.
 
 `/clear` can change the active conversation. Verify your seat after changing conversations. A foreground Claude Code fork opens a new session.
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. A successful close or membership batch is committed. Old delivery offers may still reach the prior seat until withdrawal. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
+Read `azami team show` and `azami task list`. Rename by Team ID. Close by name or ID. A successful close or membership batch is committed. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
-azami --json task create --team '[TEAM ID]' '[ROLE OR MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
+azami --json task create --team '[TEAM ID]' '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'
 ```
 
 Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
@@ -63,6 +61,6 @@ Check files, tests, failures and skips. `azami task read TASK` shows the latest 
 azami task close '[TASK ID]' --team '[TEAM ID]'
 ```
 
-Specify the Task. Cancel requires `--reason`.
+Omit the Task ID when exactly one open Task in the selected Team has a current Result. On retry, keep the resolved Task and Team IDs. Provide `--reason` to record why.
 
 Use help for authorized seat changes. Use exact IDs, `--team`, and requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.

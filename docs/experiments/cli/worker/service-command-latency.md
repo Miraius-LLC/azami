@@ -3,7 +3,7 @@ date = "2026-12-24"
 topic = "cli"
 trial_kind = "latency"
 title = "Worker service inspection and process exit latency"
-status = "On hold"
+status = "Adopted"
 reason = "After exit notification, Worker restart reaches 92 ms at p95, Worker stop reaches 43 ms, and Node delete reaches 46 ms. Both Node add forms stay below 100 ms."
 revisit_when = "Repeat with the same alternating sequence after changing the macOS service path."
 +++

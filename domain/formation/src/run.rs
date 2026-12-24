@@ -544,6 +544,7 @@ pub struct TaskState {
     generation: usize,
     acknowledged: bool,
     closed: bool,
+    canceled: bool,
     cancellation_reason: Option<String>,
     reports: Vec<Report>,
     current_report_start: usize,
@@ -559,7 +560,11 @@ impl TaskState {
         self.acknowledged
     }
 
-    /// The recorded cancellation reason, if the Task was canceled.
+    pub fn is_canceled(&self) -> bool {
+        self.canceled
+    }
+
+    /// The recorded reason, if supplied.
     pub fn cancellation_reason(&self) -> Option<&str> {
         self.cancellation_reason.as_deref()
     }
@@ -619,7 +624,7 @@ pub enum TransitionError {
     AlreadyAcknowledged,
     #[error("The Assignment is closed.")]
     TaskClosed,
-    #[error("A cancellation needs a nonblank reason.")]
+    #[error("A supplied cancellation reason must contain text.")]
     CancellationReasonRequired,
     #[error("The report identifier already exists in this Run.")]
     DuplicateReport,
@@ -786,6 +791,14 @@ impl Run {
 
     pub fn task(&self, task: &TaskId) -> Option<&TaskState> {
         self.tasks.get(task)
+    }
+
+    /// Open Tasks with a Result from their current assignment.
+    pub fn tasks_ready_to_close(&self) -> impl Iterator<Item = &Task> {
+        self.tasks
+            .values()
+            .filter(|state| !state.is_closed() && state.has_current_result())
+            .map(TaskState::task)
     }
 
     /// Whether admitted Delivery input still blocks closure.
@@ -1135,14 +1148,15 @@ impl Run {
                 checked_at_ms,
             } => self.abandon_delivery_input(delivery, reason, *checked_at_ms),
             RunTransition::CancelTask { task, reason } => {
-                if reason.trim().is_empty() {
+                if !reason.is_empty() && reason.trim().is_empty() {
                     return Err(TransitionError::CancellationReasonRequired);
                 }
                 self.open_task(task)?;
                 self.require_no_unresolved_input(Some(task))?;
                 let state = self.open_task_mut(task)?;
                 state.closed = true;
-                state.cancellation_reason = Some(reason.clone());
+                state.canceled = true;
+                state.cancellation_reason = (!reason.is_empty()).then(|| reason.clone());
                 Ok(())
             }
             RunTransition::CloseTask { by, task } => {
@@ -1268,7 +1282,6 @@ impl Run {
             let member = &task.task.member;
             (!self.is_ended()
                 && !task.is_closed()
-                && task.cancellation_reason().is_none()
                 && task.generation == delivery.task_generation
                 && self.seat_binding(member) == Some(&delivery.destination)
                 && !delivery.retired
@@ -1290,8 +1303,7 @@ impl Run {
                     .as_ref()
                     .and_then(|id| self.tasks.get(id))
                     .is_some_and(|task| {
-                        task.cancellation_reason.is_none()
-                            || self.is_cancellation_delivery(delivery)
+                        !task.is_canceled() || self.is_cancellation_delivery(delivery)
                     })
                 && state.deferred.is_none()
                 && !state.input_abandoned
@@ -1723,6 +1735,7 @@ impl Run {
                 generation: 0,
                 acknowledged: false,
                 closed: false,
+                canceled: false,
                 cancellation_reason: None,
                 reports: Vec::new(),
                 current_report_start: 0,

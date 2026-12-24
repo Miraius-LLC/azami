@@ -75,6 +75,12 @@ pub fn quote_shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Quote a literal for PowerShell.
+#[cfg(windows)]
+pub fn quote_powershell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 #[derive(Parser)]
 #[cfg_attr(windows, command(bin_name = "azami"))]
 #[command(
@@ -245,7 +251,7 @@ pub enum TaskCommand {
     Create(CreateTaskArgs),
     /// Accept the result and close a Task.
     Close(CloseArgs),
-    /// Cancel an open Task and record the reason.
+    /// Cancel an open Task with an optional reason.
     Cancel(CancelArgs),
     /// Read one page of reports for a Task.
     #[command(name = "read")]
@@ -1159,10 +1165,9 @@ mod tests {
     }
 
     #[test]
-    fn task_targets_are_positional_and_required_for_destructive_commands() {
+    fn closure_targets_are_positional_and_team_closure_requires_a_selector() {
         for args in [
             vec!["azami", "team", "close"],
-            vec!["azami", "task", "close"],
             vec!["azami", "task", "create", "--summary", "work"],
             vec!["azami", "task", "close", "task:a", "--task", "task:b"],
             vec!["azami", "task", "close", "task:a", "--task", "task:a"],
@@ -1175,6 +1180,9 @@ mod tests {
         }
         for args in [
             vec!["azami", "team", "close", "run:a"],
+            vec!["azami", "team", "close", "named-team"],
+            vec!["azami", "task", "close"],
+            vec!["azami", "task", "close", "--team", "run:a"],
             vec!["azami", "task", "close", "task:a"],
             vec!["azami", "task", "wait", "task:a", "task:b"],
         ] {
@@ -1219,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn member_add_requires_explicit_new_role_pairs() {
+    fn member_add_accepts_omitted_windows_without_mixing_role_modes() {
         let parse = |args: &[&str]| {
             Cli::try_parse_from(
                 ["azami", "member", "add"]
@@ -1238,8 +1246,10 @@ mod tests {
             ])
             .is_ok()
         );
+        assert!(parse(&["--new-role", "a"]).is_ok());
+        assert!(parse(&["a"]).is_ok());
         for args in [
-            &["--new-role", "a"][..],
+            &["--new-role", "a@"][..],
             &["a@old", "--new-role", "b@new"],
             &["--new-role", "b@new", "--add", "a@old"],
             &["--new-role", "b@new", "a@old"],
@@ -1263,7 +1273,7 @@ mod tests {
                 .try_get_matches_from(["azami", "member", "add", "--help"])
                 .unwrap_err()
                 .to_string();
-            assert!(help.contains("--new-role <ROLE@LABEL>"), "{help}");
+            assert!(help.contains("--new-role <ROLE[@LABEL]>"), "{help}");
         }
     }
 
@@ -1578,7 +1588,7 @@ mod tests {
                 ],
             );
             assert!(
-                text.find(commands[1]).unwrap() < text.find("--new-role <ROLE@LABEL>").unwrap()
+                text.find(commands[1]).unwrap() < text.find("--new-role <ROLE[@LABEL]>").unwrap()
             );
             for command in commands {
                 assert!(
@@ -1641,6 +1651,34 @@ mod tests {
     }
 
     #[test]
+    fn task_create_accepts_new_work_without_completion_conditions() {
+        for language in [Language::English, Language::Japanese] {
+            let help = crate::help::command(language)
+                .find_subcommand_mut("task")
+                .unwrap()
+                .find_subcommand_mut("create")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            assert!(help.contains("id=MEMBER_ID"), "{help}");
+        }
+        for options in [
+            &[][..],
+            &["-c", "original"][..],
+            &["--acceptance", "Reviewed"][..],
+        ] {
+            let parsed = parse_invocation(
+                ["azami", "task", "create", "reviewer", "--summary", "Review"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .map(OsString::from)
+                    .collect(),
+            );
+            assert!(parsed.command.is_ok(), "{options:?}");
+        }
+    }
+
+    #[test]
     fn assignment_creation_group_covers_every_creation_argument() {
         use std::collections::BTreeSet;
 
@@ -1675,7 +1713,6 @@ mod tests {
         }
         for args in [
             &["close", "assignment-1", "--team", "run-1"][..],
-            &["task", "close", "--team", "run-1"][..],
             &["task", "create", "--team", "run-1"][..],
             &[
                 "task",

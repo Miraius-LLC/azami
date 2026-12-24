@@ -1771,6 +1771,32 @@ impl WorkerConnections {
         &self,
         targets: &[(SeatBinding, String)],
     ) -> Result<(), SeatingBindingRejection> {
+        self.validate_seating_bindings(targets, |_, _| {})
+    }
+
+    pub(crate) fn check_seating_windows(
+        &self,
+        targets: &[(SeatBinding, String)],
+    ) -> Result<Vec<Option<azami_storage::ObservedSeatingWindow>>, SeatingBindingRejection> {
+        let mut windows = Vec::with_capacity(targets.len());
+        self.validate_seating_bindings(targets, |projection, binding| {
+            let id = match projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) => pane.observation.window_id.clone(),
+                _ => None,
+            };
+            windows.push(id.map(|id| azami_storage::ObservedSeatingWindow {
+                unique: unique_seating_window(projection, &binding.pane_id).is_some(),
+                id,
+            }));
+        })?;
+        Ok(windows)
+    }
+
+    fn validate_seating_bindings(
+        &self,
+        targets: &[(SeatBinding, String)],
+        mut observe: impl FnMut(&ObservationProjection, &SeatBinding),
+    ) -> Result<(), SeatingBindingRejection> {
         let nodes = self.nodes();
         let now = Instant::now();
         for (binding, expected) in targets {
@@ -1843,6 +1869,7 @@ impl WorkerConnections {
                 PaneView::Stale(_) => return Err(SeatingBindingRejection::ObservationStale),
                 PaneView::Unavailable => return Err(SeatingBindingRejection::NoUsableSeat),
             }
+            observe(&node.projection, binding);
         }
         Ok(())
     }

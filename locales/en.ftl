@@ -55,19 +55,20 @@ cli-task-reports-more = Continue with --page-token={ $token }.
 cli-option-close-command-id = Choose a command ID, for example --command-id close-review-1. { -cli-command-id-recovery }
 cli-task-closed = Closed Task { $id } (command { $command }).
 cli-option-cancel-command-id = Choose a command ID. { -cli-command-id-recovery }
-cli-option-cancel-reason = Record why the Task is canceled.
+cli-option-cancel-reason = Optionally record why the Task is canceled.
 cli-task-cancellation = Task { $id } canceled. Reason: { $reason }
+cli-task-cancellation-no-reason = Task { $id } canceled. No reason recorded.
 cli-task-canceled = Canceled Task { $id } (command { $command }).
 cli-error-ledger-contains-secret = Remove credentials from the input before writing it to the ledger.
 cli-error-task-already-closed = This Task is already closed.
 cli-error-task-not-found = This Task was not found in the selected Team.
 cli-error-task-id-prefix-required = Include the task: prefix in the Task ID, for example task:example.
-cli-error-task-result-required = The assigned Member must record a Result before you can close this Task. If no Result will follow, use the suggested task cancel command and replace REASON with why you are stopping the work.
+cli-error-task-result-required = The assigned Member must record a Result before you can close this Task. If no Result will follow, use the suggested task cancel command.
 cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
-cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
+cli-option-acceptance = Optionally state what must be true before accepting the Result. Repeat --acceptance for each condition.
 cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
@@ -345,7 +346,7 @@ cli-error-run-end-outcome-unknown = The server may have ended the Team. Check it
 cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
-cli-error-run-has-open-tasks = This Team has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM --reason REASON to stop unfinished work.
+cli-error-run-has-open-tasks = This Team has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM to stop unfinished work.
 cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Server records it as unknown.
 cli-error-delivery-input-lease-active = The Delivery input reservation and grace period are still in effect. The window may no longer be visible even if an earlier Worker can still use its input permit. A Server that has just observed the saved reservation waits the full period from that first check.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
@@ -359,8 +360,10 @@ cli-error-seat-identity-pending = Waiting for the agent session. Do not send inp
 cli-error-selected-seat-identity-pending = Waiting for agent sessions for { $seats } (Role @ pane). Do not send input to these panes. Ask a human to complete the first turn in each pane, then rerun the same command.
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
 cli-error-role-occupant-changed = The Member in that Role changed. Use azami team show to check the current Member ID before trying again.
+cli-error-seating-window-occupied = Another Member already holds a seat in this window.
+cli-error-seating-window-occupied-member = Member { $member } already holds a seat in this window. To keep their seat and Tasks after the old conversation ends, ask the seated coordinator to run member move with WINDOW replaced by the destination pane ID. To recover the coordinator’s own seat, run member move from the destination without WINDOW. To free a non-coordinator seat, close or cancel its open Tasks before running member delete.
 cli-error-seating-plan-conflict = The selected seating changes overlap. Use azami team show and select each Member and Role only once.
-cli-error-member-has-open-tasks = This Member has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM --reason REASON to stop unfinished work.
+cli-error-member-has-open-tasks = This Member has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM to stop unfinished work.
 cli-error-member-delete-open-tasks-and-input = { cli-error-member-has-open-tasks } An input outcome is still unresolved. Wait for a Receipt or for the Server to record the outcome as unknown after the reservation and grace period.
 cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = The coordinator's Role must stay occupied. Use azami team show to see the coordinator. To end the whole Team once its Tasks are resolved, use azami team close TEAM.
@@ -553,10 +556,10 @@ cli-error-positional-team-selection-candidates = Several seats match. Give the i
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = That Role already has a Member. Use azami team show and choose a vacant Role.
 cli-error-member-add-role-unknown = That Role does not exist in the selected Team. Use azami team show to check the Role name.
-cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE@LABEL fill existing vacant Roles. Invoke the two modes separately.
-cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
+cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE[@LABEL] fill existing vacant Roles. Invoke the two modes separately.
+cli-error-member-add-missing-target = Provide ROLE[@LABEL] as a positional argument to fill a vacant Role. Use --new-role ROLE[@LABEL] to create a Role and seat its first Member.
 
-cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
+cli-option-add = Fill vacant Roles. Omit the window label when only one is eligible.
 
 cli-service-codex = Codex executable (saved service environment)
 cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
@@ -645,7 +648,8 @@ cli-example-team-create =
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
 cli-command-team-rename = Rename a Team using its immutable Team ID.
-cli-command-team-close = Close an explicit Team that satisfies its closure conditions. Success confirms closure while withdrawal of old deliveries continues.
+cli-command-team-close = Close a Team by name or ID when it satisfies the closure conditions.
+ Success confirms closure while withdrawal of old deliveries continues.
 
 cli-command-team-list = List active same-owner Teams across machines.
 
@@ -676,9 +680,9 @@ cli-command-task-list =
     List open Tasks. Use --json for scope and acceptance.
     --all includes closed and canceled Tasks and Delivery history. Count distinct task_id values, since a Task can span rows.
 
-cli-command-task-close = Accept the result and close an explicit Task.
+cli-command-task-close = Close a Task with a Result. Omit the Task ID when exactly one Task is ready.
 
-cli-command-task-cancel = Cancel an explicit Task and record the reason.
+cli-command-task-cancel = Cancel an explicit Task with an optional reason.
 
 cli-command-task-wait =
     If Reports arrive in your conversation, end your turn while waiting. Use azami task wait -p from a coordinator seat without direct delivery, or to wait in a script. It includes Tasks added while waiting. Add --team if needed.
@@ -788,7 +792,7 @@ cli-service-delivery-child = Worker delivery process PID
 cli-service-activation-pending = A committed Worker activation is pending.
 cli-service-receipt-intake-fault = The Worker host could not save a hook receipt.
 
-cli-option-new-role = Create one new Role and seat its first Member. Repeat --new-role ROLE@LABEL for each pair.
+cli-option-new-role = Create one new Role and seat its first Member. Omit the window label when only one is eligible.
 cli-error-member-add-role-exists = That Role already exists. Choose a new Role ID, or use member add without --new-role for an existing vacant Role.
 cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
@@ -872,13 +876,15 @@ cli-option-message-page-size = Return 1 to 50 Messages per history page. The def
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
 cli-option-message-member = Choose a recipient by Role or Member ID. Use id=MEMBER_ID to require an exact Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.
-cli-option-message-command-id = Look up an earlier write using its original Command ID and sender scope. For a recorded send, the original sender can also use eight hex digits. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
+cli-option-message-command-id = Look up an earlier write using its original Command ID and sender scope. For a recorded send, the original sender can also use eight hex digits. Omit the destination and leave standard input at the terminal or redirect it from the null device. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
     To send the body, omit --command-id.
         azami message write DESTINATION --team=TEAM < message.txt
     To look up the earlier write, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
+    In Windows PowerShell, use an empty pipeline.
+        @() | azami message write --team=TEAM --command-id=COMMAND
 cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member followed by id=MEMBER_ID.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
@@ -993,7 +999,7 @@ worker-delivery-input-reason = { $reason ->
 
 cli-error-task-close-input-unresolved =
     The input outcome is unresolved. Use the suggested team show command to check the Receipt.
-    When the Receipt arrives or the Server records an unknown outcome after the reservation and grace period, repeat the task close shown below with the original Command ID. If a Result will not follow, cancel the Task with a reason instead.
+    When the Receipt arrives or the Server records an unknown outcome after the reservation and grace period, repeat the task close shown below with the original Command ID. If a Result will not follow, cancel the Task instead.
 cli-error-task-close-input-active = The Result is recorded. After the input reservation and grace period expire, run the suggested task close command with its original Command ID.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
@@ -1353,6 +1359,7 @@ cli-service-member-reconnect-list-tasks = List open Tasks with
 cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
 
 cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
+cli-error-reconnect-coordinator-team-id-required = To restore the coordinator from the new enrolled window, use the full Team ID starting with run: in --team. For a Member seat, ask the coordinator to specify the destination pane.
 
 cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Use the command inside that conversation once it is visible to the Worker.
 
@@ -1393,3 +1400,14 @@ cli-service-coordinator-recovery-recorded = Coordinator restored.
 cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible.
 cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window and try again.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
+
+cli-error-task-close-target-id-required = No closure was confirmed for this Command ID. Check the original Team and specify the original Task ID before repeating the command.
+cli-error-no-task-ready-to-close = No open Task in the selected Team has a Result from its current assignment.
+cli-error-task-close-candidates =
+    More than one open Task has a current Result. Specify its Task ID.
+    { $candidates }
+cli-option-task-close-target = Task ID. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
+cli-error-member-add-no-window = No eligible unseated window was found.
+cli-error-member-add-window-candidates =
+    More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.
+    { $candidates }

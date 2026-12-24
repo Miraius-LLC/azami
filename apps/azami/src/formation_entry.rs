@@ -169,12 +169,13 @@ pub(super) async fn picker_statuses(
 
 #[derive(Default)]
 struct EntryPreparation {
+    #[cfg(unix)]
     pane: Option<TargetId>,
     message: Option<PrepareTeamMessage>,
     seating_lookup: Option<Vec<u8>>,
 }
 
-#[cfg(feature = "bundled-herdr")]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,
@@ -232,6 +233,7 @@ async fn prepare_entry(
     use azami_client::formation_entry::{SelectionCandidates, Targets};
 
     let EntryPreparation {
+        #[cfg(unix)]
         pane,
         message,
         seating_lookup,
@@ -256,10 +258,13 @@ async fn prepare_entry(
         ),
         failure => failure,
     };
+    #[cfg(unix)]
     let configuration = match pane {
         Some(pane) => MemberConfiguration::for_pane(pane)?,
         None => MemberConfiguration::capture().await?,
     };
+    #[cfg(windows)]
+    let configuration = MemberConfiguration::capture().await?;
     let settings = configuration.resolve()?;
     let (_, selected) = tokio::time::timeout_at(
         deadline,
@@ -281,6 +286,7 @@ async fn prepare_entry(
     };
     let mut candidates = Vec::new();
     let mut recipient_selection = None;
+    let mut close_candidates = Vec::new();
     let use_name = team_selector_is_name(&actor.run);
     let prepares_message = message.is_some();
     let prepared = client
@@ -309,6 +315,7 @@ async fn prepare_entry(
             |selection| match selection {
                 SelectionCandidates::Ids(ids) => candidates = ids,
                 SelectionCandidates::Recipients(selection) => recipient_selection = Some(selection),
+                SelectionCandidates::Tasks(tasks) => close_candidates = tasks,
             },
         )
         .await
@@ -342,8 +349,27 @@ async fn prepare_entry(
                     Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
                 }
                 "task_full_id_required" => Failure::task_full_id_required(&actor.run),
+                "task_selection_no_match" if matches!(intent, Intent::TaskClose { task: "" }) => {
+                    Failure::NoTaskReadyToClose
+                }
                 "task_selection_no_match" => {
                     Failure::TaskSelection(task_selection::SelectionError::NoMatch)
+                }
+                "task_selection_ambiguous" if !close_candidates.is_empty() => {
+                    Failure::TaskCloseAmbiguous {
+                        candidates: close_candidates
+                            .iter()
+                            .map(|task| {
+                                format!(
+                                    "{} | {} | {}",
+                                    task.task_id.escape_debug(),
+                                    task.summary.escape_debug(),
+                                    task.member_id.escape_debug(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    }
                 }
                 "task_selection_ambiguous" if !candidates.is_empty() => {
                     Failure::ReadTaskAmbiguous {
@@ -785,9 +811,12 @@ fn rejected_report_selection(failure: &Failure) -> Option<ClientError> {
 fn preserve_report_retry(
     error: ClientError,
     origin: Option<&str>,
+    team: &str,
     request: &azami_client::SubmitReportRequest,
     retry: String,
 ) -> Failure {
+    #[cfg(not(windows))]
+    let _ = team;
     #[cfg(unix)]
     let directory =
         crate::private_state::state_home().map(|root| root.join("azami/report-retries"));
@@ -807,14 +836,113 @@ fn preserve_report_retry(
             .ok()
         })
         .map_or(retry.clone(), |path| {
-            let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
-            format!("{retry} < {quoted} && rm -- {quoted}")
+            #[cfg(windows)]
+            return windows_saved_report_retry(team, request, &path);
+            #[cfg(unix)]
+            {
+                let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
+                format!("{retry} < {quoted} && rm -- {quoted}")
+            }
         });
     #[cfg(not(any(unix, windows)))]
     let _ = (origin, request);
     Failure::ReportRetry {
         error,
         retry_command: retry,
+    }
+}
+
+#[cfg(windows)]
+fn windows_saved_report_retry(
+    team: &str,
+    request: &azami_client::SubmitReportRequest,
+    path: &std::path::Path,
+) -> String {
+    use azami_cli::quote_powershell_word;
+
+    let mut args = vec![
+        "task",
+        "write",
+        &request.assignment_id,
+        "-k",
+        "result",
+        "-c",
+        &request.command_id,
+    ];
+    if !team.is_empty() {
+        args.extend(["--team", team]);
+    }
+    let args = args
+        .into_iter()
+        .map(windows_argument)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let args = quote_powershell_word(&args);
+    let path = quote_powershell_word(&path.to_string_lossy());
+    format!(
+        "if ((Start-Process -FilePath azami.exe -ArgumentList {args} -RedirectStandardInput {path} -NoNewWindow -Wait -PassThru -ErrorAction Stop).ExitCode -eq 0) {{ Remove-Item -LiteralPath {path} }}"
+    )
+}
+
+#[cfg(windows)]
+fn windows_argument(value: &str) -> String {
+    // Start-Process passes one command line to the Windows native parser.
+    let mut quoted = String::from("\"");
+    let mut slashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            slashes += 1;
+        } else {
+            quoted.extend(std::iter::repeat_n(
+                '\\',
+                if ch == '"' { 2 * slashes + 1 } else { slashes },
+            ));
+            quoted.push(ch);
+            slashes = 0;
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', 2 * slashes));
+    quoted.push('"');
+    quoted
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_saved_report_retry_keeps_input_until_success() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("report with 'quote'.txt");
+    let request = azami_client::SubmitReportRequest {
+        assignment_id: "task:assigned".into(),
+        command_id: "report-id".into(),
+        ..Default::default()
+    };
+    let body = "Report \u{65e5}\n";
+    std::fs::write(&path, body).unwrap();
+    let retry = windows_saved_report_retry("run:fixture", &request, &path);
+    for exit in [17, 0] {
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+function Start-Process {{
+    param($FilePath, $ArgumentList, $RedirectStandardInput,
+        [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru, $ErrorAction)
+    if ($FilePath -ne 'azami.exe' -or
+        $ArgumentList -cne '"task" "write" "task:assigned" "-k" "result" "-c" "report-id" "--team" "run:fixture"' -or
+        -not $NoNewWindow -or -not $Wait -or -not $PassThru) {{ throw 'Incorrect retry invocation' }}
+    if (([IO.File]::ReadAllBytes($RedirectStandardInput) -join ',') -ne '{}') {{ throw 'Changed report bytes' }}
+    [pscustomobject]@{{ ExitCode = {exit} }}
+}}
+{retry}"#,
+            body.bytes()
+                .map(|byte| byte.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(path.is_file(), exit != 0);
     }
 }
 
@@ -856,22 +984,65 @@ async fn complete_task(
     intent: Intent<'_>,
     id: &str,
     subcommand: &'static str,
+    reconcile_only: bool,
     request: impl FnOnce(&MemberArgs) -> WireCommand,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, String, WireResult), Failure> {
     let deadline = deadline().await?;
-    let prepared = prepare(selector, intent, Some(id), false, binding, deadline)
-        .await
-        .map_err(|error| Failure::SelectedActor {
+    let prepared = prepare(
+        selector,
+        intent,
+        Some(id),
+        reconcile_only,
+        binding,
+        deadline,
+    )
+    .await
+    .map_err(|error| {
+        let error = if reconcile_only
+            && matches!(
+                error,
+                Failure::MemberConnection(ClientError::OutcomeUnknown)
+            ) {
+            let inspect = if selector.run.starts_with("run:") {
+                format!(
+                    "azami task list --team={} --all",
+                    azami_cli::quote_shell_word(&selector.run)
+                )
+            } else {
+                "azami member show".into()
+            };
+            Failure::TaskCloseTargetIdRequired { inspect }
+        } else {
+            error
+        };
+        Failure::SelectedActor {
             mode: "member",
             error: Box::new(error),
-        })?
-        .ok_or_else(incompatible)?;
+        }
+    })?
+    .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
-    let command = request(&selected);
+    let mut command = request(&selected);
+    if let WireCommand::CloseTask(request) = &mut command
+        && request.assignment_id.is_empty()
+    {
+        let [task] = prepared.scope.target_ids.as_slice() else {
+            return Err(incompatible().for_member(&selected));
+        };
+        request.assignment_id.clone_from(task);
+    }
+    let intent = match &command {
+        WireCommand::CloseTask(request) => Intent::TaskClose {
+            task: &request.assignment_id,
+        },
+        _ => intent,
+    };
     let original = prepared.scope.clone();
     let result = match prepared.execute_task_completion(command.clone()).await {
-        Err(azami_client::TaskCompletionError::Client(ClientError::OutcomeUnknown)) => {
+        Err(azami_client::TaskCompletionError::Client(ClientError::OutcomeUnknown))
+            if !reconcile_only =>
+        {
             repeat_prepared_write(&original, command.clone(), intent, id, binding, deadline)
                 .await
                 .map_err(azami_client::TaskCompletionError::Client)
@@ -891,7 +1062,7 @@ async fn complete_task(
                 if error.code() == "assignment_result_required")
         {
             format!(
-                "azami task cancel {} --team={} --reason 'REASON'",
+                "azami task cancel {} --team={}",
                 word(&request.assignment_id),
                 word(&selected.run),
             )
@@ -902,7 +1073,10 @@ async fn complete_task(
             .for_member(&selected);
         let (task, reason) = match &command {
             WireCommand::CloseTask(request) => (&request.assignment_id, None),
-            WireCommand::CancelTask(request) => (&request.assignment_id, Some(&request.reason)),
+            WireCommand::CancelTask(request) => (
+                &request.assignment_id,
+                (!request.reason.is_empty()).then_some(&request.reason),
+            ),
             _ => return failure,
         };
         let mut retry = format!(
@@ -1015,7 +1189,7 @@ pub(super) async fn dispatch_team_mutation(
         publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)?;
         return Ok(true);
     }
-    let (intent, id, request) = match action {
+    let (intent, id, mut request) = match action {
         RunSubcommand::Rename {
             name, command_id, ..
         } => {
@@ -1045,6 +1219,13 @@ pub(super) async fn dispatch_team_mutation(
         _ => return Ok(false),
     };
     let rename = matches!(intent, Intent::TeamRename { .. });
+    let reconcile_only = matches!(
+        action,
+        RunSubcommand::End {
+            command_id: Some(_),
+            ..
+        }
+    ) && team_selector_is_name(&selector.run);
     let preparation_deadline = if rename {
         deadline().await?
     } else {
@@ -1054,7 +1235,7 @@ pub(super) async fn dispatch_team_mutation(
         &selector,
         intent,
         Some(&id),
-        false,
+        reconcile_only,
         binding,
         preparation_deadline,
     )
@@ -1066,6 +1247,9 @@ pub(super) async fn dispatch_team_mutation(
                 return error;
             }
             let error = match error.report().code {
+                "client_outcome_unknown" if reconcile_only => Failure::TeamTargetIdRequired {
+                    inspect: "azami member show".into(),
+                },
                 "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
                     inspect: azami_cli::team_inspection_command(&selector.run, true),
                 },
@@ -1083,6 +1267,9 @@ pub(super) async fn dispatch_team_mutation(
             }
         })?;
     let selected = actor(&prepared)?;
+    if let WireCommand::CloseTeam(request) = &mut request {
+        request.run_id.clone_from(&selected.run);
+    }
     let result = if rename {
         prepared.execute(request).await.map_err(|error| {
             azami_cli::team_rename_failure(error, &selected.run, &id, false).for_member(&selected)
@@ -1136,6 +1323,7 @@ pub(super) async fn dispatch_single_task(
                 },
                 &request.command_id,
                 "close",
+                args.reconcile_only(),
                 |selected| {
                     let mut request = request.clone();
                     request.run_id.clone_from(&selected.run);
@@ -1169,6 +1357,7 @@ pub(super) async fn dispatch_single_task(
                 },
                 &request.command_id,
                 "cancel",
+                false,
                 |selected| {
                     let mut request = request.clone();
                     request.run_id.clone_from(&selected.run);
@@ -1316,12 +1505,12 @@ pub(super) async fn dispatch_single_task(
                 .as_ref()
                 .map(|server| server.value.as_str());
             let preserve_result =
-                |error, binding: &Option<MemberConnectionBinding>, request: &_, retry| {
+                |error, binding: &Option<MemberConnectionBinding>, team, request: &_, retry| {
                     let origin = binding
                         .as_ref()
                         .map(|binding| binding.origin.as_str())
                         .or(configured_origin);
-                    preserve_report_retry(error, origin, request, retry)
+                    preserve_report_retry(error, origin, team, request, retry)
                 };
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
@@ -1369,7 +1558,7 @@ pub(super) async fn dispatch_single_task(
                         "result",
                         &request.command_id,
                     );
-                    preserve_result(error, binding, &request, retry)
+                    preserve_result(error, binding, &args.actor.run, &request, retry)
                 } else {
                     args.selection_failure(failure)
                 }
@@ -1422,7 +1611,7 @@ pub(super) async fn dispatch_single_task(
                             && kind == azami_client::ReportKind::Result
                             && report_seat_rejection(error) =>
                     {
-                        preserve_result(error, binding, &request, retry)
+                        preserve_result(error, binding, &selected.run, &request, retry)
                     }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,
@@ -1967,6 +2156,7 @@ pub(super) async fn wait_reader(
                     progress: args.progress,
                     ..Default::default()
                 };
+                #[cfg(unix)]
                 if args.after.is_none()
                     && checkpoint.is_none()
                     && let [actor] = prepared.scope.actors.as_slice()
@@ -2297,6 +2487,7 @@ pub(super) async fn move_member(
     publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) async fn prepare_managed_restart(
     selector: &MemberArgs,
     member: &str,

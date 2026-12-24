@@ -147,7 +147,7 @@ fn parses_run_end_and_derives_its_help() {
     ));
     let help = FormationCli::try_parse_from(["azami team", "close", "--help"]).unwrap_err();
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
-    assert!(help.to_string().contains("TEAM-ID"));
+    assert!(help.to_string().contains("NAME-OR-ID"));
     FormationCli::command().debug_assert();
 }
 

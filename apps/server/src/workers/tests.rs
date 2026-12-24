@@ -6199,10 +6199,12 @@ async fn replacement_server_discovers_unreserved_cancellation_notice() {
     use azami_protocol::azami::v1::DeliveryAction;
 
     for action in [DeliveryAction::FencedHandOff, DeliveryAction::HandOff] {
-        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
-            .await
-            .unwrap();
-        cancellation_notice_worker(sqlite_fixture.url(), Some(action)).await;
+        for details in [false, true] {
+            let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+                .await
+                .unwrap();
+            cancellation_notice_worker(sqlite_fixture.url(), Some(action), details).await;
+        }
     }
 }
 
@@ -6211,7 +6213,7 @@ async fn cancellation_notice_is_deferred_for_an_older_worker() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    cancellation_notice_worker(sqlite_fixture.url(), None).await;
+    cancellation_notice_worker(sqlite_fixture.url(), None, true).await;
 }
 
 #[tokio::test]
@@ -6219,12 +6221,25 @@ async fn cancellation_notice_is_deferred_for_an_older_worker() {
 async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
-    cancellation_notice_worker(&url, None).await;
+    cancellation_notice_worker(&url, None, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_cancellation_notice_preserves_optional_task_details() {
+    use azami_protocol::azami::v1::DeliveryAction;
+
+    for details in [false, true] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        cancellation_notice_worker(database.url(), Some(DeliveryAction::FencedHandOff), details)
+            .await;
+    }
 }
 
 async fn cancellation_notice_worker(
     database_url: &str,
     expected_action: Option<azami_protocol::azami::v1::DeliveryAction>,
+    details: bool,
 ) {
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
@@ -6313,6 +6328,16 @@ id = 'lead'
         role: role.clone(),
         binding: binding.clone(),
     };
+    let acceptance: Vec<String> = if details {
+        vec!["Delivered once".into()]
+    } else {
+        vec![]
+    };
+    let reason = if details {
+        "replacement authorized"
+    } else {
+        ""
+    };
     before
         .lifecycle
         .create_task_with_fenced_delivery(
@@ -6327,26 +6352,52 @@ id = 'lead'
                 member: member.clone(),
                 summary: "work".into(),
                 touching: vec![],
-                acceptance: vec!["Delivered once".into()],
+                acceptance: acceptance.clone(),
             },
             |_, _| Ok(("old".into(), true)),
         )
         .await
         .unwrap();
+    let cancel = RunCommand {
+        run: &run,
+        command_id: "cancel",
+        occurred_at: 3,
+    };
+    let task = TaskId("task:work".into());
     before
         .lifecycle
-        .cancel_task(
-            &RunCommand {
-                run: &run,
-                command_id: "cancel",
-                occurred_at: 3,
-            },
-            &principal,
-            TaskId("task:work".into()),
-            "replacement authorized".into(),
-        )
+        .cancel_task(&cancel, &principal, task.clone(), reason.into())
         .await
         .unwrap();
+    let recorded = storage.read_run_events(&run).await.unwrap();
+    before
+        .lifecycle
+        .cancel_task(&cancel, &principal, task.clone(), reason.into())
+        .await
+        .unwrap();
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), recorded);
+
+    let projection = before.lifecycle.load_run(&run).await.unwrap().unwrap();
+    let work = projection.task(&task).unwrap();
+    assert!(work.is_canceled());
+    assert_eq!(work.task().acceptance, acceptance);
+    assert_eq!(work.cancellation_reason(), details.then_some(reason));
+    let inbox = before
+        .lifecycle
+        .read_inbox(&principal, &run, &member, None)
+        .await
+        .unwrap();
+    assert!(inbox.entries.iter().any(|entry| {
+        entry.task == task
+            && entry
+                .task_details
+                .as_ref()
+                .is_some_and(|(status, _)| *status == "canceled")
+            && entry
+                .task_cancellation
+                .as_ref()
+                .is_some_and(|cancellation| cancellation.reason == reason)
+    }));
     drop(before);
     reader.retire().await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
@@ -6493,10 +6544,7 @@ id = 'lead'
         offer.purpose.as_known(),
         Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)
     );
-    assert_eq!(
-        offer.message.as_option().unwrap().body,
-        "replacement authorized"
-    );
+    assert_eq!(offer.message.as_option().unwrap().body, reason);
     let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(
         projection.fenced_delivery_generation(&DeliveryId(offer.delivery_id)),

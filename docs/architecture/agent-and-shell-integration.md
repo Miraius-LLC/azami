@@ -128,15 +128,16 @@ publishes Linux and macOS archives.
      --command-id windows-first-task
    ```
 
-6. The Windows pane receives no automatic Task notification. In the owned
-   conversation, ask Codex to use its Task list tool to find the assigned
-   Task, then use its Result tool to submit the answer for that Task ID.
+6. The Windows pane uses manual Task pickup. In the owned conversation,
+   use `azami task list` and submit the answer to
+   `azami task write TASK_ID --team TEAM_ID --kind result` on standard input.
+   The Task list and Result MCP tools are also available in the conversation.
    Back in the coordinator seat, run
    `azami task read TASK_ID --team TEAM_ID --history` and
    `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
    Windows conversation.
 
-Task pickup uses the manual tools. The seated Windows conversation also
+The seated Windows conversation also
 receives ordinary Messages through the verified owner connection. A Message
 starts a turn when Codex is idle or joins the current steerable turn when
 Codex is working. Azami records receipt after matching evidence from that

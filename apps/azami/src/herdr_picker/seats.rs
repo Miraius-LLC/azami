@@ -291,7 +291,15 @@ impl Team {
             } else {
                 &pane.label
             };
-            let option = format!("{role}@{label}").parse::<MemberAddition>().ok()?;
+            let target = SeatTarget {
+                node_id: binding.node.clone(),
+                pane_id: binding.pane.clone(),
+                session_id: binding.session.clone(),
+                binding_revision: binding.revision.clone(),
+                window_id: binding.window_id.clone(),
+                ..Default::default()
+            };
+            let option = MemberAddition::for_confirmed_target(role.clone(), &target);
             intent.push(if self.choices.new_roles {
                 option.new_role()
             } else {
@@ -302,15 +310,7 @@ impl Team {
                 action: SeatAdd {
                     role_id: role.clone(),
                     member_id: member.clone(),
-                    target: SeatTarget {
-                        node_id: binding.node.clone(),
-                        pane_id: binding.pane.clone(),
-                        session_id: binding.session.clone(),
-                        binding_revision: binding.revision.clone(),
-                        window_id: binding.window_id.clone(),
-                        ..Default::default()
-                    }
-                    .into(),
+                    target: target.into(),
                     ..Default::default()
                 }
                 .into(),
@@ -371,10 +371,21 @@ impl Team {
         let client = enrolled
             .member_client(&configuration.resolve()?, &self.actor, &self.origin)
             .await?;
-        let result = client
-            .add_members(addition.request.clone())
-            .await
-            .map_err(Failure::MemberConnection)?;
+        let result =
+            client
+                .add_members(addition.request.clone())
+                .await
+                .map_err(|error| match error {
+                    azami_client::TaskCompletionError::Client(error) => {
+                        Failure::MemberConnection(error)
+                    }
+                    error => azami_cli::task_completion_failure(
+                        error,
+                        "member-add",
+                        &addition.request.command_id,
+                        azami_cli::team_inspection_command(&self.actor.run, false),
+                    ),
+                })?;
         if result.run_id != self.actor.run {
             return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
         }
@@ -544,6 +555,36 @@ mod tests {
         let mut status = ready.status;
         status.run_id = "run:other-team".into();
         assert!(ClosureReview::from_status(status, &team.actor).is_none());
+    }
+
+    #[test]
+    fn picker_addition_intent_tracks_role_targets_without_using_labels() {
+        let mut team = team();
+        let first = pane();
+        let mut second = first.clone();
+        second.id = "other-pane".into();
+        second.binding.as_mut().unwrap().pane.clone_from(&second.id);
+        let mut panes = [first, second];
+        assert!(team.set_new_role(&panes[0], "first"));
+        assert!(team.set_new_role(&panes[1], "second"));
+
+        for new_roles in [false, true] {
+            team.choices.new_roles = new_roles;
+            let intent = |team: &Team, panes: &[Pane]| {
+                team.review(panes, azami_cli::Language::English)
+                    .unwrap()
+                    .request
+                    .seating_intent
+            };
+            let original = intent(&team, &panes);
+            let label = std::mem::replace(&mut panes[1].label, "Renamed window".into());
+            assert_eq!(intent(&team, &panes), original);
+            panes[1].label = label;
+            let first_binding = team.choices.rows[0].0.clone();
+            team.choices.rows[0].0 = team.choices.rows[1].0.clone();
+            team.choices.rows[1].0 = first_binding;
+            assert_ne!(intent(&team, &panes), original);
+        }
     }
 
     #[test]

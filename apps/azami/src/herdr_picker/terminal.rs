@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal as _, Write};
 
-use azami_cli::Language;
+use azami_cli::{Failure, Language};
 use azami_i18n::{Catalog, MessageValue};
 use azami_message::formation as notice;
 use azami_plugin_herdr::picker::{
@@ -453,6 +453,10 @@ fn review(
                     )
                 })
                 .collect(),
+            failure_message: addition.failure.as_ref().and_then(|failure| {
+                matches!(failure, Failure::SeatingWindowOccupied { .. })
+                    .then(|| failure.terminal_report(popup.language).message)
+            }),
             next_commands: addition.failure.as_ref().map_or_else(Vec::new, |failure| {
                 // Keep retries inside the Picker so they retain the confirmed window bindings.
                 failure

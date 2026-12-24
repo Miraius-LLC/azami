@@ -8,7 +8,7 @@
 
 - **Upgrade to v0.0.3 on a fresh Ledger.** Use matching Server, Worker, and CLI builds and a fresh SQLite or PostgreSQL 19 database. The Server checks migration history and active Event versions before opening a Ledger. Retained development deployments have a separate replacement procedure. A replacement may activate Event versions before readiness even when the migration files are unchanged. Keep the previous database, build, and configuration together for access or rollback. Follow the [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Register with live approval codes over HTTPS.** Use [node add SERVER](docs/getting-started.md#register-with-a-live-approval-code) to register a machine. The Server administrator approves the request with `server node add`. Run the same command to resume interrupted enrollment. If the Server rejects a saved Node credential, confirm in the terminal to start a new approval request. HTTPS uses the operating system’s trusted roots.
-- **Use Team, Member, and Task commands.** The former Run, report, inbox, and current-Member commands and Run and acting-Member flags are removed. Use the new command families and `--team`, `--member`, `--task`, `--node`, or `--operator` as applicable. An omitted selector can resolve to a unique verified seat. Destructive targets still require an explicit selection. Rename `[assignment_defaults]` to `[task_defaults]` in Formation files. Update JSON readers for fields such as `team_id`, `source_team_id`, and `task_id`. See the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
+- **Use Team, Member, and Task commands.** The former Run, report, inbox, and current-Member commands and Run and acting-Member flags are removed. Use the new command families and `--team`, `--member`, `--task`, `--node`, or `--operator` as applicable. An omitted selector can resolve to a unique verified seat. Ambiguous write targets require an explicit selection. Rename `[assignment_defaults]` to `[task_defaults]` in Formation files. Update JSON readers for fields such as `team_id`, `source_team_id`, and `task_id`. See the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
 - **Update older peers together.** The CLI reports `client_protocol_incompatible` when a Server lacks the required support for seated reads, writes, or waits. Delivery status shows when a Worker lacks a required capability.
 
 ### Progress
@@ -28,14 +28,19 @@
 
 ### Improvements
 
-- **Get closure and seating results without waiting for delivery cleanup.** Team close and membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
-
+- **Use shorter targets for Team work.** Close a Team by name, omit the Task ID when the selected Team has exactly one open Task with a current Result, or omit the window when only one eligible window is available for a Member addition.
+- **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
+- **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
 - **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.
+- **Use the seated CLI in a verified Windows conversation.** The CLI uses shared Formation entry for Tasks, Team changes, Member operations, and Messages from a conversation verified by the Windows Worker.
+- **Get closure and seating results without waiting for delivery cleanup.** Team close and membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.
 - **Close a Team without waiting for notice receipt.** The Ledger records closure and its notices together. Azami then delivers the notices to the windows that held the seats when the Team closed.
 - **Use coordinator commands from owned Codex in Herdr.** A verified coordinator can create, cancel, and close Tasks and rename or close a Team from that window through the CLI.
+- **Add Members while other seats change.** Additions use the current availability of the selected Roles and windows, so unrelated seating changes no longer require a fresh plan.
+- **Create Teams when communication settings are unavailable.** Formation notices use the display language when the communication language cannot be resolved.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Stop or restart a local Server.** On Linux and macOS, use `server stop` or `server restart` with the running Server’s deployment configuration and local enrollment socket. Startup applies supported Ledger migrations. See [Server operations](docs/operations/server.md#stop-or-restart-a-local-server).
