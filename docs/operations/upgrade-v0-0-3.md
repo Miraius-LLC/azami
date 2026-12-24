@@ -306,15 +306,19 @@ separate database and account for writes made after that backup.
 
 An older CLI and Worker may reject a fresh dedicated Codex window that is
 still open after rollback. Its seat is still recorded in the Ledger. Before
-switching, make sure the conversation has saved history and keep its thread ID.
+switching, make sure the conversation has saved history and record its thread ID
+from `/status` in Codex.
 After switching, exit Codex and run `azami agent create codex -- resume THREAD_ID`
-from the same terminal shell. Use `azami member show --team TEAM-ID` to verify
-the original seat before resuming Task and Message commands.
+from the same terminal shell with the same Codex profile. Use
+`azami member show --team TEAM-ID` to verify the original seat before resuming
+Task and Message commands.
 
 A fresh conversation without saved history may return `No saved session found`.
 Keep the newer launch available until the conversation has saved history, or
-recover the seat explicitly with the coordinator after switching. Follow the
-[seat recovery procedure](../seated-run-commands.md#restore-a-members-seat).
+recover the seat explicitly after switching. Follow the
+[Member seat recovery procedure](../seated-run-commands.md#restore-a-members-seat).
+If the seat belongs to the coordinator, use the
+[coordinator seat recovery procedure](../seated-run-commands.md#restore-the-coordinators-seat).
 
 ## Roll back deliberately
 
