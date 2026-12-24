@@ -50,6 +50,7 @@ const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
+#[cfg(feature = "bundled-herdr")]
 const CLOSED_TASK: &str = "task:closed-window-fixture-task";
 const REOPEN_TASK: &str = "task:reopened-owned-fixture-task";
 const REOPEN_TASK_LIST_CALL: &str = "fixture-reopened-task-list";
