@@ -63,6 +63,8 @@ impl DeliveryRecovery {
                 Err(error) => return Err(recovery_error(error)),
             };
             if !reserved {
+                #[cfg(test)]
+                self.connections.pause_after_recovery_commit().await;
                 continue;
             }
             confirm().map_err(recovery_error)?;
