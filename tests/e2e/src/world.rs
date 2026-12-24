@@ -20,6 +20,22 @@ mod pty;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentMode {
+    Substitute,
+    Real,
+}
+
+impl AgentMode {
+    pub fn selected() -> Result<Self> {
+        match std::env::var("AZAMI_E2E_AGENTS").as_deref() {
+            Ok("substitute") | Err(std::env::VarError::NotPresent) => Ok(Self::Substitute),
+            Ok("real") => Ok(Self::Real),
+            _ => Err(io::Error::other("AZAMI_E2E_AGENTS must be substitute or real").into()),
+        }
+    }
+}
+
 /// Owns a disposable enrolled Server. The caller chooses when to start the Worker.
 pub struct World {
     server: Child,
@@ -29,21 +45,43 @@ pub struct World {
     pub peer: PathBuf,
     pub deadline: Instant,
     origin: String,
+    postgres: Option<Child>,
     root: tempfile::TempDir,
 }
 
 impl World {
     pub async fn start(binary: &Path, peer: &Path) -> Result<Self> {
+        if AgentMode::selected()? != AgentMode::Substitute {
+            return Err(
+                io::Error::other("this scenario has no registered real agent launcher").into(),
+            );
+        }
+        Self::start_isolated(binary, peer, AgentMode::Substitute).await
+    }
+
+    pub async fn start_real(binary: &Path, peer: &Path) -> Result<Self> {
+        if std::env::var_os("AZAMI_E2E_AGENTS").is_some()
+            && AgentMode::selected()? != AgentMode::Real
+        {
+            return Err(io::Error::other("real agents were not selected").into());
+        }
+        Self::start_isolated(binary, peer, AgentMode::Real).await
+    }
+
+    async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
         let root = tempfile::Builder::new().prefix("aze-").tempdir_in("/tmp")?;
         let path = root.path().canonicalize()?;
+        let deadline = Instant::now() + Duration::from_secs(60);
         for name in ["home", "config", "data", "runtime", "admin", "bin"] {
             use std::os::unix::fs::DirBuilderExt as _;
             fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
         }
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
-        rustix::fs::link(&peer, path.join("bin/codex"))?;
-        rustix::fs::link(&peer, path.join("bin/claude"))?;
+        if agents == AgentMode::Substitute {
+            rustix::fs::link(&peer, path.join("bin/codex"))?;
+            rustix::fs::link(&peer, path.join("bin/claude"))?;
+        }
         #[cfg(target_os = "macos")]
         fs::write(
             path.join("sandbox.sb"),
@@ -65,16 +103,27 @@ impl World {
         let origin = format!("https://localhost:{port}");
         let bootstrap = uuid::Uuid::new_v4().simple().to_string().repeat(2);
         install_tls(&path)?;
+        let (database, postgres) = match std::env::var("AZAMI_E2E_LEDGER").as_deref() {
+            Ok("postgres") => {
+                let (database, child) = start_postgres(&path, deadline).await?;
+                (database, Some(child))
+            }
+            Ok("sqlite") | Err(std::env::VarError::NotPresent) => {
+                ("sqlite://ledger.db?mode=rwc".into(), None)
+            }
+            _ => {
+                return Err(io::Error::other("AZAMI_E2E_LEDGER must be sqlite or postgres").into());
+            }
+        };
         fs::write(
             path.join("server.toml"),
             format!(
-                "listen = \"127.0.0.1:{port}\"\nhealth_port = {}\ndatabase_url = \"sqlite://ledger.db?mode=rwc\"\n             tls_cert = \"cert.pem\"\ntls_key = \"key.pem\"\n             [enrollment_admin]\nruntime_directory = {:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {bootstrap:?}\n",
+                "listen = \"127.0.0.1:{port}\"\nhealth_port = {}\ndatabase_url = {database:?}\n             tls_cert = \"cert.pem\"\ntls_key = \"key.pem\"\n             [enrollment_admin]\nruntime_directory = {:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {bootstrap:?}\n",
                 health.local_addr()?.port(),
                 path.join("admin"),
             ),
         )?;
         drop((api, health));
-        let deadline = Instant::now() + Duration::from_secs(60);
         let mut server = command(&path, &origin, &binary)?
             .args(["--lang", "en", "server", "start", "--config", "server.toml"])
             .stderr(Stdio::inherit())
@@ -97,6 +146,7 @@ impl World {
             peer,
             deadline,
             origin,
+            postgres,
             root,
         };
         world.enroll().await?;
@@ -179,6 +229,16 @@ impl World {
     pub async fn finish(mut self) -> Result<()> {
         self.stop_worker().await?;
         self.server.kill().await?;
+        if let Some(postgres) = &mut self.postgres {
+            if let Some(pid) = postgres
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
+            }
+            timeout_at(self.deadline, postgres.wait()).await??;
+        }
         Ok(())
     }
 
@@ -316,6 +376,82 @@ impl World {
 fn stage(source: &Path, destination: PathBuf) -> io::Result<PathBuf> {
     fs::copy(source, &destination)?;
     Ok(destination)
+}
+
+async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child)> {
+    let bindir = if let Some(path) = std::env::var_os("AZAMI_E2E_POSTGRES_BIN") {
+        PathBuf::from(path).canonicalize()?
+    } else {
+        let output =
+            timeout_at(deadline, Command::new("pg_config").arg("--bindir").output()).await??;
+        if !output.status.success() {
+            return Err(io::Error::other("pg_config could not locate PostgreSQL 19").into());
+        }
+        PathBuf::from(String::from_utf8(output.stdout)?.trim())
+    };
+    let postgres = bindir.join("postgres");
+    let version = timeout_at(deadline, Command::new(&postgres).arg("--version").output())
+        .await?
+        .map_err(|error| {
+            io::Error::other(format!(
+                "PostgreSQL 19 is required (set AZAMI_E2E_POSTGRES_BIN): {error}"
+            ))
+        })?;
+    let version = String::from_utf8(version.stdout)?;
+    if !version.starts_with("postgres (PostgreSQL) 19.") {
+        return Err(
+            io::Error::other(format!("PostgreSQL 19 required, found {}", version.trim())).into(),
+        );
+    }
+    let data = root.join("pg-data");
+    let socket = root.join("pg-socket");
+    fs::create_dir(&socket)?;
+    let database_command = |program: &Path| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("LANG", "C")
+            .arg("-D")
+            .arg(&data)
+            .kill_on_drop(true);
+        command
+    };
+    let init = timeout_at(
+        deadline,
+        database_command(&bindir.join("initdb"))
+            .args(["-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"])
+            .output(),
+    )
+    .await??;
+    if !init.status.success() {
+        return Err(io::Error::other(format!(
+            "isolated initdb failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        ))
+        .into());
+    }
+    let mut child = database_command(&postgres)
+        .args(["-h", "", "-k"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    follow(
+        &mut child,
+        deadline,
+        "database system is ready to accept connections",
+        root.join("postgres.log"),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    )
+    .await?;
+    Ok((
+        format!(
+            "postgresql://postgres@localhost/postgres?host={}&sslmode=disable",
+            socket.display()
+        ),
+        child,
+    ))
 }
 
 fn command(root: &Path, origin: &str, program: &Path) -> Result<Command> {

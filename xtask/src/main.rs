@@ -107,13 +107,15 @@ fn main() -> ExitCode {
     if command.as_deref() == Some("experiment") {
         return experiments::run(args);
     }
+    if command.as_deref() == Some("e2e") {
+        return e2e::run(args);
+    }
     match (
         command.as_deref(),
         args.next().as_deref(),
         args.next().as_deref(),
         args.next(),
     ) {
-        (Some("e2e"), selector, None, None) => e2e::run(selector),
         (Some("trial"), None, None, None) => trial::run(),
         (Some("skill-revisions"), write @ (None | Some("--write")), None, None) => {
             if check_skill_revisions(write.is_some()) {

@@ -26,8 +26,14 @@ fn main() -> ExitCode {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run(binary: Option<&std::path::Path>) -> ExitCode {
     use azami_e2e::{
-        providers::PROVIDERS, scenarios::team::create::seating_and_messages, world::World,
+        providers::PROVIDERS,
+        scenarios::team::create::seating_and_messages,
+        world::{AgentMode, World},
     };
+    if matches!(AgentMode::selected(), Ok(AgentMode::Real)) {
+        println!("SKIP team/create: no real agent launcher is registered for this scenario yet.");
+        return ExitCode::from(77);
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -6,14 +6,60 @@ use std::{
 
 use serde::Deserialize;
 
-pub fn run(selector: Option<&str>) -> ExitCode {
-    match check(selector) {
+const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents substitute|real]";
+
+pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    match Options::parse(args).and_then(|options| check(&options)) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("Could not run end-to-end checks: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+struct Options {
+    selector: Option<String>,
+    azami: Option<PathBuf>,
+    ledger: String,
+    agents: String,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = String>) -> io::Result<Self> {
+        let mut options = Self {
+            selector: None,
+            azami: None,
+            ledger: "sqlite".into(),
+            agents: "substitute".into(),
+        };
+        let invalid = || io::Error::other(USAGE);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--azami" => options.azami = Some(PathBuf::from(args.next().ok_or_else(invalid)?)),
+                "--ledger" => {
+                    options.ledger = args
+                        .next()
+                        .filter(|value| matches!(value.as_str(), "sqlite" | "postgres"))
+                        .ok_or_else(invalid)?;
+                }
+                "--agents" => {
+                    options.agents = args
+                        .next()
+                        .filter(|value| matches!(value.as_str(), "substitute" | "real"))
+                        .ok_or_else(invalid)?;
+                }
+                value
+                    if options.selector.is_none()
+                        && (value == "--list" || value == "--help" || valid_selector(value)) =>
+                {
+                    options.selector = Some(arg);
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(options)
     }
 }
 
@@ -42,7 +88,7 @@ enum Suite {
 }
 
 impl Suite {
-    fn command(&self, azami: &Path, selection: &str) -> Command {
+    fn command(&self, azami: &Path, selection: &str, options: &Options) -> Command {
         let mut command = match self {
             Self::Plain(executable) => Command::new(executable),
             Self::Plugin(package) => {
@@ -60,7 +106,11 @@ impl Suite {
                 cargo
             }
         };
-        command.arg(azami).arg(selection);
+        command
+            .arg(azami)
+            .arg(selection)
+            .env("AZAMI_E2E_LEDGER", &options.ledger)
+            .env("AZAMI_E2E_AGENTS", &options.agents);
         command
     }
 
@@ -78,11 +128,11 @@ fn cargo() -> Command {
     command
 }
 
-fn check(selector: Option<&str>) -> io::Result<bool> {
-    if selector.is_some_and(|value| value != "--list" && !valid_selector(value)) {
-        return Err(io::Error::other(
-            "Use a CLI family, family/verb, or --list.",
-        ));
+fn check(options: &Options) -> io::Result<bool> {
+    let selector = options.selector.as_deref();
+    if selector == Some("--help") {
+        println!("{USAGE}");
+        return Ok(true);
     }
     let metadata = cargo()
         .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
@@ -106,7 +156,10 @@ fn check(selector: Option<&str>) -> io::Result<bool> {
             .join("debug")
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
     };
-    let azami = executable("azami");
+    let azami = options
+        .azami
+        .as_ref()
+        .map_or_else(|| Ok(executable("azami")), |path| path.canonicalize())?;
     let mut suites = vec![Suite::Plain(executable("azami-e2e"))];
     let plugins = super::workspace_root().join("plugins");
     suites.extend(
@@ -126,7 +179,7 @@ fn check(selector: Option<&str>) -> io::Result<bool> {
     let mut discovery_failed = false;
     for suite in &suites {
         let output = suite
-            .command(&azami, "--list")
+            .command(&azami, "--list", options)
             .stderr(Stdio::inherit())
             .output()?;
         if !output.status.success() {
@@ -157,16 +210,40 @@ fn check(selector: Option<&str>) -> io::Result<bool> {
         }
         return Ok(!discovery_failed);
     }
-    if !cargo()
-        .args(["build", "--locked", "-p", "azami", "--bin", "azami"])
-        .status()?
-        .success()
+    if options.azami.is_none()
+        && !cargo()
+            .args(["build", "--locked", "-p", "azami", "--bin", "azami"])
+            .status()?
+            .success()
     {
         return Ok(false);
     }
+    let version = Command::new(&azami).arg("--version").output()?;
+    if !version.status.success() {
+        return Err(io::Error::other(
+            "the selected azami executable failed --version",
+        ));
+    }
+    let version = String::from_utf8(version.stdout).map_err(io::Error::other)?;
+    let ledger = if options.ledger == "postgres" {
+        "PostgreSQL 19"
+    } else {
+        "SQLite"
+    };
+    println!(
+        "Azami: {} ({}) | Ledger: {ledger} | Agents: {}",
+        version.trim(),
+        azami.display(),
+        options.agents
+    );
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     for (suite, name) in selected {
-        match suite.command(&azami, &name).status() {
+        println!(
+            "RUN {name} ({}) | Ledger: {ledger} | Agents: {}",
+            suite.label(),
+            options.agents
+        );
+        match suite.command(&azami, &name, options).status() {
             Ok(status) if status.success() => {
                 println!("PASS {name} ({})", suite.label());
                 passed += 1;
@@ -177,7 +254,16 @@ fn check(selector: Option<&str>) -> io::Result<bool> {
             }
             outcome => {
                 eprintln!("FAIL {name} ({}): {outcome:?}", suite.label());
-                eprintln!("  cargo xtask e2e {name}");
+                let path = options.azami.as_ref().map_or_else(String::new, |_| {
+                    format!(
+                        " --azami '{}'",
+                        azami.display().to_string().replace('\'', "'\\''")
+                    )
+                });
+                eprintln!(
+                    "  cargo xtask e2e {name}{path} --ledger {} --agents {}",
+                    options.ledger, options.agents
+                );
                 failed += 1;
             }
         }
