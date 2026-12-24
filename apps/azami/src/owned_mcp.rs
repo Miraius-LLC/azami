@@ -29,7 +29,7 @@ struct LaunchAuthority {
     revoked: AtomicBool,
 }
 
-/// One placement selection shared by the tool stream and automatic Delivery.
+/// Authority for one owned launch, with a pinned seat for tools and Tasks.
 pub(super) struct OwnedSeat {
     worker: Client,
     pane_id: String,
@@ -93,28 +93,25 @@ impl OwnedSeat {
 
     #[cfg(unix)]
     pub(super) async fn allows_delivery(&self, team: &str, member: &str) -> bool {
-        self.allows_placement(team, member, None).await
-    }
-
-    pub(super) async fn allows_placement(
-        &self,
-        team: &str,
-        member: &str,
-        placement: Option<&str>,
-    ) -> bool {
         let Ok(pinned) = self.select().await else {
             return false;
         };
-        if pinned.seat.team_id != team
-            || pinned.seat.member_id != member
-            || placement.is_some_and(|expected| pinned.seat.placement_event_id != expected)
-        {
-            return false;
-        }
-        let Ok(current) = self.resolve(&pinned.seat).await else {
-            return false;
-        };
-        current.seat.placement_event_id == pinned.seat.placement_event_id
+        pinned.seat.team_id == team
+            && pinned.seat.member_id == member
+            && self
+                .allows_placement(team, member, &pinned.seat.placement_event_id)
+                .await
+    }
+
+    pub(super) async fn allows_placement(&self, team: &str, member: &str, placement: &str) -> bool {
+        self.resolve(&FormationEntryActor {
+            team_id: team.to_owned(),
+            member_id: member.to_owned(),
+            placement_event_id: placement.to_owned(),
+            ..Default::default()
+        })
+        .await
+        .is_ok_and(|current| current.seat.placement_event_id == placement)
             && self.authority.confirm().await
     }
 }
