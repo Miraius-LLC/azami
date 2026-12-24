@@ -11134,9 +11134,9 @@ mod worker_connection {
             invoke_with_format("lead-pane", &["--lang", "en"], &cancel_args, None),
             invoke_with_format("lead-pane", &["--lang", "ja"], &delete_args, None),
         );
-        for (output, code, operator) in [
-            (cancel.unwrap(), "delivery_input_unresolved", false),
-            (delete.unwrap(), "member_has_open_tasks", true),
+        for (output, code, actor) in [
+            (cancel.unwrap(), "delivery_input_unresolved", "member"),
+            (delete.unwrap(), "member_has_open_tasks", "operator"),
         ] {
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -11149,12 +11149,10 @@ mod worker_connection {
                     .as_u64()
                     .is_some_and(|seconds| seconds <= 7)
             );
-            let commands = report["next_commands"].as_array().unwrap();
-            assert_eq!(commands.len(), 1, "{report}");
-            assert!(commands[0].as_str().unwrap().starts_with("azami team show"));
+            assert_eq!(report["actor"]["mode"], actor, "{report}");
             assert_eq!(
-                commands[0].as_str().unwrap().ends_with(" --operator"),
-                operator,
+                report["next_commands"],
+                serde_json::json!([format!("azami team show '{run}'")]),
                 "{report}"
             );
         }
