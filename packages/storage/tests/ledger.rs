@@ -352,12 +352,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
                 node,
                 window,
                 &f.lead_binding.session_id,
-                (
-                    &f.lead,
-                    &f.lead_binding.pane_id,
-                    false,
-                    DirectWindowKind::Adapter,
-                ),
+                (&f.lead, DirectWindowKind::Adapter),
                 "3a303120",
             )
             .await
@@ -541,7 +536,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             node,
             next_window,
             &next_seat.session_id,
-            (&next, &next_seat.pane_id),
+            &next,
             &old_reference,
         )
         .await
@@ -678,8 +673,6 @@ async fn task_deferral_notice(fixture: Fixture) {
                 &binding.session_id,
                 (
                     &fixture.lead,
-                    &binding.pane_id,
-                    false,
                     azami_storage::messages::DirectWindowKind::Adapter,
                 ),
                 "3a303120",
@@ -4211,7 +4204,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &f.lead_binding.node_id,
             window,
             &f.lead_binding.session_id,
-            (&f.lead, &f.lead_binding.pane_id),
+            &f.lead,
             "0123abcd",
         )
         .await
@@ -4301,7 +4294,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &f.lead_binding.node_id,
                 window,
                 &f.lead_binding.session_id,
-                (&f.lead, &f.lead_binding.pane_id),
+                &f.lead,
                 &offered.0,
             )
             .await
@@ -4340,7 +4333,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &destination.node_id,
             old_window,
             &destination.session_id,
-            (&successor, &destination.pane_id),
+            &successor,
             &offered.0,
         )
         .await
@@ -4406,7 +4399,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &rebound.node_id,
                 "successor-new-window",
                 &rebound.session_id,
-                (&successor, &rebound.pane_id),
+                &successor,
                 &old_offer.0,
             )
             .await

@@ -986,6 +986,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                          receiver_pane: &str,
                          session: &str,
                          window: &str| {
+        let legacy_ready_from = if generation == "unrelated" { 5 } else { 4 };
         let panes = [
             ("a", "a", "sender-window"),
             (receiver_pane, session, window),
@@ -1003,7 +1004,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             ),
             (
                 "run:legacy",
-                if generation != "restarted" && sequence >= 4 {
+                if generation != "restarted" && sequence >= legacy_ready_from {
                     "run:legacy"
                 } else {
                     "different-session"
@@ -2508,21 +2509,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .is_err(),
         "replacing the conversation must not cause a new input"
     );
-    let fresh = send("run:b", "Fresh input to the replacement conversation").await;
-    let fresh_offer = next(&mut unrelated).await;
-    assert_eq!(fresh_offer.message.message_id, fresh);
-    assert_eq!(fresh_offer.expected_session_id, "cleared-conversation");
-    assert!(!fresh_offer.retransmission);
-    report(
-        "unrelated",
-        &fresh_offer.delivery_id,
-        "recipient-window",
-        DirectDeliveryOutcome::HandedOff,
-        "",
-    )
-    .await
-    .error_for_status()
-    .unwrap();
     observe(
         "unrelated",
         3,
@@ -2534,6 +2520,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     let returned = next(&mut unrelated).await;
     assert_eq!(returned.pane_id, "moved-pane");
     assert_eq!(returned.delivery_id, original.delivery_id);
+    assert_eq!(returned.expected_session_id, original.expected_session_id);
     assert!(returned.retransmission);
     assert_eq!(next(&mut unrelated).await.message.message_id, later);
     for _ in 0..2 {
@@ -2571,6 +2558,69 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .any(|row| row.receipt.message_id == message
                 && row.receipt.delivery_stage.as_deref() == Some("handed_off"))
     );
+
+    observe("unrelated", 4, "moved-pane", "cleared-conversation", "recipient-window").await;
+    let fresh = send("run:b", "Fresh input to the replacement conversation").await;
+    let fresh_delivery = format!("delivery:{fresh}");
+    fixture.transport.push_direct_node("node", Some("moved-pane")).await;
+    let store = &fixture.transport.storage;
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(store, &fresh_delivery)
+            .await.unwrap(),
+        (0, false, None),
+        "the new conversation must not claim the Message before rebind",
+    );
+    assert!(
+        list_sent("a", true).await.messages.iter().any(|row| row.receipt.message_id == fresh),
+        "the waiting Message is visible to its sender",
+    );
+    assert!(tokio::time::timeout(Duration::from_millis(50), unrelated.next()).await.is_err());
+    let move_coordinator = async |session: &str, command: &str| {
+        fixture.rpc("WorkerService/MoveCoordinator", "directory-worker")
+            .body(encode_proto(&azami_protocol::azami::v1::MoveCoordinatorRequest {
+                team_id: "run:b".into(),
+                member_id: "leader".into(),
+                pane_id: "moved-pane".into(),
+                session_id: session.into(),
+                command_id: command.into(),
+                ..Default::default()
+            }).unwrap())
+            .send().await.unwrap().error_for_status().unwrap();
+        fixture.transport.push_direct_node("node", Some("moved-pane")).await;
+    };
+    move_coordinator("cleared-conversation", "rebind-cleared").await;
+    let fresh_offer = loop {
+        let offer = next(&mut unrelated).await;
+        if offer.delivery_id == fresh_delivery {
+            break offer;
+        }
+        assert!(
+            offer.pane_id == "a" || offer.action.as_known() == Some(DeliveryAction::WithdrawDirect),
+            "unexpected input to {} for {}", offer.pane_id, offer.delivery_id,
+        );
+    };
+    assert_eq!(fresh_offer.message.message_id, fresh);
+    assert_eq!(fresh_offer.expected_session_id, "cleared-conversation");
+    assert!(!fresh_offer.retransmission);
+    report(
+        "unrelated",
+        &fresh_offer.delivery_id,
+        "recipient-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(lookup(&fresh).await.delivery_stage.as_deref(), Some("handed_off"));
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(store, &later_offer.delivery_id)
+            .await.unwrap(),
+        (1, true, Some("direct".into())),
+        "an outcome-unknown input stays in the old conversation",
+    );
+    fixture.transport.push_direct_node("node", Some("moved-pane")).await;
+    assert!(tokio::time::timeout(Duration::from_millis(50), unrelated.next()).await.is_err());
 
     let legacy_message = send(
         "run:legacy",
@@ -2612,9 +2662,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     );
     observe(
         "unrelated",
-        4,
+        5,
         "moved-pane",
-        "new-conversation",
+        "cleared-conversation",
         "recipient-window",
     )
     .await;
@@ -2820,7 +2870,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 "node",
                 "sender-window",
                 "a",
-                (&MemberId("leader".into()), "a"),
+                &MemberId("leader".into()),
                 &notice.short_reference,
             )
             .await
@@ -3292,7 +3342,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         next(&mut restarted).await.delivery_id,
         format!("non-delivery:{}", offer.delivery_id)
     );
-    let next_conversation = next(&mut restarted).await;
+    assert!(tokio::time::timeout(Duration::from_millis(50), restarted.next()).await.is_err());
+    move_coordinator("next-conversation", "rebind-next-conversation").await;
+    let next_conversation = next_for(&mut restarted, &offer.delivery_id).await;
     assert_eq!(
         next_conversation.delivery_id,
         offer.delivery_id,
@@ -4345,7 +4397,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                 "node",
                 "window-successor",
                 next_session,
-                (&member, "successor"),
+                &member,
                 "01234567",
             )
             .await
