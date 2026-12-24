@@ -467,8 +467,33 @@ impl World {
                     .map_err(|_| io::Error::other("non-UTF-8 fixture path"))?,
             ));
         }
-        if std::env::var("AZAMI_E2E_DROP_INPUT").as_deref() == Ok(name) {
-            environment.push(("AZAMI_E2E_DROP_INPUT".into(), "1".into()));
+        for fault in ["AZAMI_E2E_DROP_INPUT", "AZAMI_E2E_DUPLICATE_INPUT"] {
+            if std::env::var(fault).as_deref() == Ok(name) {
+                environment.push((fault.into(), "1".into()));
+            }
+        }
+        if let Ok(route) = std::env::var("AZAMI_E2E_MISROUTE_INPUT") {
+            let (from, to) = route
+                .split_once(':')
+                .filter(|(_, to)| {
+                    matches!(
+                        std::path::Path::new(to)
+                            .components()
+                            .collect::<Vec<_>>()
+                            .as_slice(),
+                        [std::path::Component::Normal(_)]
+                    )
+                })
+                .ok_or_else(|| {
+                    io::Error::other("Use AZAMI_E2E_MISROUTE_INPUT=SOURCE:DESTINATION")
+                })?;
+            if from == name {
+                let destination = self.root().join(to);
+                let destination = destination
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("non-UTF-8 fixture path"))?;
+                environment.push(("AZAMI_E2E_MISROUTE_INPUT".into(), destination.into()));
+            }
         }
         let stderr = directory.join("stderr.log");
         let stream = timeout_at(self.deadline, async {
