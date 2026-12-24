@@ -96,6 +96,11 @@ Every scene has the same shape:
 - Wait for something observable, with one absolute deadline for the step.
   Do not add a sleep, raise a deadline or retry a write to make a scene
   pass.
+- Use the shared window inventory wait before seating a window. It may
+  observe an initial refusal while the caller is still unpublished.
+  `pane/list` separately judges the first inventory response from a newly
+  opened window. A pending observation must give an actionable next read.
+  Judge that first response even if a later inventory would succeed.
 - Fix an order of events with a signal the harness controls. When a defect
   depends on order, cover the orders together.
 - Name the event and the failed part in the failure message, so a reader

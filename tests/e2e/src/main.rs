@@ -13,6 +13,7 @@ const SCENARIOS: &[&str] = &[
     "member/delete",
     "member/move",
     "member/show",
+    "pane/list",
     "message/list",
     "message/read",
     "message/write",
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
             }
             if scenario.starts_with("member/")
                 || *scenario == "worker/start"
+                || *scenario == "pane/list"
                 || *scenario == "server/restart"
                 || *scenario == "team/close"
             {
@@ -75,7 +77,7 @@ fn main() -> ExitCode {
 fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
     use azami_e2e::{
         providers,
-        scenarios::{departures, message, server, task, team::create::exercises, worker},
+        scenarios::{departures, message, pane, server, task, team::create::exercises, worker},
         world::{AgentMode, World},
     };
     let result = tokio::runtime::Builder::new_current_thread()
@@ -140,6 +142,10 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                             "Running ordinary terminals ({mode:?}): {} and {}",
                             provider_a.name, provider_b.name
                         );
+                        if selection == "pane/list" {
+                            pane::list::run(binary, &peer, provider_a, provider_b).await?;
+                            continue;
+                        }
                         if selection.starts_with("member/") || selection == "team/close" {
                             let result =
                                 departures(selection, binary, &peer, provider_a, provider_b).await;

@@ -29,6 +29,14 @@ pub(super) struct SeatHistory {
 }
 
 impl SeatHistory {
+    pub fn has_current_window(&self, key: &str, window: u32) -> bool {
+        self.confirmed.borrow().get(key).is_some_and(|seats| {
+            seats
+                .iter()
+                .any(|proof| proof.window == window && proof.generation == self.generation.get())
+        })
+    }
+
     pub fn restarted(&self) {
         self.generation.set(self.generation.get() + 1);
     }

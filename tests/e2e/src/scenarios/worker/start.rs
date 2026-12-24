@@ -28,7 +28,6 @@ pub async fn after_window(
         receiver.start(world, "verifier").await?,
     ];
     let [lead, reviewer, verifier] = &mut windows;
-    ready_seating_target(world, lead).await?;
     let verifier_target = ready_seating_target(world, verifier).await?;
     let team = starts_team(lead, "window-before-worker").await?;
     let reviewer_target = match reviewer.external_label() {
