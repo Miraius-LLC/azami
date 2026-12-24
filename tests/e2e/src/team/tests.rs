@@ -206,7 +206,6 @@ impl Window {
 }
 
 #[tokio::test]
-#[ignore = "Run the shared E2E assertion checks explicitly"]
 async fn diagnoses_each_broken_property() {
     let mut missed = Vec::new();
     for (fault, stage, label) in [
