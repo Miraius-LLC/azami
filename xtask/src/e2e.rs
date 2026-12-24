@@ -329,7 +329,7 @@ fn check(options: &Options) -> io::Result<bool> {
             let mut distinct = false;
             let mut substitute = false;
             let mut sized = false;
-            let mut controlled_events = false;
+            let mut event_mode = EventMode::Always;
             let mut events = Vec::new();
             for event in fields {
                 match event {
@@ -342,7 +342,11 @@ fn check(options: &Options) -> io::Result<bool> {
                         continue;
                     }
                     "@controlled-events" => {
-                        controlled_events = true;
+                        event_mode = EventMode::Controlled;
+                        continue;
+                    }
+                    "@real-events" => {
+                        event_mode = EventMode::Real;
                         continue;
                     }
                     "@substitute" => {
@@ -375,7 +379,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     distinct,
                     substitute,
                     sized,
-                    controlled_events,
+                    event_mode,
                 });
             }
         }
@@ -421,7 +425,7 @@ fn check(options: &Options) -> io::Result<bool> {
             distinct,
             substitute,
             sized,
-            controlled_events: _,
+            event_mode: _,
         } in selected
         {
             let distinct = if distinct { " | distinct agents" } else { "" };
@@ -625,7 +629,13 @@ struct Scenario<'a> {
     distinct: bool,
     substitute: bool,
     sized: bool,
-    controlled_events: bool,
+    event_mode: EventMode,
+}
+
+enum EventMode {
+    Always,
+    Controlled,
+    Real,
 }
 
 struct Scheduled<'a> {
@@ -785,7 +795,7 @@ fn prepare<'a>(
         distinct,
         substitute,
         sized,
-        controlled_events,
+        event_mode,
     } in selected
     {
         let mut reasons = Vec::new();
@@ -845,15 +855,19 @@ fn prepare<'a>(
             let controlled = plan.mode == "substitute"
                 && group.iter().any(|agent| agent.0.supports("hold-turn"))
                 && group.iter().any(|agent| agent.0.supports("defer-receipt"));
-            let run_events = controlled || !controlled_events;
-            if !run_events {
+            let unavailable = match event_mode {
+                EventMode::Controlled if !controlled => {
+                    Some("requires controlled turn and Receipt signals")
+                }
+                EventMode::Real if plan.mode != "real" => Some("requires real agents"),
+                _ => None,
+            };
+            if let Some(reason) = unavailable {
                 for event in events {
-                    println!(
-                        "EVENT {context} | {event} | SKIP requires controlled turn and Receipt signals"
-                    );
+                    println!("EVENT {context} | {event} | SKIP {reason}");
                 }
             }
-            let events: &[String] = if run_events { events } else { &[] };
+            let events: &[String] = if unavailable.is_none() { events } else { &[] };
             planned.push(Scheduled {
                 suite,
                 name,
@@ -1000,15 +1014,18 @@ fn failure_evidence(stdout: &str) -> String {
     let mut pending = BTreeMap::new();
     let mut last_seen = None;
     let mut blocked = None;
-    let mut seat_failure = None;
-    let mut departure_failure = None;
+    let mut specific_failure = None;
+    let mut first_failed_event = None;
     for line in stdout.lines() {
-        if line.starts_with("EVENT BEGIN ") || line.starts_with("EVENT PASS ") {
+        let beginning = line.starts_with("EVENT BEGIN ");
+        if beginning || line.starts_with("EVENT PASS ") {
+            if beginning && first_failed_event.is_none() {
+                first_failed_event = specific_failure.take().or_else(|| blocked.take());
+            }
             pending.clear();
             last_seen = None;
             blocked = None;
-            seat_failure = None;
-            departure_failure = None;
+            specific_failure = None;
         }
         let Some(record) = line
             .strip_prefix("TRACE ")
@@ -1026,22 +1043,27 @@ fn failure_evidence(stdout: &str) -> String {
             }
             "missing" | "tool" | "product" => {
                 pending.remove(&record.id);
-                if record.signal == "undelivered Message after Member deletion" {
-                    departure_failure = Some((record.clone(), last_seen.clone()));
-                }
                 if (record.signal == "seat temporarily unavailable" && record.state == "product")
                     || (record.signal == "seated conversation" && record.state == "tool")
+                    || record.signal == "undelivered Message after Member deletion"
                 {
-                    seat_failure = Some((record.clone(), last_seen.clone()));
+                    specific_failure.get_or_insert_with(|| (record.clone(), last_seen.clone()));
                 }
-                blocked = Some((record, last_seen.clone()));
+                if blocked
+                    .as_ref()
+                    .is_none_or(|(failure, _): &(SignalRecord, _)| {
+                        failure.state == "missing" && record.state != "missing"
+                    })
+                {
+                    blocked = Some((record, last_seen.clone()));
+                }
             }
             _ => {}
         }
     }
-    let (unresolved, observed) = match departure_failure
+    let (unresolved, observed) = match first_failed_event
         .as_ref()
-        .or(seat_failure.as_ref())
+        .or(specific_failure.as_ref())
         .or(blocked.as_ref())
     {
         Some((failure, observed)) => (Some(failure), observed.as_ref()),
@@ -1164,12 +1186,36 @@ mod tests {
         assert!(result.contains("previously verified seat refused the CLI"));
         assert!(
             failure_evidence(&format!("{stderr_trace}EVENT BEGIN another\n"))
-                .starts_with("undetermined")
+                .starts_with("product (rebuild stage 2)")
         );
         let fixture = stderr_trace
             .replace("seat temporarily unavailable", "seated conversation")
             .replace("\"state\":\"product\"", "\"state\":\"tool\"");
         assert!(failure_evidence(&fixture).starts_with("tool |"));
+    }
+
+    #[test]
+    fn failure_evidence_keeps_the_first_failed_event() {
+        let trace = concat!(
+            "EVENT BEGIN cold\n",
+            "TRACE {\"id\":1,\"elapsed_ms\":1,\"signal\":\"cold evidence\",\"state\":\"product\",\"detail\":\"\"}\n",
+            "EVENT BEGIN warm\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":2,\"signal\":\"recovered probe\",\"state\":\"missing\",\"detail\":\"\"}\n",
+            "EVENT PASS warm\n",
+            "EVENT BEGIN later\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":3,\"signal\":\"later failure\",\"state\":\"tool\",\"detail\":\"\"}\n",
+        );
+        assert!(failure_evidence(trace).ends_with("cold evidence (+1 ms)"));
+        let recovered = trace
+            .split_once("EVENT BEGIN later")
+            .expect("later event")
+            .0;
+        assert!(failure_evidence(recovered).ends_with("cold evidence (+1 ms)"));
+        let warm_only = recovered
+            .split_once("EVENT BEGIN warm")
+            .expect("warm event")
+            .1;
+        assert!(failure_evidence(warm_only).ends_with("no specific signal recorded"));
     }
 
     #[test]

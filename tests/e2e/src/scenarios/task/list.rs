@@ -31,9 +31,14 @@ pub async fn run(
     let mut team = seat(world, provider, lead, reviewer).await?;
     let pending = create::issue(lead, &team.recipient(), "Task list active marker").await?;
     let removed = create::issue(lead, &team.recipient(), "Task list canceled marker").await?;
-    reviewer
-        .await_input_line("Task list canceled marker")
-        .await?;
+    crate::team::await_task_delivery(
+        lead,
+        reviewer,
+        &team.id,
+        &removed,
+        "Task list canceled marker",
+    )
+    .await?;
     lead.invoke(
         &[
             "task",
