@@ -220,6 +220,7 @@ struct Connection {
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    window_seating_retry: bool,
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
@@ -572,6 +573,7 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            window_seating_retry: false,
             capacity_reoffer: None,
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
@@ -583,6 +585,17 @@ impl WorkerConnections {
             direct: None,
             retirement: None,
         });
+    }
+
+    pub(super) fn mark_window_seating_retry(&self, node: &str, generation: &str) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation) {
+            connection.window_seating_retry = true;
+        }
+    }
+
+    pub(super) fn take_window_seating_retry(&self, node: &str, generation: &str) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .is_ok_and(|connection| std::mem::take(&mut connection.window_seating_retry))
     }
 
     pub(crate) fn renew(&self, node_id: &str, generation: &str) -> Result<(), ConnectError> {

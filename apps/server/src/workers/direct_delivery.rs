@@ -433,9 +433,14 @@ impl WorkerTransport {
         }
         // A stable observation can outlive a failed write. Retry only when
         // the current placement still differs from the observed window.
+        let current_windows = self.connections.observed_window_ids(node, generation);
+        #[cfg(test)]
+        self.window_seating_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pending = match self.storage.observed_window_seats(node).await {
             Ok(pending) => pending,
             Err(error) => {
+                self.connections.mark_window_seating_retry(node, generation);
                 tracing::debug!(
                     code = error.code(),
                     "Could not read pending window sessions"
@@ -457,9 +462,9 @@ impl WorkerTransport {
             let changed_session = current_window == window_id && session != saved_session;
             let changed_window = current_window != window_id
                 && session == saved_session
-                && !windows
-                    .values()
-                    .any(|observed| observed.window_id.as_deref() == Some(&window_id));
+                && current_windows
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&window_id));
             if !changed_session && !changed_window {
                 continue;
             }
@@ -515,6 +520,7 @@ impl WorkerTransport {
                     code = error.code(),
                     "Could not attach the session to a pending seat"
                 );
+                self.connections.mark_window_seating_retry(node, generation);
                 return;
             }
         };

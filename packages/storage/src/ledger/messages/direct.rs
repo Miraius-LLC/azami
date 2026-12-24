@@ -1972,6 +1972,26 @@ pub(in crate::ledger) async fn record_moved_message_notices(
     member: Option<&MemberId>,
     window: Option<&str>,
 ) -> Result<(), LedgerError> {
+    record_moved_message_outcomes(tx, team, member, window, false).await?;
+    Ok(())
+}
+
+pub(in crate::ledger) async fn record_restored_window_notices(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: &MemberId,
+    window: &str,
+) -> Result<Vec<MessageEndpoint>, LedgerError> {
+    record_moved_message_outcomes(tx, team, Some(member), Some(window), true).await
+}
+
+async fn record_moved_message_outcomes(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: Option<&MemberId>,
+    window: Option<&str>,
+    only_uncertain: bool,
+) -> Result<Vec<MessageEndpoint>, LedgerError> {
     let now = database_time_ms(tx).await?;
     let moved = query!(tx, |conn| {
         sqlx::query_scalar::<_, String>(
@@ -1981,12 +2001,13 @@ pub(in crate::ledger) async fn record_moved_message_notices(
                  input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
                AND d.offer_route = 'direct' AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
+               AND (NOT $8 OR (d.input_unknown <> 2 AND d.started_ms IS NULL))
                AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
                    AND m.expires_ms > $2 AND m.source_member IS NOT NULL
                    AND m.source_operator IS NULL
                        AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))
-               AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
-                   WHERE n.delivery_id = $4 || d.delivery_id)
+               AND ($8 OR NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                   WHERE n.delivery_id = $4 || d.delivery_id))
                AND NOT EXISTS (
                    SELECT 1 FROM azami_delivery_seats s
                    JOIN azami_delivery_references r ON r.direct_node = s.node_id
@@ -2002,14 +2023,19 @@ pub(in crate::ledger) async fn record_moved_message_notices(
         .bind(member.map(|member| member.0.as_str()))
         .bind(window)
         .bind(CODEX_THREAD_MISSING)
+        .bind(only_uncertain)
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
+    let mut senders = Vec::new();
     for delivery in moved {
-        register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
+        if let Some(sender) = register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
             .await
-            .map_err(|_| LedgerError::Write)?;
+            .map_err(|_| LedgerError::Write)?
+        {
+            senders.push(sender);
+        }
     }
-    Ok(())
+    Ok(senders)
 }
 
 pub(in crate::ledger) async fn suppress_failed_legacy_notice(

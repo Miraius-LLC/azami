@@ -290,6 +290,7 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 ("rebooted", "original-window"),
                 ("occupied", "visible-window"),
                 ("different", "different-original-window"),
+                ("absent", "absent-window"),
             ] {
                 fixture
                     .seed_at_session(target, "owner", &session(target))
@@ -379,6 +380,305 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 .error_for_status()
                 .unwrap();
             assert!(offers.next().now_or_never().is_none());
+            let before = transport
+                .window_seating_reads
+                .load(std::sync::atomic::Ordering::Relaxed);
+            for _ in 0..3 {
+                fixture
+                    .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                    .body(
+                        encode_proto(&WorkerHeartbeatRequest {
+                            connection_generation: "after-reboot".into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            }
+            let reads = transport
+                .window_seating_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - before;
+            assert_eq!(
+                reads, 0,
+                "an unchanged layout must not reread the window seats"
+            );
+            // The replacement has not changed. Removing the old window
+            // elsewhere is what now makes its restoration eligible.
+            observe(
+                "after-reboot",
+                3,
+                vec![
+                    pane("rebooted", "rebooted", "new-window"),
+                    pane("occupied", "occupied", "unverified-replacement"),
+                    pane("different", "new-conversation", "different-new-window"),
+                ],
+            )
+            .await
+            .error_for_status()
+            .unwrap();
+            let seats = store
+                .direct_seats_for_team(&RunId("occupied".into()))
+                .await
+                .unwrap();
+            assert_eq!(seats["leader"].2.as_deref(), Some("unverified-replacement"));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn sqlite_reseat_preserves_inflight_message_evidence() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_reseat_inflight(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_reseat_preserves_inflight_message_evidence() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_reseat_inflight(database.url()).await;
+}
+
+async fn exercise_reseat_inflight(url: &str) {
+    use azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES;
+    use azami_storage::messages::DirectMessageOutcome;
+    use futures_util::{FutureExt as _, StreamExt as _};
+
+    Fixture::with_database(url)
+        .await
+        .run(async |fixture| {
+            let transport = &fixture.transport;
+            let storage = &transport.storage;
+            let member = MemberId("leader".into());
+            let connect = |generation: &str| {
+                transport.connections.connect(
+                    "node",
+                    generation,
+                    WorkerResources::default(),
+                    [
+                        WORKER_OBSERVATIONS_CAPABILITY,
+                        WORKER_DIRECT_DELIVERY_CAPABILITY,
+                    ]
+                    .into_iter()
+                    .chain(WORKER_NATIVE_INPUT_CAPABILITIES.iter().copied())
+                    .map(str::to_owned)
+                    .collect(),
+                );
+            };
+            for (target, window) in [("sender", "sender-window"), ("recipient", "old-window")] {
+                fixture.seed_at_session(target, "owner", target).await;
+                storage
+                    .remember_direct_window("node", target, target, window)
+                    .await
+                    .unwrap();
+            }
+            let observe = async |generation: &str, sequence, window: &str| {
+                let panes = [("sender", "sender-window"), ("recipient", window)]
+                    .into_iter()
+                    .map(|(target, window)| ObservedPane {
+                        pane_id: target.into(),
+                        window_id: Some(window.into()),
+                        session: ObservedSession {
+                            session_id: target.into(),
+                            agent_runtime_id: Some("claude-code".into()),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                fixture
+                    .rpc("WorkerService/ReportObservations", "directory-worker")
+                    .body(
+                        encode_proto(&ReportObservationsRequest {
+                            connection_generation: generation.into(),
+                            sequence,
+                            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                                ObservationSnapshot {
+                                    panes,
+                                    ..Default::default()
+                                },
+                            ))),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+            connect("old");
+            observe("old", 1, "old-window").await;
+
+            // The isolated sender is the same Member on a second Team. Record
+            // the messages without a subscribed Worker and claim the old offers
+            // through the real storage entry point.
+            let sender = RunId("sender".into());
+            let recipient = RunId("recipient".into());
+            let credential = digest("directory-worker");
+            let binding = SeatBinding {
+                node_id: "node".into(),
+                pane_id: sender.0.clone(),
+                session_id: sender.0.clone(),
+                window_id: None,
+            };
+            let scope = azami_storage::messages::MessageScope {
+                team: &sender,
+                member: &member,
+                binding: &binding,
+                credential: (&fixture.origin, &credential),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+            let write = async |body: &str| {
+                let prepared = storage
+                    .prepare_message(
+                        scope,
+                        azami_formation::message::MessageRoute::TeamCoordinator(recipient.clone()),
+                        digest(body),
+                    )
+                    .await
+                    .unwrap();
+                let written = storage
+                    .submit_direct_message(
+                        scope,
+                        &prepared.command_id,
+                        body.as_bytes(),
+                        || Ok(()),
+                        &|_| false,
+                    )
+                    .await
+                    .unwrap();
+                format!("delivery:{}", written.receipt.id)
+            };
+            let claim = async |delivery: &str, reference: &str| {
+                assert!(
+                    storage
+                        .claim_direct_offer(
+                            delivery,
+                            "node",
+                            "old-window",
+                            "recipient",
+                            (&member, "recipient"),
+                            reference
+                        )
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+            };
+
+            let lost = write("The Worker consumed input but lost the outcome").await;
+            let mut old_offers = transport.connections.subscribe("node", "old").unwrap();
+            transport.push_direct_node("node", Some("recipient")).await;
+            let old_offer = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let offer = old_offers.next().await.unwrap().unwrap();
+                    if offer.delivery_id == lost {
+                        break offer;
+                    }
+                }
+            })
+            .await
+            .expect("the Worker receives the offer whose outcome will be lost");
+            assert_eq!(
+                old_offer.message.body,
+                "The Worker consumed input but lost the outcome"
+            );
+            let crashed = write("Server stopped after the claim").await;
+            claim(&crashed, "abc00001").await;
+            let safe = write("The Worker confirmed no input").await;
+            claim(&safe, "abc00002").await;
+            assert!(
+                storage
+                    .record_direct_message_outcome(
+                        &safe,
+                        "node",
+                        ("old-window", None),
+                        (&fixture.origin, &credential),
+                        DirectMessageOutcome::NotHandedOff("The Worker confirmed no input"),
+                    )
+                    .await
+                    .unwrap()
+                    .0
+            );
+
+            // Discard the live dispatch state without recording any outcome for
+            // the consumed offer, as after a lost connection or Server restart.
+            drop(old_offers);
+            connect("new");
+            let mut offers = transport.connections.subscribe("node", "new").unwrap();
+            observe("new", 1, "new-window").await;
+
+            let waiting = storage.waiting_direct_messages("node", None).await.unwrap();
+            let missing_notices: Vec<_> = [&crashed, &lost]
+                .into_iter()
+                .filter(|unknown| {
+                    let id = format!("non-delivery:{unknown}");
+                    !waiting.iter().any(|row| {
+                        row.delivery_id == id
+                            && row
+                                .notice
+                                .as_ref()
+                                .is_some_and(|notice| notice.input_unknown)
+                    })
+                })
+                .collect();
+            assert!(
+                missing_notices.is_empty(),
+                "both unresolved offers need outcome-unknown notices: {missing_notices:?}"
+            );
+
+            let mut seen = std::collections::HashSet::new();
+            while let Some(Some(offer)) = offers.next().now_or_never() {
+                let offer = offer.unwrap();
+                assert!(seen.insert(offer.delivery_id.clone()), "duplicate offer");
+                if offer.delivery_id == safe {
+                    assert_eq!(offer.window_id.as_deref(), Some("new-window"));
+                    assert!(!offer.retransmission);
+                    assert_eq!(offer.message.body, "The Worker confirmed no input");
+                }
+            }
+            assert!(seen.contains(&safe));
+            for unknown in [&crashed, &lost] {
+                assert!(
+                    !seen.contains(unknown),
+                    "the uncertain body must not be sent again"
+                );
+                assert!(seen.contains(&format!("non-delivery:{unknown}")));
+            }
+            // The original reference can still settle the uncertain outcome
+            // when genuine evidence from that conversation finally arrives.
+            let original_reference = old_offer.direct_offer_reference.as_deref().unwrap();
+            let recorded = storage
+                .record_direct_start(
+                    &digest(original_reference),
+                    "node",
+                    "recipient",
+                    (&fixture.origin, &credential),
+                    |_| None,
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(recorded, Some((lost.clone(), true)));
+            assert!(
+                storage
+                    .waiting_direct_messages("node", None)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.delivery_id != format!("non-delivery:{lost}"))
+            );
         })
         .await;
 }
