@@ -186,6 +186,9 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
             .collect(),
         model,
     };
+    if let Some(leader) = windows.children.get("leader") {
+        fs::write(root.join("leader-pid"), leader.pid.to_string()).unwrap();
+    }
     if mode == "restart" {
         windows
             .wait(
@@ -481,6 +484,27 @@ fn read_registration(root: &Path, mode: &str, role: &str, pid: u32) -> Value {
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or(Value::Null)
+}
+
+pub(super) fn leader_binding(
+    root: &Path,
+    mode: &str,
+) -> Option<(azami_plugin::TargetId, azami_plugin::SessionId)> {
+    let pid = fs::read_to_string(root.join("leader-pid"))
+        .ok()?
+        .parse()
+        .ok()?;
+    let registration = read_registration(root, mode, "leader", pid);
+    let session = registration["sessionId"].as_str()?;
+    if mode == "herdr" {
+        return Some((
+            azami_plugin::TargetId("leader".into()),
+            azami_worker::claude::member_binding(session),
+        ));
+    }
+    let (target, foreground) = azami_worker::claude::native_foreground(pid)?;
+    let binding = format!("claude:tty:{pid}:{}:{session}", foreground.instance.1);
+    Some((target, azami_plugin::SessionId(binding)))
 }
 
 struct Windows {
