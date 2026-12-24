@@ -3,10 +3,31 @@
 mod real;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/message/mod.rs"]
+mod message;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/team/create.rs"]
 mod team_create;
 
 const TEAM_CREATE: &str = "team/create";
+const MESSAGE_ACTIONS: [&str; 3] = ["message/write", "message/read", "message/list"];
+
+fn list_scenarios() {
+    println!("{TEAM_CREATE}");
+    for scenario in MESSAGE_ACTIONS {
+        print!("{scenario}");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for event in match scenario {
+            "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
+            "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+            _ => &[],
+        } {
+            print!("\t{event}");
+        }
+        println!();
+    }
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::main(flavor = "current_thread")]
@@ -23,20 +44,26 @@ async fn main() -> azami_e2e::Result<()> {
         args.next(),
     ) {
         (Some("--list"), None) => {
-            println!("{TEAM_CREATE}");
+            list_scenarios();
             Ok(())
         }
-        (Some(TEAM_CREATE), None) => {
+        (Some(scenario), None)
+            if scenario == TEAM_CREATE || MESSAGE_ACTIONS.contains(&scenario) =>
+        {
             let Some(herdr) = real::executable() else {
                 eprintln!(
-                    "SKIP team/create: Herdr is not installed or AZAMI_TEST_HERDR does not identify an executable"
+                    "SKIP {scenario}: Herdr is not installed or AZAMI_TEST_HERDR does not identify an executable"
                 );
                 std::process::exit(77);
             };
             let mode = AgentMode::selected()?;
+            if MESSAGE_ACTIONS.contains(&scenario) && mode != AgentMode::Substitute {
+                eprintln!("SKIP {scenario}: this host scenario uses substitute agents");
+                std::process::exit(77);
+            }
             let providers = available(mode)?;
             if providers.len() < 2 {
-                eprintln!("SKIP team/create: need two registered {mode:?} agent launchers");
+                eprintln!("SKIP {scenario}: need two registered {mode:?} agent launchers");
                 std::process::exit(77);
             }
             let executable = std::env::current_exe()?;
@@ -44,13 +71,13 @@ async fn main() -> azami_e2e::Result<()> {
                 .parent()
                 .and_then(Path::parent)
                 .ok_or_else(|| io::Error::other("cannot locate the E2E peer beside the example"))?;
-            team_create::run(
-                Path::new(&binary),
-                &base.join("azami-e2e-peer"),
-                &herdr,
-                &providers,
-            )
-            .await
+            let binary = Path::new(&binary);
+            let peer = base.join("azami-e2e-peer");
+            if scenario == TEAM_CREATE {
+                team_create::run(binary, &peer, &herdr, &providers).await
+            } else {
+                message::run(binary, &peer, &herdr, scenario).await
+            }
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown Herdr E2E scenario").into()),
     }
@@ -62,7 +89,7 @@ fn main() {
         .nth(2)
         .is_some_and(|arg| arg == "--list")
     {
-        println!("{TEAM_CREATE}");
+        list_scenarios();
         return;
     }
     eprintln!("SKIP Herdr scenarios: the harness requires Unix controlling terminals.");

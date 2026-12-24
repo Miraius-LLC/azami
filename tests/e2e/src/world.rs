@@ -89,6 +89,7 @@ pub struct World {
     pub deadline: Instant,
     origin: String,
     agents: AgentMode,
+    pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: tempfile::TempDir,
 }
@@ -193,11 +194,17 @@ impl World {
             deadline,
             origin,
             agents,
+            member_launcher: None,
             postgres,
             root,
         };
         world.enroll().await?;
         Ok(world)
+    }
+
+    pub fn with_member_launcher(mut self, launcher: Box<crate::providers::MemberLauncher>) -> Self {
+        self.member_launcher = Some(launcher);
+        self
     }
 
     pub fn origin(&self) -> &str {
@@ -972,6 +979,12 @@ impl Member {
         )?)?)
     }
 
+    pub(crate) fn external_label(&self) -> Option<&str> {
+        self.terminal
+            .is_none()
+            .then(|| self.directory.file_name()?.to_str())?
+    }
+
     pub(crate) fn provider_pid(&self) -> Result<u32> {
         let (pid, _) = self.provider_socket()?;
         Ok(pid)
@@ -1010,18 +1023,18 @@ impl Member {
     }
 
     pub async fn end_conversation(&mut self) -> Result<()> {
-        let terminal = self
-            .terminal
-            .as_mut()
-            .ok_or_else(|| io::Error::other("the external launcher owns this terminal"))?;
         timeout_at(self.deadline, async {
             self.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
-            let owner = terminal.owner.as_mut().expect("started terminal owner");
-            let status = owner.agent_status().await?;
-            if status != Some(0) {
-                return Err(io::Error::other(format!(
-                    "agent did not exit cleanly: {status:?}"
-                )));
+            if let Some(terminal) = &mut self.terminal {
+                let owner = terminal.owner.as_mut().expect("started terminal owner");
+                let status = owner.agent_status().await?;
+                if status != Some(0) {
+                    return Err(io::Error::other(format!(
+                        "agent did not exit cleanly: {status:?}"
+                    )));
+                }
+            } else if !self.cli.fill_buf().await?.is_empty() {
+                return Err(io::Error::other("agent replied instead of closing its CLI"));
             }
             Ok(())
         })

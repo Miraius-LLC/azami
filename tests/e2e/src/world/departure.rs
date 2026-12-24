@@ -182,13 +182,25 @@ pub(crate) async fn own_pane(member: &mut Member, team: &str, id: &str) -> Resul
     field(&row["seat"], "pane_id")
 }
 
+pub(crate) async fn ready_seating_target(world: &World, member: &mut Member) -> Result<String> {
+    if let Some(label) = member.external_label().map(str::to_owned) {
+        member.await_target_labels(&[&label]).await?;
+        return Ok(label);
+    }
+    ready_target(world, member).await
+}
+
 pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
+    let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
     let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
     timeout_at(deadline, async {
         loop {
             if let Ok(view) = member.invoke(&["pane", "list"], None).await
                 && let Some(row) = target_rows(&view)?.iter().find(|row| {
+                    if let Some(label) = &external {
+                        return row["label"].as_str() == Some(label.as_str());
+                    }
                     row["is_self"] == true
                         || row["label"]
                             .as_str()

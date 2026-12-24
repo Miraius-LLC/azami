@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::{FileTypeExt, PermissionsExt as _},
     path::{Path, PathBuf},
     process::Stdio,
+    rc::Rc,
     time::Duration,
 };
 use tokio::{
@@ -48,6 +49,47 @@ impl Session {
             fs::create_dir(root.join(name))?;
         }
         Self::start_server(executable, root, deadline).await
+    }
+
+    pub(super) async fn attach(executable: &Path, world: World) -> Result<(World, Rc<Self>)> {
+        let host = Rc::new(Self::start(executable, world.root(), world.deadline).await?);
+        host.enable_worker(&world)?;
+        let owner = Rc::downgrade(&host);
+        let world =
+            world.with_member_launcher(Box::new(move |world, provider, name, environment| {
+                let owner = owner.clone();
+                Box::pin(async move {
+                    let host = owner
+                        .upgrade()
+                        .ok_or_else(|| io::Error::other("the terminal host was stopped"))?;
+                    let pane = host.workspace_pane(world.root()).await?;
+                    host.invoke(&["pane", "rename", &pane, name]).await?;
+                    let launch = |command| -> std::pin::Pin<
+                        Box<dyn std::future::Future<Output = Result<()>> + '_>,
+                    > { Box::pin(host.launch(&pane, command)) };
+                    let member = provider
+                        .start_in_with(world, name, &launch, environment)
+                        .await?;
+                    let agent = provider.terminal_agent();
+                    let session = member
+                        .session_id()
+                        .ok_or_else(|| io::Error::other("missing fixture conversation"))?;
+                    host.invoke(&[
+                        "pane",
+                        "report-agent-session",
+                        &pane,
+                        "--source",
+                        &format!("herdr:{agent}"),
+                        "--agent",
+                        agent,
+                        "--agent-session-id",
+                        session,
+                    ])
+                    .await?;
+                    Ok(member)
+                })
+            }));
+        Ok((world, host))
     }
 
     async fn start_server(
@@ -179,6 +221,16 @@ impl Session {
             config.join("herdr/plugins.json"),
             json!([{"plugin_id": "azami", "manifest_path": manifest, "enabled": true}]).to_string(),
         )
+    }
+
+    pub(super) async fn finish(host: Rc<Self>, world: World) -> Result<()> {
+        let stop = Rc::into_inner(host)
+            .ok_or_else(|| io::Error::other("a launcher still holds the terminal host"))?
+            .stop()
+            .await;
+        let finish = world.finish().await;
+        stop?;
+        finish
     }
 
     pub(super) async fn stop(mut self) -> io::Result<()> {
