@@ -4839,6 +4839,62 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
+        async fn unloaded_codex_selection_distinguishes_fresh_message_from_possible_input() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                purpose: DeliveryPurpose::TeamMessage.into(),
+                delivery_id: "delivery:message:fixture".into(),
+                short_reference: "1234abcd".into(),
+                window_id: Some(WINDOW.into()),
+                ..offer()
+            };
+            let agents = AgentCatalog::bundled().unwrap();
+            for (reconciliation, already_possible) in [
+                (CodexReconciliation::Check, true),
+                (CodexReconciliation::None, false),
+            ] {
+                let result = try_direct_input_with(
+                    &host,
+                    &agents,
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    "The original Message",
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        reconciliation,
+                        already_possible,
+                        &AtomicU8::default(),
+                    ),
+                    (
+                        async |session: &str, _| {
+                            assert_eq!(session, SESSION);
+                            Err(NativeRouteRejection::CodexThreadMissing)
+                        },
+                        |_: &str, _| panic!("the unloaded thread must not receive input"),
+                        || std::future::ready(Ok(())),
+                    ),
+                )
+                .await;
+                if already_possible {
+                    assert!(matches!(result, Ok(DirectInput::CodexRecheckOnReconnect)));
+                } else {
+                    assert!(
+                        matches!(result, Ok(DirectInput::CodexThreadMissing)),
+                        "a fresh Message refused during selection has not reached input"
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn direct_codex_uses_the_pinned_thread_and_submits_the_whole_body() {
             let directory = tempfile::tempdir().unwrap();
             let executable = queue_fixture(directory.path());

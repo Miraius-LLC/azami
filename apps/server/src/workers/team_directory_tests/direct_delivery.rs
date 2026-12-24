@@ -1381,11 +1381,26 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
         let first_id = send("run:b", "First Message").await;
         let first = next(&mut worker).await;
+        let storage = &fixture.transport.storage;
+        let input_evidence = async |offer: &Delivery| {
+            azami_storage::test_fixtures::direct_input_evidence(storage, &offer.delivery_id)
+                .await.unwrap().0
+        };
+        assert_eq!(input_evidence(&first).await, 0);
+        // Finish recording the missing observation before releasing the Worker's reply.
+        storage.record_direct_unavailable(
+            &first.delivery_id, "node", "run:b", "recipient-window",
+            (false, None), "The recipient's seated window is no longer available.",
+        ).await.unwrap();
+        assert_eq!(input_evidence(&first).await, 1);
+        outcome("codex-worker", &first, State::HeldBeforeInput, "").await;
+        assert_eq!(
+            input_evidence(&first).await, 2,
+            "the original before-input refusal must resolve observation loss",
+        );
         let second_id = send("run:b", "Second Message").await;
         let second = next(&mut worker).await;
-        for offer in [&first, &second] {
-            outcome("codex-worker", offer, State::HeldBeforeInput, "").await;
-        }
+        outcome("codex-worker", &second, State::HeldBeforeInput, "").await;
         assert!(worker.next().now_or_never().is_none());
         observe("codex-worker", 2, "run:b", "run:b", "recipient-window").await;
         assert!(
