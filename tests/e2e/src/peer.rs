@@ -101,6 +101,50 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
 }
 
 pub(super) async fn cli_control() -> io::Result<()> {
+    if env::var_os("AZAMI_E2E_CAPTURE_TERMINAL_INPUT").is_some() {
+        tokio::select! {
+            result = serve_cli_control() => result,
+            result = capture_terminal_input() => result,
+        }
+    } else {
+        serve_cli_control().await
+    }
+}
+
+async fn capture_terminal_input() -> io::Result<()> {
+    let (finished, result) = tokio::sync::oneshot::channel();
+    // Closing the fixture terminal ends this reader. Do not tie a blocking
+    // terminal read to the asynchronous runtime's shutdown.
+    std::thread::Builder::new()
+        .name("fixture terminal input".into())
+        .spawn(move || {
+            let _ = finished.send(read_terminal_input());
+        })?;
+    result.await.map_err(io::Error::other)?
+}
+
+fn read_terminal_input() -> io::Result<()> {
+    use std::{
+        io::{Read as _, Write as _},
+        os::unix::net::UnixStream,
+    };
+    let mut terminal = std::fs::File::open("/dev/tty")?;
+    let mut transcript = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(variable("AZAMI_E2E_TERMINAL_TRANSCRIPT")?)?;
+    let mut buffer = [0; 4096];
+    loop {
+        let read = terminal.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        transcript.write_all(&buffer[..read])?;
+        UnixStream::connect(variable("AZAMI_E2E_INPUT_EVENT")?)?;
+    }
+}
+
+async fn serve_cli_control() -> io::Result<()> {
     let mut stream = BufReader::new(UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?);
     let mut line = String::new();
     while stream.read_line(&mut line).await? != 0 {

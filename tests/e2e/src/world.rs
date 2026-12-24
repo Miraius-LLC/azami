@@ -480,6 +480,10 @@ impl World {
             ("AZAMI_E2E_CONTROL", control),
             ("AZAMI_E2E_BINARY", self.binary.clone()),
             ("AZAMI_E2E_TRANSCRIPT", transcript.clone()),
+            (
+                "AZAMI_E2E_TERMINAL_TRANSCRIPT",
+                directory.join("terminal-input"),
+            ),
             ("AZAMI_E2E_INPUT_EVENT", directory.join("input.sock")),
             (
                 "AZAMI_E2E_PROVIDER_SOCKET",
@@ -1152,6 +1156,22 @@ impl Member {
             summary,
         )
         .await
+    }
+
+    /// Wait for the substitute to read actual terminal input.
+    pub async fn await_terminal_input(&self, body: &str) -> Result<()> {
+        self.await_input(|| Ok(self.terminal_input_count(body)? > 0), body)
+            .await
+    }
+
+    pub fn terminal_input_count(&self, body: &str) -> io::Result<usize> {
+        let MemberWindow::Substitute(window) = &self.window else {
+            return Err(io::Error::other(
+                "terminal-input recording requires a substitute window",
+            ));
+        };
+        let input = fs::read(window.directory.join("terminal-input"))?;
+        Ok(String::from_utf8_lossy(&input).matches(body).count())
     }
 
     pub(crate) async fn await_input(
