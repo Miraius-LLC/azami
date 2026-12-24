@@ -4293,34 +4293,21 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     .await;
     let replacement = created["result"]["team_id"].as_str().unwrap();
     assert_ne!(replacement, TEAM);
-    let repeat = successful_member(
-        &fixture,
-        binary,
-        PANE,
-        &["team", "close", "entry-compat", "--command-id", command],
-        None,
-    )
-    .await;
-    assert_eq!(repeat["result"]["team_id"], TEAM);
-    trace.take_all();
-    let (status, refusal) = fixture
-        .invoke_from(
-            binary,
-            PANE,
-            &[
-                "team",
-                "close",
-                "entry-compat",
-                "--command-id",
-                "unrecorded-team-close",
-            ],
-            None,
-            false,
-        )
-        .await;
-    assert!(!status.success(), "{refusal}");
-    assert_eq!(refusal["code"], "team_target_id_required");
-    assert_eq!(trace.take_all(), [PREPARE_ENTRY]);
+    for command in [command, "unrecorded-team-close"] {
+        trace.take_all();
+        let (status, refusal) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &["team", "close", "entry-compat", "--command-id", command],
+                None,
+                false,
+            )
+            .await;
+        assert!(!status.success(), "{refusal}");
+        assert_eq!(refusal["code"], "team_target_id_required");
+        assert_eq!(trace.take_all(), [DISCOVER_SEATS]);
+    }
     let closed = successful_member(
         &fixture,
         binary,
