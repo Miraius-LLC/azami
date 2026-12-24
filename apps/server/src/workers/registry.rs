@@ -3187,6 +3187,37 @@ mod tests {
     }
 
     #[test]
+    fn message_confirmation_respects_the_disconnected_workers_remaining_lease() {
+        let lease = Duration::from_secs(20);
+        let mut connections = WorkerConnections::new(lease);
+        assert!(
+            connections
+                .workers_with_direct_lease(Instant::now())
+                .is_none()
+        );
+        connections.direct_lease_startup = Instant::now();
+        let connections = Arc::new(connections);
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        let deadline = *connections.nodes()["node"]
+            .connection
+            .as_ref()
+            .unwrap()
+            .deadline
+            .borrow();
+
+        connections.request_disconnect("node", "generation");
+        assert!(connections.nodes()["node"].connection.is_none());
+        assert_eq!(
+            connections.workers_with_direct_lease(deadline - Duration::from_secs(1)),
+            Some(vec!["node".into()])
+        );
+        assert_eq!(
+            connections.workers_with_direct_lease(deadline),
+            Some(Vec::new())
+        );
+    }
+
+    #[test]
     fn no_binding_revision_is_returned_after_the_worker_lease_expires() {
         use azami_formation::SeatBinding;
 
