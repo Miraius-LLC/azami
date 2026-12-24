@@ -165,9 +165,9 @@ fn list_scenarios() {
     println!("{MEMBER_DELETE}\t@substitute");
     println!("{MEMBER_MOVE}\t@substitute\t@distinct");
     println!("{MEMBER_SHOW}\t@substitute");
-    println!("{SERVER_RESTART}\t@substitute");
+    println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
-    println!("{WORKER_RESTART}\t@substitute");
+    println!("{WORKER_RESTART}");
     println!("{WORKER_START}\t@substitute");
     for scenario in TASK_ACTIONS {
         if scenario == TASK_CREATE {

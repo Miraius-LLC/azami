@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use azami_e2e::{Result, World, counts::RESTART_ROUNDS, providers::Provider};
+use azami_e2e::{Result, World, counts::RESTART_ROUNDS, providers::Provider, world::AgentMode};
 
 use crate::{formation::TeamPanes, real::Session};
 
@@ -14,7 +14,10 @@ pub(super) async fn run(
 ) -> Result<()> {
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
-            let mut world = World::start(binary, peer).await?;
+            let mut world = match AgentMode::selected()? {
+                AgentMode::Substitute => World::start(binary, peer).await?,
+                AgentMode::Real => World::start_real(binary, peer).await?,
+            };
             let host = Session::start(herdr, world.root(), world.deadline).await?;
             host.enable_worker(&world)?;
             world.start_worker().await?;
