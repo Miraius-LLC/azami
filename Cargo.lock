@@ -546,6 +546,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azami-e2e"
+version = "0.0.3-dev"
+dependencies = [
+ "futures-util",
+ "rcgen",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "azami-formation"
 version = "0.0.3-dev"
 dependencies = [

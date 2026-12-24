@@ -14,11 +14,13 @@ use std::{
 #[cfg(unix)]
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
-    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl, open},
-    io::{FdFlags, fcntl_setfd},
-    pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
     termios::{LocalModes, Termios, tcgetattr},
 };
+
+#[cfg(unix)]
+#[path = "../../../../tests/support/pty.rs"]
+mod pty;
 
 #[cfg(unix)]
 pub struct Terminal {
@@ -31,25 +33,13 @@ pub struct Terminal {
 #[cfg(unix)]
 impl Terminal {
     pub fn new() -> Self {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        // The child must not inherit the master: otherwise closing it in the
-        // harness cannot simulate a terminal disappearing.
-        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
-        grantpt(&master).unwrap();
-        unlockpt(&master).unwrap();
-        let path = ptsname(&master, Vec::new()).unwrap();
-        let slave = open(
-            &path,
-            OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .unwrap();
+        let (master, slave) = pty::open_pty().unwrap();
         let original = tcgetattr(&slave).unwrap();
         let flags = fcntl_getfl(&slave).unwrap();
         fcntl_setfl(&master, OFlags::RDWR | OFlags::NONBLOCK).unwrap();
         Self {
-            master: master.into(),
-            slave: slave.into(),
+            master,
+            slave,
             original,
             flags,
         }

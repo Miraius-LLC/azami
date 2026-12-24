@@ -2,6 +2,7 @@
 
 mod command_surface;
 mod decisions;
+mod e2e;
 mod experiments;
 mod figures;
 mod git_environment;
@@ -112,6 +113,7 @@ fn main() -> ExitCode {
         args.next().as_deref(),
         args.next(),
     ) {
+        (Some("e2e"), suite @ (None | Some("plain" | "herdr")), None, None) => e2e::run(suite),
         (Some("trial"), None, None, None) => trial::run(),
         (Some("skill-revisions"), write @ (None | Some("--write")), None, None) => {
             if check_skill_revisions(write.is_some()) {

@@ -1,0 +1,95 @@
+use std::{env, io, os::unix::process::CommandExt as _, path::PathBuf, process::Stdio};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::UnixStream,
+    process::Command,
+};
+
+mod claude;
+mod codex;
+
+pub async fn run() -> io::Result<()> {
+    let args: Vec<_> = env::args_os().collect();
+    let first = args.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
+    match first {
+        "terminal" => {
+            rustix::process::setsid()?;
+            rustix::process::ioctl_tiocsctty(io::stdin())?;
+            Err(std::process::Command::new(&args[2]).args(&args[3..]).exec())
+        }
+        "claude-peer" => claude::serve().await,
+        "app-server" => codex::serve(args[3].to_str().ok_or_else(invalid)?).await,
+        "--remote" => cli_control().await,
+        "queue" => {
+            println!("Add an item to the Codex queue");
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
+pub(super) fn variable(name: &str) -> io::Result<PathBuf> {
+    env::var_os(name).map(PathBuf::from).ok_or_else(invalid)
+}
+
+pub(super) fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+pub(super) fn discards_input() -> bool {
+    env::var_os("AZAMI_E2E_DROP_INPUT").is_some()
+}
+
+pub(super) async fn record_input(text: &str) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut transcript = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(variable("AZAMI_E2E_TRANSCRIPT")?)?;
+    writeln!(transcript, "{}", json!(text))?;
+    UnixStream::connect(variable("AZAMI_E2E_INPUT_EVENT")?)
+        .await?
+        .write_all(b"input\n")
+        .await
+}
+
+pub(super) async fn cli_control() -> io::Result<()> {
+    let mut stream = BufReader::new(UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?);
+    let mut line = String::new();
+    while stream.read_line(&mut line).await? != 0 {
+        let request: Value = serde_json::from_str(&line)?;
+        let args = request["args"].as_array().ok_or_else(invalid)?;
+        let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
+        command.arg("--json");
+        for arg in args {
+            command.arg(arg.as_str().ok_or_else(invalid)?);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(stdin) = request["stdin"].as_str() {
+            child
+                .stdin
+                .take()
+                .ok_or_else(invalid)?
+                .write_all(stdin.as_bytes())
+                .await?;
+        }
+        let output = child.wait_with_output().await?;
+        let mut response = json!({
+            "status": output.status.code(),
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        })
+        .to_string();
+        response.push('\n');
+        stream.get_mut().write_all(response.as_bytes()).await?;
+        line.clear();
+    }
+    Ok(())
+}
