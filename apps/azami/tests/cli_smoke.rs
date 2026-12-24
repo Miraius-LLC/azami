@@ -960,9 +960,9 @@ fn executable_localizes_nested_assignment_close_help() {
         assert!(cancel.status.success(), "{cancel:?}");
         let cancel = String::from_utf8(cancel.stdout).unwrap();
         let reason_help = if lang == "ja" {
-            "Task を取り消す理由を記録します"
+            "必要に応じて Task を取り消す理由を記録します"
         } else {
-            "Record why the Task is canceled"
+            "Optionally record why the Task is canceled"
         };
         for item in ["azami task cancel", "<TASK>", "--reason", reason_help] {
             assert!(cancel.contains(item), "{cancel}");
@@ -10124,10 +10124,13 @@ mod worker_connection {
         };
         let no_result = close("lead-pane", "leader").await.unwrap();
         assert!(!no_result.status.success(), "{no_result:?}");
-        let diagnostic = String::from_utf8_lossy(&no_result.stderr);
-        assert!(diagnostic.contains("task_result_required"), "{diagnostic}");
-        assert!(
-            diagnostic.contains("azami task close --help"),
+        let diagnostic: serde_json::Value = serde_json::from_slice(&no_result.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "task_result_required", "{diagnostic}");
+        assert_eq!(
+            diagnostic["next_commands"],
+            serde_json::json!([format!(
+                "azami task cancel 'task:assign-fixture' --team='{run}'"
+            )]),
             "{diagnostic}"
         );
 

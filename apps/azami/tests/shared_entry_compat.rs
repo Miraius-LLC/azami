@@ -3762,9 +3762,9 @@ async fn task_details_are_optional_in_the_cli() {
     let list = ["task", "list", "--team", TEAM, "--all"];
     let tasks = successful_member(&fixture, binary, REVIEW_PANE, &list, None).await;
     assert!(
-        tasks["result"]["entries"]
+        tasks["result"]["contexts"][0]["result"]["entries"]
             .as_array()
-            .unwrap()
+            .unwrap_or_else(|| panic!("Task list did not return entries: {tasks}"))
             .iter()
             .any(|entry| {
                 entry["task_id"] == "task:no-criteria"
@@ -3790,9 +3790,9 @@ async fn task_details_are_optional_in_the_cli() {
     );
     let tasks = successful_member(&fixture, binary, REVIEW_PANE, &list, None).await;
     assert!(
-        tasks["result"]["entries"]
+        tasks["result"]["contexts"][0]["result"]["entries"]
             .as_array()
-            .unwrap()
+            .unwrap_or_else(|| panic!("Task list did not return entries: {tasks}"))
             .iter()
             .any(|entry| {
                 entry["task_id"] == "task:no-criteria"

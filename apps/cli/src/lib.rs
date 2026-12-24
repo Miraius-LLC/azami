@@ -246,7 +246,7 @@ pub enum TaskCommand {
     Create(CreateTaskArgs),
     /// Accept the result and close a Task.
     Close(CloseArgs),
-    /// Cancel an open Task and record the reason.
+    /// Cancel an open Task with an optional reason.
     Cancel(CancelArgs),
     /// Read one page of reports for a Task.
     #[command(name = "read")]
