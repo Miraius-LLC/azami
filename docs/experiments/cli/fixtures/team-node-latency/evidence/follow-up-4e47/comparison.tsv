@@ -1,0 +1,81 @@
+cohort	case	exit	n	attempts	p50_ms	p95_ms	p99_ms	min_ms	max_ms	threshold	revision	details	block_p50_ms	server_flavor	baseline_revision	baseline_p50_ms	baseline_p95_ms
+live.tsv	team-show-seated	0	20	20	20.494	24.280	33.186	19.131	33.186		4e47e7368		20.558/20.162	deployed-pg19	8c113feb	23.385	24.708
+live.tsv	team-list-seated	6	20	20	21.397	24.884	25.451	20.201	25.451		4e47e7368	team_actor_required	21.463/21.325	deployed-pg19	8c113feb	23.107	25.301
+live.tsv	node-show-service	0	20	20	17.800	19.688	20.163	17.078	20.163		4e47e7368		17.800/17.810	local-macos-service	8c113feb	18.297	20.086
+live.tsv	team-show-explicit-id	0	20	20	20.601	48.746	56.428	19.333	56.428		4e47e7368		20.223/20.719	deployed-pg19	8c113feb	21.857	50.707
+live.tsv	team-show-unknown	5	20	20	54.094	58.016	62.268	52.124	62.268		4e47e7368	team_name_not_found	54.094/53.836	deployed-pg19	8c113feb	54.787	57.136
+live.tsv	member-show-seated	0	20	20	22.744	54.782	70.716	20.861	70.716		4e47e7368		22.927/22.351	deployed-pg19	-	-	-
+live.tsv	member-list-seated	0	20	20	21.320	24.091	25.321	19.403	25.321		4e47e7368		21.320/21.276	deployed-pg19	-	-	-
+local.tsv	root-empty	2	20	20	3.899	4.991	5.008	3.655	5.008		4e47e7368	invalid_arguments	3.882/3.946	none	8c113feb	4.069	4.462
+local.tsv	cli-startup-version	0	20	20	3.627	4.401	4.594	3.376	4.594		4e47e7368		3.597/3.706	none	8c113feb	3.715	4.236
+local.tsv	help-root	0	20	20	3.814	4.676	4.740	3.621	4.740		4e47e7368		3.752/4.015	none	8c113feb	3.916	4.464
+local.tsv	help-setup-index	0	20	20	3.849	4.585	4.953	3.618	4.953		4e47e7368		3.814/3.998	none	8c113feb	3.989	4.301
+local.tsv	help-team	0	20	20	3.609	4.398	4.610	3.432	4.610		4e47e7368		3.566/3.733	none	8c113feb	3.744	4.154
+local.tsv	help-team-create	0	20	20	3.594	4.376	4.614	3.403	4.614		4e47e7368		3.524/3.747	none	8c113feb	3.691	4.465
+local.tsv	help-team-show	0	20	20	3.552	4.383	4.383	3.398	4.383		4e47e7368		3.523/3.770	none	8c113feb	3.749	4.464
+local.tsv	help-team-list	0	20	20	3.569	4.364	4.555	3.399	4.555		4e47e7368		3.517/3.768	none	8c113feb	3.781	4.427
+local.tsv	help-team-close	0	20	20	3.517	4.447	4.752	3.362	4.752		4e47e7368		3.506/3.827	none	8c113feb	3.694	4.225
+local.tsv	help-team-rename	0	20	20	3.583	4.523	4.551	3.353	4.551		4e47e7368		3.535/3.842	none	8c113feb	3.726	4.406
+local.tsv	help-node	0	20	20	3.531	4.489	5.021	3.399	5.021		4e47e7368		3.453/3.763	none	8c113feb	3.656	4.781
+local.tsv	help-node-add	0	20	20	3.645	4.574	5.602	3.360	5.602		4e47e7368		3.544/3.739	none	8c113feb	3.703	4.417
+local.tsv	help-node-show	0	20	20	3.526	4.365	5.011	3.379	5.011		4e47e7368		3.471/3.709	none	8c113feb	3.734	4.104
+local.tsv	help-node-delete	0	20	20	3.532	4.396	4.709	3.356	4.709		4e47e7368		3.419/3.684	none	8c113feb	3.746	3.991
+local.tsv	help-server-node	0	20	20	3.520	4.192	4.493	3.411	4.493		4e47e7368		3.504/3.756	none	8c113feb	3.630	4.047
+local.tsv	help-server-node-list	0	20	20	3.551	4.195	4.770	3.468	4.770		4e47e7368		3.507/3.723	none	8c113feb	3.666	3.959
+local.tsv	help-server-node-add	0	20	20	3.533	4.202	4.604	3.378	4.604		4e47e7368		3.445/3.717	none	8c113feb	3.627	4.146
+local.tsv	help-server-node-delete	0	20	20	3.542	4.426	4.563	3.397	4.563		4e47e7368		3.501/3.796	none	8c113feb	3.684	4.454
+local.tsv	help-server-node-cancel	0	20	20	3.559	4.260	4.609	3.406	4.609		4e47e7368		3.489/3.691	none	8c113feb	3.655	4.518
+local.tsv	help-setup	0	20	20	3.521	4.334	4.437	3.329	4.437		4e47e7368		3.513/3.660	none	8c113feb	3.642	4.134
+local.tsv	help-skills	0	20	20	3.553	4.335	4.399	3.378	4.399		4e47e7368		3.515/3.734	none	8c113feb	3.651	4.329
+local.tsv	help-skills-install	0	20	20	3.556	4.523	4.566	3.311	4.566		4e47e7368		3.450/3.779	none	8c113feb	3.688	3.936
+local.tsv	help-skills-read	0	20	20	3.510	4.524	4.590	3.399	4.590		4e47e7368		3.491/3.705	none	8c113feb	3.671	3.857
+local.tsv	help-skills-show	0	20	20	3.547	4.575	4.602	3.378	4.602		4e47e7368		3.460/3.714	none	8c113feb	3.640	4.299
+local.tsv	help-skills-uninstall	0	20	20	3.580	4.384	4.511	3.408	4.511		4e47e7368		3.517/3.709	none	8c113feb	3.664	4.243
+local.tsv	completion-unsupported-probe	2	20	20	3.847	4.822	4.889	3.619	4.889		4e47e7368	invalid_arguments	3.743/4.064	none	8c113feb	3.966	4.371
+local.tsv	team-bare-group	2	20	20	3.822	4.789	4.798	3.600	4.798		4e47e7368	invalid_arguments	3.769/3.967	none	8c113feb	3.933	4.056
+local.tsv	node-bare-group	2	20	20	3.870	4.481	4.526	3.587	4.526		4e47e7368	invalid_arguments	3.748/3.990	none	8c113feb	3.978	4.139
+local.tsv	server-node-bare-group	2	20	20	3.846	4.453	4.610	3.612	4.610		4e47e7368	invalid_arguments	3.836/3.981	none	8c113feb	3.945	4.103
+local.tsv	skills-bare-group	2	20	20	3.796	4.733	4.757	3.629	4.757		4e47e7368	invalid_arguments	3.762/3.972	none	8c113feb	3.919	4.186
+local.tsv	skills-read-empty-role	0	20	20	3.670	4.500	4.581	3.509	4.581		4e47e7368		3.599/3.809	none	8c113feb	3.839	4.545
+local.tsv	skills-read-coordinator	0	20	20	3.710	4.443	4.520	3.493	4.520		4e47e7368		3.648/3.857	none	8c113feb	3.874	4.591
+local.tsv	skills-read-member	0	20	20	3.661	4.453	4.516	3.542	4.516		4e47e7368		3.639/3.851	none	8c113feb	3.770	4.390
+local.tsv	skills-show-local	0	20	20	3.895	4.649	5.417	3.672	5.417		4e47e7368		3.814/4.016	none	8c113feb	3.909	4.236
+local.tsv	skills-install-local	0	20	20	28.290	29.760	42.359	26.188	42.359		4e47e7368		28.264/28.472	none	8c113feb	28.321	28.835
+local.tsv	setup-agent-local	0	20	20	31.859	39.647	43.541	28.733	43.541		4e47e7368		31.859/31.754	none	8c113feb	32.508	34.845
+local.tsv	skills-uninstall-local	0	20	20	5.575	6.367	6.548	5.207	6.548		4e47e7368		5.521/5.703	none	8c113feb	5.723	6.032
+local.tsv	setup-noninteractive-refusal	2	20	20	4.219	4.870	4.984	3.783	4.984		4e47e7368	setup_terminal_required	4.216/4.219	none	8c113feb	4.319	5.048
+local.tsv	node-add-needs-terminal	2	20	20	4.057	5.009	5.624	3.788	5.624		4e47e7368	enrollment_terminal_required	4.037/4.163	none	8c113feb	4.119	4.408
+local.tsv	server-node-add-needs-terminal	2	20	20	4.258	4.966	5.610	4.088	5.610		4e47e7368	enrollment_terminal_required	4.195/4.519	none	8c113feb	4.336	4.758
+local.tsv	node-add-invalid-origin	10	20	20	3.957	4.728	4.773	3.803	4.773		4e47e7368	client_endpoint_rejected	3.869/4.272	none	8c113feb	4.031	4.406
+service.tsv	phase-node-show-launchctl	0	20	20	2.109	2.382	2.441	1.832	2.441	component	4e47e7368		2.085/2.208	local-macos-service	8c113feb	1.814	2.140
+unseated.tsv	team-list	15	20	20	4.715	4.829	5.358	4.543	5.358		4e47e7368	client_member_credential_rejected	4.715/4.729	deployed-pg19	-	-	-
+unseated.tsv	member-list	15	20	20	4.687	5.204	5.623	4.541	5.623		4e47e7368	client_member_credential_rejected	4.754/4.617	deployed-pg19	-	-	-
+unseated.tsv	member-list-explicit-id	15	20	20	4.711	4.845	4.849	4.532	4.849		4e47e7368	client_member_credential_rejected	4.750/4.687	deployed-pg19	-	-	-
+plain.tsv	team-list	15	20	20	3.663	3.802	3.915	3.502	3.915		4e47e7368	client_member_credential_rejected	3.636/3.671	deployed-pg19	-	-	-
+plain.tsv	member-list	15	20	20	3.664	3.888	4.030	3.526	4.030		4e47e7368	client_member_credential_rejected	3.681/3.649	deployed-pg19	-	-	-
+plain.tsv	member-list-explicit-id	15	20	20	3.698	3.807	3.819	3.535	3.819		4e47e7368	client_member_credential_rejected	3.709/3.693	deployed-pg19	-	-	-
+picker.tsv	picker-first-frame	0	20	20	11.665	12.793	14.069	11.155	14.069		4e47e7368		11.665/11.675	deployed-pg19	-	-	-
+picker.tsv	picker-teams-tab	0	20	20	14.137	23.584	81.139	13.428	81.139		4e47e7368		14.067/14.532	deployed-pg19	-	-	-
+picker-unseated.tsv	picker-first-frame	0	20	20	11.367	13.403	13.648	10.765	13.648		4e47e7368		11.247/12.199	deployed-pg19	-	-	-
+picker-unseated.tsv	picker-teams-tab	1	20	20	3.878	4.248	4.303	3.722	4.303		4e47e7368	picker_source_unavailable	3.835/3.990	deployed-pg19	-	-	-
+team.tsv	team-create-pg	0	20	20	35.330	41.224	41.492	30.319	41.492		4e47e7368	connections/RPC=4/7	36.099/32.771	isolated-pg19	8c113feb	41.179	56.205
+team.tsv	team-rename-pg	0	20	20	11.540	12.160	12.194	10.466	12.194		4e47e7368	connections/RPC=1/2	11.773/11.310	isolated-pg19	8c113feb	12.421	13.610
+team.tsv	team-list-coordinator-pg	0	20	20	11.121	11.842	12.172	9.948	12.172		4e47e7368	connections/RPC=1/2	11.503/11.008	isolated-pg19	8c113feb	11.979	12.674
+team.tsv	team-show-id-pg	0	20	20	10.681	11.412	11.421	9.825	11.421		4e47e7368	connections/RPC=1/2	10.827/10.463	isolated-pg19	8c113feb	11.114	11.803
+team.tsv	team-show-unknown-pg	5	20	20	8.515	9.414	9.507	7.989	9.507		4e47e7368	team_name_not_found connections/RPC=1/1	8.785/8.450	isolated-pg19	8c113feb	8.766	10.134
+team.tsv	team-close-pg	0	20	20	20.989	25.871	26.292	18.678	26.292		4e47e7368	connections/RPC=1/2	21.820/20.507	isolated-pg19	8c113feb	22.440	27.102
+admin.tsv	server-node-list-pg	0	20	20	8.704	9.241	9.333	8.434	9.333		4e47e7368		8.905/8.627	isolated-pg19	8c113feb	14.242	14.847
+admin.tsv	server-node-cancel-pg	0	20	20	9.203	9.710	9.717	8.553	9.717		4e47e7368		9.319/9.109	isolated-pg19	8c113feb	9.811	10.505
+admin.tsv	server-node-delete-pg	0	20	20	8.400	9.520	10.315	8.024	10.315		4e47e7368		8.458/8.362	isolated-pg19	8c113feb	9.180	9.395
+admin.tsv	server-node-add-pg	0	20	20	73.383	74.206	75.047	71.846	75.047		4e47e7368		73.133/73.461	isolated-pg19	8c113feb	74.735	77.804
+admin.tsv	phase-admin-add-launch-to-code	0	20	20	9.820	10.537	10.852	9.446	10.852	component	4e47e7368	PTY phases include terminal I/O	-/-	isolated-pg19	8c113feb	10.396	10.939
+admin.tsv	phase-admin-add-code-to-phrase	0	20	20	28.274	28.561	29.507	27.244	29.507	component	4e47e7368	one preview call and stdin wait	-/-	isolated-pg19	8c113feb	28.707	28.986
+admin.tsv	phase-admin-add-phrase-to-exit	0	20	20	28.604	28.974	29.093	26.968	29.093	component	4e47e7368	one decision call and stdin wait	-/-	isolated-pg19	8c113feb	28.465	30.116
+admin-live.tsv	server-node-list	78	20	20	3.849	4.072	4.140	3.600	4.140		4e47e7368	invalid_configuration	3.928/3.833	local-admin-endpoint-unavailable	-	-	-
+request.tsv	node-add-to-approval-prompt	0	20	20	24.039	25.642	27.461	22.943	27.461		4e47e7368	fixture_cancel_after_prompt	23.880/24.702	isolated-pg19	8c113feb	25.378	27.324
+sql-execution.tsv	sql-inventory-before	0	20	20	5.633	6.986	7.255	5.507	7.255	historical-sql	8c113feb-equivalent-sql		6.188/5.574	isolated-pg19	-	-	-
+sql-execution.tsv	sql-inventory-after	0	20	20	0.671	0.852	0.908	0.645	0.908	component	4e47e7368		0.717/0.663	isolated-pg19	8c113feb-equivalent-sql	5.633	6.986
+sql-execution.tsv	sql-revoked-before	0	20	20	5.493	5.621	5.716	5.427	5.716	historical-sql	8c113feb-equivalent-sql		5.495/5.490	isolated-pg19	-	-	-
+sql-execution.tsv	sql-revoked-after	0	20	20	0.639	0.663	0.694	0.614	0.694	component	4e47e7368		0.640/0.639	isolated-pg19	8c113feb-equivalent-sql	5.493	5.621
+sql-execution.tsv	sql-directory-before	0	20	20	1170.091	1177.250	1192.415	1140.789	1192.415	historical-sql	8c113feb-equivalent-sql		1162.034/1171.222	isolated-pg19	-	-	-
+sql-execution.tsv	sql-directory-after	0	20	20	0.180	0.217	0.234	0.163	0.234	component	4e47e7368		0.179/0.191	isolated-pg19	8c113feb-equivalent-sql	1170.091	1177.250

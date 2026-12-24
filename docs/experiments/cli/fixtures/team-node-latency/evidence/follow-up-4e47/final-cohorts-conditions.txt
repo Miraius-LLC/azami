@@ -1,0 +1,4 @@
+17:48  up  8:47, 2 users, load averages: 1.45 1.68 2.69
+compiler_count=1
+17:48  up  8:47, 2 users, load averages: 1.42 1.67 2.68
+compiler_count=1

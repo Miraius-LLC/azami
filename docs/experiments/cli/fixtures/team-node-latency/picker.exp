@@ -1,0 +1,59 @@
+#!/usr/bin/expect -f
+# Measure the stock popup in a PTY. Never write terminal contents to the sample.
+if {$argc != 3} { error "usage: expect picker.exp CLI OUTPUT ROUNDS" }
+lassign $argv cli output rounds
+set timeout 5
+set env(TERM) xterm-256color
+log_user 0
+set output [open $output w]
+puts $output "case\tindex\texit\tns\tcode"
+for {set i -2} {$i < $rounds} {incr i} {
+    set launch [clock microseconds]
+    spawn -noecho /bin/sh -c {stty rows 29 columns 100; exec "$1" --lang en herdr-picker-popup} -- $cli
+    match_max 65536
+    set code 0
+    set kind -
+    expect {
+        -exact "Current Team" {}
+        timeout { set code 124; set kind picker_frame_timeout }
+        eof { set code 1; set kind picker_frame_missing }
+    }
+    puts $output "picker-first-frame\t$i\t$code\t[expr {([clock microseconds] - $launch) * 1000}]\t$kind"
+    if {$code == 0} {
+        set start [clock microseconds]
+        send -- "\t"
+        expect {
+            -re {[1-9][0-9]* teams} {
+                expect {
+                    -exact "❯" {}
+                    timeout { set code 124; set kind picker_row_timeout }
+                    eof { set code 1; set kind picker_row_missing }
+                }
+            }
+            -exact "No active Teams in this directory." {}
+            -exact "Team directory unavailable." { set code 1; set kind picker_directory_unavailable }
+            -exact "This window is unavailable for Team creation." { set code 1; set kind picker_source_unavailable }
+            timeout { set code 124; set kind picker_directory_timeout }
+            eof { set code 1; set kind picker_directory_missing }
+        }
+        puts $output "picker-teams-tab\t$i\t$code\t[expr {([clock microseconds] - $start) * 1000}]\t$kind"
+        catch { send -- "q" }
+        expect {
+            eof {}
+            timeout { catch { close } }
+        }
+    } else {
+        catch { close }
+    }
+    set waited [catch {wait} child]
+    set cleanExit [expr {!$waited && [llength $child] == 4 &&
+        [lindex $child 2] == 0 && [lindex $child 3] == 0}]
+    if {!$cleanExit && ($code == 0 || $kind eq "picker_source_unavailable")} {
+        puts $output "picker-process\t$i\t1\t0\tpicker_exit_failed"
+        close $output
+        exit 1
+    }
+    flush $output
+    if {$code != 0 && $kind ne "picker_source_unavailable"} { close $output; exit $code }
+}
+close $output
