@@ -95,6 +95,8 @@
   - [Installed owned Codex delivery acceptance](reviews/owned-codex-delivery-acceptance.md)
   - [Member observations under load](reviews/observation-under-load.md)
   - [Release candidate implementation evidence](reviews/release-candidates.md)
+  - [PostgreSQL rollback with a restored window](reviews/postgres-retained-ledger-rollback.md)
+  - [Task list pagination during a handover](reviews/task-list-pagination-audit.md)
   - [Shipped OpenSpec closeout](reviews/shipped-openspec-closeout.md) and [Stage 1 command surface verification](reviews/stage1-command-surface.md)
   - [Worker login status regression](reviews/worker-login-status.md) and [saved PATH verification](reviews/worker-service-path.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.
