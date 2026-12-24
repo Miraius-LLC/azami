@@ -3894,11 +3894,12 @@ mod worker_connection {
         let runtime = tempfile::tempdir_in("/tmp").unwrap();
         let register = || {
             let mut process = tokio::process::Command::from(cli.azami());
+            process.args(["--json", "node", "add", &origin]);
             #[cfg(unix)]
             process.env("XDG_RUNTIME_DIR", runtime.path());
-            process
-                .args(["--json", "node", "add", &origin])
-                .kill_on_drop(true);
+            #[cfg(windows)]
+            process.arg("--working-directory").arg(&cli.0);
+            process.kill_on_drop(true);
             process
         };
         store
