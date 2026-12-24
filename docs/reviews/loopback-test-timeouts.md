@@ -11,18 +11,22 @@ branches. No new load or workspace check was started for the review.
   view or crossing a Worker or Server replacement. The same symptom also
   occurs in the owned MCP fixture, which does not require Herdr or a Worker
   subprocess.
-- A Report fixture's upstream
-  [loopback TCP connect](../../apps/azami/tests/cli_smoke.rs) failed with
-  Darwin errno 49 (`EADDRNOTAVAIL`), before writing request headers. This is
-  direct evidence of a local address allocation failure in one test. Probe
-  traffic, child CLI requests, and the Report proxy's one connection per
-  request share that host resource. Ephemeral port pressure is consistent
-  with the error and with the late failures in the stress run. No concurrent
-  port occupancy, socket-state, or file descriptor measurements were captured,
-  so the underlying cause and its contribution to the other failures remain
-  unconfirmed. An outbound connection can fail to allocate a local address
-  while the server port stays reserved. The retained listener fixture holds
-  the server port across startup and replacement.
+- Source-port exhaustion was observed during the 12-way
+  `message_reads_and_lookup_use_shared_entry` stress run. At 12:25:12,
+  `net.inet.tcp.pcbcount` was 451. It reached 17,527 at 12:25:33
+  and plateaued around 17,400. The source port range was 49152–65535
+  (16,384 ports), and TIME_WAIT was 30 seconds
+  (`net.inet.tcp.msl=15000`). The host-wide PCB total includes listener
+  and peer entries as well as outbound connections. It measures socket
+  pressure alongside the plateau and address allocation error. The
+  shared check queue allowed six concurrent jobs, with two or three full
+  workspace checks overlapping.
+- Only one individual failure can be tied to address allocation. The
+  Report fixture's upstream [loopback TCP connect](../../apps/azami/tests/cli_smoke.rs)
+  returned Darwin errno 49 (`EADDRNOTAVAIL`) before writing request
+  headers. The listener fixture retains the server port across startup
+  and replacement. For the other failures, the host snapshots did not
+  identify which connection or phase exhausted its budget.
 - Simultaneous work is a plausible amplifier. The failures move between
   tests and stages, a related full run passed all 1,823 tests, and all 26
   failures selected from two later workspace runs passed at lower
@@ -133,12 +137,14 @@ the difference to the candidate.
 | Candidate | 218, 220 | 10.49–12.09 | Proxy did not see the expected request during Worker replacement |
 
 For another occurrence, correlate the first failing request's phase and
-underlying I/O error with occupied local source ports, TCP socket states,
+underlying I/O error with source port allocation and TCP socket states,
 scheduler run queue, and filesystem latency at that time. The current
-capture is enough to prioritize loopback connect attribution. It cannot
-justify raising a deadline or attributing every failure to the same
-resource. For the Message cases, trace the prepared binding revision and
-Worker generation across the replacement independently.
+capture establishes host-wide source-port exhaustion during the stress run.
+Only the observed EADDRNOTAVAIL can be linked to a particular failure.
+For the Message cases, trace the prepared binding revision and Worker
+generation across the replacement independently. A follow-up serial count
+found 78 TCP connections per test, including 39 upstream proxy connections.
+[Message read fixture connection count](../experiments/check/message-read-fixture-connections.md).
 
 ## Panic stack overflow
 
