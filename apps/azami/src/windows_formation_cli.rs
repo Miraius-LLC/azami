@@ -314,9 +314,10 @@ async fn exercise() {
         owned_worker::start_windows_dispatch(host.clone(), worker.clone(), connected.clone())
             .unwrap();
     let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    let connection_worker = worker.clone();
     jobs.spawn_local(async move {
         azami_worker::run_foreground_worker(
-            &worker,
+            &connection_worker,
             timing,
             Some(Box::new(host)),
             std::future::pending(),
