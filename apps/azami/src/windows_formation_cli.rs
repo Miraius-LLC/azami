@@ -213,7 +213,9 @@ async fn message_lookup() {
     .await;
     assert!(sent.status.success(), "{sent:?}");
     let receipt = json_output(&sent.stdout);
+    let receipt = &receipt["result"];
     let command_id = receipt["command_id"].as_str().unwrap();
+    let message_id = receipt["message_id"].as_str().unwrap();
     let lookup = ["message", "write", "--team", TEAM, "-c", command_id];
 
     let null = cli(&lookup).stdin(Stdio::null()).output().await.unwrap();
@@ -221,11 +223,8 @@ async fn message_lookup() {
     for output in [null, empty_pipe] {
         assert!(output.status.success(), "{output:?}");
         let actual = json_output(&output.stdout);
-        assert_eq!(actual["command_id"], receipt["command_id"]);
-        assert_eq!(
-            actual["result"]["message_id"],
-            receipt["result"]["message_id"]
-        );
+        assert_eq!(actual["result"]["command_id"], command_id);
+        assert_eq!(actual["result"]["message_id"], message_id);
     }
 
     let with_body = input_command(&lookup, "Windows Message").await;

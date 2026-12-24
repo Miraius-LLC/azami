@@ -1220,6 +1220,34 @@ async fn move_to_calling_window(
     })
 }
 
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn windows_move_here_with_team_name_explains_both_recovery_routes() {
+    let failure = move_to_calling_window(
+        azami_cli::MoveHere {
+            team: "fixture".into(),
+            member: "lead".into(),
+            command_id: "recovery-fixture".into(),
+            reconcile: false,
+        },
+        &mut None,
+        true,
+        Language::English,
+    )
+    .await
+    .unwrap_err();
+    for (language, member_help) in [
+        (Language::English, "ask the coordinator"),
+        (Language::Japanese, "Member の席は司令塔に"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "reconnect_coordinator_team_id_required");
+        assert!(report.message.contains("--team"));
+        assert!(report.message.contains("run:"));
+        assert!(report.message.contains(member_help));
+    }
+}
+
 #[cfg(unix)]
 async fn reconnect_member(
     args: azami_cli::MoveHere,

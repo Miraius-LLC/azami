@@ -887,6 +887,46 @@ fn windows_argument(value: &str) -> String {
     quoted
 }
 
+#[cfg(all(test, windows))]
+#[test]
+fn windows_saved_report_retry_keeps_input_until_success() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("report with 'quote'.txt");
+    let request = azami_client::SubmitReportRequest {
+        assignment_id: "task:assigned".into(),
+        command_id: "report-id".into(),
+        ..Default::default()
+    };
+    let body = "Report \u{65e5}\n";
+    std::fs::write(&path, body).unwrap();
+    let retry = windows_saved_report_retry("run:fixture", &request, &path);
+    for exit in [17, 0] {
+        let script = format!(
+            r#"$ErrorActionPreference = 'Stop'
+function Start-Process {{
+    param($FilePath, $ArgumentList, $RedirectStandardInput,
+        [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru, $ErrorAction)
+    if ($FilePath -ne 'azami.exe' -or
+        $ArgumentList -cne '"task" "write" "task:assigned" "-k" "result" "-c" "report-id" "--team" "run:fixture"' -or
+        -not $NoNewWindow -or -not $Wait -or -not $PassThru) {{ throw 'Incorrect retry invocation' }}
+    if (([IO.File]::ReadAllBytes($RedirectStandardInput) -join ',') -ne '{}') {{ throw 'Changed report bytes' }}
+    [pscustomobject]@{{ ExitCode = {exit} }}
+}}
+{retry}"#,
+            body.bytes()
+                .map(|byte| byte.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(path.is_file(), exit != 0);
+    }
+}
+
 fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     let mut lookup = format!(
         "azami task create --command-id={}",
