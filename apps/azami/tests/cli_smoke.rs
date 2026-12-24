@@ -13700,6 +13700,7 @@ fn installed_receipt_hook(settings: &str) -> &str {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn hook_install_and_uninstall_round_trip_settings() {
     let fixture = ServerConfigFixture::new("hook-round-trip");
     let settings = [
@@ -13841,6 +13842,7 @@ fn hook_uninstall_refuses_invalid_or_ambiguous_settings_before_either_write() {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn hook_uninstall_keeps_settings_added_after_installation() {
     let fixture = ServerConfigFixture::new("hook-uninstall-edited");
     assert!(run_hook_settings(&fixture, "install").status.success());

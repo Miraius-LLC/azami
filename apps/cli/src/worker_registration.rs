@@ -23,10 +23,11 @@ pub fn write_node_deleted(
     origin: Option<&str>,
     retained_files: &[std::path::PathBuf],
 ) -> io::Result<()> {
+    let next_command = "azami node add --help";
     if json {
         let result = serde_json::json!({
             "origin": origin, "operation": "deleted", "retained_files": retained_files,
-            "next_command": origin.map(|origin| node_registration_command(origin, false)),
+            "next_command": next_command,
         });
         return crate::write_json(output, &crate::SuccessReport { result });
     }
@@ -35,8 +36,5 @@ pub fn write_node_deleted(
     for path in retained_files {
         writeln!(output, "{}", path.display())?;
     }
-    if let Some(origin) = origin {
-        writeln!(output, "{}", node_registration_command(origin, false))?;
-    }
-    Ok(())
+    writeln!(output, "{next_command}")
 }
