@@ -2633,7 +2633,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await
         .unwrap()
         .unwrap();
-    let seat = connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
+    let seating_intent = br#"[2,[],["other-member"],[]]"#;
+    let seat = ApplySeatingPlanRequest {
         run_id: run_id.0.clone(),
         command_id: "seat".into(),
         seating_plan_revision: crate::run_commands::seating_revision_token(
@@ -2648,9 +2649,9 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
             .into(),
             ..Default::default()
         }],
+        seating_intent: Some(seating_intent.to_vec()),
         ..Default::default()
-    })
-    .unwrap();
+    };
     let end = end_request(&run_id, "end");
 
     let rejected = unary("FormationService/EndRun", reviewer)
@@ -2659,17 +2660,47 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await
         .unwrap();
     assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
-    let rejected = unary("FormationService/ApplySeatingPlan", reviewer)
-        .body(seat.clone())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
-    let accepted = unary("FormationService/ApplySeatingPlan", coordinator)
-        .body(seat)
-        .send()
-        .await
-        .unwrap();
+    let apply = async |pane: &str, session: &str| {
+        let intent = Intent::MemberSeating(seating_intent);
+        let prepared = unary("WorkerService/PrepareFormationEntry", worker)
+            .body(
+                connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run_id.0.clone(),
+                    pane_id: pane.into(),
+                    session_id: session.into(),
+                    command_id: seat.command_id.clone(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        if !prepared.status().is_success() {
+            return prepared;
+        }
+        execute_entry(&prepared, seat.clone().into())
+            .send()
+            .await
+            .unwrap()
+    };
+    let before_seating = transport.storage.read_run_events(&run_id).await.unwrap();
+    let rejected = apply("other-pane", "other-session").await;
+    let status = rejected.status();
+    let diagnostic = rejected.text().await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{diagnostic}");
+    assert!(
+        diagnostic.contains("Invalid Formation command scope"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        transport.storage.read_run_events(&run_id).await.unwrap(),
+        before_seating
+    );
+    let accepted = apply("pane", "session").await;
     assert_eq!(accepted.status(), StatusCode::OK, "{accepted:?}");
     transport
         .with_current_member_seat(
@@ -6424,15 +6455,6 @@ async fn prepared_write_and_revocation(storage: Storage) {
         "fixture-node",
         origin,
         &credential,
-    )
-    .await
-    .unwrap();
-    let operator = digest("fixture-revoking-operator");
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &storage,
-        "fixture-revoking-client",
-        &origin_address,
-        &operator,
     )
     .await
     .unwrap();

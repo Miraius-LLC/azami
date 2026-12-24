@@ -2466,10 +2466,8 @@ pub(crate) mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(retired.status(), StatusCode::NOT_IMPLEMENTED);
-        let error: serde_json::Value =
-            serde_json::from_slice(&retired.bytes().await.unwrap()).unwrap();
-        assert_eq!(error["code"], "unimplemented");
+        assert_eq!(retired.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(retired.bytes().await.unwrap().is_empty());
         let close = |pane, session| {
             execute(
                 (pane, session),

@@ -919,65 +919,62 @@ async fn run_with_context(
     } else {
         None
     };
-    match &mut command {
-        Command::Run { action } => {
-            action.validate_proposed_name()?;
-            let member_seats: Option<Vec<azami_client::DiscoveredMemberSeat>> = None;
-            #[cfg(windows)]
-            if matches!(
-                action,
-                azami_cli::RunSubcommand::Start {
-                    operator: false,
-                    run: None,
-                    ..
-                }
-            ) {
-                return create_from_windows_launch(action, json, language).await;
+    if let Command::Run { action } = &mut command {
+        action.validate_proposed_name()?;
+        let member_seats: Option<Vec<azami_client::DiscoveredMemberSeat>> = None;
+        #[cfg(windows)]
+        if matches!(
+            action,
+            azami_cli::RunSubcommand::Start {
+                operator: false,
+                run: None,
+                ..
             }
-            #[cfg(unix)]
-            let member_seats = if matches!(
-                action,
-                azami_cli::RunSubcommand::Start {
-                    operator: false,
-                    run: None,
-                    ..
-                }
-            ) {
-                let Some(seats) =
-                    create_from_enrolled_pane(action, &mut binding, json, language).await?
-                else {
-                    return Ok(());
-                };
-                Some(seats)
-            } else {
-                member_seats
-            };
-            if let Some((team, operator)) = action.unconfirmed_target() {
-                return inspect_unconfirmed_team(team, operator).await;
-            }
-            if let Some(mut actor) = action.member_actor() {
-                if let Some(seats) = member_seats {
-                    resolve_member_selection_from_seats(&mut actor, seats)?;
-                } else if matches!(action, azami_cli::RunSubcommand::Rename { .. }) {
-                    resolve_member_selection(&mut actor, &mut binding)
-                        .await
-                        .map_err(|error| {
-                            if error.report().code == "member_selection_no_match" {
-                                Failure::TeamRenameAuthorityLost {
-                                    inspect: azami_cli::team_inspection_command(&actor.run, true),
-                                }
-                            } else {
-                                error
-                            }
-                        })?;
-                } else {
-                    resolve_member_selection(&mut actor, &mut binding).await?;
-                }
-                action.set_member_actor(&actor);
-                selected = Some(actor);
-            }
+        ) {
+            return create_from_windows_launch(action, json, language).await;
         }
-        _ => {}
+        #[cfg(unix)]
+        let member_seats = if matches!(
+            action,
+            azami_cli::RunSubcommand::Start {
+                operator: false,
+                run: None,
+                ..
+            }
+        ) {
+            let Some(seats) =
+                create_from_enrolled_pane(action, &mut binding, json, language).await?
+            else {
+                return Ok(());
+            };
+            Some(seats)
+        } else {
+            member_seats
+        };
+        if let Some((team, operator)) = action.unconfirmed_target() {
+            return inspect_unconfirmed_team(team, operator).await;
+        }
+        if let Some(mut actor) = action.member_actor() {
+            if let Some(seats) = member_seats {
+                resolve_member_selection_from_seats(&mut actor, seats)?;
+            } else if matches!(action, azami_cli::RunSubcommand::Rename { .. }) {
+                resolve_member_selection(&mut actor, &mut binding)
+                    .await
+                    .map_err(|error| {
+                        if error.report().code == "member_selection_no_match" {
+                            Failure::TeamRenameAuthorityLost {
+                                inspect: azami_cli::team_inspection_command(&actor.run, true),
+                            }
+                        } else {
+                            error
+                        }
+                    })?;
+            } else {
+                resolve_member_selection(&mut actor, &mut binding).await?;
+            }
+            action.set_member_actor(&actor);
+            selected = Some(actor);
+        }
     }
     let inferred = match &mut command {
         #[cfg(not(unix))]
