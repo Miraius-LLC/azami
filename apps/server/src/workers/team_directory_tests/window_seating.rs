@@ -214,6 +214,162 @@ async fn postgres_verified_window_rebinds_its_member_and_open_task() {
     exercise_observed_rebind(database.url()).await;
 }
 
+#[tokio::test]
+async fn sqlite_reseats_the_same_conversation_after_reboot() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_reseat_after_reboot(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_reseats_the_same_conversation_after_reboot() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_reseat_after_reboot(database.url()).await;
+}
+
+async fn exercise_reseat_after_reboot(url: &str) {
+    use azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES;
+    use futures_util::{FutureExt as _, StreamExt as _};
+
+    Fixture::with_database(url)
+        .await
+        .run(async |fixture| {
+            let transport = &fixture.transport;
+            let store = &transport.storage;
+            let connect = |generation: &str| {
+                transport.connections.connect(
+                    "node",
+                    generation,
+                    WorkerResources::default(),
+                    [
+                        WORKER_OBSERVATIONS_CAPABILITY,
+                        WORKER_DIRECT_DELIVERY_CAPABILITY,
+                    ]
+                    .into_iter()
+                    .chain(WORKER_NATIVE_INPUT_CAPABILITIES.iter().copied())
+                    .map(str::to_owned)
+                    .collect(),
+                );
+            };
+            let session = |id: &str| serde_json::json!(["native:claude", "claude", id]).to_string();
+            let pane = |pane: &str, conversation: &str, window: &str| ObservedPane {
+                pane_id: pane.into(),
+                window_id: Some(window.into()),
+                session: ObservedSession {
+                    session_id: session(conversation),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            let observe = async |generation: &str, sequence, panes| {
+                fixture
+                    .rpc("WorkerService/ReportObservations", "directory-worker")
+                    .body(
+                        encode_proto(&ReportObservationsRequest {
+                            connection_generation: generation.into(),
+                            sequence,
+                            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                                ObservationSnapshot {
+                                    panes,
+                                    ..Default::default()
+                                },
+                            ))),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+            };
+            for (target, window) in [
+                ("rebooted", "original-window"),
+                ("occupied", "visible-window"),
+                ("different", "different-original-window"),
+            ] {
+                fixture
+                    .seed_at_session(target, "owner", &session(target))
+                    .await;
+                store
+                    .remember_direct_window("node", target, &session(target), window)
+                    .await
+                    .unwrap();
+            }
+            connect("before-reboot");
+            observe(
+                "before-reboot",
+                1,
+                vec![pane("rebooted", "rebooted", "original-window")],
+            )
+            .await
+            .error_for_status()
+            .unwrap();
+            let run = RunId("rebooted".into());
+            let member = MemberId("leader".into());
+            let message = write_window_message(
+                fixture,
+                &run,
+                &member,
+                ("rebooted", &session("rebooted")),
+                "Deliver after reboot",
+            )
+            .await;
+            let placement = store.direct_seats_for_team(&run).await.unwrap()["leader"].clone();
+
+            connect("after-reboot");
+            let mut offers = transport
+                .connections
+                .subscribe("node", "after-reboot")
+                .unwrap();
+            let snapshot = vec![
+                pane("rebooted", "rebooted", "new-window"),
+                pane("occupied", "occupied", "unverified-replacement"),
+                pane("elsewhere", "another-conversation", "visible-window"),
+                pane("different", "new-conversation", "different-new-window"),
+            ];
+            observe("after-reboot", 1, snapshot.clone())
+                .await
+                .error_for_status()
+                .unwrap();
+
+            let restored = &store.direct_seats_for_team(&run).await.unwrap()["leader"];
+            assert_eq!(restored.2.as_deref(), Some("new-window"));
+            assert_eq!((&restored.0, &restored.1), (&placement.0, &placement.1));
+            for (team, original) in [
+                ("occupied", "visible-window"),
+                ("different", "different-original-window"),
+            ] {
+                let seats = store
+                    .direct_seats_for_team(&RunId(team.into()))
+                    .await
+                    .unwrap();
+                assert_eq!(seats["leader"].2.as_deref(), Some(original));
+            }
+
+            let offer = tokio::time::timeout(Duration::from_secs(2), offers.next())
+                .await
+                .expect("the waiting Message is offered to the restored seat")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                offer.delivery_id,
+                format!("delivery:{}", message.message_id)
+            );
+            assert_eq!(offer.window_id.as_deref(), Some("new-window"));
+            assert_eq!(offer.message.body, "Deliver after reboot");
+            observe("after-reboot", 2, snapshot)
+                .await
+                .error_for_status()
+                .unwrap();
+            assert!(offers.next().now_or_never().is_none());
+        })
+        .await;
+}
+
 async fn exercise_observed_rebind(url: &str) {
     use azami_formation::{RunEvent, Task, TaskId};
     use azami_protocol::{
