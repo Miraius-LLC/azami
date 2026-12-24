@@ -1296,7 +1296,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .unwrap()
     };
 
-    if codex {
+    let codex_scenario = async || {
         use azami_protocol::azami::v1::{
             CodexDeliveryCheck, DirectDeliveryRoute, WorkerHeartbeatRequest,
             codex_delivery_check::State,
@@ -2082,6 +2082,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 }
             }
         }).await;
+    };
+    if codex {
+        Box::pin(codex_scenario()).await;
         return;
     }
 
