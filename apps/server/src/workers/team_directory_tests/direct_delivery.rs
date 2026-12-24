@@ -4991,6 +4991,11 @@ async fn verify_committed_closure_replies(url: &str) {
             );
             let _subscribed = transport.connections.subscribe("unrelated-node", "unrelated-generation").unwrap();
             let (_, gate) = transport.connections.direct_gate("unrelated-node").unwrap();
+            transport.connections.connect(
+                "node", "gate-generation", WorkerResources::default(),
+                vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+            );
+            observe_closure_window(fixture, "lead", "gate-generation").await;
             assert!(start.projection.seat_binding(&MemberId("review".into())).unwrap().node_id != "unrelated-node");
             let change = SeatingChange::Vacate {
                 role: RoleId("review".into()),
@@ -4999,10 +5004,12 @@ async fn verify_committed_closure_replies(url: &str) {
             let revision = crate::run_commands::seating_revision_token(
                 &start.projection.seating_revision(&[change]),
             );
+            let selection = br#"[2,[],["review"],[]]"#.to_vec();
             let remove = ApplySeatingPlanRequest {
                 run_id: team.0.clone(),
                 command_id: "gate-remove".into(),
                 seating_plan_revision: revision,
+                seating_intent: Some(selection.clone()),
                 changes: vec![WireSeatingChange {
                     action: SeatVacate {
                         role_id: "review".into(),
@@ -5022,17 +5029,15 @@ async fn verify_committed_closure_replies(url: &str) {
             for (id, ended) in [("gate-remove", false), ("gate-close", true)] {
                 let held = gate.lock().await;
                 let request = || async {
-                    if ended {
-                        crate::run_commands::end_run_with_authority(
-                            &transport.lifecycle,
-                            &RunPrincipal::Operator { operator_id: "operator".into() },
-                            close.clone(), None, Some(transport),
-                        ).await.unwrap();
+                    let (intent, command) = if ended {
+                        (Intent::TeamClose, close.clone().into())
                     } else {
-                        fixture.rpc("FormationService/ApplySeatingPlan", "directory-operator")
-                            .body(encode_proto(&remove).unwrap()).send().await.unwrap()
-                            .error_for_status().unwrap();
-                    }
+                        (Intent::MemberSeating(&selection), remove.clone().into())
+                    };
+                    let reply = super::window_seating::write_for_window(
+                        fixture, &team, ("lead", "lead"), intent, None, id, command,
+                    ).await;
+                    assert!(reply.status().is_success(), "{id}: {} {:?}", reply.status(), reply.text().await);
                 };
                 let committed = async {
                     tokio::time::timeout(Duration::from_secs(1), async {

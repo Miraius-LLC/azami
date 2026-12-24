@@ -2868,7 +2868,7 @@ async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> S
     receipt.message_id
 }
 
-async fn write_for_window(
+pub(super) async fn write_for_window(
     fixture: &Fixture,
     run: &RunId,
     (pane, session): (&str, &str),
