@@ -742,13 +742,18 @@ async fn dedicated_codex_terminal_receives_the_first_task() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires macOS and native Codex and Herdr binaries"]
 async fn owned_codex_recovers_after_server_and_link_reconnect() {
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_some() {
+        Some(azami_storage::PostgresDatabase::create().await.unwrap())
+    } else {
+        None
+    };
     terminal_round_trip(
         Some(PathBuf::from(
             std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
         )),
         false,
         true,
-        None,
+        database.as_ref().map(azami_storage::PostgresDatabase::url),
     )
     .await;
 }

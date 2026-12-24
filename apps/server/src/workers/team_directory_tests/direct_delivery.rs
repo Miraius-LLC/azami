@@ -865,14 +865,29 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
 }
 
 #[tokio::test]
-async fn waiting_message_wakes_when_the_seated_owned_conversation_returns() {
+async fn sqlite_waiting_message_wakes_when_the_seated_owned_conversation_returns() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    waiting_message_wakes_when_the_seated_owned_conversation_returns(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_waiting_message_wakes_when_the_seated_owned_conversation_returns() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    waiting_message_wakes_when_the_seated_owned_conversation_returns(database.url()).await;
+}
+
+async fn waiting_message_wakes_when_the_seated_owned_conversation_returns(url: &str) {
     use azami_formation::message::MessageRoute;
     use azami_protocol::azami::v1::{OwnedLaunchObservation, OwnedLaunchProvider};
     use azami_protocol::owned_session::OwnedSessionProvider;
     use azami_storage::messages::{MessageOutcome, MessageScope};
     use futures_util::FutureExt as _;
 
-    Fixture::sqlite(async |fixture| {
+    let check = async |fixture: &mut Fixture| {
         let transport = &fixture.transport;
         let storage = &transport.storage;
         let launch = "a".repeat(32);
@@ -1060,8 +1075,8 @@ async fn waiting_message_wakes_when_the_seated_owned_conversation_returns() {
         report(4, vec![sender(), owned()]).await;
         transport.push_direct_to(&prepared.recipient).await;
         assert!(deliveries.next().now_or_never().is_none());
-    })
-    .await;
+    };
+    Fixture::with_database(url).await.run(check).await;
 }
 
 #[tokio::test]
