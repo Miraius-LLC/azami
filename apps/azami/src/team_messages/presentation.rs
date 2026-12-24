@@ -455,11 +455,10 @@ pub(super) fn write_page(
     mut output: impl Write,
     page: &TeamMessagePage,
     actor: &MemberArgs,
-    exact_and_scoped: (bool, bool),
+    exact: bool,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let (exact, scoped) = exact_and_scoped;
     if json {
         let messages = page
             .messages
@@ -512,7 +511,6 @@ pub(super) fn write_page(
                 &receipt.source_member_id,
                 &receipt.recipient_team_id,
                 &receipt.recipient_member_id,
-                scoped,
             )
         {
             writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;

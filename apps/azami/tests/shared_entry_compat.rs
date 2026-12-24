@@ -2029,24 +2029,6 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             );
         }
     }
-    let (status, refusal) = fixture
-        .invoke_from(
-            binary,
-            REVIEW_PANE,
-            &["member", "move", "leader"],
-            None,
-            false,
-        )
-        .await;
-    assert!(!status.success(), "{refusal}");
-    assert_eq!(refusal["code"], "coordinator_recovery_ineligible");
-    assert!(
-        refusal["next_commands"][0]
-            .as_str()
-            .unwrap()
-            .contains(&team),
-        "{refusal}"
-    );
     let task = successful_member(
         &fixture,
         binary,
@@ -10376,12 +10358,12 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             );
         }
         let sender = sent["result"]["source_member_id"].as_str().unwrap();
-        let reply_command = format!("azami message write member id='{sender}' --team='{TEAM}'");
+        let reply_command = format!("azami message write member id='{sender}'");
+        let input = std::fs::read_to_string(&capture).unwrap();
+        assert!(input.contains(&reply_command), "{input}");
         assert!(
-            std::fs::read_to_string(&capture)
-                .unwrap()
-                .contains(&reply_command),
-            "native input should include the full reply address"
+            !input.contains(&format!("{reply_command} --team")),
+            "{input}"
         );
         let command = sent["result"]["command_id"].as_str().unwrap();
         let message_id = format!("message:{command}");
@@ -10597,7 +10579,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 .unwrap();
             assert!(read.status.success(), "{read:?}");
             let stdout = String::from_utf8(read.stdout).unwrap();
-            assert!(stdout.contains(&reply_command), "{stdout}");
+            assert!(stdout.lines().any(|line| line == reply_command), "{stdout}");
             assert!(stdout.contains(body), "{stdout}");
             let sent_read = fixture_command(fixture.directory.path(), current)
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)

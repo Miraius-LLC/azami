@@ -194,7 +194,6 @@ pub fn message_reply_command(
     source_member: &str,
     recipient_team: &str,
     recipient_member: &str,
-    needs_team: bool,
 ) -> Option<String> {
     if source_team != recipient_team
         || source_member == recipient_member
@@ -207,14 +206,10 @@ pub fn message_reply_command(
     {
         return None;
     }
-    let mut command = format!(
+    Some(format!(
         "azami message write member id={}",
         shell_word(source_member)
-    );
-    if needs_team {
-        command.push_str(&format!(" --team={}", shell_word(recipient_team)));
-    }
-    Some(command)
+    ))
 }
 
 fn shell_word(value: &str) -> String {

@@ -19,7 +19,8 @@ Azami SHALL infer an omitted Team, Task recipient, or vacant Role only when the 
 - **WHEN** the original sender provides the Command ID and standard input carries no body
 - **THEN** the verified seat supplies the Team for the read-only lookup
 
-#### Scenario: Recover a coordinator on a registered Node
+#### Scenario: Print a same-Team Message reply command
 
-- **WHEN** the calling Node's directory has one Team with the specified coordinator
-- **THEN** Azami uses that Team's immutable ID for the existing recovery path
+- **WHEN** a received Message includes a reply command for a sender in the same Team
+- **THEN** the command omits `--team` regardless of the read arguments or delivery reference
+- **AND** cross-Team reply guidance keeps the explicit Team

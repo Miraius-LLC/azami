@@ -2499,7 +2499,6 @@ pub mod native_input {
                     &message.source_member_id,
                     &offer.run_id,
                     &offer.member_id,
-                    short.is_none(),
                 ) {
                 format!("{address}\n{reply}")
             } else {
@@ -7384,10 +7383,14 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert!(same_team.contains(&format!("azami message write member id='{member}'")));
                 assert!(!same_team.contains("--team"));
                 assert!(same_team.contains("source-team/member-aaaaaaaa…"));
+                offer.short_reference.clear();
+                let full =
+                    render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
+                        .unwrap();
+                assert!(full.contains(&format!("azami message write member id='{member}'\n")));
                 let message = offer.message.as_option_mut().unwrap();
                 message.source_team_id = "run:source-team".into();
                 message.source_member_id = "lead".into();
-                offer.short_reference.clear();
             }
         }
 

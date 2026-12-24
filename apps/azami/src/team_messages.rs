@@ -212,14 +212,7 @@ async fn read_messages(
     #[cfg(unix)]
     crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
     let mut output = io::stdout().lock();
-    write_page(
-        &mut output,
-        &page,
-        &actor,
-        (exact, args.team.is_some()),
-        json,
-        language,
-    )?;
+    write_page(&mut output, &page, &actor, exact, json, language)?;
     output.flush().map_err(Failure::OutputFailed)
 }
 
@@ -884,7 +877,7 @@ mod tests {
                 run: "run:fixture".into(),
                 as_member: "reviewer".into(),
             },
-            (false, true),
+            false,
             false,
             Language::English,
         )

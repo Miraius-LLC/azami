@@ -48,7 +48,7 @@ foreground Claude Code continuation. Check with `azami member show`.
 After the old conversation ends, find its replacement on the same Node
 with `azami pane list` and run
 `azami member move MEMBER PANE`.
-If your own seat needs recovery, run `azami member move MEMBER` in the new window. Specify the original Team ID for cross-Node recovery.
+To restore your lost coordinator seat, run `azami member move MEMBER --team TEAM-ID` in the new window.
 
 On macOS or Linux, use `azami member move MEMBER --fresh` only for a managed Claude Code session. The human must exit Claude Code with no open Tasks or unresolved input.
 

@@ -1090,41 +1090,18 @@ async fn move_to_calling_window(
             recovered => recovered,
         };
     }
-    let mut args = args;
-    let reconnect = reconnect_member(args.clone(), &mut io::stdout(), json, language).await;
-    if args.team.is_empty()
-        && !args.reconcile
-        && matches!(
-            &reconnect,
-            Err(Failure::Reconnect {
-                error: azami_cli::member_current::ReconnectFailure::Unsupported
-                    | azami_cli::member_current::ReconnectFailure::NoPlacement,
-                ..
-            })
-        )
-        && let Some(team) = infer_coordinator_recovery_team(&args.member, binding).await?
-    {
-        args.team = team;
-        return move_coordinator(&args, binding, json, language).await;
-    }
-    reconnect
+    reconnect_member(args, &mut io::stdout(), json, language).await
 }
 
 #[cfg(windows)]
 async fn move_to_calling_window(
-    mut args: azami_cli::MoveHere,
+    args: azami_cli::MoveHere,
     binding: &mut Option<MemberConnectionBinding>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
     use azami_cli::{member_current::ReconnectFailure, quote_powershell_word};
 
-    if args.team.is_empty()
-        && !args.reconcile
-        && let Some(team) = infer_coordinator_recovery_team(&args.member, binding).await?
-    {
-        args.team = team;
-    }
     let error = if args.team.starts_with("run:") {
         let result = move_coordinator(&args, binding, json, language).await;
         if !matches!(&result, Err(Failure::MemberConnection(error)) if error.code() == "run_actor_required")
@@ -2540,50 +2517,6 @@ async fn move_coordinator(
         settings.non_replayable_unary_deadline_ms().get(),
     )?;
     move_enrolled_coordinator(&client, args, pane, session, json, language).await
-}
-
-#[cfg(any(unix, windows))]
-async fn infer_coordinator_recovery_team(
-    member: &str,
-    binding: &mut Option<MemberConnectionBinding>,
-) -> Result<Option<String>, Failure> {
-    let mut request = azami_client::ListActiveTeamsRequest::default();
-    let mut candidates = Vec::new();
-    loop {
-        let view = read_enrolled_view(
-            azami_client::ReadPickerViewRequest {
-                enrolled_team_directory: Some(request.clone()).into(),
-                ..Default::default()
-            },
-            binding,
-        )
-        .await?;
-        let directory = view
-            .enrolled_team_directory
-            .as_option()
-            .ok_or_else(formation_entry::incompatible)?;
-        for entry in &directory.teams {
-            let summary = read_enrolled_team_summary(&entry.team_id, binding).await?;
-            if summary
-                .roles
-                .iter()
-                .any(|role| role.coordinator && role.member_id.as_deref() == Some(member))
-            {
-                candidates.push(entry.team_id.clone());
-            }
-        }
-        if directory.next_page_token.is_empty() {
-            break;
-        }
-        request.page_token.clone_from(&directory.next_page_token);
-    }
-    if candidates.len() > 1 {
-        return Err(Failure::PositionalTeamAmbiguous {
-            candidates: format_candidates(&candidates),
-            help: "azami member move --help",
-        });
-    }
-    Ok(candidates.pop())
 }
 
 #[cfg(any(unix, windows))]

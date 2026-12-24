@@ -51,7 +51,6 @@ pub struct Move {
     fresh: bool,
 }
 
-#[derive(Clone)]
 pub struct MoveHere {
     pub team: String,
     pub member: String,
