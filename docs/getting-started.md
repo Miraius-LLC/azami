@@ -40,8 +40,10 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
    if the panes are unavailable.
 
 Run the same registration command to resume an interrupted request or
-to verify a saved Node. Plain setup displays that command when it needs
-a registration.
+to verify a saved Node. If the Server rejects that Node's saved credential,
+type `yes` at the interactive prompt to request a new registration and
+have the Server administrator approve it. Plain setup displays the
+registration command when needed.
 
 ## Start the Worker at sign-in on Windows
 
