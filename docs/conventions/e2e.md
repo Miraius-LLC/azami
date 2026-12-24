@@ -122,6 +122,10 @@ scenes and to the product changes they lead to.
 - Delete an older test once a scene covers the same harm with the same
   events. Keep the faster test when it covers many orders a scene cannot.
 
+Do not recreate machine load such as CPU contention. For a defect first
+seen under load, use a signal to reproduce the order of events that causes
+the defect.
+
 ## Define each agent once
 
 More agents will be added. Adding one must not touch a scene.
@@ -225,6 +229,35 @@ restarting the Server, Worker, host or agent, or replacing the build.
 Every scene that passes the baseline must keep passing. If a change makes
 one fail, remove that change from the integration. Track an existing
 failure with the step where it will be fixed.
+
+## How many times
+
+Keep the run and scene counts in `tests/e2e/src/counts.rs` and use them
+from the runner and scenes.
+
+| Purpose | Runs |
+| --- | --- |
+| While writing a scene | 1 |
+| Claim a pass, record a baseline, or compare builds | 5 per build. Alternate builds when comparing. |
+| Estimate how often an intermittent scene passes | 10 |
+| After fixing the cause of an intermittent failure | 20 consecutive runs |
+| Before merging into develop | Run all scenes once. Run them 5 times for changes to windows, seats, delivery, or restart. |
+| With real Claude Code and Codex | 3 for formation, Messages, Tasks, and the workflow after restart. 1 for other scenes. |
+
+Every required run must pass. Four passes out of five mean an intermittent
+failure. Keep each result and continue to the next scheduled run without
+retrying a failure.
+
+| What the scene exercises | Count |
+| --- | --- |
+| Team | 1 coordinator and 2 Members, with 1 neighboring Team |
+| Shared Team check | 4 Messages across 2 bidirectional pairs and 1 Task through Result and closure |
+| Messages | 10 in sequence, 14 simultaneous sends, and 13 overlapping replies |
+| Tasks | 3 in sequence, 1 next Task arriving during work, and 2 simultaneous Tasks for different Members |
+| Form, close, and form again | 3 cycles |
+| Restart or replacement | 3 consecutive events in the same scene |
+
+Increase a count only when the scene names the defect that requires it.
 
 ## Run it
 
