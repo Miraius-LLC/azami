@@ -384,7 +384,7 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
 cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check its settings and start it before retrying, or disable the optional integration.
-cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the configured adapter could not verify the current target. Check the terminal session socket, then run azami node add SERVER with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
+cli-error-service-provider-pane-unverified = The service could not verify this terminal at the selected adapter socket. Check the socket in the approved adapter settings, then run azami node add SERVER again. For an existing service, set the new socket in those settings and run azami worker restart.
 
 
 
@@ -409,7 +409,7 @@ cli-service-absent = No login service is installed. Enrollment and logs are reta
 
 cli-service-unknown = unknown
 
-cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami node delete, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami node add SERVER. Receipts are retained. The Node needs a new approval.
+cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Start the adapter at that socket, or set its new socket in the approved adapter settings and run azami worker restart. You can also disable the optional integration in those settings and restart the Worker.
 
 cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 

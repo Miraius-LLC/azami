@@ -384,7 +384,7 @@ cli-error-service-activation-replacement-unsupported = サーバーが Worker �
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
 cli-error-service-provider-unavailable = 設定した端末アダプターが socket で応答しません。設定を確認し、アダプターを起動して再試行するか、任意の連携を無効にしてください。
-cli-error-service-provider-pane-unverified = 設定した端末アダプターで現在の実行先を確認できなかったため、Worker の登録前に停止しました。端末セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami node add SERVER を実行してください。
+cli-error-service-provider-pane-unverified = 選ばれたアダプターの socket で、この端末を確認できませんでした。承認済みのアダプター設定で socket を確認し、azami node add SERVER をやり直してください。導入済みのサービスで接続先を変えるには、その設定に新しい socket を指定して azami worker restart を実行してください。
 
 
 
@@ -409,7 +409,7 @@ cli-service-absent = ログイン用サービスは未登録です。登録情�
 
 cli-service-unknown = 不明
 
-cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami node delete を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami node add SERVER を実行してください。受領記録は残ります。Node の登録には再承認が必要です。
+cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。その socket で端末アダプターを起動してください。接続先を変えるには、承認済みのアダプター設定に新しい socket を指定し、azami worker restart を実行してください。連携が不要なら、その設定で無効にして Worker を再起動できます。
 
 cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
 
