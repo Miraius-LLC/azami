@@ -1881,6 +1881,11 @@ pub fn task_completion_failure(
                 crate::quote_shell_word(&team),
             );
             Failure::SeatingWindowOccupied {
+                move_command: format!(
+                    "azami member move {} WINDOW --team {}",
+                    crate::quote_shell_word(&member),
+                    crate::quote_shell_word(&team),
+                ),
                 member,
                 delete_command,
             }

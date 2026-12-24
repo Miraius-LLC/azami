@@ -1497,7 +1497,7 @@ fn outcome_unknown_first_line_keeps_formation_command_ids() {
 }
 
 #[test]
-fn seating_window_occupied_names_the_member_and_guides_deletion() {
+fn seating_window_occupied_guides_moving_or_freeing_the_seat() {
     let failure = || {
         crate::task_completion_failure(
             azami_client::TaskCompletionError::SeatingWindowOccupied {
@@ -1516,14 +1516,26 @@ fn seating_window_occupied_names_the_member_and_guides_deletion() {
         assert_eq!(report.exit_code, 5);
         assert!(!report.retry_safe);
         assert!(report.message.contains("first-member"));
+        assert!(report.message.contains("member move"));
+        assert!(report.message.contains("member delete"));
+        assert!(report.message.contains(match language {
+            Language::English => "close or cancel",
+            Language::Japanese => "終了または取り消し",
+        }));
         assert_eq!(
             report.next_commands,
-            ["azami member delete 'first-member' --team 'run:scope-probe'"]
+            [
+                "azami member move 'first-member' WINDOW --team 'run:scope-probe'",
+                "azami member delete 'first-member' --team 'run:scope-probe'",
+            ]
         );
     }
     let operator = failure().for_operator();
     assert_eq!(
         operator.report().next_commands,
-        ["azami member delete 'first-member' --team 'run:scope-probe' --operator"]
+        [
+            "azami member move 'first-member' WINDOW --team 'run:scope-probe'",
+            "azami member delete 'first-member' --team 'run:scope-probe' --operator",
+        ]
     );
 }

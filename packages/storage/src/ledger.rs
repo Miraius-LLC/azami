@@ -4581,7 +4581,7 @@ async fn append_in_transaction(
         CommandWrite::WorkerEvidence { check_route, .. } => *check_route,
         _ => None,
     };
-    let mut added_windows = HashMap::new();
+    let mut seating_windows = HashMap::new();
     let mut projection = match (entries, bind_projection) {
         ([entry], Some(projection)) => apply_delivery_event(projection, &entry.event)?,
         _ => {
@@ -4591,7 +4591,7 @@ async fn append_in_transaction(
                 write,
                 reserve_delivery.is_some(),
                 admitted_history,
-                &mut added_windows,
+                &mut seating_windows,
             )
             .await?
         }
@@ -4675,9 +4675,9 @@ async fn append_in_transaction(
             intent,
         )
         .await?;
-        if let Some(window) = added_windows.remove(&entry.event_id)
-            && let RunTransition::ChangeSeat(SeatingChange::Add { member, .. }) =
-                &entry.event.transition
+        if let Some(window) = seating_windows.remove(&entry.event_id)
+            && let RunTransition::ChangeSeat(change) = &entry.event.transition
+            && let Some((_, member, _)) = change.placement()
         {
             messages::direct::record_seating_window(
                 transaction,
@@ -4803,7 +4803,7 @@ async fn project_command(
     write: CommandWrite<'_>,
     task_delivery: bool,
     admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
-    added_windows: &mut HashMap<String, String>,
+    seating_windows: &mut HashMap<String, String>,
 ) -> Result<Run, LedgerError> {
     let run = &entries[0].event.run;
     let cached;
@@ -5047,7 +5047,7 @@ async fn project_command(
         }
         other => {
             if let CommandWrite::Seating(preconditions) = other {
-                *added_windows =
+                *seating_windows =
                     validate_seating(transaction, entries, projection.as_ref(), preconditions)
                         .await?;
             }

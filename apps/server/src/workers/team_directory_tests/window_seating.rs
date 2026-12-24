@@ -3189,7 +3189,7 @@ async fn postgres_member_add_rejects_a_second_seat_in_the_same_live_window() {
 
 async fn check_member_add_window_conflict(fixture: &mut Fixture) {
     use azami_formation::Run;
-    use azami_protocol::azami::v1::{SeatingWindowOccupied, seating_change::Action};
+    use azami_protocol::azami::v1::{SeatReseat, SeatingWindowOccupied, seating_change::Action};
     let transport = &fixture.transport;
     let run = RunId("run:scope-probe".into());
     let actor = SeatingActor::Operator {
@@ -3289,31 +3289,31 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             .error_for_status()
             .unwrap();
     };
-    let add = |role: &str, member: &str, target: &str| {
+    let target = |target: &str| {
         let observed = transport
             .connections
             .picker_observations()
             .into_iter()
             .find(|view| view.pane.pane_id == target)
             .unwrap();
-        WireChange {
-            action: Some(Action::Add(Box::new(SeatAdd {
-                role_id: role.into(),
-                member_id: member.into(),
-                target: SeatTarget {
-                    node_id: "node".into(),
-                    pane_id: target.into(),
-                    session_id: observed.pane.session.session_id.clone(),
-                    binding_revision: observed.binding_revision.unwrap(),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            }))),
+        SeatTarget {
+            node_id: "node".into(),
+            pane_id: target.into(),
+            session_id: observed.pane.session.session_id.clone(),
+            binding_revision: observed.binding_revision.unwrap(),
             ..Default::default()
         }
     };
-    let submit = async |cmd: &str, revision: &str, change, intent: Option<Vec<u8>>| {
+    let add = |role: &str, member: &str, pane: &str| WireChange {
+        action: Some(Action::Add(Box::new(SeatAdd {
+            role_id: role.into(),
+            member_id: member.into(),
+            target: target(pane).into(),
+            ..Default::default()
+        }))),
+        ..Default::default()
+    };
+    let submit = async |cmd: &str, revision: &str, changes, intent: Option<Vec<u8>>| {
         fixture
             .rpc("FormationService/ApplySeatingPlan", "directory-operator")
             .body(
@@ -3321,7 +3321,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
                     run_id: run.0.clone(),
                     command_id: cmd.into(),
                     seating_plan_revision: revision.into(),
-                    changes: vec![change],
+                    changes,
                     seating_intent: intent,
                     ..Default::default()
                 })
@@ -3336,13 +3336,40 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         submit(
             "first",
             &initial_revision,
-            add("review", "first-member", "shared-pane"),
+            vec![add("review", "first-member", "shared-pane")],
             None
         )
         .await
         .status()
         .is_success()
     );
+    let original = MemberId("first-member".into());
+    let reseat = SeatingChange::Reseat {
+        source: RoleId("review".into()),
+        destination: RoleId("test".into()),
+        member: original.clone(),
+        binding: project().await.seat_binding(&original).unwrap().clone(),
+    };
+    let revision =
+        crate::run_commands::seating_revision_token(&project().await.seating_revision(&[reseat]));
+    submit(
+        "reseat",
+        &revision,
+        vec![WireChange {
+            action: Some(Action::Reseat(Box::new(SeatReseat {
+                source_role_id: "review".into(),
+                destination_role_id: "test".into(),
+                member_id: original.0.clone(),
+                target: target("shared-pane").into(),
+                ..Default::default()
+            }))),
+            ..Default::default()
+        }],
+        None,
+    )
+    .await
+    .error_for_status()
+    .unwrap();
     observe(2, "same-window", "new-conversation").await;
     let fresh_revision =
         crate::run_commands::seating_revision_token(&project().await.seating_revision(&[]));
@@ -3350,7 +3377,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
     let stale = submit(
         "stale",
         &initial_revision,
-        add("test", "stale-member", "shared-pane"),
+        vec![add("review", "stale-member", "shared-pane")],
         None,
     )
     .await;
@@ -3360,7 +3387,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
     let fresh = submit(
         "fresh",
         &fresh_revision,
-        add("later", "fresh-member", "shared-pane"),
+        vec![add("later", "fresh-member", "shared-pane")],
         Some(
             serde_json::to_vec(&serde_json::json!([3, "member-add", run.0, [
                 {"role": "later", "label": "shared-pane"}
@@ -3388,7 +3415,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         submit(
             "distinct",
             &initial_revision,
-            add("spare", "spare-member", "spare-pane"),
+            vec![add("spare", "spare-member", "spare-pane")],
             None
         )
         .await
@@ -3400,7 +3427,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         submit(
             "replacement",
             &initial_revision,
-            add("test", "replacement-member", "shared-pane"),
+            vec![add("review", "replacement-member", "shared-pane")],
             None
         )
         .await
@@ -3421,5 +3448,41 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             .unwrap()
             .session_id,
         "replacement-conversation"
+    );
+    observe(5, "replacement-window", "another-replacement").await;
+    let replacement = MemberId("replacement-member".into());
+    let removal = SeatingChange::Vacate {
+        role: RoleId("review".into()),
+        member: replacement.clone(),
+    };
+    let revision =
+        crate::run_commands::seating_revision_token(&project().await.seating_revision(&[removal]));
+    submit(
+        "replace-in-plan",
+        &revision,
+        vec![
+            WireChange {
+                action: Some(Action::Vacate(Box::new(SeatVacate {
+                    role_id: "review".into(),
+                    member_id: replacement.0.clone(),
+                    ..Default::default()
+                }))),
+                ..Default::default()
+            },
+            add("review", "next-member", "shared-pane"),
+        ],
+        None,
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let projected = project().await;
+    assert!(projected.seat_binding(&replacement).is_none());
+    assert_eq!(
+        projected
+            .seat_binding(&MemberId("next-member".into()))
+            .unwrap()
+            .session_id,
+        "another-replacement"
     );
 }
