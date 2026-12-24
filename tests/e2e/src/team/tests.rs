@@ -112,6 +112,8 @@ impl Conversation for Window {
                 let report = format!("report:{kind}");
                 // The legitimate Report header repeats the Task ID.
                 replay.input[0].push(format!("Task {id} | {kind}\n{body}"));
+                // An outcome notice can quote the body to its sender.
+                replay.input[1].push(format!("Unconfirmed · {body}"));
                 replay
                     .reports
                     .push(json!({"report_id": report, "task_id": id,
@@ -145,10 +147,20 @@ impl Conversation for Window {
     }
 
     fn contains(&self, marker: &str) -> Result<bool> {
+        self.matches(|input| input.contains(marker))
+    }
+
+    fn has_input_line(&self, body: &str) -> Result<bool> {
+        self.matches(|input| input.lines().any(|line| line == body))
+    }
+}
+
+impl Window {
+    fn matches(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
         let replay = self.replay.borrow();
         let count = replay.input[self.index]
             .iter()
-            .filter(|input| input.contains(marker))
+            .filter(|input| matches(input))
             .count();
         check(count <= 1, "duplicate input")?;
         Ok(count == 1)

@@ -16,6 +16,8 @@ pub trait Conversation {
     fn shows_once(&self, marker: &str) -> impl Future<Output = Result<()>>;
 
     fn contains(&self, marker: &str) -> Result<bool>;
+
+    fn has_input_line(&self, body: &str) -> Result<bool>;
 }
 
 impl Conversation for Member {
@@ -29,6 +31,10 @@ impl Conversation for Member {
 
     fn contains(&self, marker: &str) -> Result<bool> {
         self.check_input_count(marker)
+    }
+
+    fn has_input_line(&self, body: &str) -> Result<bool> {
+        self.has_input_line(body)
     }
 }
 
@@ -370,24 +376,31 @@ async fn separation<C: Conversation>(
     task: &Work,
 ) -> Result<()> {
     for (_, to, message) in messages {
-        confined(seats, team.other_windows, *to, &[&message.body])?;
+        confined(seats, team.other_windows, *to, |window| {
+            window.has_input_line(&message.body)
+        })?;
     }
     // A Report can legitimately repeat the Task ID in its heading. The
     // delivered assignment includes either its summary or a prompt to read it.
     let read_assignment = format!("Read your assigned Task {} with ", task.id);
-    confined(
-        seats,
-        team.other_windows,
-        1,
-        &[&task.summary, &read_assignment],
-    )?;
+    confined(seats, team.other_windows, 1, |window| {
+        let summary = window.has_input_line(&task.summary)?;
+        let prompt = window.contains(&read_assignment)?;
+        check(
+            !(summary && prompt),
+            "a conversation received two Task inputs",
+        )?;
+        Ok(summary || prompt)
+    })?;
     for marker in [&task.progress, &task.result] {
-        confined(seats, team.other_windows, 0, &[marker])?;
+        confined(seats, team.other_windows, 0, |window| {
+            window.has_input_line(marker)
+        })?;
     }
     for marker in team.foreign_inputs {
         for seat in &*seats {
             check(
-                !seat.conversation.contains(marker)?,
+                !seat.conversation.has_input_line(marker)?,
                 "a foreign body entered this Team",
             )?;
         }
@@ -410,27 +423,18 @@ fn confined<C: Conversation>(
     seats: &[Seat<'_, C>; 3],
     other_windows: &[&C],
     recipient: usize,
-    markers: &[&str],
+    contains: impl Fn(&C) -> Result<bool>,
 ) -> Result<()> {
     for (index, seat) in seats.iter().enumerate() {
         check(
-            matching_inputs(seat.conversation, markers)? == usize::from(index == recipient),
+            contains(seat.conversation)? == (index == recipient),
             "an input entered the wrong conversation or disappeared",
         )?;
     }
     for window in other_windows {
-        check(
-            matching_inputs(*window, markers)? == 0,
-            "an input escaped to a different Team",
-        )?;
+        check(!contains(window)?, "an input escaped to a different Team")?;
     }
     Ok(())
-}
-
-fn matching_inputs(conversation: &impl Conversation, markers: &[&str]) -> Result<usize> {
-    markers.iter().try_fold(0, |count, marker| {
-        Ok(count + usize::from(conversation.contains(marker)?))
-    })
 }
 
 fn field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {

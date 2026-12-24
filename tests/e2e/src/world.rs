@@ -582,6 +582,15 @@ impl Member {
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
+        self.input_count_matching(|input| input.contains(body))
+    }
+
+    /// Check a one-line payload without counting excerpts in delivery notices.
+    pub fn has_input_line(&self, body: &str) -> Result<bool> {
+        self.input_count_matching(|input| input.lines().any(|line| line == body))
+    }
+
+    fn input_count_matching(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
         let transcript = match fs::read_to_string(&self.transcript) {
             Ok(transcript) => transcript,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -592,7 +601,7 @@ impl Member {
             .map(serde_json::from_str::<String>)
             .collect::<serde_json::Result<Vec<_>>>()?
             .iter()
-            .filter(|text| text.contains(body))
+            .filter(|text| matches(text))
             .count();
         match count {
             0 => Ok(false),
