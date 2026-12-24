@@ -1099,7 +1099,7 @@ fn failure_evidence(stdout: &str) -> String {
                 pending.remove(&record.id);
                 if (record.signal == "seat temporarily unavailable" && record.state == "product")
                     || (record.signal == "seated conversation" && record.state == "tool")
-                    || record.signal == "undelivered Message after Member deletion"
+                    || record.signal == "deleted seat's original Message outcome"
                 {
                     specific_failure.get_or_insert_with(|| (record.clone(), last_seen.clone()));
                 }
@@ -1329,13 +1329,13 @@ mod tests {
     fn departure_failure_keeps_its_evidence_after_later_team_checks() {
         let trace = concat!(
             "TRACE {\"id\":1,\"elapsed_ms\":40,\"signal\":\"CLI message/list result\",\"state\":\"seen\",\"detail\":\"exit 0\"}\n",
-            "TRACE {\"id\":2,\"elapsed_ms\":41,\"signal\":\"undelivered Message after Member deletion\",\"state\":\"product\",\"detail\":\"no input and sender list is unknown\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":41,\"signal\":\"deleted seat's original Message outcome\",\"state\":\"product\",\"detail\":\"no input and sender list is unknown\"}\n",
             "TRACE {\"id\":3,\"elapsed_ms\":42,\"signal\":\"Task Receipt\",\"state\":\"seen\",\"detail\":\"observed\"}\n",
             "TRACE {\"id\":4,\"elapsed_ms\":43,\"signal\":\"seat temporarily unavailable\",\"state\":\"product\",\"detail\":\"another seat was refused\"}\n",
         );
         assert_eq!(
             failure_evidence(trace),
-            "product | last observed: CLI message/list result (+40 ms, exit 0) | missing or failed: undelivered Message after Member deletion (+41 ms, no input and sender list is unknown)"
+            "product | last observed: CLI message/list result (+40 ms, exit 0) | missing or failed: deleted seat's original Message outcome (+41 ms, no input and sender list is unknown)"
         );
     }
 
