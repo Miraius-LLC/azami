@@ -86,7 +86,7 @@ SHALL keep canonical IDs.
 
 - **WHEN** a verified user reads one Message by short or complete ID as text
 - **THEN** the CLI prints the safely rendered body or expiry notice without an identifier heading
-- **AND** an inbox listing retains the full Message ID and sender, and JSON keeps canonical identities
+- **AND** an inbox listing identifies the Message and sender, and JSON keeps canonical identities
 
 ### Requirement: Keep routine native input concise
 
@@ -150,3 +150,24 @@ SHALL remain accepted.
 - **AND** announcements resolve only by the public root Command ID, while all retained Message identities still count toward ambiguity
 - **AND** missing, conflicting, unauthorized, or uncommitted references ask for the complete Command ID without exposing other records
 - **AND** Operator lookup retains explicit Operator mode and seated lookup retains the original Team
+
+### Requirement: Complete Tasks using a short reference
+
+Seated Task close and cancel SHALL resolve unique eight-digit Task references through the existing preparation path. Preparation SHALL pin the canonical Team and Task before execution.
+
+#### Scenario: Complete a Task from its short reference
+
+- **WHEN** the verified coordinator supplies a unique eight-digit Task reference to close or cancel
+- **THEN** execution uses the prepared full Task ID
+- **AND** the corresponding JSON receipt includes the full Task ID
+- **AND** an uncertain write is recovered with the original canonical Team, Task and Command ID
+
+
+### Requirement: Keep routine human references short
+
+Human-facing Task and Message lists SHALL show the eight-digit reference for generated IDs. Named Task selectors and canonical JSON identities SHALL retain their original spelling.
+
+#### Scenario: Read a Task in different output formats
+
+- **WHEN** a caller lists the same generated Task in text and JSON
+- **THEN** text shows its eight-digit reference and JSON carries the full ID

@@ -140,7 +140,11 @@ pub(super) fn write(
     }
     for row in value["members"].as_array().into_iter().flatten() {
         line(&mut output, "", width)?;
-        line(&mut output, text(&row["member_id"]), width)?;
+        line(
+            &mut output,
+            &crate::formation::member_display_id(text(&row["member_id"])),
+            width,
+        )?;
         let seat = &row["seat"];
         let node = text(&seat["node_id"]);
         let pane = text(&seat["pane_id"]);
@@ -176,7 +180,7 @@ pub(super) fn write(
                 &format!(
                     "  {} {}{}",
                     message(language, "open"),
-                    text(&task["task_id"]),
+                    crate::formation::task_display_id(text(&task["task_id"])),
                     if task["has_result"] == true {
                         " [Result]"
                     } else {
@@ -201,7 +205,7 @@ pub(super) fn write(
                         text(&report["task_state"])
                     }
                 ),
-                text(&report["task_id"])
+                crate::formation::task_display_id(text(&report["task_id"]))
             )
         };
         line(
@@ -215,7 +219,7 @@ pub(super) fn write(
                 &format!(
                     "  {} {}",
                     message(language, "cancellation"),
-                    text(&row["latest_cancellation"]["task_id"])
+                    crate::formation::task_display_id(text(&row["latest_cancellation"]["task_id"]))
                 ),
                 width,
             )?;

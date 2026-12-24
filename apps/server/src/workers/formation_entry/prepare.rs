@@ -215,16 +215,23 @@ impl WorkerTransport {
         };
         let short_targets = matches!(
             scope.route,
-            Route::TaskRead | Route::TaskWrite | Route::TaskWait
+            Route::TaskRead
+                | Route::TaskWrite
+                | Route::TaskWait
+                | Route::TaskClose
+                | Route::TaskCancel
         ) && scope
             .targets
             .iter()
             .any(|id| azami_formation::ShortReference::parse(id).is_some());
+        let short_team = team_name
+            .as_ref()
+            .is_some_and(|name| azami_formation::ShortReference::parse(name.as_str()).is_some());
         let query = MemberEntryQuery {
             binding: &binding,
             authorize: team_name
                 .as_ref()
-                .filter(|_| !short_targets && scope.route != Route::MessageWrite)
+                .filter(|_| !short_targets && !short_team && scope.route != Route::MessageWrite)
                 .map(|_| match scope.route {
                     Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
                     _ => MemberEntryAuthorization::Require(&authorize),
@@ -466,6 +473,16 @@ impl WorkerTransport {
                             }
                             _ => return Ok(Err(unknown_command_outcome())),
                         };
+                        if short_team
+                            && team_name.as_ref().is_some_and(|name| {
+                                !name.matches_selector(
+                                    &placement.seat.run,
+                                    placement.seat.team_name.as_ref(),
+                                )
+                            })
+                        {
+                            return Ok(Err(unknown_command_outcome()));
+                        }
                         let mut scope = scope;
                         scope.team = Some(placement.seat.run.0.clone());
                         if let RecordedMemberCommand::Report { task, .. }

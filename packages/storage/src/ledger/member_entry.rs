@@ -190,11 +190,12 @@ impl Storage {
             });
             let resolved = match placements.as_slice() {
                 [placement] if !targets.is_empty() => {
-                    let resolved =
-                        resolve_task_targets(transaction, &placement.seat.run, targets).await?;
                     let run = short_target_run
                         .as_ref()
+                        .filter(|run| run.id() == &placement.seat.run)
                         .ok_or(LedgerError::TaskFullIdRequired)?;
+                    let resolved =
+                        resolve_task_targets(transaction, &placement.seat.run, targets).await?;
                     if !authorized(run, placement, Some(&resolved.abbreviated)) {
                         return Err(LedgerError::TaskFullIdRequired);
                     }
@@ -334,7 +335,7 @@ pub(super) async fn read_directory_placements(
 
 async fn read_placements(
     transaction: &mut LedgerTransaction,
-    query: MemberEntryQuery<'_>,
+    mut query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
     active_only: bool,
     reuse_history: bool,
@@ -352,7 +353,16 @@ async fn read_placements(
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
     let all_active = directory.is_some();
+    let short_team = query
+        .team_name
+        .filter(|name| azami_formation::ShortReference::parse(name.as_str()).is_some());
+    if short_team.is_some() {
+        query.team_name = None;
+    }
     let mut project = |run: Cow<'_, Run>, history: PlacementHistory<'_>| {
+        if short_team.is_some_and(|selector| !selector.matches_selector(run.id(), run.name())) {
+            return Ok(());
+        }
         let preferred_start = placements.len();
         let other_start = unpreferred.len();
         for role in run.effective_roles() {

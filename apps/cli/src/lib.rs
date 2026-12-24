@@ -684,8 +684,10 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
                     // The preceding release issued IDs with the assignment namespace.
                     !id.starts_with("task:")
                         && !id.starts_with("assignment:")
-                        && !(matches!((object, verb), ("task", "read" | "wait" | "write"))
-                            && azami_formation::ShortReference::parse(id).is_some())
+                        && !(matches!(
+                            (object, verb),
+                            ("task", "read" | "wait" | "write" | "close" | "cancel")
+                        ) && azami_formation::ShortReference::parse(id).is_some())
                 })
             })
         {

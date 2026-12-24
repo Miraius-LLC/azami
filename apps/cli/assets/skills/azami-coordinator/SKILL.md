@@ -58,9 +58,9 @@ On macOS or Linux, use `azami member move MEMBER --fresh` only for a managed Cla
 Check files, tests, failures and skips. `azami task read TASK` shows the latest Report. `--history` lists Reports by page.
 
 ```sh
-azami task close '[TASK ID]' --team '[TEAM ID]'
+azami task close TASK
 ```
 
-Omit the Task ID when exactly one open Task in the selected Team has a current Result. On retry, keep the resolved Task and Team IDs. Provide `--reason` to record why.
+For close or cancel, use the Task name or a unique eight-digit reference. Add `--team` when several seats match. Omit TASK for close when exactly one open Task has a current Result. On retry, keep the original IDs.
 
 Use help for authorized seat changes. Use exact IDs, `--team`, and requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.

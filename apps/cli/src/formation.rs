@@ -316,7 +316,7 @@ fn write_created_team_result(
 ) -> Result<(), Failure> {
     let next = format!(
         "azami member add --new-role 'reviewer@WINDOW' --team {}",
-        quote_shell_word(team_id)
+        quote_shell_word(if json { team_id } else { team_name })
     );
     if json {
         return write_json(
@@ -328,7 +328,13 @@ fn write_created_team_result(
         )
         .map_err(Failure::OutputFailed);
     }
-    write_named_team_result(&mut output, team_id, team_name, command, false, language)?;
+    let recorded = render_run_message(
+        language,
+        "cli-team-created",
+        &[("name", MessageValue::Text(team_name))],
+    )
+    .unwrap_or_else(|| team_name.to_owned());
+    writeln!(output, "{recorded}").map_err(Failure::OutputFailed)?;
     let values = [("command", MessageValue::Text(&next))];
     let message = render_run_message(language, "cli-team-created-next", &values).unwrap_or(next);
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
@@ -752,7 +758,7 @@ impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
 
 impl CancellationOutput<'_> {
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
-        let assignment = escape_terminal_text(self.task_id, false);
+        let assignment = escape_terminal_text(&task_display_id(self.task_id), false);
         let Some(reason) = self.reason else {
             let text = render_run_message(
                 language,
@@ -819,7 +825,7 @@ impl RecoveryOutput<'_> {
     }
 
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
-        let task = escape_terminal_text(self.task_id, false);
+        let task = escape_terminal_text(&task_display_id(self.task_id), false);
         let delivery = escape_terminal_text(self.current_delivery_id, false);
         let state = escape_terminal_text(self.state, false);
         let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
@@ -891,7 +897,7 @@ impl<'a> From<&'a azami_client::CancellationNotice> for NoticeOutput<'a> {
 
 impl NoticeOutput<'_> {
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
-        let task = escape_terminal_text(self.task_id, false);
+        let task = escape_terminal_text(&task_display_id(self.task_id), false);
         let delivery = escape_terminal_text(self.delivery_id, false);
         let state = escape_terminal_text(self.state, false);
         let values = [
@@ -1103,8 +1109,15 @@ fn render_status(
     let seats = status.seated_roles.to_string();
     let assignments = status.open_tasks.to_string();
     let sequence = status.ledger_sequence.to_string();
+    let abbreviated = azami_formation::ShortReference::from_team_id(&status.run_id)
+        .map(|reference| reference.to_string());
+    let identity = status
+        .team_name
+        .as_deref()
+        .or(abbreviated.as_deref())
+        .unwrap_or(&status.run_id);
     let values = [
-        ("run", MessageValue::Text(&status.run_id)),
+        ("run", MessageValue::Text(identity)),
         ("formation", MessageValue::Text(&status.formation_id)),
         ("ended", MessageValue::Boolean(status.ended)),
         ("seats", MessageValue::Text(&seats)),
@@ -1112,17 +1125,8 @@ fn render_status(
         ("sequence", MessageValue::Text(&sequence)),
     ];
     let message = render_run_message(language, "cli-run-status", &values)
-        .unwrap_or_else(|| status.run_id.clone());
+        .unwrap_or_else(|| identity.to_owned());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
-    if let Some(name) = &status.team_name {
-        let label = render_run_message(
-            language,
-            "cli-team-name",
-            &[("name", MessageValue::Text(name))],
-        )
-        .unwrap_or_else(|| name.clone());
-        writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
-    }
     if !status.added_role_ids.is_empty() {
         let roles = status
             .added_role_ids
@@ -1432,7 +1436,7 @@ pub fn write_task_create_result(
     }
     write_recorded_command_result(
         &mut output,
-        ("task_id", "cli-assigned"),
+        ("task_id", "cli-assigned-short"),
         &recorded.recorded_id,
         &recorded.command_id,
         false,
@@ -1567,7 +1571,7 @@ pub fn write_task_report_result(
     let outcome = if kind != ReportKind::Result {
         write_recorded_command_result(
             &mut output,
-            ("report_id", "cli-reported"),
+            ("report_id", "cli-reported-short"),
             &recorded.recorded_id,
             &recorded.command_id,
             json,
@@ -1593,7 +1597,7 @@ pub fn write_task_report_result(
         } else {
             write_recorded_command_result(
                 &mut output,
-                ("report_id", "cli-reported"),
+                ("report_id", "cli-reported-short"),
                 &recorded.recorded_id,
                 &recorded.command_id,
                 false,
@@ -1620,7 +1624,7 @@ pub fn write_task_report_result(
 pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Task by its ID, or omit it when exactly one open Task has a current Result.
+    /// Select the Task by name or eight-digit reference, or omit it when exactly one open Task has a current Result.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
@@ -1668,7 +1672,7 @@ impl CloseArgs {
         };
         write_recorded_command_result(
             output,
-            ("task_id", "cli-task-closed"),
+            ("task_id", "cli-task-closed-short"),
             &recorded.recorded_id,
             &recorded.command_id,
             json,
@@ -1728,7 +1732,7 @@ pub fn task_completion_failure(
 /// Cancel open work as the current coordinator.
 #[derive(Args)]
 pub struct CancelArgs {
-    /// Select the Task by its ID.
+    /// Select the Task by name or eight-digit reference.
     #[arg(value_name = "TASK")]
     task: String,
     /// Select the active Team by name or immutable ID.
@@ -1808,7 +1812,7 @@ impl CancelArgs {
         }
         write_recorded_command_result(
             &mut output,
-            ("task_id", "cli-task-canceled"),
+            ("task_id", "cli-task-canceled-short"),
             &recorded.recorded_id,
             &recorded.command_id,
             false,
@@ -1990,7 +1994,7 @@ pub fn write_task_reports(
             output,
             "{} {} ({label})",
             escape_terminal_text(&report.report_id, false),
-            escape_terminal_text(&report.member_id, false)
+            escape_terminal_text(&member_display_id(&report.member_id), false)
         )
         .map_err(Failure::OutputFailed)?;
         match report.body {
@@ -2075,6 +2079,14 @@ impl RecordedWrite {
     }
 }
 
+pub(crate) fn task_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_task_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+pub(crate) fn member_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_member_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
 fn write_recorded_command_result(
     mut output: impl Write,
     (field, message_key): (&str, &str),
@@ -2095,8 +2107,13 @@ fn write_recorded_command_result(
         )
         .map_err(Failure::OutputFailed);
     }
+    let text_id = if field == "task_id" {
+        task_display_id(recorded_id)
+    } else {
+        recorded_id.into()
+    };
     let values = [
-        ("id", MessageValue::Text(recorded_id)),
+        ("id", MessageValue::Text(&text_id)),
         ("command", MessageValue::Text(command_id)),
     ];
     let message = render_run_message(language, message_key, &values)
@@ -2280,8 +2297,8 @@ impl InboxArgs {
                     output,
                     "{} {} [{status}] {} {}",
                     entry.sequence,
-                    escape_terminal_text(&entry.assignment_id, false),
-                    escape_terminal_text(&entry.assignee_member_id, false),
+                    escape_terminal_text(&task_display_id(&entry.assignment_id), false),
+                    escape_terminal_text(&member_display_id(&entry.assignee_member_id), false),
                     escape_terminal_text(&entry.summary, false),
                 )
                 .map_err(Failure::OutputFailed)?;

@@ -13,6 +13,8 @@
 
 ### Progress
 
+- **Use shorter references from a seat.** Task close and cancel accept unique eight-digit Task references. Routine text uses shorter references for generated IDs and a Team name where available. JSON and instructions for recovering an uncertain write keep the original IDs.
+
 - **Restore the coordinator after Node revocation.** If the coordinator’s machine was lost permanently, a Server administrator can revoke that Node. In a verified window on another registered Node, use `member move` to recover the seat. See [seat recovery](docs/seated-run-commands.md#restore-the-coordinators-seat).
 
 - **Start a Team with its name.** Run `azami team create NAME` from a verified, unseated window to seat it as `lead`. If Azami finds active seats in the current window, it names their Teams and Roles and directs you to a new window. Add Roles and seats with `member add --new-role`.

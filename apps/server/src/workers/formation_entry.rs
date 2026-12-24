@@ -459,8 +459,10 @@ fn select_named_team(
     placements: &mut Vec<MemberPlacement>,
     infer_task: bool,
 ) -> Result<String, ConnectError> {
-    placements
-        .retain(|placement| !placement.ended && placement.seat.team_name.as_ref() == Some(name));
+    placements.retain(|placement| {
+        !placement.ended
+            && name.matches_selector(&placement.seat.run, placement.seat.team_name.as_ref())
+    });
     if placements.is_empty() {
         return Err(ConnectError::failed_precondition("team_name_not_found"));
     }

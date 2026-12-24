@@ -4941,12 +4941,12 @@ mod worker_connection {
         for (language, expected, guidance) in [
             (
                 "en",
-                "Team enrolled-team (run:enrolled-start) recorded with Command ID enrolled-start.",
+                "Created Team enrolled-team.",
                 "To add a Role and seat, replace WINDOW with a target from azami pane list:",
             ),
             (
                 "ja",
-                "Team enrolled-team（run:enrolled-start）を Command ID enrolled-start で記録しました。",
+                "Team enrolled-team を作成しました。",
                 "役割と席の追加（WINDOW は azami pane list の対象に置換）:",
             ),
         ] {
@@ -4966,7 +4966,7 @@ mod worker_connection {
                 [
                     expected,
                     &format!(
-                        "{guidance} azami member add --new-role 'reviewer@WINDOW' --team 'run:enrolled-start'"
+                        "{guidance} azami member add --new-role 'reviewer@WINDOW' --team 'enrolled-team'"
                     )
                 ]
             );
@@ -6183,9 +6183,16 @@ mod worker_connection {
         let final_status = status(&["--lang", "ja"], run).await.unwrap();
         assert!(final_status.status.success(), "{final_status:?}");
         let final_status = String::from_utf8(final_status.stdout).unwrap();
-        assert!(final_status.contains(run), "{final_status}");
+        assert!(!final_status.contains(run), "{final_status}");
         assert!(final_status.contains("終了済み"), "{final_status}");
         assert!(final_status.contains("renamed-team"), "{final_status}");
+        let final_json = status(&["--json"], run).await.unwrap();
+        assert!(final_json.status.success(), "{final_json:?}");
+        let final_json: serde_json::Value = serde_json::from_slice(&final_json.stdout).unwrap();
+        assert_eq!(
+            final_json["result"]["contexts"][0]["result"]["team_id"],
+            run
+        );
         assert_eq!(
             before_b,
             ledger.read_run_events(&replacement).await.unwrap()

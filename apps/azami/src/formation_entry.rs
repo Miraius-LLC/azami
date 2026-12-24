@@ -1065,17 +1065,22 @@ async fn complete_task(
     .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
     let mut command = request(&selected);
-    if let WireCommand::CloseTask(request) = &mut command
-        && request.assignment_id.is_empty()
-    {
-        let [task] = prepared.scope.target_ids.as_slice() else {
-            return Err(incompatible().for_member(&selected));
-        };
-        request.assignment_id.clone_from(task);
-    }
+    let target = match &mut command {
+        WireCommand::CloseTask(request) => &mut request.assignment_id,
+        WireCommand::CancelTask(request) => &mut request.assignment_id,
+        _ => return Err(incompatible().for_member(&selected)),
+    };
+    let [task] = prepared.scope.target_ids.as_slice() else {
+        return Err(incompatible().for_member(&selected));
+    };
+    target.clone_from(task);
     let intent = match &command {
         WireCommand::CloseTask(request) => Intent::TaskClose {
             task: &request.assignment_id,
+        },
+        WireCommand::CancelTask(request) => Intent::TaskCancel {
+            task: &request.assignment_id,
+            reason: &request.reason,
         },
         _ => intent,
     };

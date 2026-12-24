@@ -1041,6 +1041,11 @@ impl DirectDispatcher {
                         continue;
                     }
                 };
+                let unscoped_report = message.pane_id == *pane
+                    && message
+                        .report
+                        .as_ref()
+                        .is_some_and(|report| report.unscoped_session.as_deref() == Some(session));
                 message.pane_id.clone_from(pane);
                 let action = if retransmission && task_body.is_some() {
                     // Older Workers already treat a Reconcile offer as read-only.
@@ -1052,9 +1057,17 @@ impl DirectDispatcher {
                     message.body = body;
                 } else if let Some(report) = &message.report {
                     let language = report.language.as_deref().unwrap_or("en");
-                    let team = &message.recipient.team.0;
-                    let task = &report.task;
-                    let member = &message.source_member;
+                    let short = ShortReference::from_task_id(&report.task)
+                        .map(|reference| reference.to_string());
+                    let team = if unscoped_report {
+                        ""
+                    } else {
+                        &message.recipient.team.0
+                    };
+                    let task = short.as_deref().unwrap_or(&report.task);
+                    let short_member = ShortReference::from_member_id(&message.source_member)
+                        .map(|reference| reference.to_string());
+                    let member = short_member.as_deref().unwrap_or(&message.source_member);
                     let header = self
                         .report_header
                         .and_then(|render| render(language, team, task, member, report.kind))
@@ -1129,11 +1142,14 @@ fn default_report_header(
         ReportKind::Progress => format!("Task {task} | {member} | Progress"),
         ReportKind::Result => {
             let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-            format!(
-                "Task {task} | {member} | Result | azami task close {} --team={}",
-                quote(task),
-                quote(team),
-            )
+            let mut result = format!(
+                "Task {task} | {member} | Result | azami task close {}",
+                quote(task)
+            );
+            if !team.is_empty() {
+                result.push_str(&format!(" --team={}", quote(team)));
+            }
+            result
         }
     }
 }

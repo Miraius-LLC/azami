@@ -602,7 +602,9 @@ fn write_metadata(
     writeln!(
         output,
         "{label}: {:?} / {:?} / {:?}",
-        report.task_id, report.member_id, report.report_id
+        crate::formation::task_display_id(&report.task_id),
+        crate::formation::member_display_id(&report.member_id),
+        report.report_id
     )
     .map_err(Failure::OutputFailed)
 }

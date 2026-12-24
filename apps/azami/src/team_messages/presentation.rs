@@ -13,6 +13,24 @@ use super::{READ_HELP, message_history_command};
 use crate::formation_copy::{bounded_line, delivery_action, delivery_reason};
 
 #[cfg(any(test, unix, windows))]
+fn team_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_team_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+
+#[cfg(any(test, unix, windows))]
+fn member_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_member_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+
+#[cfg(any(test, unix, windows))]
+fn message_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_message_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+
+#[cfg(any(test, unix, windows))]
 pub(super) fn write_sent(
     output: &mut impl Write,
     page: &SentTeamMessagePage,
@@ -45,8 +63,8 @@ pub(super) fn write_sent(
                 output,
                 "{}  {} / {}  {}",
                 time,
-                sent_line(&receipt.recipient_team_id),
-                sent_line(&receipt.recipient_member_id),
+                sent_line(&team_display_id(&receipt.recipient_team_id)),
+                sent_line(&member_display_id(&receipt.recipient_member_id)),
                 label
             )?;
             if delivery_time != time {
@@ -98,7 +116,11 @@ pub(super) fn write_sent(
                 let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
                 write!(output, "  {}", sent_line(&action))?;
             }
-            write!(output, "  {}", sent_line(&receipt.message_id))?;
+            write!(
+                output,
+                "  {}",
+                sent_line(&message_display_id(&receipt.message_id))
+            )?;
             writeln!(output)?;
         }
     }
@@ -397,9 +419,9 @@ pub(super) fn write_receipt(
                 output,
                 "{} {} → {} / {}\n{}: {}",
                 render(language, "cli-message-recorded", &[]),
-                receipt.message_id.escape_debug(),
-                receipt.recipient_team_id.escape_debug(),
-                receipt.recipient_member_id.escape_debug(),
+                message_display_id(&receipt.message_id).escape_debug(),
+                team_display_id(&receipt.recipient_team_id).escape_debug(),
+                member_display_id(&receipt.recipient_member_id).escape_debug(),
                 render(language, "cli-message-notice", &[]),
                 render_message_notice(
                     language,
@@ -471,12 +493,16 @@ pub(super) fn write_page(
             } else {
                 format!(
                     "{} / {}",
-                    receipt.source_team_id.escape_debug(),
-                    receipt.source_member_id.escape_debug()
+                    team_display_id(&receipt.source_team_id).escape_debug(),
+                    member_display_id(&receipt.source_member_id).escape_debug()
                 )
             };
-            writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
-                .map_err(Failure::OutputFailed)?;
+            writeln!(
+                output,
+                "{}  {sender}",
+                message_display_id(&receipt.message_id).escape_debug()
+            )
+            .map_err(Failure::OutputFailed)?;
         }
         if !receipt.operator_sender
             && actor.run == receipt.recipient_team_id

@@ -23,6 +23,18 @@ impl ShortReference {
         Self::from_generated_id(id, "task:assign-", 32)
     }
 
+    /// Extract the reference of a generated Member.
+    #[must_use]
+    pub fn from_member_id(id: &str) -> Option<Self> {
+        Self::from_generated_id(id, "member-", 64)
+    }
+
+    /// Extract the reference of a generated Team.
+    #[must_use]
+    pub fn from_team_id(id: &str) -> Option<Self> {
+        Self::from_generated_id(id, "run:start-", 32)
+    }
+
     fn from_generated_id(id: &str, prefix: &str, digits: usize) -> Option<Self> {
         let suffix = id.strip_prefix(prefix)?;
         if suffix.len() != digits
