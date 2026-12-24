@@ -125,9 +125,6 @@ async fn main() -> azami_e2e::Result<()> {
                     worker_start::run(binary, &peer, &herdr, providers[0], providers[1]).await
                 }
                 TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
-                "message/write" if mode == AgentMode::Real => {
-                    message::write::real_message(binary, &peer, &herdr, &providers).await
-                }
                 TASK_CREATE if mode == AgentMode::Real => {
                     task_create::first_real_task(binary, &peer, &herdr, &providers).await
                 }

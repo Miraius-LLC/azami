@@ -549,8 +549,9 @@ impl Provider {
         &self,
         window: crate::real::RealConversation<'static>,
         pid: u32,
+        label: String,
         world: &World,
     ) -> Member {
-        Member::external_real(self.id, window, pid, world)
+        Member::external_real(self.id, window, pid, label, world)
     }
 }
