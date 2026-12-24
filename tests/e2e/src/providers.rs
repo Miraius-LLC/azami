@@ -36,7 +36,13 @@ type Launch = for<'a> fn(
 ) -> LaunchResult<'a>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
-type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str, QueueReply) -> HeldLaunchResult<'a>;
+type HeldLaunch = for<'a> fn(
+    &'a World,
+    &'a str,
+    &'a str,
+    QueueReply,
+    Option<&'a TerminalLauncher<'a>>,
+) -> HeldLaunchResult<'a>;
 
 #[derive(Clone, Copy)]
 enum QueueReply {
@@ -88,10 +94,33 @@ impl Provider {
         name: &str,
         prefix: &str,
     ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        self.start_held_turn(world, name, prefix, None).await
+    }
+
+    /// Start the existing substitute turn gate in a host-owned terminal.
+    pub async fn start_in_with_held_turn<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        prefix: &'a str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        self.start_held_turn(world, name, prefix, Some(launcher))
+            .await
+    }
+
+    async fn start_held_turn<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        prefix: &'a str,
+        launcher: Option<&'a TerminalLauncher<'a>>,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
         let launch = self
             .held_launch
+            .filter(|_| world.agents() == AgentMode::Substitute)
             .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
-        launch(world, name, prefix, QueueReply::Send).await
+        launch(world, name, prefix, QueueReply::Send, launcher).await
     }
 
     /// Keep matching input in the substitute receiver until the gate is released.
@@ -106,7 +135,7 @@ impl Provider {
             .or(self.held_launch)
             .filter(|_| world.agents() == AgentMode::Substitute)
             .ok_or_else(|| io::Error::other("provider cannot hold input"))?;
-        launch(world, name, prefix, QueueReply::Send).await
+        launch(world, name, prefix, QueueReply::Send, None).await
     }
 
     /// Start a substitute whose matching queue request is kept while its reply is lost.
@@ -121,7 +150,7 @@ impl Provider {
             .held_launch
             .filter(|_| world.agents() == AgentMode::Substitute)
             .ok_or_else(|| io::Error::other("provider cannot lose a queue reply"))?;
-        launch(world, name, prefix, QueueReply::Drop).await
+        launch(world, name, prefix, QueueReply::Drop, None).await
     }
 
     pub(crate) async fn start_with_held_receipts(

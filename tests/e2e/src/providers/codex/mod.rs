@@ -45,12 +45,20 @@ pub(super) const PROVIDER: Provider = Provider {
             "Read your assigned Task {task} with task_list and submit its Result with task_result."
         )
     }),
-    held_launch: Some(|world, name, prefix, reply| {
+    held_launch: Some(|world, name, prefix, reply, launcher| {
         Box::pin(async move {
             let turn = InputGate::new(world, name, reply)?;
             let mut environment = turn.environment(prefix)?;
             environment.push(("AZAMI_E2E_ACTIVE_TURN", "1"));
-            let member = PROVIDER.start_with(world, name, &environment).await?;
+            let member = match launcher {
+                Some(launcher) => {
+                    let launch = |command| launcher(command);
+                    PROVIDER
+                        .start_in_with(world, name, &launch, &environment)
+                        .await?
+                }
+                None => PROVIDER.start_with(world, name, &environment).await?,
+            };
             Ok((member, Box::new(turn) as Box<dyn super::HeldTurn>))
         })
     }),

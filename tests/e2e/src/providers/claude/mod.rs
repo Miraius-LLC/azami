@@ -31,7 +31,7 @@ pub(super) const PROVIDER: Provider = Provider {
     peer,
     task_prompt: None,
     held_launch: None,
-    held_input_launch: Some(|world, name, prefix, reply| {
+    held_input_launch: Some(|world, name, prefix, reply, _| {
         Box::pin(async move {
             let gate = InputGate::new(world, name, reply)?;
             let member = PROVIDER

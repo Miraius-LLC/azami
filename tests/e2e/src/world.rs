@@ -1236,6 +1236,18 @@ impl Member {
         self.check_input(|input| usize::from(input.contains(body)))
     }
 
+    /// Observe the initial substitute conversation without sending it a CLI command.
+    pub fn verify_unprompted(&self) -> Result<()> {
+        let signal = Signal::begin("substitute conversation before first input");
+        if conversation_inputs(&self.substitute()?.transcript)?.is_empty() {
+            signal.seen("no complete input in the conversation");
+            Ok(())
+        } else {
+            signal.missing();
+            Err(io::Error::other("the substitute conversation already contains input").into())
+        }
+    }
+
     /// Check a one-line payload without counting excerpts in delivery notices.
     pub fn has_input_line(&self, body: &str) -> Result<bool> {
         self.check_input(|input| input.lines().filter(|line| *line == body).count())
