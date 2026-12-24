@@ -194,6 +194,7 @@ async fn membership<C: Conversation>(
             placements.insert((node, pane)),
             "two Members share one seat",
         )?;
+        let identity_visible = Signal::begin("Member identity in the seated conversation");
         let identity = seat
             .conversation
             .invoke(&["member", "show", "--team", team], None)
@@ -212,6 +213,7 @@ async fn membership<C: Conversation>(
                 && current["seat"]["pane_id"] == pane,
             "the expected Member and Role were not verified in their conversation",
         )?;
+        identity_visible.seen("Member, Role and placement match the public Team status");
     }
     Ok(())
 }

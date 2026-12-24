@@ -648,6 +648,16 @@ mod tests {
             "undetermined | last observed: CLI pane/list result (+44 ms, exit 6) | missing or failed: window publication (+45 ms)"
         );
 
+        let identity = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":42,\"signal\":\"window publication\",\"state\":\"seen\",\"detail\":\"requested targets are visible\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":44,\"signal\":\"Member identity in the seated conversation\",\"state\":\"begin\",\"detail\":\"\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":45,\"signal\":\"CLI member/show result\",\"state\":\"seen\",\"detail\":\"exit 15\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(identity),
+            "undetermined | last observed: CLI member/show result (+45 ms, exit 15) | missing or failed: Member identity in the seated conversation (+44 ms)"
+        );
+
         let fixture = concat!(
             "TRACE {\"id\":1,\"elapsed_ms\":10,\"signal\":\"fixture control prompt\",\"state\":\"seen\",\"detail\":\"submitted\"}\n",
             "TRACE {\"id\":2,\"elapsed_ms\":30,\"signal\":\"fixture CLI connection\",\"state\":\"tool\",\"detail\":\"listener closed\"}\n",
