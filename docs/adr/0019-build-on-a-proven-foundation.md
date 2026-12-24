@@ -25,9 +25,12 @@ This section describes the foundation that Azami commits to reach.
    delivery, reading, restarts, conversation changes, replacement, failure
    and closing. Delivery passes when the body enters the intended
    conversation exactly once. A Ledger record alone is not proof.
-3. Reproduce a defect in a failing test before fixing it. When a defect
-   depends on the order of events, test the orders together instead of
-   adding the one order that failed.
+3. Reproduce a defect in a failing test before changing product code, also
+   when it was seen in real use. Record what happened, reproduce the same
+   symptom, then find the one place that owns the decision and fix it there.
+   Until the symptom is reproduced, keep investigating and leave the product
+   unchanged. When a defect depends on the order of events, test the orders
+   together instead of adding the one order that failed.
 4. The suite is a local command. Run it before integrating a change to
    window identity, seats, delivery, Receipts, restart or replacement.
    It stays out of GitHub Actions and the everyday workspace check, which
