@@ -2196,6 +2196,7 @@ async fn contract(storage: Storage) {
     Box::pin(short_message_references(&storage)).await;
     Box::pin(formation_messages_use_each_committed_seat(&storage)).await;
     Box::pin(announcement_notices_share_a_binding(&storage)).await;
+    Box::pin(cross_team_notice_receipt(&storage)).await;
     Box::pin(direct_announcement_notifies_each_window_once(&storage)).await;
     Box::pin(lookup_waits_for_a_staged_commit(&storage)).await;
 }
@@ -3577,6 +3578,214 @@ async fn notice_scan_restores_each_team_once(storage: &Storage) {
         assert_eq!(actual, state);
     }
     tx.finish(Ok(())).await.unwrap();
+}
+
+async fn cross_team_notice_receipt(storage: &Storage) {
+    use azami_formation::{
+        DeliveryBindEvidence, DeliveryHookEvidence, DeliveryId, DeliveryInputBinding,
+        DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, TransitionError,
+    };
+
+    const BODY: &str = "Cross-Team Message with a delayed receipt";
+    const GENERATION: &str = "cross-team-generation";
+    worker(storage, "node-notice-source", 94).await;
+    worker(storage, "node-notice-target", 95).await;
+    let [sender, _] = seed_team(
+        storage,
+        "run:notice-source",
+        "owner",
+        "node-notice-source",
+        94,
+    )
+    .await;
+    let [recipient, _] = seed_team(
+        storage,
+        "run:notice-target",
+        "owner",
+        "node-notice-target",
+        95,
+    )
+    .await;
+    let prepared = existing_prepare(
+        storage,
+        &sender,
+        MessageRoute::TeamCoordinator(recipient.team()),
+        BODY,
+    )
+    .await;
+    let command = &prepared.command_id;
+    let first = storage
+        .submit_message(sender.scope(), command, BODY)
+        .await
+        .unwrap();
+    assert!(matches!(first.notice, MessageNotice::Pending { .. }));
+    let submit = || storage.submit_message(sender.scope(), command, BODY);
+    let lookup = || storage.lookup_message(sender.scope(), command);
+    let recorded_range = || async {
+        let mut read = storage.begin_ledger_read().await.unwrap();
+        let range = crate::ledger::recorded_range(read.connection(), command).await;
+        read.finish(range).await.unwrap().unwrap()
+    };
+
+    let range = recorded_range().await;
+    assert_eq!(range.run_id, sender.team().0);
+    let delivery = DeliveryId(format!("delivery:{}", first.receipt.id));
+    let recipient_history = || {
+        let team = recipient.team();
+        async move { storage.read_run_events(&team).await.unwrap() }
+    };
+    let node = &recipient.binding.node_id;
+    let session = &recipient.binding.session_id;
+    let credential = (ORIGIN, &recipient.digest);
+    let offer = storage
+        .message_notice_candidates(node, GENERATION)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|offer| offer.delivery == delivery)
+        .unwrap();
+    assert!(
+        storage
+            .reserve_message_notice(&offer, GENERATION, credential, || Ok(()))
+            .await
+            .unwrap()
+    );
+    let evidence = |id: &str, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 5,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(node.clone()),
+        command_id: Some(id.into()),
+        causation_id: Some(delivery.0.clone()),
+        event: RunEvent {
+            run: recipient.team(),
+            transition,
+        },
+    };
+    let bind = evidence(
+        &format!("worker-bind:{}:{GENERATION}:{}", delivery.0, offer.attempt),
+        RunTransition::BindDeliverySession {
+            delivery: delivery.clone(),
+            evidence: DeliveryBindEvidence::NativeHook {
+                session_id: session.clone(),
+                token_digest: [23; 32],
+                native_session_id: Some("cross-team-native".into()),
+            },
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some(GENERATION), || Ok(()))
+        .await
+        .unwrap();
+    let begin = |confirm: fn(Option<&SeatBinding>) -> Result<(), LedgerError>| {
+        storage.append_delivery_input_with_guard(
+            &delivery,
+            node,
+            DeliveryInputBinding {
+                generation: GENERATION,
+                expected_session_id: session,
+                bind_event_id: &bind.event_id,
+            },
+            (1_000, 0),
+            Some(credential),
+            move |destination, _| async move {
+                confirm(destination.as_ref())?;
+                Ok(Some(()))
+            },
+        )
+    };
+
+    // Reject at the final guard, after the admission and queue update were staged.
+    let before_begin = recipient_history().await;
+    assert_eq!(
+        begin(|_| Err(LedgerError::SeatBindingChanged)).await,
+        Err(LedgerError::SeatBindingChanged)
+    );
+    assert_eq!(recipient_history().await, before_begin);
+    assert_eq!(
+        lookup().await.unwrap(),
+        MessageOutcome::Recorded(first.clone())
+    );
+
+    // Discard the successful reply. The durable grant alone identifies the outcome.
+    let _lost_reply = begin(|_| Ok(())).await.unwrap().unwrap();
+    let after_begin = recipient_history().await;
+    let admission = after_begin.last().unwrap();
+    assert_eq!(after_begin.len(), before_begin.len() + 1);
+    assert_eq!(
+        admission.entry.event_id,
+        format!("delivery-input:{}", delivery.0)
+    );
+    assert_eq!(admission.entry.command_id, None);
+    assert_eq!(
+        admission.entry.causation_id.as_deref(),
+        Some(bind.event_id.as_str())
+    );
+    assert!(matches!(
+        &admission.entry.event.transition,
+        RunTransition::AdmitDeliveryInput { delivery: admitted, admission }
+            if admitted == &delivery
+                && admission.generation == GENERATION
+                && admission.bind_event_id == bind.event_id
+    ));
+    assert_eq!(
+        begin(|_| panic!("an existing admission cannot issue another grant")).await,
+        Err(LedgerError::DeliveryTransition(
+            TransitionError::DeliveryInputAlreadyAdmitted
+        ))
+    );
+    assert_eq!(recipient_history().await, after_begin);
+    let mut expected = first.clone();
+    expected.notice = MessageNotice::State("input_unknown");
+    assert_eq!(
+        lookup().await.unwrap(),
+        MessageOutcome::Recorded(expected.clone())
+    );
+    assert_eq!(submit().await.unwrap(), expected);
+
+    let receipt_id = "cross-team-notice-late-receipt";
+    let receipt = evidence(
+        receipt_id,
+        RunTransition::RecordDeliveryReceipt {
+            delivery: delivery.clone(),
+            receipt: DeliveryReceiptRecord {
+                event_id: receipt_id.into(),
+                occurred_at: 5,
+                source_at: None,
+                stage: DeliveryReceiptStage::TurnStarted,
+                source: DeliveryReceiptSource::AgentHook,
+                after_run_end: false,
+            },
+            hook_evidence: Some(DeliveryHookEvidence {
+                session_id: "cross-team-native".into(),
+                token_digest: [23; 32],
+            }),
+            owned_evidence: None,
+        },
+    );
+    storage
+        .append_worker_delivery_evidence_for_offer(&receipt, Some(GENERATION), || Ok(()))
+        .await
+        .unwrap();
+    let with_receipt = recipient_history().await;
+    assert_eq!(with_receipt.len(), after_begin.len() + 1);
+    expected.notice = MessageNotice::State("turn_started");
+    assert_eq!(
+        lookup().await.unwrap(),
+        MessageOutcome::Recorded(expected.clone())
+    );
+    assert_eq!(submit().await.unwrap(), expected);
+    assert_eq!(recipient_history().await, with_receipt);
+    let retried = recorded_range().await;
+    assert_eq!(
+        (
+            retried.run_id,
+            retried.first_sequence,
+            retried.last_sequence
+        ),
+        (range.run_id, range.first_sequence, range.last_sequence)
+    );
 }
 
 async fn notice_reservations(

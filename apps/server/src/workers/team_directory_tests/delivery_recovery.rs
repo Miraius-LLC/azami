@@ -207,14 +207,10 @@ async fn first_deferred_check_rechecks_the_task_at_its_due_time() {
         .unwrap();
     let clock = Instant::now();
     *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
-    tokio::select! {
-        offer = stream.next() => panic!("offered before its due time: {offer:?}"),
-        scheduled = timeout(NORMAL_WAIT, async {
-            while transport.connections.recovery_next_retry("delivery:deferred-first-check").is_none() {
-                sleep(Duration::from_millis(10)).await;
-            }
-        }) => scheduled.unwrap(),
-    }
+    transport
+        .connections
+        .wait_for_scheduled_recovery(&mut stream, "delivery:deferred-first-check", NORMAL_WAIT)
+        .await;
     transport
         .lifecycle
         .cancel_task(

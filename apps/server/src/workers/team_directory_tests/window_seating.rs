@@ -327,6 +327,7 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 .unwrap();
             let snapshot = vec![
                 pane("rebooted", "rebooted", "new-window"),
+                pane("tty:rebooted", "rebooted", "tty:rebooted"),
                 pane("occupied", "occupied", "unverified-replacement"),
                 pane("elsewhere", "another-conversation", "visible-window"),
                 pane("different", "new-conversation", "different-new-window"),
@@ -372,6 +373,8 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 offer.delivery_id,
                 format!("delivery:{}", message.message_id)
             );
+            assert_eq!(offer.pane_id, "rebooted");
+            assert_eq!(offer.expected_session_id, session("rebooted"));
             assert_eq!(offer.window_id.as_deref(), Some("new-window"));
             assert_eq!(offer.message.body, "Deliver after reboot");
             observe("after-reboot", 2, snapshot)

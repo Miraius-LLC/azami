@@ -1949,9 +1949,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(
-            *transport.direct_dispatch.logged_malformed.lock().unwrap(),
-            HashSet::from([broken.clone()])
+        assert!(
+            transport
+                .direct_dispatch
+                .logged_malformed
+                .load(std::sync::atomic::Ordering::Relaxed)
         );
         let waiting = transport
             .storage
@@ -2897,12 +2899,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         Some("suppressed"),
     );
 
-    let message = send("run:c", "The hook arrives after Worker replacement").await;
-    let offered = next(&mut unrelated).await;
-    assert_eq!(offered.message.message_id, message);
-    drop(unrelated);
-    let mut restarted = connect("restarted");
-    let hook = async |offer: &Delivery, session: &str| {
+    let hook = async |generation: &str, offer: &Delivery, session: &str| {
         let reference = &offer.short_reference;
         let digest = Sha256::digest(reference.as_bytes());
         fixture
@@ -2910,7 +2907,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .body(
                 encode_proto(&RecordDeliveryReceiptRequest {
                     command_id: format!("hook-turn-started:{reference}"),
-                    connection_generation: Some("restarted".into()),
+                    connection_generation: Some(generation.into()),
                     receipt: azami_protocol::azami::v1::DeliveryReceipt {
                         delivery_id: reference.clone(),
                         stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
@@ -2933,6 +2930,51 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .unwrap()
     };
+    let message = send("run:c", "Native input succeeds before the hook arrives").await;
+    let offered = next(&mut unrelated).await;
+    assert_eq!(offered.message.message_id, message);
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: offered.delivery_id.clone(),
+                connection_generation: "unrelated".into(),
+                window_id: offered.window_id.clone(),
+                direct_offer_reference: offered.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("handed_off")
+    );
+    let response = hook("unrelated", &offered, "run:c")
+        .await
+        .error_for_status()
+        .unwrap();
+    let response: azami_protocol::azami::v1::RecordDeliveryReceiptResponse =
+        decode_proto(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        response.event_id,
+        format!("direct-started:{}", offered.delivery_id)
+    );
+
+    let message = send("run:c", "The hook arrives after Worker replacement").await;
+    let offered = next(&mut unrelated).await;
+    assert_eq!(offered.message.message_id, message);
+    drop(unrelated);
+    let mut restarted = connect("restarted");
     let mut rejections = crate::workers::tests::ReceiptRejectionLog::capture();
     let reference_digest = Sha256::digest(offered.short_reference.as_bytes()).into();
     let storage = &fixture.transport.storage;
@@ -2959,13 +3001,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     drop(rejections);
 
     assert!(
-        !hook(&offered, "another-session")
+        !hook("restarted", &offered, "another-session")
             .await
             .status()
             .is_success()
     );
     for _ in 0..2 {
-        hook(&offered, "run:c").await.error_for_status().unwrap();
+        hook("restarted", &offered, "run:c").await.error_for_status().unwrap();
     }
     assert!(
         fixture
@@ -2994,13 +3036,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     )
     .await;
     // The same window can start input in a new conversation without reseating.
-    hook(&offered, "cleared-independent")
+    hook("restarted", &offered, "cleared-independent")
         .await
         .error_for_status()
         .unwrap();
     // Another observed conversation on the same Node is still unrelated.
     assert!(
-        !hook(&offered, "cleared-conversation")
+        !hook("restarted", &offered, "cleared-conversation")
             .await
             .status()
             .is_success()
@@ -3130,7 +3172,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     .await
     .error_for_status()
     .unwrap();
-    hook(&previous, "run:move")
+    hook("restarted", &previous, "run:move")
         .await
         .error_for_status()
         .unwrap();
@@ -3188,7 +3230,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         "recipient-window",
     )
     .await;
-    hook(&previous, "run:move")
+    hook("restarted", &previous, "run:move")
         .await
         .error_for_status()
         .unwrap();
@@ -4675,20 +4717,30 @@ async fn expiry_notifies_connected_sender(url: &str) {
         .await
         .unwrap();
 
-    let wake = |senders: Vec<azami_formation::message::MessageEndpoint>| {
-        for sender in senders {
-            assert_eq!(sender.member, member);
-            transport.wake_direct(sender);
-        }
-    };
+    // Capture both post-commit wakes before running the dispatcher. Its claim
+    // writes should not compete with the fixture's second expiry sweep.
+    let mut report_senders = Vec::new();
     assert_eq!(
         storage
-            .purge_expired_report_bodies_dispatching(wake)
+            .purge_expired_report_bodies_dispatching(|senders| report_senders = senders)
             .await
             .unwrap(),
         1
     );
-    assert_eq!(storage.sweep_messages_dispatching(wake).await.unwrap().1, 1);
+    let mut message_senders = Vec::new();
+    assert_eq!(
+        storage
+            .sweep_messages_dispatching(|senders| message_senders.extend(senders))
+            .await
+            .unwrap()
+            .1,
+        1
+    );
+    assert_eq!(report_senders.len(), 1);
+    assert_eq!(message_senders, report_senders);
+    let sender = report_senders.pop().unwrap();
+    assert_eq!(sender.member, member);
+    transport.wake_direct(sender);
     let mut expected = std::collections::HashSet::from([
         format!("non-delivery:{delivery}"),
         "non-delivery:delivery:report:expiry-report".to_owned(),
@@ -4756,6 +4808,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReturningWindow {
     Unique,
+    MixedKeepingWindow,
     Different,
     ReconnectAfterMissing,
     ReconnectBeforeSend,
@@ -4779,6 +4832,11 @@ async fn waiting_message_wakes_on_first_snapshot_after_reconnect() {
 #[tokio::test]
 async fn waiting_message_sent_before_first_snapshot_wakes_without_a_missing_notice() {
     waiting_message_after_window_return(ReturningWindow::ReconnectBeforeSend).await;
+}
+
+#[tokio::test]
+async fn coordinator_message_uses_only_the_seated_window_in_a_mixed_snapshot() {
+    waiting_message_after_window_return(ReturningWindow::MixedKeepingWindow).await;
 }
 
 async fn waiting_message_after_window_return(returning: ReturningWindow) {
@@ -4845,11 +4903,23 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         };
         let original = || pane(target, target, "recipient-window");
         report(generation, 1, snapshot(vec![original()])).await;
-        if returning == ReturningWindow::ReconnectBeforeSend {
-            generation = "replacement";
-            deliveries = connect(generation);
-        } else {
-            report(generation, 2, snapshot(vec![])).await;
+        match returning {
+            ReturningWindow::ReconnectBeforeSend => {
+                generation = "replacement";
+                deliveries = connect(generation);
+            }
+            ReturningWindow::MixedKeepingWindow => {
+                report(
+                    generation,
+                    2,
+                    snapshot(vec![
+                        original(),
+                        pane("tty:recipient", target, "tty:recipient"),
+                    ]),
+                )
+                .await;
+            }
+            _ => report(generation, 2, snapshot(vec![])).await,
         }
 
         let team = RunId("a".into());
@@ -4900,6 +4970,8 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         if returning == ReturningWindow::ReconnectBeforeSend {
             assert_ne!(sent.messages[0].reason.as_deref(), missing);
             assert!(deliveries.next().now_or_never().is_none());
+        } else if returning == ReturningWindow::MixedKeepingWindow {
+            assert_ne!(sent.messages[0].reason.as_deref(), missing);
         } else {
             assert_eq!(sent.messages[0].reason.as_deref(), missing);
             let notice = next(&mut deliveries).await;
@@ -4907,6 +4979,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         }
 
         match returning {
+            ReturningWindow::MixedKeepingWindow => {}
             ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
             ReturningWindow::ReconnectAfterMissing => {
                 generation = "replacement";
@@ -4944,6 +5017,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
 
         let offered = next_for(&mut deliveries, &delivery).await;
         assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.expected_session_id, target);
         assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
         assert_eq!(
             offered.action.as_known(),
