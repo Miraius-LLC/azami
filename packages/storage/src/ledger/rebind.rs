@@ -707,14 +707,15 @@ pub(super) async fn append_rebind(
         .seat_binding(request.member)
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
-    let allow_before_admission =
-        matches!(delivery, RebindDelivery::Native | RebindDelivery::OwnedTask)
-            && ledger_event_is_active(
-                tx.connection(),
-                GatedEventKind::DeliveryReboundRegistered.name(),
-                UNADMITTED_REBIND_VERSION,
-            )
-            .await?;
+    let allow_before_admission = (delivery == RebindDelivery::Native
+        || (delivery == RebindDelivery::OwnedTask
+            && matches!(actor, SeatingActor::EnrolledWorker { .. })))
+        && ledger_event_is_active(
+            tx.connection(),
+            GatedEventKind::DeliveryReboundRegistered.name(),
+            UNADMITTED_REBIND_VERSION,
+        )
+        .await?;
     let heads: Vec<_> = if delivery == RebindDelivery::OwnedManual {
         Vec::new()
     } else {
