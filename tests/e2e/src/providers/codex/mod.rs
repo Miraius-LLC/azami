@@ -7,6 +7,7 @@ use std::{
     env,
     ffi::OsString,
     io,
+    path::PathBuf,
     process::Stdio,
     sync::{
         Arc,
@@ -20,7 +21,7 @@ use tokio::{
     io::AsyncWriteExt as _,
     net::{UnixListener, UnixStream},
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, OnceCell},
     task::JoinSet,
 };
 use tokio_tungstenite::{accept_async, client_async, tungstenite::Message};
@@ -114,13 +115,17 @@ const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
 pub(crate) const STARTUP_THREADS: &str = "AZAMI_E2E_CODEX_STARTUP_THREADS";
 const SERVER_DIAGNOSTIC: &str = "Azami E2E Codex App Server stderr";
 
+struct ThreadInventory {
+    path: PathBuf,
+    loaded: AtomicBool,
+}
+
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
     let busy = env::var_os("AZAMI_E2E_ACTIVE_TURN").is_some();
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
     let listener = UnixListener::bind(path)?;
     record_provider_socket(std::path::Path::new(path))?;
-    let loaded = Arc::new(AtomicBool::new(env::var_os(FRESH).is_none()));
     let inventory = variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("loaded-threads.json");
     if let Ok(count) = env::var(STARTUP_THREADS) {
         let threads = match count.as_str() {
@@ -130,6 +135,11 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
         };
         std::fs::write(&inventory, serde_json::to_vec(&threads)?)?;
     }
+    let inventory = Arc::new(ThreadInventory {
+        path: inventory,
+        loaded: AtomicBool::new(env::var_os(FRESH).is_none()),
+    });
+    let first_input = Arc::new(OnceCell::new());
     let turns = Arc::new(Mutex::new(Vec::new()));
     let held = Arc::new(Mutex::new(Some(Vec::new())));
     let release =
@@ -147,7 +157,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
         tokio::select! {
             result = listener.accept() => {
                 let (stream, _) = result?;
-                clients.spawn(respond(stream, session.clone(), inventory.clone(), loaded.clone(), turns.clone(), held.clone(), drop_queue_reply.clone()));
+                clients.spawn(respond(stream, session.clone(), inventory.clone(), turns.clone(), held.clone(), drop_queue_reply.clone(), first_input.clone()));
             },
             gate = release.accept() => {
                 let (reply, _) = gate?;
@@ -159,10 +169,12 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 turns.lock().await[0]["status"] = json!("completed");
                 let session = session.clone();
                 let turns = turns.clone();
+                let first_input = first_input.clone();
                 // Receipt validation can connect back to the same app-server.
                 clients.spawn(async move {
                     for params in &queue {
-                        start_queued_input(&session, &turns, params).await?;
+                        let thread = params["threadId"].as_str().unwrap_or(&session);
+                        start_queued_input(thread, &turns, params, &first_input).await?;
                     }
                     let inputs: Vec<_> = queue
                         .iter()
@@ -182,11 +194,11 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
 async fn respond(
     stream: UnixStream,
     session: String,
-    inventory: std::path::PathBuf,
-    loaded: Arc<AtomicBool>,
+    inventory: Arc<ThreadInventory>,
     turns: Arc<Mutex<Vec<Value>>>,
     held: Arc<Mutex<Option<Vec<Value>>>>,
     drop_queue_reply: Arc<AtomicBool>,
+    first_input: Arc<OnceCell<()>>,
 ) -> io::Result<()> {
     let Ok(mut socket) = accept_async(stream).await else {
         return Ok(());
@@ -195,10 +207,10 @@ async fn respond(
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text)?;
         let params = &request["params"];
-        let threads: Vec<String> = match std::fs::read(&inventory) {
+        let threads: Vec<String> = match std::fs::read(&inventory.path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if loaded.load(Ordering::Acquire) { vec![session.clone()] } else { Vec::new() }
+                if inventory.loaded.load(Ordering::Acquire) { vec![session.clone()] } else { Vec::new() }
             }
             Err(error) => return Err(error),
         };
@@ -218,7 +230,7 @@ async fn respond(
             "initialized" => continue,
             "initialize" => json!({}),
             "thread/start" => {
-                loaded.store(true, Ordering::Release);
+                inventory.loaded.store(true, Ordering::Release);
                 json!({"thread":{"id":session}})
             }
             "thread/loaded/list" => json!({"data":threads}),
@@ -276,6 +288,8 @@ async fn respond(
             "turn/steer" if busy && params["expectedTurnId"] == ACTIVE_TURN => {
                 let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
                 if !discards_input(body) {
+                    let thread = params["threadId"].as_str().unwrap_or(&session);
+                    run_first_input_hook(&first_input, thread).await?;
                     turns.lock().await[0]["items"]
                         .as_array_mut()
                         .ok_or_else(invalid)?
@@ -303,11 +317,11 @@ async fn respond(
             .await
             .map_err(io::Error::other)?;
         if let Some(params) = accepted {
-            start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params).await?;
+            start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params, &first_input).await?;
         }
     }
     if let Some(params) = queued {
-        start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params).await?;
+        start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params, &first_input).await?;
     }
     Ok(())
 }
@@ -318,8 +332,10 @@ async fn start_queued_input(
     session: &str,
     turns: &Mutex<Vec<Value>>,
     params: &Value,
+    first_input: &OnceCell<()>,
 ) -> io::Result<()> {
     let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+    run_first_input_hook(first_input, session).await?;
     let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
         .arg("hook-receipt")
         .stdin(Stdio::piped())
@@ -415,4 +431,27 @@ pub(super) async fn start(
         println!("App Server stderr stayed in the private log");
     }
     Ok(member.with_identity("codex", session))
+}
+
+async fn run_first_input_hook(first_input: &OnceCell<()>, session: &str) -> io::Result<()> {
+    first_input
+        .get_or_try_init(|| async {
+            let Some(hook) = env::var_os("AZAMI_E2E_CODEX_FIRST_INPUT_HOOK") else {
+                return Ok(());
+            };
+            let status = Command::new("/bin/sh")
+                .arg(hook)
+                .arg(session)
+                .kill_on_drop(true)
+                .status()
+                .await?;
+            if !status.success() {
+                return Err(io::Error::other(format!(
+                    "Codex first-input hook exited {status}"
+                )));
+            }
+            Ok(())
+        })
+        .await
+        .map(|_| ())
 }

@@ -53,6 +53,7 @@ impl Session {
         for name in ["config", "data", "state", "cache", "runtime"] {
             fs::create_dir(root.join(name))?;
         }
+        write_codex_first_input_hook(&root, &executable)?;
         Self::start_server(executable, root, deadline).await
     }
 
@@ -82,27 +83,12 @@ impl Session {
                     }
                     let launch = |command| -> std::pin::Pin<
                         Box<dyn std::future::Future<Output = Result<()>> + '_>,
-                    > { Box::pin(host.launch(&pane, command)) };
-                    let member = provider
+                    > {
+                        Box::pin(host.launch_substitute(&pane, command))
+                    };
+                    provider
                         .start_in_with(world, name, &launch, environment)
-                        .await?;
-                    let agent = provider.terminal_agent();
-                    let session = member
-                        .session_id()
-                        .ok_or_else(|| io::Error::other("missing fixture conversation"))?;
-                    host.invoke(&[
-                        "pane",
-                        "report-agent-session",
-                        &pane,
-                        "--source",
-                        &format!("herdr:{agent}"),
-                        "--agent",
-                        agent,
-                        "--agent-session-id",
-                        session,
-                    ])
-                    .await?;
-                    Ok(member)
+                        .await
                 })
             }));
         Ok((world, host))
@@ -176,7 +162,7 @@ impl Session {
         pane: &str,
     ) -> Result<Member> {
         let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
-            Box::pin(self.launch(pane, command))
+            Box::pin(self.launch_substitute(pane, command))
         };
         provider.start_in(world, name, &launch).await
     }
@@ -190,36 +176,47 @@ impl Session {
         session: &str,
     ) -> Result<Member> {
         let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
-            Box::pin(self.launch(pane, command))
+            Box::pin(self.launch_substitute(pane, command))
         };
         provider
             .start_in_session(world, name, &launch, session)
             .await
     }
 
-    pub(super) async fn report_conversation(
-        &self,
-        provider: &Provider,
-        pane: &str,
-        member: &Member,
-    ) -> Result<()> {
-        let agent = provider.terminal_agent();
-        let session = member
-            .session_id()
-            .ok_or_else(|| io::Error::other("missing fixture conversation"))?;
-        self.invoke(&[
-            "pane",
-            "report-agent-session",
-            pane,
-            "--source",
-            &format!("herdr:{agent}"),
-            "--agent",
-            agent,
-            "--agent-session-id",
-            session,
-        ])
-        .await?;
-        Ok(())
+    pub(super) async fn launch_substitute(&self, pane: &str, mut command: Command) -> Result<()> {
+        // Claude 2.1.358 reports at SessionStart before Herdr 0.9.5 detects the agent.
+        // See docs/experiments/herdr/claude-initial-adoption.md; recheck this order with --real.
+        let launch_value = |name: &str| {
+            command.as_std().get_envs().find_map(|(key, value)| {
+                (key == name)
+                    .then_some(value)
+                    .flatten()
+                    .and_then(OsStr::to_str)
+            })
+        };
+        if let Some(session) = launch_value("CLAUDE_CODE_SESSION_ID") {
+            let source = launch_value("AZAMI_E2E_CLAUDE_SESSION_SOURCE")
+                .ok_or_else(|| io::Error::other("missing Claude fixture SessionStart source"))?;
+            self.invoke(&[
+                "pane",
+                "report-agent-session",
+                pane,
+                "--source",
+                "herdr:claude",
+                "--agent",
+                "claude",
+                "--agent-session-id",
+                session,
+                "--session-start-source",
+                source,
+            ])
+            .await?;
+        }
+        command.env(
+            "AZAMI_E2E_CODEX_FIRST_INPUT_HOOK",
+            self.root.join("codex-first-input.sh"),
+        );
+        self.launch(pane, command).await
     }
 
     pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
@@ -624,4 +621,18 @@ async fn send_prompt(
         }
     }
     Ok(())
+}
+
+fn write_codex_first_input_hook(root: &Path, herdr: &Path) -> io::Result<()> {
+    // Codex 0.180.0 on Herdr 0.9.5 first reports after input, alongside a pane update.
+    // See docs/experiments/herdr/idle-agent-session-registration.md; recheck with --real.
+    let mut hook = fs::File::create(root.join("codex-first-input.sh"))?;
+    writeln!(hook, "set -eu")?;
+    writeln!(hook, r#"test -S "${{HERDR_SOCKET_PATH:?}}""#)?;
+    write_shell_word(&mut hook, herdr.as_os_str())?;
+    writeln!(
+        hook,
+        r#" pane report-agent-session "$HERDR_PANE_ID" --source herdr:codex --agent codex --session-start-source startup --agent-session-id "$1""#,
+    )?;
+    writeln!(hook, r#"printf '\033]2;Codex conversation\007' > /dev/tty"#)
 }

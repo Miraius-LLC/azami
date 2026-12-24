@@ -197,10 +197,9 @@ async fn run_one(
                 Box<dyn std::future::Future<Output = Result<()>> + '_>,
             > {
                 command.current_dir(directory.path());
-                Box::pin(host.launch(&outside, command))
+                Box::pin(host.launch_substitute(&outside, command))
             };
-        let member = second.start_in(&world, label, &launch).await?;
-        host.report_conversation(second, &outside, &member).await?;
+        let _member = second.start_in(&world, label, &launch).await?;
         host.invoke(&["pane", "send-keys", &pane, "l"]).await?;
         if let Err(error) = host
             .invoke(&[
