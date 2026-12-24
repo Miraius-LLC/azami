@@ -882,10 +882,7 @@ fn picker(
                 (PaneState::SessionChanged, _) => ("?", "herdr-picker-session-badge", Ink::Yellow),
                 (PaneState::RepoUnverified, _) => ("?", "herdr-picker-repo-badge", Ink::Yellow),
                 (PaneState::Stale, _) => ("?", "herdr-picker-stale", Ink::Yellow),
-                (_, Activity::Idle) => ("○", "herdr-picker-activity-idle", Ink::Green),
-                (_, Activity::Working) => ("▶", "herdr-picker-activity-working", Ink::Blue),
-                (_, Activity::Blocked) => ("△", "herdr-picker-blocked-badge", Ink::Yellow),
-                (_, Activity::Unknown) => ("?", "herdr-picker-activity-unknown", Ink::Muted),
+                (_, activity) => activity_badge(activity),
             };
             canvas.selected = focus;
             let attr = if focus {
@@ -1337,12 +1334,7 @@ fn teams(
             .map(|member| {
                 let state = match member.activity {
                     MemberActivity::Stale => ("?", "herdr-picker-stale", Ink::Yellow),
-                    MemberActivity::Available(activity) => match activity {
-                        Activity::Working => ("▶", "herdr-picker-activity-working", Ink::Blue),
-                        Activity::Idle => ("○", "herdr-picker-activity-idle", Ink::Green),
-                        Activity::Blocked => ("△", "herdr-picker-blocked-badge", Ink::Yellow),
-                        Activity::Unknown => ("?", "herdr-picker-activity-unknown", Ink::Muted),
-                    },
+                    MemberActivity::Available(activity) => activity_badge(activity),
                     _ => ("?", "herdr-picker-unavailable", Ink::Muted),
                 };
                 (role_label(member.role_id, member.is_coordinator), state)
@@ -1581,6 +1573,16 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
     }
 }
 
+fn activity_badge(activity: Activity) -> (&'static str, &'static str, Ink) {
+    match activity {
+        Activity::Idle => ("○", "herdr-picker-activity-idle", Ink::Green),
+        Activity::Working => ("▶", "herdr-picker-activity-working", Ink::Blue),
+        Activity::Blocked => ("△", "herdr-picker-blocked-badge", Ink::Yellow),
+        Activity::Done => ("✓", "herdr-picker-activity-done", Ink::Green),
+        Activity::Unknown => ("?", "herdr-picker-activity-unknown", Ink::Muted),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1691,6 +1693,16 @@ mod tests {
         )
         .unwrap();
         String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn completed_turn_has_its_own_activity_badge() {
+        let (marker, label, _) = activity_badge(Activity::observed(Some("done")));
+        assert_eq!((marker, label), ("✓", "herdr-picker-activity-done"));
+        let (marker, label, _) = activity_badge(Activity::observed(Some("idle")));
+        assert_eq!((marker, label), ("○", "herdr-picker-activity-idle"));
+        let (marker, label, _) = activity_badge(Activity::observed(Some("unreported")));
+        assert_eq!((marker, label), ("?", "herdr-picker-activity-unknown"));
     }
 
     #[test]

@@ -26,3 +26,5 @@ disable-model-invocation: true
   `azami node add SERVER`. To change the socket saved by an existing service,
   run `azami node delete` first, then install with the new socket.
   Receipts are retained. The Node needs a new approval.
+- In a seated stock Codex pane, avoid `/clear`. Herdr may still report the
+  old conversation until the next turn, which can delay deliveries.

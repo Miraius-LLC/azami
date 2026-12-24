@@ -25,7 +25,7 @@ pub use connection::{
     WorkerLifecycle, run_connection, run_connection_with_host, run_connection_with_input_gate,
     run_connection_with_input_gate_and_receipts, run_connection_with_observation_sources,
     run_connection_with_worker_and_receipts, run_connection_with_worker_and_receipts_observed,
-    run_managed_connection,
+    run_managed_connection, transient_worker_connection_failure,
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,

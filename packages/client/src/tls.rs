@@ -11,6 +11,9 @@ use rustls::{
 
 use crate::ClientError;
 
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
+
 #[allow(
     deprecated,
     reason = "Use the workspace's Rustls crypto provider explicitly"

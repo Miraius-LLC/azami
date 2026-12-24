@@ -1,0 +1,15 @@
+case	first_ms	warm_attempts	warm_failures	p50_ms	p95_ms	min_ms	max_ms
+agent-create-codex	85.85	10	0	82.82	87.68	77.77	87.68
+setup	51.73	10	0	44.77	46.24	43.73	46.24
+plugin-install	67.84	20	0	76.20	85.35	66.37	85.43
+task-create	17.61	20	0	13.59	15.50	12.57	16.14
+task-write	13.35	20	0	12.58	13.23	11.50	14.78
+task-close	14.40	20	0	12.64	14.01	11.60	14.95
+task-cancel	14.29	20	0	12.84	14.04	12.09	15.70
+message-write	27.83	20	0	20.73	26.03	19.50	29.69
+team-close-subscribed	66.69	10	0	39.94	45.98	34.46	45.98
+node-add-registered	308.25	3	0	286.98	295.72	282.20	295.72
+node-add-current	170.26	3	0	164.66	171.03	163.19	171.03
+worker-restart	324.84	3	0	321.26	327.08	321.00	327.08
+worker-stop	170.96	3	0	160.64	175.75	153.94	175.75
+node-delete-stopped	226.17	3	0	223.09	227.66	209.12	227.66
