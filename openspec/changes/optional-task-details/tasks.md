@@ -7,4 +7,4 @@
 
 - [x] 2.1 Verify omission and supplied text, exact retries and notifications on both Ledger backends.
 - [x] 2.2 Try opening and replaying the resulting SQLite Ledger with the preceding Server.
-- [ ] 2.3 Verify the workspace and update the public help and documentation.
+- [x] 2.3 Verify the workspace and update the public help and documentation.
