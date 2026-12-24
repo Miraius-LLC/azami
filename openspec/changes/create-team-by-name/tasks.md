@@ -6,4 +6,4 @@
 ## 2. Verification
 
 - [x] 2.1 Exercise name-only creation, an unlabeled or duplicate label, an explicit Formation, a lost response, and a native window without Herdr. Verify that a new seat can receive a Task.
-- [ ] 2.2 Confirm existing follow-on behavior and run the SQLite, PostgreSQL 19, workspace, and strict OpenSpec checks.
+- [x] 2.2 Confirm existing follow-on behavior and run the SQLite, PostgreSQL 19, workspace, and strict OpenSpec checks.
