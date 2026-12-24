@@ -65,6 +65,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let runner = env::current_exe()?;
                 let default_binary = runner.with_file_name("azami");
                 let binary = binary.unwrap_or(&default_binary);
+                let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
                 if available.len() < 2 {
@@ -76,7 +77,6 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         println!("SKIP {selection}: the scenario requires controlled turn and Receipt signals.");
                         return Ok(ExitCode::from(77));
                     }
-                    let peer = runner.with_file_name("azami-e2e-peer");
                     let mut world = World::start(binary, &peer).await?;
                     message::run(selection, &mut world).await?;
                     world.finish().await?;
@@ -84,7 +84,6 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 let mut failed = false;
                 if selection == "task/create" && mode == AgentMode::Real {
-                    let peer = runner.with_file_name("azami-e2e-peer");
                     for (index, recipient) in available.iter().enumerate() {
                         let coordinator = available[(index + 1) % available.len()];
                         println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
@@ -103,7 +102,6 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                             "Running ordinary terminals ({mode:?}): {} and {}",
                             provider_a.name, provider_b.name
                         );
-                        let peer = runner.with_file_name("azami-e2e-peer");
                         if selection.starts_with("member/") || selection == "team/close" {
                             departures(selection, binary, &peer, provider_b, provider_a).await?;
                             continue;
@@ -118,7 +116,6 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         } else {
                             let mut a = provider_a.start(&world, "a").await?;
                             let mut b = provider_b.start(&world, "b").await?;
-                            a.await_targets(2).await?;
                             task::run(selection, &world, provider_a, &mut a, &mut b).await?;
                             a.stop().await?;
                             b.stop().await?;

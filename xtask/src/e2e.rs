@@ -573,12 +573,12 @@ fn run_scene(
     let event_success = record_events(&stdout, events, event_totals);
     let checked = calls != 0;
     let seconds = started.elapsed().as_secs_f64();
-    let omitted = stdout
-        .lines()
-        .chain(stderr.lines())
-        .find(|line| line.starts_with("SKIP "));
-    if output.status.code() == Some(77) || (output.status.success() && omitted.is_some()) {
-        let reason = omitted.unwrap_or("scene prerequisites are unavailable");
+    if output.status.code() == Some(77) {
+        let reason = stdout
+            .lines()
+            .chain(stderr.lines())
+            .find(|line| line.starts_with("SKIP "))
+            .unwrap_or("scene prerequisites are unavailable");
         println!("SKIP {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
         return Ok((SceneResult::Skipped, checked));
     }
@@ -706,6 +706,28 @@ mod tests {
         ));
         assert_eq!((totals[0].passed, totals[0].checked), (4, 4));
         assert_eq!((totals[1].passed, totals[1].checked), (1, 3));
+    }
+
+    #[test]
+    fn provider_omission_does_not_skip_a_working_scene() -> io::Result<()> {
+        const FIXTURE: &str = "AZAMI_E2E_PROVIDER_OMISSION_FIXTURE";
+        if std::env::var_os(FIXTURE).is_some() {
+            println!("SKIP unavailable provider");
+            println!("CHECK team_alive BEGIN");
+            println!("CHECK team_alive PASS");
+            return Ok(());
+        }
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "e2e::tests::provider_omission_does_not_skip_a_working_scene",
+                "--nocapture",
+            ])
+            .env(FIXTURE, "1");
+        let (result, checked) = run_scene(command, "provider omission", &[], &mut [])?;
+        assert!(matches!(result, SceneResult::Passed) && checked);
+        Ok(())
     }
 
     #[test]

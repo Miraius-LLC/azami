@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::world::{departure::*, formation::SeatedTeam};
-use crate::{Result, providers::Provider};
+use crate::{Result, providers::Provider, team::verify_closed_team};
 
 pub(crate) async fn run(
     binary: &Path,
@@ -21,10 +21,7 @@ pub(crate) async fn run(
         ..
     } = Fixture::start(binary, peer, sender, receiver).await?;
     a.invoke(&["team", "close", "departing"], None).await?;
-    let history = a.invoke(&["team", "show", &team], None).await?;
-    let status = &history["result"]["contexts"][0]["result"];
-    assert_eq!(status["team_id"], team, "{history}");
-    assert_eq!(status["ended"], true, "{history}");
+    verify_closed_team(&mut a, &team).await?;
     assert_unseated(&mut a).await?;
     assert_unseated(&mut b).await?;
     paused.resume()?;

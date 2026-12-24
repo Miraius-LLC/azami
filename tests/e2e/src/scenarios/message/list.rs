@@ -1,9 +1,13 @@
 use std::{io, time::Duration};
 
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 use super::{Envelope, only_message, rows};
-use crate::{Member, Result, team::TeamCheck};
+use crate::{
+    Member, Result,
+    team::{TeamCheck, wait_for_message_receipts},
+    world::departure::wait_for_departure,
+};
 
 pub const EVENTS: [&str; 3] = [
     "replies-before-receipts",
@@ -20,65 +24,13 @@ async fn sent(member: &mut Member, team: &str, undelivered: bool) -> Result<serd
 }
 
 pub(super) async fn delivered_batch(sender: &mut Member, team: &str, ids: &[&str]) -> Result<()> {
-    // The input notification can precede publication of the delivery result.
-    timeout_at(Instant::now() + Duration::from_secs(8), async {
-        loop {
-            let response = sent(sender, team, false).await?;
-            let sent = rows(&response, "/messages")?;
-            let mut complete = true;
-            for id in ids {
-                let row = only_message(sent, id)?;
-                match row["delivery_stage"].as_str() {
-                    Some("handed_off" | "started") => {}
-                    Some("waiting" | "awaiting_confirmation") => complete = false,
-                    _ => {
-                        return Err(io::Error::other(format!(
-                            "Unexpected sent Message state: {row}"
-                        ))
-                        .into());
-                    }
-                }
-            }
-            if complete {
-                return Ok(());
-            }
-        }
-    })
-    .await
-    .map_err(|_| {
-        io::Error::other(format!(
-            "Messages {:?} stayed pending in the sender's list",
-            ids
-        ))
-    })?
+    let deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_message_receipts(sender, team, ids, deadline, false, |_| Ok(())).await
 }
 
 pub(super) async fn started(sender: &mut Member, team: &str, ids: &[&str]) -> Result<()> {
-    timeout_at(Instant::now() + Duration::from_secs(8), async {
-        loop {
-            let output = sent(sender, team, false).await?;
-            let rows = rows(&output, "/messages")?;
-            let stages = ids
-                .iter()
-                .map(|id| only_message(rows, id).map(|row| row["delivery_stage"].as_str()))
-                .collect::<Result<Vec<_>>>()?;
-            if stages.iter().all(|stage| *stage == Some("started")) {
-                return Ok(());
-            }
-            if stages.iter().any(|stage| {
-                !matches!(
-                    stage,
-                    Some("started" | "waiting" | "handed_off" | "awaiting_confirmation")
-                )
-            }) {
-                return Err(
-                    io::Error::other(format!("Unexpected delivery stages: {stages:?}")).into(),
-                );
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other("A released Message receipt did not confirm turn start"))?
+    let deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_message_receipts(sender, team, ids, deadline, true, |_| Ok(())).await
 }
 
 pub(super) async fn awaiting_pickup(sender: &mut Member, team: &str, id: &str) -> Result<()> {
@@ -203,23 +155,8 @@ async fn scenario(
     println!("EVENT BEGIN {absent}");
     let target = crate::world::departure::ready_target(world, disappearing).await?;
     disappearing.end_conversation().await?;
-    timeout_at(Instant::now() + Duration::from_secs(8), async {
-        loop {
-            let inventory = lead.invoke(&["pane", "list"], None).await?;
-            if super::inventory_targets(&inventory)?
-                .iter()
-                .all(|row| row["target_id"] != target)
-            {
-                return Result::Ok(());
-            }
-        }
-    })
-    .await
-    .map_err(|_| {
-        io::Error::other(format!(
-            "Departed target {target} remained in the inventory"
-        ))
-    })??;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_departure(lead, deadline, &target).await?;
     let pending = "Keep this note pending for the absent conversation.";
     super::write::waits_for_disappeared(
         lead,

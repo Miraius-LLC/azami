@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
-use crate::{Member, Result, World, providers::Provider};
+use crate::{Member, Result, World, providers::Provider, team::wait_for_message_receipts};
 
 pub(crate) const PENDING: &str = "Departure fixture: pending before the seat change.";
 pub(crate) const BEFORE: &str = "Departure fixture: received before the seat change.";
@@ -241,8 +241,12 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
         .await?
 }
 
-pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &str) -> Result<()> {
-    timeout_at(world.deadline, async {
+pub(crate) async fn wait_for_departure(
+    sender: &mut Member,
+    deadline: Instant,
+    id: &str,
+) -> Result<()> {
+    timeout_at(deadline, async {
         loop {
             let view = sender.invoke(&["pane", "list"], None).await?;
             if target_rows(&view)?.iter().all(|row| row["target_id"] != id) {
@@ -252,7 +256,7 @@ pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &
         }
     })
     .await
-    .map_err(|_| io::Error::other("departed terminal remained ready"))?
+    .map_err(|_| io::Error::other(format!("departed target {id} remained in the inventory")))?
 }
 
 pub(crate) fn target_rows(response: &Value) -> Result<&[Value]> {
@@ -324,21 +328,12 @@ pub(crate) async fn confirm_delivery(
     id: &str,
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        let row = message_receipt(member, team, recipient, id).await?;
-        match row["delivery_stage"].as_str() {
-            Some("handed_off" | "started") => return Ok(()),
-            Some("waiting" | "awaiting_confirmation") if Instant::now() < deadline => {
-                tokio::task::yield_now().await;
-            }
-            _ => {
-                return Err(io::Error::other(format!(
-                    "Message entered the new conversation, but the sender sees: {row}"
-                ))
-                .into());
-            }
-        }
-    }
+    wait_for_message_receipts(member, team, &[id], deadline, false, |row| {
+        assert_eq!(row["recipient_team_id"], team, "{row}");
+        assert_eq!(row["recipient_member_id"], recipient, "{row}");
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn deliver_new(

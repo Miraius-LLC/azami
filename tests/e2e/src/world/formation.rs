@@ -5,7 +5,7 @@ use std::io;
 
 use crate::{
     Member, Result, World,
-    team::{Seat, TeamCheck, assert_team_alive},
+    team::{Seat, TeamCheck, assert_team_alive, verify_closed_team},
 };
 
 use super::departure::{assert_unseated, ready_seating_target};
@@ -101,10 +101,7 @@ impl SeatedTeam {
     pub async fn close(&self, windows: &mut [Member; crate::counts::TEAM_WINDOWS]) -> Result<()> {
         let [lead, ..] = windows;
         lead.invoke(&["team", "close", &self.id], None).await?;
-        let history = lead.invoke(&["team", "show", &self.id], None).await?;
-        let status = &history["result"]["contexts"][0]["result"];
-        assert_eq!(status["team_id"], self.id, "{history}");
-        assert_eq!(status["ended"], true, "{history}");
+        verify_closed_team(lead, &self.id).await?;
         for window in windows {
             assert_unseated(window).await?;
         }
