@@ -5328,7 +5328,7 @@ mod worker_connection {
             added["result"]["added"][0]["node_id"],
             remote_registration.node_id
         );
-        let call = |pane: &str, arguments: &[&str]| {
+        let invoke_from = |pane: &str, options: &[&str], arguments: &[&str]| {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
@@ -5336,10 +5336,11 @@ mod worker_connection {
                 .env("HERDR_PANE_ID", pane)
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-                .arg("--json")
+                .args(options)
                 .args(arguments);
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
+        let call = |pane: &str, arguments: &[&str]| invoke_from(pane, &["--json"], arguments);
         let name_only_from_seat = call("lead-pane", &["team", "create", "no-source-formation"])
             .await
             .unwrap();
@@ -5349,7 +5350,36 @@ mod worker_connection {
         );
         let failure: serde_json::Value =
             serde_json::from_slice(&name_only_from_seat.stderr).unwrap();
-        assert_eq!(failure["code"], "source_formation_mismatch");
+        assert_eq!(failure["code"], "team_create_window_seated");
+        assert_eq!(
+            failure["next_commands"],
+            serde_json::json!(["azami team create no-source-formation"])
+        );
+        let reason = failure["message"].as_str().unwrap();
+        assert!(
+            reason.contains("enrolled-team") && reason.contains("lead"),
+            "{reason}"
+        );
+        assert!(reason.contains("new, unseated window"), "{reason}");
+        for (language, expected) in [
+            ("en", "new, unseated window"),
+            ("ja", "まだ席のない新しい窓"),
+        ] {
+            let refused = invoke_from(
+                "lead-pane",
+                &["--lang", language],
+                &["team", "create", "no-source-formation"],
+            )
+            .await
+            .unwrap();
+            assert_eq!(refused.status.code(), Some(5), "{refused:?}");
+            let reason = String::from_utf8(refused.stderr).unwrap();
+            assert!(reason.contains(expected), "{reason}");
+            assert!(
+                reason.contains("enrolled-team") && reason.contains("lead"),
+                "{reason}"
+            );
+        }
         let follow_on = invoke(
             &["--json"],
             "enrolled-follow-on",
@@ -5404,6 +5434,43 @@ mod worker_connection {
             .unwrap();
         assert_eq!(second.teams[0].team_name.as_deref(), Some("enrolled-team"));
         assert!(second.next_page_token.is_empty());
+        let multiple = call("lead-pane", &["team", "create", "multiple-seats"])
+            .await
+            .unwrap();
+        assert_eq!(multiple.status.code(), Some(5), "{multiple:?}");
+        let multiple: serde_json::Value = serde_json::from_slice(&multiple.stderr).unwrap();
+        assert_eq!(multiple["code"], "team_create_window_seated");
+        let reason = multiple["message"].as_str().unwrap();
+        assert!(
+            reason.contains("enrolled-team") && reason.contains("enrolled-follow-on"),
+            "{reason}"
+        );
+
+        let added_local = call(
+            "lead-pane",
+            &[
+                "member",
+                "add",
+                "--team",
+                &status.run_id,
+                "--new-role",
+                "local-peer@verify desk",
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(added_local.status.success(), "{added_local:?}");
+        let member = call("verify-pane", &["team", "create", "non-coordinator"])
+            .await
+            .unwrap();
+        assert_eq!(member.status.code(), Some(5), "{member:?}");
+        let member: serde_json::Value = serde_json::from_slice(&member.stderr).unwrap();
+        assert_eq!(member["code"], "team_create_window_seated");
+        let reason = member["message"].as_str().unwrap();
+        assert!(
+            reason.contains("enrolled-team") && reason.contains("local-peer"),
+            "{reason}"
+        );
         use azami_client::WorkerObservationOutcome;
         assert_eq!(
             worker
@@ -5471,6 +5538,14 @@ mod worker_connection {
             custom_team.seat_binding(&lead).unwrap().pane_id,
             "test-pane"
         );
+        let closed = call("test-pane", &["team", "close", &custom_id.0])
+            .await
+            .unwrap();
+        assert!(closed.status.success(), "{closed:?}");
+        let after_close = call("test-pane", &["team", "create", "after-close"])
+            .await
+            .unwrap();
+        assert!(after_close.status.success(), "{after_close:?}");
 
         let invalid = call(
             "docs-pane",

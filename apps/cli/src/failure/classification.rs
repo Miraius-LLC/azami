@@ -37,6 +37,9 @@ impl Failure {
             Self::TeamCreateSeatsWithoutFormation => {
                 ("invalid_arguments", false, "azami member add --help", 2)
             }
+            Self::TeamCreateWindowSeated { next, .. } => {
+                ("team_create_window_seated", false, next.as_str(), 5)
+            }
             Self::TeamNameInvalid { subcommand } => (
                 "invalid_arguments",
                 false,
