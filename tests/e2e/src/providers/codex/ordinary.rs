@@ -158,6 +158,15 @@ pub(super) async fn prepare_host(
         command
     };
     codex::configure(&mut command, &profile, directory, model.address)?;
+    // Herdr types into the composer. Keep that text separate from the Enter
+    // which submits it in the disposable agent profile.
+    use std::io::Write as _;
+    writeln!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(profile.join("config.toml"))?,
+        "\n[tui]\ndisable_paste_burst = true"
+    )?;
     install_hooks(world, directory, &profile, &policy, &command).await?;
     Ok(crate::real::HostConversation {
         command,
