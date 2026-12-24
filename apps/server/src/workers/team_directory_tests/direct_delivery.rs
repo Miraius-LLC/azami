@@ -5349,8 +5349,8 @@ async fn verify_committed_seating_cleanup(url: &str) {
 
     let team = RunId("run:cleanup-placement".into());
     let lead = MemberId("leader".into());
-    let original = MemberId("first-reviewer".into());
-    let replacement = MemberId("second-reviewer".into());
+    let original = MemberId("reviewer".into());
+    let replacement = original.clone();
     let lead_role = RoleId("lead".into());
     let review = RoleId("review".into());
     let binding = |pane: &str| SeatBinding {
@@ -5360,7 +5360,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
         window_id: None,
     };
     let mut pending_at_restart = String::new();
-    Fixture::with_database(url).await.run(async |fixture| {
+    Fixture::with_notice_renderer(url, Some(|_, _, _, _, _| None)).await.run(async |fixture| {
         let transport = &fixture.transport;
         let storage = &transport.storage;
         let actor = SeatingActor::Operator { operator_id: "operator".into() };
@@ -5369,7 +5369,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
             InitialSeating {
                 start: RunStart {
                     definition: FormationDefinition::from_toml(
-                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n[[roles]]\nid = 'backup'\n",
                     ).unwrap(),
                     definition_digest: "fixture".into(),
                     azami_version: "test".into(),
@@ -5415,7 +5415,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
 
         transport.connections.connect(
             "node", "cleanup-generation", WorkerResources::default(),
-            vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+            vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into(), WORKER_OBSERVATIONS_CAPABILITY.into()],
         );
         let mut stream = transport.connections.subscribe("node", "cleanup-generation").unwrap();
         let (_, gate) = transport.connections.direct_gate("node").unwrap();
@@ -5432,27 +5432,33 @@ async fn verify_committed_seating_cleanup(url: &str) {
             }, None);
         };
         let old = send(&original).await;
-        let unclaimed = send(&original).await;
+        let closing_notice = "delivery:message:team-close-notice:cleanup-test";
         assert!(claim(&old, &original).await.is_some());
+        issue(closing_notice, first_placement.clone(), &original);
+        assert_eq!(next(&mut stream).await.delivery_id, closing_notice);
         issue(&old, first_placement, &original);
         assert_eq!(next(&mut stream).await.delivery_id, old);
 
         let held = gate.lock().await;
-        let vacate = [SeatingChange::Vacate { role: review.clone(), member: original.clone() }];
-        let deleted = transport.lifecycle.apply_seating_plan(
-            &SeatingCommand { run: &team, command_id: "cleanup-delete", occurred_at: 2, actor: &actor },
-            &start.projection.seating_revision(&vacate), &vacate, |_| true,
-        ).await.unwrap();
-        transport.wake_committed_seating(deleted.sequences.first());
-        assert!(claim(&unclaimed, &original).await.is_none());
-
-        let add = [SeatingChange::Add {
-            role: review.clone(), member: replacement.clone(), binding: binding("review"),
+        let backup = RoleId("backup".into());
+        let reseat = [SeatingChange::Reseat {
+            source: review.clone(), destination: backup.clone(),
+            member: original.clone(), binding: binding("review"),
         }];
-        transport.lifecycle.apply_seating_plan(
-            &SeatingCommand { run: &team, command_id: "cleanup-add", occurred_at: 3, actor: &actor },
-            &deleted.projection.seating_revision(&add), &add, |_| true,
+        let moved = transport.lifecycle.apply_seating_plan(
+            &SeatingCommand { run: &team, command_id: "cleanup-away", occurred_at: 2, actor: &actor },
+            &start.projection.seating_revision(&reseat), &reseat, |_| true,
         ).await.unwrap();
+
+        let reseat = [SeatingChange::Reseat {
+            source: backup, destination: review.clone(),
+            member: replacement.clone(), binding: binding("review"),
+        }];
+        let returned = transport.lifecycle.apply_seating_plan(
+            &SeatingCommand { run: &team, command_id: "cleanup-return", occurred_at: 3, actor: &actor },
+            &moved.projection.seating_revision(&reseat), &reseat, |_| true,
+        ).await.unwrap();
+        transport.wake_committed_seating(returned.sequences.first());
         let new_placement = remember_window(&replacement).await;
         let fresh = send(&replacement).await;
         assert!(claim(&fresh, &replacement).await.is_some());
@@ -5460,10 +5466,50 @@ async fn verify_committed_seating_cleanup(url: &str) {
         // the old cleanup acquires its gate.
         issue(&fresh, new_placement, &replacement);
         assert_eq!(next(&mut stream).await.delivery_id, fresh);
+        let observe_review = |generation: &str| {
+            transport.connections.report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "review".into(),
+                                window_id: Some("same-window".into()),
+                                session: ObservedSession {
+                                    session_id: "review".into(),
+                                    ..Default::default()
+                                }.into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            ).unwrap();
+        };
+        observe_review("cleanup-generation");
+        let waiting = send(&replacement).await;
+        let (notice_reached, notice_wait) = tokio::sync::oneshot::channel();
+        *transport.direct_dispatch.before_pending_window_notice.lock().unwrap() = Some(notice_reached);
+        transport.direct_dispatch.fail_pending_window_notice.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(held);
         let withdrawal = next(&mut stream).await;
         assert_eq!(withdrawal.action.as_known(), Some(DeliveryAction::WithdrawDirect));
         assert_eq!(withdrawal.delivery_id, old);
+        let delivery = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await.expect("ordinary Message must be offered despite the failed window notice")
+            .unwrap().unwrap();
+        assert_eq!(delivery.action.as_known(), Some(DeliveryAction::DirectHandOff));
+        assert_eq!(delivery.delivery_id, waiting);
+        let release_notice = tokio::time::timeout(Duration::from_secs(3), notice_wait)
+            .await.expect("window notice must still be attempted").unwrap();
+        let after_dispatch = tokio::time::timeout(Duration::from_secs(1), gate.lock())
+            .await.expect("window notices must not hold the dispatch gate");
+        drop(after_dispatch);
+        release_notice.send(()).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
 
         pending_at_restart = send(&replacement).await;
@@ -5476,9 +5522,17 @@ async fn verify_committed_seating_cleanup(url: &str) {
             }).unwrap())
             .send().await.unwrap().error_for_status().unwrap();
         assert!(claim(&pending_at_restart, &replacement).await.is_none());
-        Fixture::stop_http(&mut fixture.server).await;
         drop(stream);
+        transport.connections.connect(
+            "node", "replacement-generation", WorkerResources::default(),
+            vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into(), WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let mut replacement_stream = transport.connections.subscribe("node", "replacement-generation").unwrap();
+        observe_review("replacement-generation");
         drop(held);
+        transport.push_direct_node("node", None).await;
+        assert!(tokio::time::timeout(Duration::from_millis(250), replacement_stream.next()).await.is_err());
+        Fixture::stop_http(&mut fixture.server).await;
     }).await;
 
     Fixture::start(url, None, None, false)

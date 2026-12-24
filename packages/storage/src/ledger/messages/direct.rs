@@ -90,6 +90,15 @@ const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list for the latest
 const RETAINED_NON_DELIVERY_STATUS_HINT: &str =
     " Check azami message list --sent for the latest status.";
 
+pub(super) const CLOSING_NOTICE_COMMAND_PREFIX: &str = "team-close-notice:";
+
+/// Whether this Delivery addresses a frozen closure destination.
+pub fn is_closing_notice(delivery: &str) -> bool {
+    delivery
+        .strip_prefix("delivery:message:")
+        .is_some_and(|command| command.starts_with(CLOSING_NOTICE_COMMAND_PREFIX))
+}
+
 /// Metadata for rendering the Report header at dispatch.
 pub struct DirectReport {
     pub task: String,
@@ -771,31 +780,41 @@ impl Storage {
         if placements.is_empty() {
             return Ok(HashSet::new());
         }
+        let encoded = encode(placements)?;
         let mut read = self.begin_ledger_read().await?;
-        let result = async {
-            let mut retired = HashSet::new();
-            for placement in placements {
-                let is_retired = query!(&mut read, |conn| {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS (
-                             SELECT 1 FROM azami_ledger_events e
-                             WHERE e.event_id = $1 AND e.sequence < $2
-                               AND NOT EXISTS (SELECT 1 FROM azami_delivery_seats s
-                                   WHERE s.team_id = e.run_id AND s.placement_event_id = e.event_id)
-                         )",
-                    )
-                    .bind(placement)
-                    .bind(before)
-                    .fetch_one(conn)
-                })
-                .map_err(|_| LedgerError::Read)?;
-                if is_retired {
-                    retired.insert(placement.clone());
-                }
-            }
-            Ok(retired)
+        macro_rules! retired_sql {
+            ($ids:literal) => {
+                concat!(
+                    "WITH tracked(id) AS (", $ids, ")
+                     SELECT e.event_id FROM tracked
+                     JOIN azami_ledger_events e ON e.event_id = tracked.id
+                     WHERE e.sequence < $2 AND NOT EXISTS (
+                         SELECT 1 FROM azami_delivery_seats s
+                         WHERE s.team_id = e.run_id AND s.placement_event_id = e.event_id
+                     )"
+                )
+            };
         }
-        .await;
+        let result = match read.connection() {
+            LedgerConnection::Sqlite(conn) => {
+                sqlx::query_scalar(retired_sql!("SELECT value FROM json_each($1)"))
+                    .bind(&encoded)
+                    .bind(before)
+                    .fetch_all(conn)
+                    .await
+            }
+            LedgerConnection::Postgres(conn) => {
+                sqlx::query_scalar(retired_sql!(
+                    "SELECT jsonb_array_elements_text($1::text::jsonb)"
+                ))
+                .bind(&encoded)
+                .bind(before)
+                .fetch_all(conn)
+                .await
+            }
+        }
+        .map(|rows: Vec<_>| rows.into_iter().collect())
+        .map_err(|_| LedgerError::Read);
         read.finish(result).await.map_err(Into::into)
     }
 

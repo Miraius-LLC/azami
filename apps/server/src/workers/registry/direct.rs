@@ -472,13 +472,17 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
+        dispatch: &Arc<tokio::sync::Mutex<()>>,
         placements: &HashSet<String>,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
+            && Arc::ptr_eq(dispatch, &direct.dispatch)
         {
             for (id, offer) in &mut direct.offered {
-                if placements.contains(&offer.placement) {
+                if placements.contains(&offer.placement)
+                    && !azami_storage::messages::is_closing_notice(id)
+                {
                     offer.withdraw(id, &direct.sender);
                 }
             }

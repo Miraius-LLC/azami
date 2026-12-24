@@ -21,7 +21,7 @@ use super::{
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
 pub use direct::{
     CODEX_HOLD_EXPIRED, CODEX_QUEUED, DELIVERY_BODY_EXPIRED, DirectMessageOutcome,
-    NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeRenderer,
+    NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeRenderer, is_closing_notice,
 };
 
 const PREPARE_MS: i64 = 120_000;

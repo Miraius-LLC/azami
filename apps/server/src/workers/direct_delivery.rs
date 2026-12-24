@@ -591,39 +591,13 @@ impl WorkerTransport {
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
         let dispatcher = self.direct_dispatcher();
         dispatcher.push_node(node, pane, None).await;
-        if let Some(render) = self.window_task_notice_renderer {
+        if self.window_task_notice_renderer.is_some() {
             let node = node.to_owned();
             let pane = pane.map(str::to_owned);
             tokio::spawn(async move {
-                #[cfg(test)]
-                {
-                    let gate = dispatcher
-                        .state
-                        .before_pending_window_notice
-                        .lock()
-                        .unwrap()
-                        .take();
-                    if let Some(gate) = gate {
-                        let (release, wait) = tokio::sync::oneshot::channel();
-                        if gate.send(release).is_ok() {
-                            let _ = wait.await;
-                        }
-                    }
-                }
-                match dispatcher
-                    .storage
-                    .address_pending_window_notices(&node, pane.as_deref(), render)
-                    .await
-                {
-                    Ok(recipients) => {
-                        for recipient in recipients {
-                            dispatcher.push_to(&recipient, None).await;
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "Could not address pending window loss notices");
-                    }
-                }
+                dispatcher
+                    .address_window_notices(&node, pane.as_deref())
+                    .await;
             });
         }
     }
@@ -662,6 +636,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_pending_window_notice:
         Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
+    #[cfg(test)]
+    pub(super) fail_pending_window_notice: AtomicBool,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -857,7 +833,7 @@ impl DirectDispatcher {
         dispatch: Arc<tokio::sync::Mutex<()>>,
         admission: Option<&crate::AdmittedRequest>,
     ) -> bool {
-        let _dispatch = dispatch.lock().await;
+        let guard = dispatch.lock().await;
         let Some(retry) = self.connections.direct_retry(node, generation) else {
             return true;
         };
@@ -875,26 +851,76 @@ impl DirectDispatcher {
             {
                 Ok(retired) => self
                     .connections
-                    .withdraw_retired_direct_placements(node, generation, &retired),
+                    .withdraw_retired_direct_placements(node, generation, &dispatch, &retired),
                 Err(error) => {
                     tracing::warn!(%error, "Could not withdraw retired direct placements");
                     return false;
                 }
-            }
-            if let Some(render) = self.window_notice_renderer
-                && let Err(error) = self
-                    .storage
-                    .address_pending_window_notices(node, None, render)
-                    .await
-            {
-                tracing::warn!(%error, "Could not address pending window loss notices after seating");
-                return false;
             }
             let mut state = retry.lock().expect("direct subscription retry");
             if state.seating_change == Some(before) {
                 state.seating_change = None;
             }
         }
+        let dispatched = self
+            .push_waiting_deliveries(node, pane, generation, guard, admission)
+            .await;
+        if seating_change.is_some() {
+            self.address_window_notices(node, None).await;
+        }
+        dispatched
+    }
+
+    async fn address_window_notices(&self, node: &str, pane: Option<&str>) {
+        let Some(render) = self.window_notice_renderer else {
+            return;
+        };
+        let result = async {
+            #[cfg(test)]
+            {
+                let gate = self
+                    .state
+                    .before_pending_window_notice
+                    .lock()
+                    .unwrap()
+                    .take();
+                if let Some(gate) = gate {
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    if gate.send(release).is_ok() {
+                        let _ = wait.await;
+                    }
+                }
+                if self
+                    .state
+                    .fail_pending_window_notice
+                    .load(Ordering::Relaxed)
+                {
+                    return Err(azami_storage::messages::MessageError::Storage);
+                }
+            }
+            self.storage
+                .address_pending_window_notices(node, pane, render)
+                .await
+        }
+        .await;
+        match result {
+            Ok(recipients) => {
+                for recipient in recipients {
+                    self.push_to(&recipient, None).await;
+                }
+            }
+            Err(error) => tracing::warn!(%error, "Could not address pending window loss notices"),
+        }
+    }
+
+    async fn push_waiting_deliveries(
+        &self,
+        node: &str,
+        pane: Option<&str>,
+        generation: &str,
+        guard: tokio::sync::MutexGuard<'_, ()>,
+        admission: Option<&crate::AdmittedRequest>,
+    ) -> bool {
         let Some(windows) = self.connections.direct_windows(node) else {
             // The first current observation after reconnect will wake dispatch.
             return true;
@@ -1159,7 +1185,7 @@ impl DirectDispatcher {
                 }
             }
         }
-        drop(_dispatch);
+        drop(guard);
         for recipient in notices {
             self.push_to(&recipient, admission.cloned()).await;
         }
