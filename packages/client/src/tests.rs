@@ -510,112 +510,6 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
 }
 
 #[tokio::test]
-async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
-    use std::sync::Mutex;
-
-    use azami_protocol::azami::v1::{
-        EndRunRequest, EndRunResponse, FORMATION_SERVICE_END_RUN_SPEC,
-    };
-
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let router =
-        Router::new()
-            .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(
-                    |State(requests): State<Arc<Mutex<Vec<&'static str>>>>, headers: HeaderMap| async move {
-                        let event = match headers[header::AUTHORIZATION].to_str().unwrap() {
-                            "Bearer fixture-member" => "old handshake",
-                            "Bearer renewed-member" => "renewed handshake",
-                            other => panic!("unexpected credential {other:?}"),
-                        };
-                        requests.lock().unwrap().push(event);
-                        handshake_response(1, 1, 1)
-                    },
-                ),
-            )
-            .route(
-                FORMATION_SERVICE_END_RUN_SPEC.procedure,
-                post(
-                    |State(requests): State<Arc<Mutex<Vec<&'static str>>>>,
-                     headers: HeaderMap,
-                     body: Bytes| async move {
-                        let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
-                        assert_eq!(request.command_id, "fixture-command");
-                        assert_eq!(request.run_id, "fixture-run");
-                        match headers[header::AUTHORIZATION].to_str().unwrap() {
-                            "Bearer fixture-member" => {
-                                requests.lock().unwrap().push("rejected end");
-                                (
-                                    StatusCode::UNAUTHORIZED,
-                                    [(header::CONTENT_TYPE, "application/json")],
-                                    r#"{"code":"unauthenticated","message":"Member credential rejected"}"#,
-                                )
-                                    .into_response()
-                            }
-                            "Bearer renewed-member" => {
-                                requests.lock().unwrap().push("renewed end");
-                                (
-                                    [(header::CONTENT_TYPE, "application/proto")],
-                                    EndRunResponse {
-                                        run_id: request.run_id,
-                                        ..Default::default()
-                                    }
-                                    .encode_to_vec(),
-                                )
-                                    .into_response()
-                            }
-                            other => panic!("unexpected credential {other:?}"),
-                        }
-                    },
-                ),
-            )
-            .fallback(|State(requests): State<Arc<Mutex<Vec<&'static str>>>>| async move {
-                requests.lock().unwrap().push("unexpected RPC");
-                StatusCode::NOT_FOUND
-            })
-            .with_state(requests.clone());
-    let server = TestServer::start(router).await;
-    let client = Client::new(
-        &server.origin,
-        5_000,
-        Credential::Member(SecretString::from("fixture-member")),
-    )
-    .unwrap();
-
-    let command = EndRunRequest {
-        command_id: "fixture-command".into(),
-        run_id: "fixture-run".into(),
-        ..Default::default()
-    };
-    let failure = client.end_run(command.clone()).await.unwrap_err();
-    assert_eq!(failure, ClientError::MemberCredentialRejected);
-    assert_eq!(failure.next_action(), super::RecoveryAction::RestoreMember);
-    assert!(!failure.retry_safe());
-    assert_eq!(*requests.lock().unwrap(), ["old handshake", "rejected end"]);
-
-    let recovered = Client::new(
-        &server.origin,
-        5_000,
-        Credential::Member(SecretString::from("renewed-member")),
-    )
-    .unwrap();
-    assert_eq!(
-        recovered.end_run(command).await.unwrap().run_id,
-        "fixture-run"
-    );
-    assert_eq!(
-        *requests.lock().unwrap(),
-        [
-            "old handshake",
-            "rejected end",
-            "renewed handshake",
-            "renewed end"
-        ]
-    );
-}
-
-#[tokio::test]
 async fn rejects_a_tls_alert_without_sending_http_authorization() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1241,58 +1135,9 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
-#[tokio::test]
-async fn classifies_only_known_run_rejections_as_actionable() {
-    use axum::response::Response as AxumResponse;
-    use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
-
-    use super::EndRunRequest;
-
-    let server = TestServer::start(
-        Router::new()
-            .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|| async { handshake_response(1, 1, 1) }),
-            )
-            .route(
-                FORMATION_SERVICE_END_RUN_SPEC.procedure,
-                post(|body: Bytes| async move {
-                    let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
-                    let (status, code, message) = match request.run_id.as_str() {
-                        "missing" => (
-                            StatusCode::NOT_FOUND,
-                            "not_found",
-                            "unapproved server prose",
-                        ),
-                        "denied" => (
-                            StatusCode::FORBIDDEN,
-                            "permission_denied",
-                            "unapproved server prose",
-                        ),
-                        "invalid" => (
-                            StatusCode::BAD_REQUEST,
-                            "invalid_argument",
-                            "unapproved server prose",
-                        ),
-                        "unknown" => (
-                            StatusCode::BAD_REQUEST,
-                            "failed_precondition",
-                            "unapproved server prose",
-                        ),
-                        rejection => (StatusCode::BAD_REQUEST, "failed_precondition", rejection),
-                    };
-                    AxumResponse::builder()
-                        .status(status)
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(format!(
-                            "{{\"code\":\"{code}\",\"message\":\"{message}\"}}"
-                        )))
-                        .unwrap()
-                }),
-            ),
-    )
-    .await;
-    let client = client(&server.origin);
+#[test]
+fn classifies_only_known_run_rejections_as_actionable() {
+    let client = client("http://127.0.0.1:1");
     for (run, code, exit) in [
         ("missing", "run_not_found", 5),
         ("denied", "run_actor_required", 6),
@@ -1321,14 +1166,14 @@ async fn classifies_only_known_run_rejections_as_actionable() {
         .into_iter()
         .map(|code| (code, code, 5)),
     ) {
-        let error = client
-            .end_run(EndRunRequest {
-                run_id: run.into(),
-                command_id: "end-fixture".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
+        let response = match run {
+            "missing" => ConnectError::not_found("unapproved server prose"),
+            "denied" => ConnectError::permission_denied("unapproved server prose"),
+            "invalid" => ConnectError::invalid_argument("unapproved server prose"),
+            "unknown" => ConnectError::failed_precondition("unapproved server prose"),
+            rejection => ConnectError::failed_precondition(rejection),
+        };
+        let error = client.classify_ledger_write_rpc_error(response, false);
         assert_eq!(error.code(), code);
         assert_eq!(error.exit_code(), exit);
         assert!(!error.retry_safe());
@@ -1418,54 +1263,6 @@ fn run_rejection_reads_recovery_from_a_known_seating_detail() {
         assert_eq!(rejection.next_action(), recovery);
         assert!(!rejection.retry_safe());
     }
-}
-
-#[tokio::test]
-async fn ends_the_requested_run_with_the_operator_credential() {
-    use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
-
-    use super::{EndRunRequest, EndRunResponse};
-
-    let server = TestServer::start(
-        Router::new()
-            .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|headers: HeaderMap| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-operator");
-                    handshake_response(1, 1, 1)
-                }),
-            )
-            .route(
-                FORMATION_SERVICE_END_RUN_SPEC.procedure,
-                post(|headers: HeaderMap, body: Bytes| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-operator");
-                    let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
-                    assert_eq!(request.command_id, "end-fixture");
-                    assert_eq!(request.run_id, "run-fixture");
-                    protobuf(&EndRunResponse {
-                        run_id: request.run_id,
-                        ..Default::default()
-                    })
-                }),
-            ),
-    )
-    .await;
-    let client = Client::new(
-        &server.origin,
-        5_000,
-        Credential::Client(SecretString::from("fixture-operator")),
-    )
-    .unwrap();
-
-    let result = client
-        .end_run(EndRunRequest {
-            command_id: "end-fixture".into(),
-            run_id: "run-fixture".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.run_id, "run-fixture");
 }
 
 #[tokio::test]
@@ -1562,10 +1359,6 @@ fn uses_the_extended_deadline_only_for_replayable_calls() {
             Duration::from_secs(seconds)
         );
     }
-    assert_eq!(
-        client.unary_budget_for(ReplayPolicy::Mutation),
-        Duration::from_secs(10)
-    );
 }
 
 #[tokio::test(start_paused = true)]

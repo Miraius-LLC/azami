@@ -426,12 +426,12 @@ and Right arrow keys to switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
-The picker is for human operation. To read Teams as an Operator, first run
-`azami node add SERVER` in a terminal under the account that runs Herdr. Use
-the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
-picker after enrollment. Opening the picker only reads, and any Operator
-write offered in the picker requires a person to confirm with a key
-inside the screen. An agent can invoke the Herdr action, and Herdr can
+The picker is for human operation. Register the Node with
+`azami node add SERVER` under the account that runs Herdr and use the same
+HTTPS origin in Herdr's effective Azami configuration. Reopen the picker
+after enrollment. Opening the picker only reads data available to the
+registered Node and the verified seat. A person confirms writes inside
+the screen. An agent can invoke the Herdr action, and Herdr can
 instead open the picker as a regular pane that its pane API can inspect
 and control. Agents must follow Azami's rule against typing into
 windows, including driving either form of the picker with send-keys.

@@ -89,26 +89,11 @@ impl FixtureOperator {
     }
 }
 
-#[cfg(unix)]
-#[allow(dead_code)]
-impl FixtureOperator {
-    pub fn clear(&self) {
-        self.store
-            .forget_client(self.target.origin().as_str())
-            .unwrap();
-        assert!(self.store.resolve(&self.target).unwrap().is_none());
-    }
-}
-
+#[cfg(windows)]
 impl Drop for FixtureOperator {
     fn drop(&mut self) {
-        #[cfg(not(windows))]
-        let _ = self.store.forget_client(self.target.origin().as_str());
-        #[cfg(windows)]
-        {
-            use azami_config::CredentialKeyring as _;
-            let _ = azami_config::OsKeyring.forget(&self.target);
-        }
+        use azami_config::CredentialKeyring as _;
+        let _ = azami_config::OsKeyring.forget(&self.target);
     }
 }
 

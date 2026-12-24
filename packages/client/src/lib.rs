@@ -1720,7 +1720,6 @@ impl ConnectedWorker {
 #[derive(Clone, Copy)]
 enum ReplayPolicy {
     ReadOnly,
-    Mutation,
     IdempotentCommand { has_command_id: bool },
 }
 
@@ -1735,7 +1734,6 @@ impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
             Self::ReadOnly => true,
-            Self::Mutation => false,
             Self::IdempotentCommand { has_command_id } => wire_version == 1 && has_command_id,
         }
     }
@@ -2400,70 +2398,6 @@ impl Client {
             } else {
                 error
             }
-        })
-    }
-
-    /// Rename an explicitly identified Team as its Operator.
-    ///
-    /// # Errors
-    /// Returns a classified authority, intent or transport failure.
-    pub async fn rename_team(
-        &self,
-        request: azami_protocol::azami::v1::RenameTeamRequest,
-    ) -> Result<azami_protocol::azami::v1::RenameTeamResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .rename_team_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// End a Run as its Operator.
-    pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
-        self.end_run_with_notices(request)
-            .await
-            .map_err(|failure| failure.error)
-    }
-
-    /// End a Run and retain any notice details on refusal.
-    pub async fn end_run_with_notices(
-        &self,
-        request: EndRunRequest,
-    ) -> Result<EndRunResponse, TeamCloseError> {
-        let mut client = self.clone();
-        if request.closure_notice_language.is_some() {
-            client.unary_budget += azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
-        }
-        let corrections = Mutex::new(Vec::new());
-        let result = client
-            .formation_unary(
-                ReplayPolicy::Mutation,
-                None,
-                |error| {
-                    *corrections.lock().expect("Team close notice details") =
-                        closure_notice_refusal(&error);
-                    self.classify_ledger_write_rpc_error(error, false)
-                },
-                async |client, options| {
-                    client
-                        .end_run_with_options(request.clone(), options)
-                        .await
-                        .map(|response| response.into_owned())
-                },
-            )
-            .await;
-        result.map_err(|error| TeamCloseError {
-            error,
-            unconfirmed_correction_roles: corrections
-                .into_inner()
-                .expect("Team close notice details"),
         })
     }
 

@@ -56,7 +56,7 @@ async fn exercise_closure_handoffs(url: &str) {
 }
 
 async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: usize) -> Duration {
-    use azami_protocol::azami::v1::{EndRunRequest, EndRunResponse};
+    use azami_protocol::azami::v1::EndRunRequest;
     let suffix = format!("{handoff:?}-{round}").to_ascii_lowercase();
     let team = format!("run:close-{suffix}");
     let run = RunId(team.clone());
@@ -135,25 +135,23 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
     };
     let close = async {
         let start = Instant::now();
-        let response = fixture
-            .rpc("FormationService/EndRun", "directory-operator")
-            .timeout(azami_protocol::TEAM_CLOSE_NOTICE_WAIT + Duration::from_secs(3))
-            .body(
-                encode_proto(&EndRunRequest {
-                    command_id: command.clone(),
-                    run_id: team,
-                    closure_notice_language: Some("en".into()),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let result: EndRunResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
-        (start.elapsed(), result)
+        let result = crate::run_commands::end_run_with_authority(
+            &transport.lifecycle,
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+            EndRunRequest {
+                command_id: command.clone(),
+                run_id: team,
+                closure_notice_language: Some("en".into()),
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap();
+        (start.elapsed(), result.body)
     };
     let deliver = async {
         let offer = tokio::time::timeout(Duration::from_secs(3), deliveries.next())

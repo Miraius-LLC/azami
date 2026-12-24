@@ -862,10 +862,11 @@ docker exec "$container_name" azami server show
    Follow the [startup migration policy](#startup-migrations).
    When switching from a local archive to a published image, use the
    Compose startup steps above for the replacement.
-3. Check container readiness and authenticated Operator access. For a fresh
-   deployment, enroll Workers against it. For an approved development Ledger
-   replacement, [check Worker recovery](#replace-the-server) with existing
-   Worker state.
+3. Check container readiness and run `azami server node list` through the
+   local administration socket. For a fresh deployment, register a Node
+   with `azami node add SERVER` and approve it with `azami server node add`
+   on the Server host. For an approved development Ledger replacement,
+   [check Worker recovery](#replace-the-server) with existing Worker state.
 4. If the replacement fails, capture its logs and stop it. For the
    public cutover, follow [the cutover rollback procedure](upgrade-v0-0-3.md#roll-back-deliberately)
    using the preserved Ledger and matching deployment.
