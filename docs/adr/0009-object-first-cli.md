@@ -39,17 +39,16 @@ object-local actions provide the model; its separate preparation guidance keeps 
   report/inbox operations or exceptions for frequently used operations.
 
 The [CLI conventions](../conventions/cli.md) own interface rules such as
-parsing, output, and failures. The [Stage 1 command table](../../openspec/changes/rename-run-to-team/design.md#stage-1-authoritative-command-table)
+parsing, output, and failures. The [canonical CLI specification](../../openspec/specs/canonical-cli-surface/spec.md)
 owns the command mapping, and the [v0.0.3 upgrade guide](../operations/upgrade-v0-0-3.md)
 owns the release-specific instructions.
 
 The [archived Task rename](../../openspec/changes/archive/2026-12-15-rename-assignment-to-task/proposal.md)
 records the terminology change and its data and protocol implications.
 
-The [Team rename](../../openspec/changes/rename-run-to-team/proposal.md)
-owns its cutover, frozen data boundaries and targeted Member read. It also
-defines member show (including the coordinator target) and member list access
-independently of directory visibility.
+The [Team rename](../../openspec/changes/archive/2026-12-24-rename-run-to-team/proposal.md)
+records the first cutover and its frozen data boundaries. Current seated
+reads retain their authorization independently of directory visibility.
 
 - Keep one canonical spelling in help, completion and generated references.
   Explicitly approved convenience aliases are input-only, not additional commands;

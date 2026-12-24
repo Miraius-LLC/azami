@@ -37,7 +37,7 @@ source and planning documents and ran no live workflow or workload trial.
   beside immutable IDs in `team list`, `team show`, and create/rename
   results. Skip the equivalent `--name` creation spelling and automatic
   Formation-seed allocation in the first version. This narrows the
-  [retained Stage 2 design](../../openspec/changes/rename-run-to-team/design.md#stage-2-retained-design-constraints).
+  [retained Stage 2 design](../../openspec/changes/archive/2026-12-24-rename-run-to-team/design.md#stage-2-retained-design-constraints).
   A generated suffix adds little clue about which Team a liaison wants,
   and optional naming keeps the quick start available for every valid
   Formation ID.

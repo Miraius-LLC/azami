@@ -2,7 +2,7 @@
 
 ## Stage 1 contract and scope
 
-The [authoritative command table](../rename-run-to-team/design.md#stage-1-authoritative-command-table)
+The [authoritative command table](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table)
 is the sole syntax/default/authority contract. This document owns presentation,
 not a competing command table. It supersedes this change's previous root sketches.
 The Stage 1 table inspected at df35d76 replaces self/current with member show,
