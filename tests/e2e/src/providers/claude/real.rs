@@ -128,17 +128,31 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
     for path in rollout_files(&profile.join("projects"))? {
         for entry in completed_lines(&fs::read_to_string(&path)?) {
             let entry = entry?;
-            if entry["type"] == "user" {
-                let text = text(&entry["message"]["content"]).join("\n");
-                let body = super::cross_session_body(&text)
-                    .or_else(|| (entry["isMeta"] != true).then_some(text.as_str()));
-                if let Some(body) = body.filter(|text| !text.is_empty()) {
-                    inputs.push(ConversationInput {
-                        conversation: path.clone(),
-                        turn: None,
-                        text: body.to_owned(),
-                    });
+            let attachment = &entry["attachment"];
+            let (input, is_meta) = match entry["type"].as_str() {
+                Some("user") => (
+                    text(&entry["message"]["content"]).join("\n"),
+                    entry["isMeta"] == true,
+                ),
+                // The attachment is the applied input. Queue operations also
+                // log the body, including when it never enters the turn.
+                Some("attachment")
+                    if attachment["type"] == "queued_command"
+                        && attachment["commandMode"] == "prompt"
+                        && attachment["origin"]["kind"] == "peer" =>
+                {
+                    (text(&attachment["prompt"]).join("\n"), true)
                 }
+                _ => continue,
+            };
+            let body =
+                super::cross_session_body(&input).or_else(|| (!is_meta).then_some(input.as_str()));
+            if let Some(body) = body.filter(|text| !text.is_empty()) {
+                inputs.push(ConversationInput {
+                    conversation: path.clone(),
+                    turn: None,
+                    text: body.to_owned(),
+                });
             }
         }
     }
@@ -246,7 +260,10 @@ mod tests {
         history.push(json!({"role": "user", "content": [{"type": "text", "text": "Seat notice"}]}));
 
         let repeated = reply(&state, &history).await;
-        assert_eq!(repeated, first, "the same tool call must survive the notice");
+        assert_eq!(
+            repeated, first,
+            "the same tool call must survive the notice"
+        );
 
         history.push(json!({"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "toolu_unrelated", "content": marker}
@@ -258,6 +275,50 @@ mod tests {
         assert_eq!(reply(&state, &history).await["type"], "text");
         history.pop();
         assert_eq!(reply(&state, &history).await["type"], "text");
+    }
+
+    #[test]
+    fn applied_peer_attachment_counts_once_across_the_queue_records() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let directory = profile.path().join("projects");
+        fs::create_dir(&directory)?;
+        let path = directory.join("conversation.jsonl");
+        let body = "Team departing has closed.";
+        let frame = format!(
+            "<cross-session-message from-mode=\"default\">\n{body}\n</cross-session-message>"
+        );
+        let enqueue = json!({"type":"queue-operation","operation":"enqueue","content":frame});
+        let removed = json!({
+            "type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn",
+            "commandUuid":"source-1","deliveryId":"delivery-1","content":frame
+        });
+        let applied = json!({"type":"attachment","attachment":{
+            "type":"queued_command","origin":{"kind":"peer"},"commandMode":"prompt",
+            "source_uuid":"source-1","delivery_id":"delivery-1","prompt":frame
+        }});
+
+        let mut human = applied.clone();
+        human["attachment"]["origin"]["kind"] = json!("user");
+        let control = json!({"type":"user","message":{"content":"Ordinary user input."}});
+        let queued = format!("{control}\n{enqueue}\n{removed}\n{human}\n");
+        fs::write(&path, &queued)?;
+        assert_eq!(inputs(profile.path())?.len(), 1);
+
+        fs::write(&path, format!("{queued}{applied}\n"))?;
+        let recorded = inputs(profile.path())?;
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|input| input.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Ordinary user input.", body]
+        );
+        let mut second = applied.clone();
+        second["attachment"]["source_uuid"] = json!("source-2");
+        second["attachment"]["delivery_id"] = json!("delivery-2");
+        fs::write(&path, format!("{queued}{applied}\n{second}\n"))?;
+        assert_eq!(inputs(profile.path())?.len(), 3);
+        Ok(())
     }
 
     #[test]
