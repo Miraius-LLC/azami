@@ -82,6 +82,14 @@ impl Failure {
         } = self
         {
             let mut report = error.terminal_report(language);
+            if report.code == "delivery_input_unresolved" {
+                report.retry_same_command = Some(command);
+                return Some(report);
+            }
+            if report.code == "delivery_input_lease_active" {
+                report.next_commands = vec![command];
+                return Some(report);
+            }
             let key = if *original_stdin {
                 "cli-error-retry-same-command-stdin"
             } else {

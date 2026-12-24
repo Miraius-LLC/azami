@@ -3732,6 +3732,59 @@ async fn unknown_report_keeps_the_task_history_command() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn closure_refusals_offer_commands_for_the_selected_team_and_task() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let task = "task:matrix-task";
+    let inspect = format!("azami team show '{TEAM}'");
+    let cancel = format!("azami task cancel '{task}' --team='{TEAM}' --reason 'REASON'");
+    for (args, code, next, copy) in [
+        (
+            &["task", "close", task, "--team", TEAM][..],
+            "task_result_required",
+            cancel.as_str(),
+            "replace REASON",
+        ),
+        (
+            &["team", "close", TEAM],
+            "team_has_open_tasks",
+            inspect.as_str(),
+            "azami task cancel",
+        ),
+        (
+            MEMBER_DELETE,
+            "member_has_open_tasks",
+            inspect.as_str(),
+            "azami task close",
+        ),
+        (
+            &["member", "delete", "missing", "--team", TEAM],
+            "invalid_arguments",
+            inspect.as_str(),
+            "No seated Member in this Team matches missing",
+        ),
+    ] {
+        let (status, failure) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert!(!status.success(), "{failure}");
+        assert_eq!(failure["code"], code, "{failure}");
+        assert_eq!(
+            failure["next_commands"],
+            serde_json::json!([next]),
+            "{failure}"
+        );
+        assert!(
+            failure["message"].as_str().unwrap().contains(copy),
+            "{failure}"
+        );
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_close_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
