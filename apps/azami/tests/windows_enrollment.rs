@@ -182,9 +182,7 @@ fn worker_rpc(
     match procedure {
         value if value == HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure => {
             let request = HandshakeRequest::decode_from_slice(body).unwrap();
-            if request.worker.as_option().is_none() {
-                return None;
-            }
+            request.worker.as_option()?;
             let observes = request
                 .peer
                 .capabilities
@@ -448,16 +446,10 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
         command
     };
 
-    OsKeyring
-        .write(&fixture.target(), &secrecy::SecretString::from(BEARER))
-        .unwrap();
-    fixture.seed_origin(&fixture.peer.origin).await;
+    fixture.seed(BEARER).await;
+    let (status, diagnostic) = fixture.join().await;
+    assert!(status.success(), "{diagnostic}");
     let deadline = Instant::now() + Duration::from_secs(30);
-    let installed = timeout_at(deadline, command().args(["worker", "install"]).output())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(installed.status.success(), "{installed:?}");
     let starts = root.join("scheduler-fixture-starts");
     assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
     let mut old = command().arg("worker-login").spawn().unwrap();
