@@ -781,7 +781,14 @@ async fn run_with_context(
     #[cfg(any(unix, windows))]
     let mut report_input = None;
     #[cfg(any(unix, windows))]
-    if formation_entry::dispatch_team_mutation(&command, &mut binding, json, language).await? {
+    if Box::pin(formation_entry::dispatch_team_mutation(
+        &command,
+        &mut binding,
+        json,
+        language,
+    ))
+    .await?
+    {
         return Ok(());
     }
     #[cfg(any(unix, windows))]
@@ -1042,7 +1049,7 @@ async fn run_with_context(
         None
     };
     let mut output = CommandOutput::default();
-    let result = run_command(
+    let result = Box::pin(run_command(
         command,
         &mut output,
         json,
@@ -1055,7 +1062,7 @@ async fn run_with_context(
             wait,
         },
         worker_output,
-    )
+    ))
     .await;
     if let Some(mode) = mode {
         let classify = |error: Failure| {
