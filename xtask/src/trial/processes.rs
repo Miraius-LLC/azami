@@ -387,6 +387,15 @@ impl Processes {
     }
 
     pub fn cleanup(&mut self) -> Cleanup {
+        self.cleanup_inner(false)
+    }
+
+    /// Finite image checks already wait for their children and output.
+    pub fn cleanup_completed(&mut self) -> Cleanup {
+        self.cleanup_inner(true)
+    }
+
+    fn cleanup_inner(&mut self, skip_signals_if_completed: bool) -> Cleanup {
         let mut result = Cleanup {
             remaining_pids: vec![],
             inspection_failed: false,
@@ -401,7 +410,26 @@ impl Processes {
             .collect();
         // A bounded observation for diagnostics, not a process-tracking service.
         let observed = match snapshot() {
-            Ok(rows) => descendants(&rows, &groups),
+            Ok(rows) => {
+                let observed = descendants(&rows, &groups);
+                // Exited leaders stay unreaped, pinning the owned groups until
+                // the snapshot also confirms that no live descendants remain.
+                if skip_signals_if_completed
+                    && !rows.iter().any(|p| !p.zombie && observed.contains(&p.pid))
+                    && self
+                        .children
+                        .iter()
+                        .filter(|child| child.held)
+                        .all(|child| {
+                            child.output.drained.load(Ordering::SeqCst)
+                                && matches!(peek(child.child.id()), Ok(Some(_)))
+                        })
+                {
+                    self.reap(&mut result);
+                    return result;
+                }
+                observed
+            }
             Err(_) => {
                 result.inspection_failed = true;
                 BTreeSet::new()
@@ -452,6 +480,11 @@ impl Processes {
             }
             Err(_) => result.inspection_failed = true,
         }
+        self.reap(&mut result);
+        result
+    }
+
+    fn reap(&mut self, result: &mut Cleanup) {
         // This is the only reaping point. No later signal is allowed, even if a
         // caller retries cleanup or a recorded numeric PID is reused.
         for owned in &mut self.children {
@@ -476,7 +509,6 @@ impl Processes {
         }
         result.remaining_pids.sort_unstable();
         result.remaining_pids.dedup();
-        result
     }
 }
 
@@ -502,7 +534,7 @@ mod tests {
             .spawn(&mut cmd, "orphan-fixture", None, false, false)
             .unwrap();
         assert_eq!(owned.wait(index, Duration::from_secs(3)).unwrap(), 0);
-        let result = owned.cleanup();
+        let result = owned.cleanup_completed();
         assert!(!result.inspection_failed);
         assert!(!result.signal_failed);
         assert!(

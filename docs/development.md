@@ -3,9 +3,8 @@
 ## Set up and check a checkout
 
 Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
-checkout, first put the external OpenSpec version listed in
-`.config/openspec-version` on PATH. The checkout and CI checks run without
-Bun. Then run these commands in order:
+checkout, [install OpenSpec](#install-openspec). Then run these commands
+in order:
 
 ```sh
 mise install
@@ -89,6 +88,20 @@ See [Releasing](release.md) for the maintainer release workflow.
 The regular build includes the bundled Herdr integration. To check the CLI
 with no terminal plugin, run
 `cargo build --locked -p azami --no-default-features --bin azami`.
+
+## Install OpenSpec
+
+Use the external OpenSpec version pinned in `.config/openspec-version`.
+The npm package requires Node.js 22.20.0 or later. With Node.js and npm
+available, run these commands from the checkout root:
+
+```sh
+npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"
+openspec --version
+```
+
+Keep the installed `openspec` on PATH. On Windows, the install command
+also works in PowerShell.
 
 ## Verify on native Windows
 
