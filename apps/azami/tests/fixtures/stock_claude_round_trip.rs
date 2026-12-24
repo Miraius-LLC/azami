@@ -105,9 +105,6 @@ pub(super) fn model_command(model: &Model, messages: &[Value]) -> Option<(&'stat
         !issued.contains(trigger) && contents.iter().any(|text| text.contains(trigger))
     })?;
     issued.insert(trigger);
-    if model.mode == "alias-restart" && trigger == "fixture-message-two" {
-        fs::write(model.root.join("alias-provider-restored"), b"").unwrap();
-    }
     Some((marker, send_command(&model.root, marker)))
 }
 
@@ -198,6 +195,60 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
                 let prompts = matches(windows, "leader", restored, &lead);
                 assert_eq!(prompts.len(), 1);
                 assert!(prompts[0].contains(&body(restored)));
+
+                let show = async || {
+                    fixture_command(&root, Path::new(CURRENT))
+                        .env("HERDR_PANE_ID", "reviewer")
+                        .args(["--json", "team", "show", "native-fixture"])
+                        .output()
+                        .await
+                        .unwrap()
+                };
+                let waiting = show().await;
+                assert_eq!(waiting.status.code(), Some(15), "{waiting:?}");
+                let refusal: Value = serde_json::from_slice(&waiting.stderr).unwrap();
+                assert_eq!(
+                    refusal["diagnostic"]["reason"], "member_observation_unavailable",
+                    "{refusal}"
+                );
+                assert!(waiting.stdout.is_empty());
+
+                // Publish the adapter replacement before the next CLI reads its
+                // correspondence. The preceding delivery exercised native fallback.
+                fs::write(root.join("alias-provider-restored"), b"").unwrap();
+                let _ = plugin.as_ref().unwrap().updates.send(());
+                let socket = azami_worker::hook_receipts::socket_path_for_runtime(Some(
+                    &root.join("runtime"),
+                ))
+                .unwrap();
+                timeout(Duration::from_secs(6), async {
+                    loop {
+                        let resolved = azami_worker::target_resolution::call(
+                            &socket,
+                            &azami_worker::target_resolution::Request {
+                                sources: vec!["reviewer".into()],
+                            },
+                        )
+                        .await;
+                        if let Ok(targets) = resolved
+                            && targets.iter().any(|target| {
+                                target.target == "reviewer" && target.session.is_some()
+                            })
+                        {
+                            break;
+                        }
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("the Worker recovered the reviewer adapter correspondence");
+                let recovered = show().await;
+                assert!(recovered.status.success(), "{recovered:?}");
+                let view: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+                assert_eq!(
+                    view["result"]["contexts"][0]["actor"]["member_id"], "reviewer",
+                    "{view}"
+                );
             }
         } else if turn == "two" {
             windows

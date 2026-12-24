@@ -725,7 +725,7 @@ async fn serve_plugin_peer(
                             } else {
                                 format!("Claude Code ({pid})")
                             };
-                            Some(json!({"pane_id":role,"label":label,"terminal_id":role,
+                            Some(json!({"pane_id":role,"title":label,"terminal_id":role,
                                 "agent_session":{"source":"herdr:claude","agent":"claude","kind":"id","value":session}}))
                         }).collect();
                         json!({"type":"session_snapshot","snapshot":{"panes":panes}})
