@@ -9,12 +9,11 @@ use azami_protocol::azami::v1::{
 use azami_storage::ClosureRecipient;
 use azami_storage::messages::{DirectMessage, DirectWindowKind};
 use sha2::{Digest as _, Sha256};
-#[cfg(test)]
-use std::sync::atomic::Ordering;
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use super::registry::{DirectOfferExpiry, DirectWindow};
@@ -627,7 +626,7 @@ struct DirectDispatcher {
 pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
         Mutex<HashMap<(RunId, MemberId), Option<crate::AdmittedRequest>>>,
-    pub(super) logged_malformed: Mutex<HashSet<String>>,
+    pub(super) logged_malformed: AtomicBool,
     #[cfg(test)]
     pub(super) before_pending_window_notice:
         Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
@@ -863,16 +862,10 @@ impl DirectDispatcher {
         };
         // Start the remaining time after the read so query time cannot shorten it.
         let sampled_at = Instant::now();
-        for row in &waiting.malformed {
-            if self
-                .state
-                .logged_malformed
-                .lock()
-                .expect("malformed direct deliveries")
-                .insert(row.delivery_id.clone())
-            {
-                tracing::warn!(delivery_id = row.delivery_id, error = %row.error, "Skipping malformed direct delivery");
-            }
+        if let Some(row) = waiting.malformed.first()
+            && !self.state.logged_malformed.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(delivery_id = row.delivery_id, error = %row.error, "Skipping malformed direct delivery");
         }
         let waiting_ids = waiting
             .ready

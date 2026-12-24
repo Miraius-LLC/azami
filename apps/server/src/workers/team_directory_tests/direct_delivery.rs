@@ -1949,9 +1949,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(
-            *transport.direct_dispatch.logged_malformed.lock().unwrap(),
-            HashSet::from([broken.clone()])
+        assert!(
+            transport
+                .direct_dispatch
+                .logged_malformed
+                .load(std::sync::atomic::Ordering::Relaxed)
         );
         let waiting = transport
             .storage
