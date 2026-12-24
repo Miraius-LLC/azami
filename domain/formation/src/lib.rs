@@ -80,10 +80,9 @@ pub struct Task {
 }
 
 impl Task {
-    /// A Task must say what done means.
+    /// A Task requires a summary and any supplied criterion must contain text.
     pub fn is_well_formed(&self) -> bool {
         !self.summary.trim().is_empty()
-            && !self.acceptance.is_empty()
             && self
                 .acceptance
                 .iter()
@@ -106,8 +105,9 @@ mod tests {
     }
 
     #[test]
-    fn task_without_acceptance_is_rejected() {
-        assert!(!task(vec![]).is_well_formed());
+    fn task_allows_omitted_acceptance_but_rejects_blank_criteria() {
+        assert!(task(vec![]).is_well_formed());
+        assert!(!task(vec!["  ".into()]).is_well_formed());
         assert!(task(vec!["README renders".into()]).is_well_formed());
     }
 }

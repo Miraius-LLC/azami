@@ -2571,6 +2571,9 @@ pub mod native_input {
                 ],
             )
             .map_err(|_| ClientError::InvalidConfiguration)?;
+        if message.body.is_empty() {
+            return Ok(append_frame(&header));
+        }
         Ok(append_frame(&format!("{header}\n\n{}", message.body)))
     }
 

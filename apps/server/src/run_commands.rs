@@ -1449,7 +1449,7 @@ pub(crate) async fn cancel_task_with_authority(
     if (request.run_id.trim().is_empty() == request.team_name.is_none())
         || request.assignment_id.trim().is_empty()
         || request.command_id.trim().is_empty()
-        || request.reason.trim().is_empty()
+        || (!request.reason.is_empty() && request.reason.trim().is_empty())
     {
         return Err(ConnectError::invalid_argument("invalid_arguments"));
     }

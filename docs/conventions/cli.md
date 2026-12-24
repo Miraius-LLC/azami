@@ -618,7 +618,8 @@ Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 file is not supported. Open Task holders and unresolved Delivery inputs retain
 existing protections. See [membership operations](../seated-run-commands.md).
 
-Task cancel requires `--reason`.
+Task create accepts repeated `--acceptance` criteria. Omit it to leave
+the criteria empty. Task cancel accepts an optional `--reason`.
 
 After a confirmed Task write, `task create` succeeds even if Delivery is
 deferred or unconfirmed. Check the supplied `azami team show` command for

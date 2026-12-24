@@ -924,7 +924,7 @@ fn executable_localizes_nested_assignment_close_help() {
             "Member に範囲を決めた Task を割り当てます",
             "結果を受理",
             "受け取る Member が行う作業を説明",
-            "条件ごとに --acceptance を指定",
+            "複数の条件は --acceptance を繰り返します",
             "結果が不明な場合",
             [
                 "--summary \"パッチをレビューする\"",

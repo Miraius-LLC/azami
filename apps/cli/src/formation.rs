@@ -789,14 +789,14 @@ impl DeliveryNoticeOutput<'_> {
 #[derive(Serialize)]
 struct CancellationOutput<'a> {
     task_id: &'a str,
-    reason: &'a str,
+    reason: Option<&'a str>,
 }
 
 impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
     fn from(notice: &'a AssignmentCancellation) -> Self {
         Self {
             task_id: &notice.assignment_id,
-            reason: &notice.reason,
+            reason: (!notice.reason.is_empty()).then_some(notice.reason.as_str()),
         }
     }
 }
@@ -804,7 +804,16 @@ impl<'a> From<&'a AssignmentCancellation> for CancellationOutput<'a> {
 impl CancellationOutput<'_> {
     fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
         let assignment = escape_terminal_text(self.task_id, false);
-        let reason = escape_terminal_text(self.reason, false);
+        let Some(reason) = self.reason else {
+            let text = render_run_message(
+                language,
+                "cli-task-cancellation-no-reason",
+                &[("id", MessageValue::Text(&assignment))],
+            )
+            .unwrap_or_else(|| format!("Task {assignment} canceled. No reason recorded."));
+            return writeln!(output, "{text}").map_err(Failure::OutputFailed);
+        };
+        let reason = escape_terminal_text(reason, false);
         let values = [
             ("id", MessageValue::Text(&assignment)),
             ("reason", MessageValue::Text(&reason)),
@@ -1326,8 +1335,8 @@ pub struct CreateTaskArgs {
     /// Allow edits to this repository-relative path. Repeat to add paths.
     #[arg(long)]
     touching: Vec<String>,
-    /// State what must be true before accepting the result. Repeat for each condition.
-    #[arg(long, required_unless_present = "command_id")]
+    /// Optionally state what must be true before accepting the Result. Repeat for each condition.
+    #[arg(long)]
     acceptance: Vec<String>,
     /// Supply only this ID (and an optional Team) to look up a prior write.
     #[arg(long, short = 'c')]
@@ -1374,8 +1383,6 @@ impl CreateTaskArgs {
             Some("MEMBER")
         } else if self.summary.is_none() {
             Some("--summary")
-        } else if self.acceptance.is_empty() {
-            Some("--acceptance")
         } else {
             None
         };
@@ -1888,9 +1895,9 @@ pub struct CancelArgs {
     as_member: Option<String>,
     #[arg(long)]
     operator: bool,
-    /// Record why the Task is canceled.
+    /// Optionally record why the Task is canceled.
     #[arg(long = "reason", id = "cancel_reason", value_name = "REASON", value_parser = nonblank_reason)]
-    reason: String,
+    reason: Option<String>,
     /// Use a caller-chosen command ID. Reuse it for the same cancellation.
     #[arg(
         long = "command-id",
@@ -1939,7 +1946,7 @@ impl CancelArgs {
             },
             team_name,
             assignment_id: self.task.clone(),
-            reason: self.reason.clone(),
+            reason: self.reason.clone().unwrap_or_default(),
             ..Default::default()
         }
     }
