@@ -16,6 +16,7 @@ use tokio::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const WINDOWS_POWERSHELL: &str = "System32/WindowsPowerShell/v1.0";
 
 fn system_root() -> io::Result<PathBuf> {
     std::env::var_os("SystemRoot")
@@ -25,13 +26,19 @@ fn system_root() -> io::Result<PathBuf> {
 }
 
 fn powershell() -> io::Result<Command> {
-    let path = system_root()?.join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut command = Command::new(path);
-    command
-        .args(["-NoProfile", "-NonInteractive"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .kill_on_drop(true);
+    let path = system_root()?
+        .join(WINDOWS_POWERSHELL)
+        .join("powershell.exe");
+    let mut command = background_command(&path);
+    command.args(["-NoProfile", "-NonInteractive"]);
     Ok(command)
+}
+
+/// Start a Windows fixture process that does not need a terminal.
+pub fn background_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
+    command
 }
 
 /// A temporary root with an inheritable ACL for the calling user only.
@@ -63,7 +70,8 @@ pub fn fixture_environment(
 ) -> io::Result<Vec<(OsString, OsString)>> {
     let system_root = system_root()?;
     let system32 = system_root.join("System32");
-    let path = std::env::join_paths([executable_dir, &system32, &system_root])
+    let powershell = system_root.join(WINDOWS_POWERSHELL);
+    let path = std::env::join_paths([executable_dir, &system32, &system_root, &powershell])
         .map_err(io::Error::other)?;
     let mut values = vec![
         (OsString::from("PATH"), path),
@@ -206,6 +214,30 @@ impl Terminal {
         })
         .await
         .map_err(|_| io::Error::other(format!("Private terminal did not emit {text:?}")))?
+    }
+
+    /// Check provider evidence whenever the private terminal reports activity.
+    pub async fn until_evidence(
+        &self,
+        deadline: Instant,
+        mut check: impl FnMut() -> crate::Result<bool>,
+    ) -> crate::Result<()> {
+        let mut activity = self.activity.clone();
+        timeout_at(deadline, async {
+            loop {
+                if check()? {
+                    return Ok(());
+                }
+                if let Some(failure) = activity.borrow().as_ref() {
+                    return Err(io::Error::other(failure.clone()).into());
+                }
+                activity.changed().await.map_err(|_| {
+                    io::Error::other("Private terminal closed before provider evidence")
+                })?;
+            }
+        })
+        .await
+        .map_err(|_| io::Error::other("Provider evidence deadline elapsed"))?
     }
 
     pub async fn stop(mut self, deadline: Instant) -> io::Result<()> {
