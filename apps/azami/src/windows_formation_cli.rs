@@ -359,7 +359,7 @@ async fn exercise() {
         initial_seats: vec![SeatAdd {
             role_id: "lead".into(), member_id: "lead".into(),
             target: SeatTarget {
-                node_id: pane.node_id, pane_id: PANE.into(), session_id: pane.pane.session.session_id,
+                node_id: pane.node_id, pane_id: PANE.into(), session_id: pane.pane.session.session_id.clone(),
                 binding_revision: pane.binding_revision.unwrap(), ..Default::default()
             }.into(), ..Default::default()
         }],
