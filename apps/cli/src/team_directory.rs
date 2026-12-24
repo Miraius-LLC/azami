@@ -81,17 +81,17 @@ pub fn render(
     .map_err(Failure::OutputFailed)?;
     if let Some(contexts) = actor["contexts"].as_array() {
         for context in contexts {
+            let id = context["team_id"].as_str().unwrap_or_default();
+            let team = azami_formation::ShortReference::from_team_id(id)
+                .map_or_else(|| id.to_owned(), |reference| reference.to_string());
             writeln!(
                 output,
                 "Team: {} | Member: {}",
-                context["team_id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .escape_debug(),
-                context["member_id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .escape_debug()
+                team.escape_debug(),
+                crate::formation::member_display_id(
+                    context["member_id"].as_str().unwrap_or_default()
+                )
+                .escape_debug()
             )
             .map_err(Failure::OutputFailed)?;
         }
@@ -101,7 +101,9 @@ pub fn render(
         writeln!(
             output,
             "{}\t{}\t{}",
-            team.team_id.escape_debug(),
+            azami_formation::ShortReference::from_team_id(&team.team_id)
+                .map_or_else(|| team.team_id.clone(), |reference| reference.to_string())
+                .escape_debug(),
             team.coordinator_node_id.unwrap_or_default().escape_debug(),
             team.team_name.unwrap_or_default().escape_debug()
         )

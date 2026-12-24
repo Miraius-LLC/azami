@@ -11620,7 +11620,13 @@ async fn exercise_short_task_completion(database: Option<&str>) {
         .await
         .unwrap();
     let team = azami_formation::RunId(TEAM.into());
-    let before = storage.read_run_events(&team).await.unwrap();
+    let before = history_after(&storage, "fixture Delivery deferrals", |events| {
+        [&left, &right].into_iter().all(|command| {
+            let expected = format!("worker-delivery-deferral:delivery:{command}");
+            events.iter().any(|row| row.entry.event_id == expected)
+        })
+    })
+    .await;
     for action in ["close", "cancel"] {
         let (status, failure) = fixture
             .invoke_from(binary, PANE, &["task", action, "3456abcd"], None, false)
