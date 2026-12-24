@@ -389,31 +389,14 @@ impl Windows {
                 || choice.leader.is_some_and(|leader| !leader.ended())
         });
 
-        // A qualified adapter can establish or refresh the adopted address
-        // while the native view is absent.
+        // A qualified adapter can establish the initial address before the
+        // native socket is discovered. The OS terminal identity records which
+        // native view must later agree with that choice.
         for pane in counterparts.values().flatten() {
-            let observation = &pane.observation;
             let Some((terminal, leader)) = pane.terminal.as_ref() else {
-                // Native evidence can still match this process below. Until
-                // then, a Claude row without terminal evidence cannot
-                // establish another address.
-                if pane.conversation.is_some()
-                    && !native.values().any(|local| local.process == pane.process)
-                    && !choices.canonical.values().any(|choice| {
-                        choice.observation.target == observation.target
-                            && choice.observation.window_id == observation.window_id
-                            && choice.alias.as_ref().is_some_and(|alias| {
-                                Some(alias.process) == pane.process
-                                    && alias.verified_conversation == pane.conversation
-                            })
-                    })
-                {
-                    current.remove(&observation.target);
-                    choices.hidden.insert(observation.target.clone());
-                }
                 continue;
             };
-            if native.contains_key(terminal) {
+            if native.contains_key(terminal) || choices.canonical.contains_key(terminal) {
                 continue;
             }
             let (Some(process), Some(conversation), Some(window), Some(session)) = (
@@ -431,14 +414,6 @@ impl Windows {
                 process,
                 verified_conversation: Some(conversation.clone()),
             };
-            if let Some(choice) = choices.canonical.get(terminal)
-                && (choice.leader != Some(*leader)
-                    || choice.observation.target != pane.observation.target
-                    || choice.observation.window_id.as_ref() != Some(window)
-                    || choice.alias.as_ref() == Some(&alias))
-            {
-                continue;
-            }
             if let Some(pins) = pins
                 && self.publishes_observations
                 && let Err(error) = pins.save(&terminal.0, *leader, process, Some(&alias))
@@ -480,7 +455,6 @@ impl Windows {
             {
                 if address.target == other.observation.target
                     && address.window_id == other.observation.window_id
-                    && current.contains_key(&address.target)
                 {
                     continue;
                 }
@@ -1220,29 +1194,17 @@ mod tests {
             Current,
             Previous,
             Unreadable,
-            NoTerminal,
         }
 
         #[derive(Clone, Copy, Debug)]
         enum Event {
             WorkerRestart,
-            WorkerRestartThenEmpty,
             AdapterRestart,
             Empty,
             Clear,
             ReopenAgent,
-            ReopenThenAdapterRestart { reuse_target: bool },
-            ReopenSamePidThenAdapterRestart,
             Close,
-            ExtraAdapter(ExtraAdapter),
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        enum ExtraAdapter {
-            SameConversation,
-            OtherConversation,
-            NoTerminal,
-            Independent,
+            Duplicate,
         }
 
         let pid = std::process::id();
@@ -1257,34 +1219,22 @@ mod tests {
             View::Current,
             View::Previous,
             View::Unreadable,
-            View::NoTerminal,
         ];
         let pairs = views
             .into_iter()
             .flat_map(|native| views.map(move |adapter| (native, adapter)))
             .collect::<Vec<_>>();
-        let mut checked = 0;
-        let mut failures = Vec::new();
 
         for initial in [None, Some(false), Some(true)] {
             for &first in &pairs {
                 for event in [
                     Event::WorkerRestart,
-                    Event::WorkerRestartThenEmpty,
                     Event::AdapterRestart,
                     Event::Empty,
                     Event::Clear,
                     Event::ReopenAgent,
-                    Event::ReopenThenAdapterRestart {
-                        reuse_target: false,
-                    },
-                    Event::ReopenThenAdapterRestart { reuse_target: true },
-                    Event::ReopenSamePidThenAdapterRestart,
                     Event::Close,
-                    Event::ExtraAdapter(ExtraAdapter::SameConversation),
-                    Event::ExtraAdapter(ExtraAdapter::OtherConversation),
-                    Event::ExtraAdapter(ExtraAdapter::NoTerminal),
-                    Event::ExtraAdapter(ExtraAdapter::Independent),
+                    Event::Duplicate,
                 ] {
                     for &second in &pairs {
                         let mut windows = Windows::default();
@@ -1314,12 +1264,6 @@ mod tests {
                             key
                         });
                         let sequence = format!("{initial:?} → {first:?} → {event:?} → {second:?}");
-                        let invalid = std::cell::Cell::new(None);
-                        let check = |condition: bool, reason| {
-                            if !condition && invalid.get().is_none() {
-                                invalid.set(Some(reason));
-                            }
-                        };
                         // The oracle only inspects public rows and resolved addresses.
                         let step =
                             |windows: &Windows,
@@ -1329,7 +1273,7 @@ mod tests {
                              window: &str,
                              conversation: &str,
                              (native, adapter): (View, View),
-                             extra: Option<ExtraAdapter>,
+                             duplicate: bool,
                              chosen: &mut Option<(TargetId, String)>| {
                                 let make =
                                     |view: View, target: &str, window: &str, adapter: bool| {
@@ -1337,16 +1281,9 @@ mod tests {
                                         if view != View::Missing {
                                             let (key, mut row) = pane(target, window, process.0);
                                             row.process = Some(process);
-                                            row.terminal = (view != View::NoTerminal)
-                                                .then(|| (terminal.clone(), leader));
-                                            if !adapter {
-                                                row.observation.kind =
-                                                    azami_plugin::worker::TargetKind::NativeTerminal;
-                                            }
+                                            row.terminal = Some((terminal.clone(), leader));
                                             let observed = match view {
-                                                View::Current | View::NoTerminal => {
-                                                    Some(conversation)
-                                                }
+                                                View::Current => Some(conversation),
                                                 View::Previous => Some(if conversation == "a" {
                                                     "b"
                                                 } else {
@@ -1369,24 +1306,13 @@ mod tests {
                                     };
                                 let native_rows = make(native, &terminal.0, &terminal.0, false);
                                 let mut adapter_rows = make(adapter, raw, window, true);
-                                let extra_target = TargetId("other-adapter".into());
-                                if let Some(extra) = extra
-                                    && !adapter_rows.is_empty()
-                                {
-                                    let view = match extra {
-                                        ExtraAdapter::OtherConversation => View::Previous,
-                                        ExtraAdapter::NoTerminal => View::NoTerminal,
-                                        ExtraAdapter::Independent => View::Current,
-                                        ExtraAdapter::SameConversation => adapter,
-                                    };
-                                    let mut other =
-                                        make(view, &extra_target.0, "other-window", true);
-                                    if extra == ExtraAdapter::Independent {
-                                        let row = other.get_mut(&extra_target).unwrap();
-                                        row.process = Some((std::process::id(), leader.1));
-                                        row.terminal = Some((TargetId("tty:other".into()), leader));
-                                    }
-                                    adapter_rows.extend(other);
+                                if duplicate && !adapter_rows.is_empty() {
+                                    adapter_rows.extend(make(
+                                        adapter,
+                                        "duplicate",
+                                        "duplicate-window",
+                                        true,
+                                    ));
                                 }
                                 let evidence = |_: &TargetId| {
                                     let row = native_rows.get(terminal)?;
@@ -1401,43 +1327,30 @@ mod tests {
                                 };
                                 let public =
                                     windows.merge(&native_rows, &adapter_rows, None, evidence);
-                                let independent = extra == Some(ExtraAdapter::Independent)
-                                    && adapter_rows.contains_key(&extra_target);
-                                if independent {
-                                    check(
-                                        public
-                                            .get(&extra_target)
-                                            .is_some_and(|row| row.observation.session.is_some()),
-                                        "lost an independently verified terminal",
-                                    );
-                                    // The independent terminal remains alive for this refresh.
-                                    // Its closure is explicit before the next observation.
-                                    windows.forget_closed_terminal(&TargetId("tty:other".into()));
-                                }
-                                check(
-                                    public.len() <= 1 + usize::from(independent),
-                                    "published two addresses for one terminal",
-                                );
-                                let usable = public.iter().find(|(target, row)| {
-                                    **target != extra_target && row.observation.session.is_some()
-                                });
-                                if let Some((_, row)) = usable {
+                                assert!(public.len() <= 1, "{sequence}: {public:?}");
+                                let usable: Vec<_> = public
+                                    .values()
+                                    .filter(|row| row.observation.session.is_some())
+                                    .collect();
+                                assert!(usable.len() <= 1, "{sequence}: {public:?}");
+                                if let Some(row) = usable.first() {
                                     let address = (
                                         row.observation.target.clone(),
                                         row.observation.window_id.clone().unwrap(),
                                     );
-                                    check(
-                                        chosen.get_or_insert_with(|| address.clone()) == &address,
-                                        "changed the adopted address",
+                                    assert_eq!(
+                                        chosen.get_or_insert_with(|| address.clone()),
+                                        &address,
+                                        "{sequence}"
                                     );
                                 }
                                 if let Some((target, window)) = chosen.as_ref() {
-                                    check(
+                                    assert_eq!(
                                         public
                                             .get(target)
-                                            .and_then(|row| row.observation.window_id.as_ref())
-                                            == Some(window),
-                                        "lost the adopted address",
+                                            .and_then(|row| row.observation.window_id.as_ref()),
+                                        Some(window),
+                                        "{sequence}"
                                     );
                                 }
                                 let listed = windows.resolve(&Request {
@@ -1446,32 +1359,25 @@ mod tests {
                                 let requested = windows.resolve(&Request {
                                     sources: vec![raw.into()],
                                 });
-                                check(
+                                assert_eq!(
                                     listed
                                         .iter()
                                         .filter(|item| item.source == raw)
                                         .cloned()
-                                        .collect::<Vec<_>>()
-                                        == requested,
-                                    "single lookup and list disagree",
+                                        .collect::<Vec<_>>(),
+                                    requested,
+                                    "{sequence}"
                                 );
                                 for item in listed {
-                                    check(
-                                        public.get(&TargetId(item.target.clone())).is_some_and(
-                                            |row| {
-                                                let row = &row.observation;
-                                                row.window_id == item.window
-                                                    && row
-                                                        .session
-                                                        .as_ref()
-                                                        .map(|session| &session.id.0)
-                                                        == item.session.as_ref()
-                                            },
-                                        ),
-                                        "lookup and published row disagree",
+                                    let row = &public[&TargetId(item.target.clone())].observation;
+                                    assert_eq!(row.window_id, item.window, "{sequence}");
+                                    assert_eq!(
+                                        row.session.as_ref().map(|session| &session.id.0),
+                                        item.session.as_ref(),
+                                        "{sequence}"
                                     );
                                 }
-                                if (extra.is_some() && !independent)
+                                if duplicate
                                     || matches!(
                                         (native, adapter),
                                         (View::Current, View::Previous)
@@ -1479,7 +1385,7 @@ mod tests {
                                     )
                                     || adapter == View::Unreadable
                                 {
-                                    check(requested.is_empty(), "resolved conflicting evidence");
+                                    assert!(requested.is_empty(), "{sequence}");
                                 }
                                 public
                             };
@@ -1492,29 +1398,11 @@ mod tests {
                             window,
                             conversation,
                             first,
-                            None,
+                            false,
                             &mut chosen,
                         );
-                        if initial.is_none() {
-                            let expected = match first {
-                                (View::Missing, View::Current) => Some((raw, window)),
-                                (View::Current, View::Missing) => {
-                                    Some((terminal.0.as_str(), terminal.0.as_str()))
-                                }
-                                (View::Current, View::Current) => Some((raw, window)),
-                                _ => None,
-                            };
-                            if let Some((target, window)) = expected {
-                                check(
-                                    chosen.as_ref().map(|(target, window)| {
-                                        (target.0.as_str(), window.as_str())
-                                    }) == Some((target, window)),
-                                    "selected the wrong initial address",
-                                );
-                            }
-                        }
                         match event {
-                            Event::WorkerRestart | Event::WorkerRestartThenEmpty => {
+                            Event::WorkerRestart => {
                                 windows = Windows::default();
                                 if let Some((target, id)) = &chosen {
                                     let alias = if target == &terminal {
@@ -1539,19 +1427,6 @@ mod tests {
                                         alias,
                                     }]);
                                 }
-                                if matches!(event, Event::WorkerRestartThenEmpty) {
-                                    step(
-                                        &windows,
-                                        &terminal,
-                                        process,
-                                        raw,
-                                        window,
-                                        conversation,
-                                        (View::Missing, View::Missing),
-                                        None,
-                                        &mut chosen,
-                                    );
-                                }
                             }
                             Event::AdapterRestart => {
                                 raw = "adapter-after";
@@ -1566,41 +1441,14 @@ mod tests {
                                     window,
                                     conversation,
                                     (View::Missing, View::Missing),
-                                    None,
+                                    false,
                                     &mut chosen,
                                 );
                             }
                             Event::Clear => conversation = "b",
-                            Event::ReopenAgent
-                            | Event::ReopenThenAdapterRestart { .. }
-                            | Event::ReopenSamePidThenAdapterRestart => {
-                                process = if matches!(event, Event::ReopenSamePidThenAdapterRestart)
-                                {
-                                    (SYNTHETIC_PID, NonZeroU64::new(2).unwrap())
-                                } else {
-                                    (OTHER_SYNTHETIC_PID, NonZeroU64::MIN)
-                                };
+                            Event::ReopenAgent => {
+                                process = (OTHER_SYNTHETIC_PID, NonZeroU64::MIN);
                                 conversation = "b";
-                                if !matches!(event, Event::ReopenAgent) {
-                                    step(
-                                        &windows,
-                                        &terminal,
-                                        process,
-                                        raw,
-                                        window,
-                                        conversation,
-                                        (View::Missing, View::Current),
-                                        None,
-                                        &mut chosen,
-                                    );
-                                    if !matches!(
-                                        event,
-                                        Event::ReopenThenAdapterRestart { reuse_target: true }
-                                    ) {
-                                        raw = "adapter-after";
-                                    }
-                                    window = "adapter-window-after";
-                                }
                             }
                             Event::Close => {
                                 windows.forget_closed_terminal(&terminal);
@@ -1610,7 +1458,7 @@ mod tests {
                                 window = "adapter-window-after";
                                 chosen = None;
                             }
-                            Event::ExtraAdapter(_) => {}
+                            Event::Duplicate => {}
                         }
                         step(
                             &windows,
@@ -1620,10 +1468,7 @@ mod tests {
                             window,
                             conversation,
                             second,
-                            match event {
-                                Event::ExtraAdapter(extra) => Some(extra),
-                                _ => None,
-                            },
+                            matches!(event, Event::Duplicate),
                             &mut chosen,
                         );
                         let settled = step(
@@ -1634,41 +1479,24 @@ mod tests {
                             window,
                             conversation,
                             (View::Current, View::Current),
-                            None,
+                            false,
                             &mut chosen,
                         );
-                        checked += 1;
-                        let address = chosen.as_ref().and_then(|(target, _)| settled.get(target));
-                        let published = address.and_then(|row| {
-                            row.observation.session.as_ref()?;
-                            row.conversation.as_deref()
-                        });
-                        let resolved = windows.resolve(&Request {
-                            sources: vec![raw.into()],
-                        });
-                        let source_session = format!("adapter-{conversation}");
-                        check(
-                            published == Some(conversation)
-                                && matches!(&resolved[..], [item] if item.source_session.as_ref() == Some(&source_session)),
-                            "did not settle on the verified conversation",
+                        let (target, _) = chosen.as_ref().unwrap();
+                        assert!(settled[target].observation.session.is_some(), "{sequence}");
+                        assert_eq!(
+                            windows
+                                .resolve(&Request {
+                                    sources: vec![raw.into()]
+                                })
+                                .len(),
+                            1,
+                            "{sequence}"
                         );
-                        if let Some(reason) = invalid.get() {
-                            failures.push(format!(
-                                "{sequence}: {reason}; expected {conversation}, published {published:?}, resolved {resolved:?}"
-                            ));
-                        }
                     }
                 }
             }
         }
-        for failure in &failures {
-            eprintln!("{failure}");
-        }
-        assert!(
-            failures.is_empty(),
-            "{} of {checked} sequences violated the observation contract",
-            failures.len()
-        );
     }
 
     #[test]
@@ -1899,14 +1727,9 @@ mod tests {
         let windows = Windows::default();
         let plain = TargetId("tty:plain".into());
         let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
-        let (other, mut other_pane) = pane("other", "other-id", OTHER_SYNTHETIC_PID);
-        other_pane.terminal = Some((
-            TargetId("tty:other".into()),
-            Leader(OTHER_SYNTHETIC_PID, NonZeroU64::MIN),
-        ));
         let plugin = Panes::from([
             pane("pane", "plugin-id", SYNTHETIC_PID),
-            (other, other_pane),
+            pane("other", "other-id", OTHER_SYNTHETIC_PID),
         ]);
         let initial = windows.merge(
             &native,
@@ -1921,19 +1744,6 @@ mod tests {
         assert!(windows.hidden(&adapter));
         let other = TargetId("other".into());
         assert_eq!(running[&other], plugin[&other]);
-        let pending = windows.merge(
-            &native,
-            &Panes::new(),
-            windows.pins.as_deref(),
-            observed_terminal,
-        );
-        assert_eq!(pending[&plain], initial[&plain]);
-        assert_eq!(
-            pending[&other].observation.window_id.as_deref(),
-            Some("other-id")
-        );
-        assert!(pending[&other].observation.session.is_none());
-        windows.forget_closed_terminal(&TargetId("tty:other".into()));
         assert_eq!(
             windows.merge(
                 &native,

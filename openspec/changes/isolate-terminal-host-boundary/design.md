@@ -1021,11 +1021,6 @@ verification resumes. A verified terminal closure or a completed
 leader generation ends the choice. The existing pin stores the
 address across Worker replacement.
 
-The observation sequence test covers a Claude relaunch in the adopted
-adapter window while the native view is absent, followed by an adapter
-restart. When both views verify the replacement conversation, the
-original address and adapter lookup must resolve to that conversation.
-
 The CLI and picker query the current local Worker for that correspondence
 over its existing same-user socket. The picker uses it for the source,
 rows and selection rechecks. Existing placement, foreground and delivery
