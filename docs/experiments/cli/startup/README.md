@@ -18,6 +18,11 @@
 [Cutover command timings](cli-cutover-coverage.md) record the pinned
 release, PostgreSQL startup and 31 isolated command timings.
 
+## Write and setup latency
+
+[The write and setup baseline](writes-latency.md) records the remaining
+service-manager costs and the isolated command timings.
+
 ## PostgreSQL exchange baseline
 
 [PostgreSQL round trips by CLI command](../postgres-command-round-trips.md#results)
