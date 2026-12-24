@@ -4792,6 +4792,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReturningWindow {
     Unique,
+    MixedKeepingWindow,
     Different,
     ReconnectAfterMissing,
     ReconnectBeforeSend,
@@ -4815,6 +4816,11 @@ async fn waiting_message_wakes_on_first_snapshot_after_reconnect() {
 #[tokio::test]
 async fn waiting_message_sent_before_first_snapshot_wakes_without_a_missing_notice() {
     waiting_message_after_window_return(ReturningWindow::ReconnectBeforeSend).await;
+}
+
+#[tokio::test]
+async fn coordinator_message_uses_only_the_seated_window_in_a_mixed_snapshot() {
+    waiting_message_after_window_return(ReturningWindow::MixedKeepingWindow).await;
 }
 
 async fn waiting_message_after_window_return(returning: ReturningWindow) {
@@ -4881,11 +4887,23 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         };
         let original = || pane(target, target, "recipient-window");
         report(generation, 1, snapshot(vec![original()])).await;
-        if returning == ReturningWindow::ReconnectBeforeSend {
-            generation = "replacement";
-            deliveries = connect(generation);
-        } else {
-            report(generation, 2, snapshot(vec![])).await;
+        match returning {
+            ReturningWindow::ReconnectBeforeSend => {
+                generation = "replacement";
+                deliveries = connect(generation);
+            }
+            ReturningWindow::MixedKeepingWindow => {
+                report(
+                    generation,
+                    2,
+                    snapshot(vec![
+                        original(),
+                        pane("tty:recipient", target, "tty:recipient"),
+                    ]),
+                )
+                .await;
+            }
+            _ => report(generation, 2, snapshot(vec![])).await,
         }
 
         let team = RunId("a".into());
@@ -4936,6 +4954,8 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         if returning == ReturningWindow::ReconnectBeforeSend {
             assert_ne!(sent.messages[0].reason.as_deref(), missing);
             assert!(deliveries.next().now_or_never().is_none());
+        } else if returning == ReturningWindow::MixedKeepingWindow {
+            assert_ne!(sent.messages[0].reason.as_deref(), missing);
         } else {
             assert_eq!(sent.messages[0].reason.as_deref(), missing);
             let notice = next(&mut deliveries).await;
@@ -4943,6 +4963,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         }
 
         match returning {
+            ReturningWindow::MixedKeepingWindow => {}
             ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
             ReturningWindow::ReconnectAfterMissing => {
                 generation = "replacement";
@@ -4980,6 +5001,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
 
         let offered = next_for(&mut deliveries, &delivery).await;
         assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.session_id, target);
         assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
         assert_eq!(
             offered.action.as_known(),
