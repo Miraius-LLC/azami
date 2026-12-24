@@ -55,19 +55,20 @@ cli-task-reports-more = Continue with --page-token={ $token }.
 cli-option-close-command-id = Choose a command ID, for example --command-id close-review-1. { -cli-command-id-recovery }
 cli-task-closed = Closed Task { $id } (command { $command }).
 cli-option-cancel-command-id = Choose a command ID. { -cli-command-id-recovery }
-cli-option-cancel-reason = Record why the Task is canceled.
+cli-option-cancel-reason = Optionally record why the Task is canceled.
 cli-task-cancellation = Task { $id } canceled. Reason: { $reason }
+cli-task-cancellation-no-reason = Task { $id } canceled. No reason recorded.
 cli-task-canceled = Canceled Task { $id } (command { $command }).
 cli-error-ledger-contains-secret = Remove credentials from the input before writing it to the ledger.
 cli-error-task-already-closed = This Task is already closed.
 cli-error-task-not-found = This Task was not found in the selected Team.
 cli-error-task-id-prefix-required = Include the task: prefix in the Task ID, for example task:example.
-cli-error-task-result-required = The assigned Member must record a Result before you can close this Task. If no Result will follow, use the suggested task cancel command and replace REASON with why you are stopping the work.
+cli-error-task-result-required = The assigned Member must record a Result before you can close this Task. If no Result will follow, use the suggested task cancel command.
 cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
-cli-option-acceptance = { cli-error-task-acceptance-required } Repeat --acceptance for each condition.
+cli-option-acceptance = Optionally state what must be true before accepting the Result. Repeat --acceptance for each condition.
 cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
@@ -345,7 +346,7 @@ cli-error-run-end-outcome-unknown = The server may have ended the Team. Check it
 cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
-cli-error-run-has-open-tasks = This Team has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM --reason REASON to stop unfinished work.
+cli-error-run-has-open-tasks = This Team has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM to stop unfinished work.
 cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Server records it as unknown.
 cli-error-delivery-input-lease-active = The Delivery input reservation and grace period are still in effect. The window may no longer be visible even if an earlier Worker can still use its input permit. A Server that has just observed the saved reservation waits the full period from that first check.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
@@ -360,7 +361,7 @@ cli-error-selected-seat-identity-pending = Waiting for agent sessions for { $sea
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
 cli-error-role-occupant-changed = The Member in that Role changed. Use azami team show to check the current Member ID before trying again.
 cli-error-seating-plan-conflict = The selected seating changes overlap. Use azami team show and select each Member and Role only once.
-cli-error-member-has-open-tasks = This Member has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM --reason REASON to stop unfinished work.
+cli-error-member-has-open-tasks = This Member has open Tasks. Use the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM to stop unfinished work.
 cli-error-member-delete-open-tasks-and-input = { cli-error-member-has-open-tasks } An input outcome is still unresolved. Wait for a Receipt or for the Server to record the outcome as unknown after the reservation and grace period.
 cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
 cli-error-coordinator-role-required = The coordinator's Role must stay occupied. Use azami team show to see the coordinator. To end the whole Team once its Tasks are resolved, use azami team close TEAM.
@@ -678,7 +679,7 @@ cli-command-task-list =
 
 cli-command-task-close = Accept the result and close an explicit Task.
 
-cli-command-task-cancel = Cancel an explicit Task and record the reason.
+cli-command-task-cancel = Cancel an explicit Task with an optional reason.
 
 cli-command-task-wait =
     If Reports arrive in your conversation, end your turn while waiting. Use azami task wait -p from a coordinator seat without direct delivery, or to wait in a script. It includes Tasks added while waiting. Add --team if needed.
@@ -756,7 +757,6 @@ cli-error-missing-target = Provide a nonempty target using { $flag }.
 
 cli-error-conflicting-target = The targets specified by position and { $flag } disagree.
 
-cli-error-task-acceptance-required = Provide at least one nonempty --acceptance for a new Task. Omit it when looking up a prior Task using only its Command ID.
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
 cli-option-team-create-name = A unique active Team name within its owner’s Teams.
@@ -994,7 +994,7 @@ worker-delivery-input-reason = { $reason ->
 
 cli-error-task-close-input-unresolved =
     The input outcome is unresolved. Use the suggested team show command to check the Receipt.
-    When the Receipt arrives or the Server records an unknown outcome after the reservation and grace period, repeat the task close shown below with the original Command ID. If a Result will not follow, cancel the Task with a reason instead.
+    When the Receipt arrives or the Server records an unknown outcome after the reservation and grace period, repeat the task close shown below with the original Command ID. If a Result will not follow, cancel the Task instead.
 cli-error-task-close-input-active = The Result is recorded. After the input reservation and grace period expire, run the suggested task close command with its original Command ID.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.

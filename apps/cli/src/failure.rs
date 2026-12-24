@@ -127,10 +127,6 @@ pub enum Failure {
         flag: &'static str,
         help: String,
     },
-    #[error(
-        "Provide at least one nonempty --acceptance for a new Task. Omit it when looking up a prior Task using only its Command ID."
-    )]
-    TaskAcceptanceRequired,
     #[error("Task creation accepts its details in --summary.")]
     TaskCreateInput,
 
@@ -1205,7 +1201,6 @@ impl Failure {
                 "cli-error-missing-target",
                 vec![("flag", MessageValue::Text(flag))],
             )),
-            Self::TaskAcceptanceRequired => Some(("cli-error-task-acceptance-required", vec![])),
             Self::ConflictingTarget { flag, .. } => Some((
                 "cli-error-conflicting-target",
                 vec![("flag", MessageValue::Text(flag))],

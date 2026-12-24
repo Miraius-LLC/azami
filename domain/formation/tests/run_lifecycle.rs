@@ -167,13 +167,21 @@ fn rejects_invalid_events_without_changing_the_projection() {
     other_run.run = RunId("another-run".into());
     let mut unseated_target = work(&["Read the guide"]);
     unseated_target.member = member("visitor");
+    let mut blank_summary = work(&[]);
+    blank_summary.summary = "   ".into();
     let rejected = [
         (other_run, TransitionError::WrongRun),
         (
             issue("writer", &["Read the guide"]),
             TransitionError::CoordinatorRequired,
         ),
-        (issue("coordinator", &[]), TransitionError::InvalidTask),
+        (
+            event(RunTransition::IssueTask {
+                by: member("coordinator"),
+                task: blank_summary,
+            }),
+            TransitionError::InvalidTask,
+        ),
         (issue("coordinator", &["   "]), TransitionError::InvalidTask),
         (
             event(RunTransition::IssueTask {

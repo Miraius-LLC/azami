@@ -643,7 +643,7 @@ impl RunLifecycle {
             if let Some(task) = run.task(&entry.task)
                 && (coordinator || &task.task().member == recipient)
             {
-                let status = if task.cancellation_reason().is_some() {
+                let status = if task.is_canceled() {
                     "canceled"
                 } else if task.is_closed() {
                     "closed"
@@ -1393,9 +1393,9 @@ fn inbox_assignment_entry(
         == Some(recipient)
         || &work.member == recipient
     {
-        state.cancellation_reason().map(|reason| TaskCancellation {
+        state.is_canceled().then(|| TaskCancellation {
             task: task.clone(),
-            reason: reason.to_owned(),
+            reason: state.cancellation_reason().unwrap_or_default().to_owned(),
         })
     } else {
         None

@@ -55,19 +55,20 @@ cli-task-reports-more = 続きは --page-token={ $token } を指定してくだ�
 cli-option-close-command-id = コマンド ID を指定します。例は --command-id close-review-1 です。{ -cli-command-id-recovery }
 cli-task-closed = Task { $id } を閉じました（command { $command }）。
 cli-option-cancel-command-id = コマンド ID を指定します。{ -cli-command-id-recovery }
-cli-option-cancel-reason = Task を取り消す理由を記録します。
+cli-option-cancel-reason = 必要に応じて Task を取り消す理由を記録します。
 cli-task-cancellation = Task { $id } は取り消されました。理由は「{ $reason }」です。
+cli-task-cancellation-no-reason = Task { $id } を取り消しました。理由の記載なし。
 cli-task-canceled = Task { $id } を取り消しました（command { $command }）。
 cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証情報を取り除いてください。
 cli-error-task-already-closed = この Task はすでに閉じられています。
 cli-error-task-not-found = 選択した Team にこの Task が見つかりません。
 cli-error-task-id-prefix-required = Task ID には task: の前置きが必要です。例は task:example です。
-cli-error-task-result-required = この Task を閉じるには担当 Member の Result が必要です。Result が来ない場合は、下の task cancel の REASON を取り消す理由に置き換えて実行してください。
+cli-error-task-result-required = この Task を閉じるには担当 Member の Result が必要です。Result が来ない場合は、下の task cancel を実行してください。
 cli-option-as-member = ローカルの Worker が検証する Member を指定します。
 cli-option-member = 対象の Member を選びます。実行する席の指定ではありません。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
-cli-option-acceptance = { cli-error-task-acceptance-required } 条件ごとに --acceptance を指定します。
+cli-option-acceptance = 必要に応じて Result を受け入れる条件を指定します。複数の条件は --acceptance を繰り返します。
 cli-option-task = Task を ID で指定します。
 cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
@@ -345,7 +346,7 @@ cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能�
 cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
-cli-error-run-has-open-tasks = この Team には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM --reason REASON で処理してください。
+cli-error-run-has-open-tasks = この Team には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM で処理してください。
 cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Server が結果を不明として記録します。
 cli-error-delivery-input-lease-active = Delivery の入力予約と猶予期間が続いています。窓が見えなくなっても、先に許可を得た Worker がまだ入力できる場合があります。Server が保存済みの予約を初めて確かめた場合は、その時点から予約と猶予の全期間を待ちます。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
@@ -360,7 +361,7 @@ cli-error-selected-seat-identity-pending = { $seats }（Role @ 窓）のセッ�
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
 cli-error-role-occupant-changed = その Role の Member が変わりました。azami team show で現在の Member ID を確認してから、やり直してください。
 cli-error-seating-plan-conflict = 指定した配席変更が重複しています。azami team show で確認し、Member と Role をそれぞれ一度ずつ指定してください。
-cli-error-member-has-open-tasks = この Member には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM --reason REASON で処理してください。
+cli-error-member-has-open-tasks = この Member には未完了の Task があります。下の azami team show で確認してください。Result がある Task は azami task close TASK --team TEAM、打ち切る Task は azami task cancel TASK --team TEAM で処理してください。
 cli-error-member-delete-open-tasks-and-input = { cli-error-member-has-open-tasks } 入力の結果も未確定です。Receipt が記録されるか、予約期限と猶予の後に Server が結果を不明として記録するまで待ってください。
 cli-error-handover-set-changed = 引き継ぐ Task が変わりました。配席案を更新して確認してください。
 cli-error-coordinator-role-required = コーディネーターの Role は空席にできません。azami team show で現在のコーディネーターを確認してください。Team を解散するなら、Task を処理してから azami team close TEAM を実行してください。
@@ -678,7 +679,7 @@ cli-command-task-list =
 
 cli-command-task-close = 結果を受理し、明示した Task を閉じます。
 
-cli-command-task-cancel = 明示した Task を取り消し、理由を記録します。
+cli-command-task-cancel = 明示した Task を取り消します。理由は任意です。
 
 cli-command-task-wait =
     会話に報告が届く席では、待つ間はターンを終えてください。直接届かないコーディネーターの席やスクリプトでは azami task wait -p で待てます。待機中に追加された Task も含みます。必要なら --team を付けてください。
@@ -756,7 +757,6 @@ cli-error-missing-target = { $flag } に空でない対象を指定してくだ�
 
 cli-error-conflicting-target = 位置引数と { $flag } の対象が一致していません。
 
-cli-error-task-acceptance-required = 新しい Task には、完了条件を --acceptance で 1 つ以上指定してください。元の Command ID だけで照合する場合は省略できます。
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
 cli-option-team-create-name = 所有者の稼働中の Team と重複しない名前です。
@@ -994,7 +994,7 @@ worker-delivery-input-reason = { $reason ->
 
 cli-error-task-close-input-unresolved =
     入力の結果が未確定です。下の team show で Receipt を確認してください。
-    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は理由を指定して Task を取り消してください。
+    Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は Task を取り消してください。
 cli-error-task-close-input-active = Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。

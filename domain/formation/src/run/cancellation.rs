@@ -90,7 +90,7 @@ impl Run {
             (None, None) => true,
             _ => false,
         };
-        if work.cancellation_reason.is_none() || &work.task.member != member || !matches_seat {
+        if !work.is_canceled() || &work.task.member != member || !matches_seat {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         if delivery.0.trim().is_empty()
@@ -147,9 +147,7 @@ impl Run {
                 }
                 self.tasks
                     .get(task_id)
-                    .filter(|task| {
-                        task.cancellation_reason.is_some() && task.task.member == notice.member
-                    })
+                    .filter(|task| task.is_canceled() && task.task.member == notice.member)
                     .ok_or(TransitionError::InvalidDeliveryDestination)?
             }
             None => self.open_task(task_id)?,

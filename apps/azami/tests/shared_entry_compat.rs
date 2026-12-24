@@ -3736,19 +3736,96 @@ async fn unknown_report_keeps_the_task_history_command() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn task_details_are_optional_in_the_cli() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let create = [
+        "task",
+        "create",
+        "reviewer",
+        "--team",
+        TEAM,
+        "--summary",
+        "Read the fixture",
+        "--command-id",
+        "no-criteria",
+    ];
+    let created = successful_member(&fixture, binary, PANE, &create, None).await;
+    assert_eq!(created["result"]["task_id"], "task:no-criteria");
+    let lookup = [
+        "task",
+        "create",
+        "--team",
+        TEAM,
+        "--command-id",
+        "no-criteria",
+    ];
+    let looked_up = successful_member(&fixture, binary, PANE, &lookup, None).await;
+    assert_eq!(looked_up["result"]["task_id"], created["result"]["task_id"]);
+
+    let list = ["task", "list", "--team", TEAM, "--all"];
+    let tasks = successful_member(&fixture, binary, REVIEW_PANE, &list, None).await;
+    assert!(
+        tasks["result"]["contexts"][0]["result"]["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("Task list did not return entries: {tasks}"))
+            .iter()
+            .any(|entry| {
+                entry["task_id"] == "task:no-criteria"
+                    && entry["summary"] == "Read the fixture"
+                    && entry["acceptance"] == serde_json::json!([])
+            })
+    );
+    let cancel = [
+        "task",
+        "cancel",
+        "task:no-criteria",
+        "--team",
+        TEAM,
+        "--command-id",
+        "no-reason",
+    ];
+    let canceled = successful_member(&fixture, binary, PANE, &cancel, None).await;
+    let replayed = successful_member(&fixture, binary, PANE, &cancel, None).await;
+    assert_eq!(canceled["result"]["task_id"], replayed["result"]["task_id"]);
+    assert_eq!(
+        canceled["result"]["command_id"],
+        replayed["result"]["command_id"]
+    );
+    let tasks = successful_member(&fixture, binary, REVIEW_PANE, &list, None).await;
+    assert!(
+        tasks["result"]["contexts"][0]["result"]["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("Task list did not return entries: {tasks}"))
+            .iter()
+            .any(|entry| {
+                entry["task_id"] == "task:no-criteria"
+                    && entry["status"] == "canceled"
+                    && entry["task_cancellation"]
+                        == serde_json::json!({"task_id": "task:no-criteria", "reason": null})
+            })
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn closure_refusals_offer_commands_for_the_selected_team_and_task() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let task = "task:matrix-task";
     let inspect = format!("azami team show '{TEAM}'");
-    let cancel = format!("azami task cancel '{task}' --team='{TEAM}' --reason 'REASON'");
+    let cancel = format!("azami task cancel '{task}' --team='{TEAM}'");
     for (args, code, next, copy) in [
         (
             &["task", "close", task, "--team", TEAM][..],
             "task_result_required",
             cancel.as_str(),
-            "replace REASON",
+            "use the suggested task cancel command",
         ),
         (
             &["team", "close", TEAM],

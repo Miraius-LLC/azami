@@ -21,7 +21,7 @@ Verify your seat with `azami member show` and the Formation. Disambiguate with `
 Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
-azami --json task create --team '[TEAM ID]' '[ROLE OR MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
+azami --json task create --team '[TEAM ID]' '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'
 ```
 
 Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
@@ -63,6 +63,6 @@ Check files, tests, failures and skips. `azami task read TASK` shows the latest 
 azami task close '[TASK ID]' --team '[TEAM ID]'
 ```
 
-Specify the Task. Cancel requires `--reason`.
+Specify the Task. Add `--reason` when there is a reason to record.
 
 Use help for authorized seat changes. Use exact IDs, `--team`, and requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.

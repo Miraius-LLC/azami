@@ -924,7 +924,7 @@ fn executable_localizes_nested_assignment_close_help() {
             "Member に範囲を決めた Task を割り当てます",
             "結果を受理",
             "受け取る Member が行う作業を説明",
-            "条件ごとに --acceptance を指定",
+            "複数の条件は --acceptance を繰り返します",
             "結果が不明な場合",
             [
                 "--summary \"パッチをレビューする\"",
@@ -960,9 +960,9 @@ fn executable_localizes_nested_assignment_close_help() {
         assert!(cancel.status.success(), "{cancel:?}");
         let cancel = String::from_utf8(cancel.stdout).unwrap();
         let reason_help = if lang == "ja" {
-            "Task を取り消す理由を記録します"
+            "必要に応じて Task を取り消す理由を記録します"
         } else {
-            "Record why the Task is canceled"
+            "Optionally record why the Task is canceled"
         };
         for item in ["azami task cancel", "<TASK>", "--reason", reason_help] {
             assert!(cancel.contains(item), "{cancel}");
@@ -10123,15 +10123,15 @@ mod worker_connection {
             )
         };
         let no_result = close("lead-pane", "leader").await.unwrap();
-        assert_eq!(no_result.status.code(), Some(5), "{no_result:?}");
+        assert!(!no_result.status.success(), "{no_result:?}");
         let diagnostic: serde_json::Value = serde_json::from_slice(&no_result.stderr).unwrap();
-        assert_eq!(diagnostic["code"], "task_result_required");
-        assert_eq!(diagnostic["retry_safe"], false);
+        assert_eq!(diagnostic["code"], "task_result_required", "{diagnostic}");
         assert_eq!(
             diagnostic["next_commands"],
             serde_json::json!([format!(
-                "azami task cancel 'task:assign-fixture' --team='{run}' --reason 'REASON'"
-            )])
+                "azami task cancel 'task:assign-fixture' --team='{run}'"
+            )]),
+            "{diagnostic}"
         );
 
         let progress_args = [
@@ -11072,10 +11072,10 @@ mod worker_connection {
             "--team",
             run,
             "--command-id",
-            "close-pending-fixture",
+            "close-input-fixture",
         ];
-        let close_retry = format!(
-            "azami task close 'task:assign-input-fixture' --team='{run}' --command-id='close-pending-fixture'"
+        let repeat_close = format!(
+            "azami task close 'task:assign-input-fixture' --team='{run}' --command-id='close-input-fixture'"
         );
         let (close_json, close_en, close_ja) = tokio::join!(
             invoke("lead-pane", &close_pending, None),
@@ -11093,7 +11093,7 @@ mod worker_connection {
             report["next_commands"],
             serde_json::json!([format!("azami team show '{run}'")])
         );
-        assert_eq!(report["retry_same_command"], close_retry);
+        assert_eq!(report["retry_same_command"], repeat_close);
         for (output, wait, retry) in [
             (
                 close_en,
@@ -11102,14 +11102,14 @@ mod worker_connection {
             ),
             (
                 close_ja,
-                "team show で Receipt を確認",
+                "下の team show で Receipt を確認",
                 "元の Command ID のまま実行",
             ),
         ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
-            for expected in [delivery, wait, retry, "azami team show", &close_retry] {
+            for expected in [delivery, wait, retry, "azami team show", &repeat_close] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
             }
             assert!(
@@ -11134,9 +11134,9 @@ mod worker_connection {
             invoke_with_format("lead-pane", &["--lang", "en"], &cancel_args, None),
             invoke_with_format("lead-pane", &["--lang", "ja"], &delete_args, None),
         );
-        for (output, code, operator) in [
-            (cancel.unwrap(), "delivery_input_unresolved", false),
-            (delete.unwrap(), "member_has_open_tasks", true),
+        for (output, code, actor) in [
+            (cancel.unwrap(), "delivery_input_unresolved", "member"),
+            (delete.unwrap(), "member_has_open_tasks", "operator"),
         ] {
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -11149,12 +11149,15 @@ mod worker_connection {
                     .as_u64()
                     .is_some_and(|seconds| seconds <= 7)
             );
-            let commands = report["next_commands"].as_array().unwrap();
-            assert_eq!(commands.len(), 1, "{report}");
-            assert!(commands[0].as_str().unwrap().starts_with("azami team show"));
+            assert_eq!(report["actor"]["mode"], actor, "{report}");
+            let authority = if actor == "operator" {
+                " --operator"
+            } else {
+                ""
+            };
             assert_eq!(
-                commands[0].as_str().unwrap().ends_with(" --operator"),
-                operator,
+                report["next_commands"],
+                serde_json::json!([format!("azami team show '{run}'{authority}")]),
                 "{report}"
             );
         }

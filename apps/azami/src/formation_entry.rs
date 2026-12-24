@@ -898,7 +898,7 @@ async fn complete_task(
                 if error.code() == "assignment_result_required")
         {
             format!(
-                "azami task cancel {} --team={} --reason 'REASON'",
+                "azami task cancel {} --team={}",
                 word(&request.assignment_id),
                 word(&selected.run),
             )
@@ -909,7 +909,10 @@ async fn complete_task(
             .for_member(&selected);
         let (task, reason) = match &command {
             WireCommand::CloseTask(request) => (&request.assignment_id, None),
-            WireCommand::CancelTask(request) => (&request.assignment_id, Some(&request.reason)),
+            WireCommand::CancelTask(request) => (
+                &request.assignment_id,
+                (!request.reason.is_empty()).then_some(&request.reason),
+            ),
             _ => return failure,
         };
         let mut retry = format!(

@@ -246,7 +246,7 @@ pub enum TaskCommand {
     Create(CreateTaskArgs),
     /// Accept the result and close a Task.
     Close(CloseArgs),
-    /// Cancel an open Task and record the reason.
+    /// Cancel an open Task with an optional reason.
     Cancel(CancelArgs),
     /// Read one page of reports for a Task.
     #[command(name = "read")]
@@ -1642,19 +1642,9 @@ mod tests {
     }
 
     #[test]
-    fn task_create_explains_required_acceptance_in_both_languages() {
-        for (language, message) in [
-            (
-                Language::English,
-                "Provide at least one nonempty --acceptance for a new Task.",
-            ),
-            (
-                Language::Japanese,
-                "新しい Task には、完了条件を --acceptance で 1 つ以上指定してください。",
-            ),
-        ] {
-            let mut root = crate::help::command(language);
-            let help = root
+    fn task_create_accepts_new_work_without_completion_conditions() {
+        for language in [Language::English, Language::Japanese] {
+            let help = crate::help::command(language)
                 .find_subcommand_mut("task")
                 .unwrap()
                 .find_subcommand_mut("create")
@@ -1662,29 +1652,20 @@ mod tests {
                 .render_long_help()
                 .to_string();
             assert!(help.contains("id=MEMBER_ID"), "{help}");
-            assert!(
-                help.split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .contains(message),
-                "{help}"
+        }
+        for options in [
+            &[][..],
+            &["-c", "original"][..],
+            &["--acceptance", "Reviewed"][..],
+        ] {
+            let parsed = parse_invocation(
+                ["azami", "task", "create", "reviewer", "--summary", "Review"]
+                    .into_iter()
+                    .chain(options.iter().copied())
+                    .map(OsString::from)
+                    .collect(),
             );
-            for options in [&[][..], &["-c", "original"][..], &["--acceptance", " "][..]] {
-                let parsed = parse_invocation(
-                    ["azami", "task", "create", "reviewer", "--summary", "Review"]
-                        .into_iter()
-                        .chain(options.iter().copied())
-                        .map(OsString::from)
-                        .collect(),
-                );
-                let Err(error) = parsed.command else {
-                    panic!("expected missing completion criteria to be refused");
-                };
-                let report = error.terminal_report(language);
-                assert_eq!(report.code, "invalid_arguments");
-                assert!(report.message.starts_with(message), "{}", report.message);
-                assert_eq!(report.next_commands, ["azami task create --help"]);
-            }
+            assert!(parsed.command.is_ok(), "{options:?}");
         }
     }
 

@@ -260,9 +260,9 @@ the blocking Delivery when available and explains automatic settlement.
 
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs
-`azami task cancel <TASK> --operator --team <TEAM> --reason <REASON> --command-id <COMMAND>`.
+`azami task cancel <TASK> --operator --team <TEAM> [--reason <REASON>] --command-id <COMMAND>`.
 The current coordinator omits `--operator` and uses its verified pane. Cancellation
-records the reason, preserves existing Reports and Delivery evidence, and
+records any reason given, preserves existing Reports and Delivery evidence, and
 rejects later Reports. If the command returns `delivery_input_unresolved`, check the Delivery ID in Team status. The coordinator or Operator can cancel
 after the Server settles the input.
 
@@ -618,7 +618,8 @@ Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 file is not supported. Open Task holders and unresolved Delivery inputs retain
 existing protections. See [membership operations](../seated-run-commands.md).
 
-Task cancel requires `--reason`.
+Task create accepts repeated `--acceptance` criteria. Omit it to leave
+the criteria empty. Task cancel accepts an optional `--reason`.
 
 After a confirmed Task write, `task create` succeeds even if Delivery is
 deferred or unconfirmed. Check the supplied `azami team show` command for
