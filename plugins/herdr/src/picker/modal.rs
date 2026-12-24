@@ -15,7 +15,7 @@ pub struct CloseReview<'a> {
 
 pub struct OpenTask<'a> {
     pub role: &'a str,
-    pub summary: &'a str,
+    pub summary: Option<&'a str>,
     pub has_result: bool,
 }
 
@@ -40,7 +40,10 @@ pub struct Placement<'a> {
 }
 
 pub enum Modal<'a> {
-    Close(Close<'a>),
+    Close {
+        state: Close<'a>,
+        command: Option<String>,
+    },
     Created {
         name: &'a str,
         id: &'a str,
@@ -106,7 +109,7 @@ impl Modal<'_> {
     ) -> (Vec<String>, String) {
         let t = text.label;
         match self {
-            Self::Close(close) => close.render(text, height, width, scroll),
+            Self::Close { state, command } => state.render(text, height, width, scroll, command),
             Self::Created { name, id, status } => (
                 vec![
                     t("herdr-picker-created"),
@@ -207,6 +210,7 @@ impl Close<'_> {
         height: usize,
         width: u16,
         scroll: usize,
+        command: Option<String>,
     ) -> (Vec<String>, String) {
         let t = text.label;
         let mut heading = Vec::new();
@@ -239,21 +243,30 @@ impl Close<'_> {
                     if let Some(delivery) = review.unresolved_input {
                         lines.push(t("herdr-picker-close-input"));
                         lines.push(delivery.into());
+                    } else if review.open_tasks == 0 && review.correction.is_none() {
+                        lines.push(t("herdr-picker-close-blocked"));
                     }
-                    for task in review.tasks {
-                        let state = t(if task.has_result {
-                            "herdr-picker-close-result-open"
-                        } else {
-                            "herdr-picker-close-task-open"
-                        });
-                        lines.push(format!("{}  {}  ·  {state}", task.role, task.summary));
-                    }
+                    lines.extend(command);
                     if review.open_tasks != 0 {
                         lines.push(t("herdr-picker-close-cancel-task"));
                     }
                     lines.push(t("herdr-picker-close-keeps-windows"));
                     "herdr-picker-close-refresh-help"
                 };
+                if review.open_tasks > review.tasks.len() as u64 {
+                    lines.push(t("herdr-picker-close-task-unavailable"));
+                }
+                for task in review.tasks {
+                    let state = t(if task.has_result {
+                        "herdr-picker-close-result-open"
+                    } else {
+                        "herdr-picker-close-task-open"
+                    });
+                    let summary = task
+                        .summary
+                        .map_or_else(|| t("herdr-picker-close-task-unavailable"), str::to_owned);
+                    lines.push(format!("{}  {summary}  ·  {state}", task.role));
+                }
                 if let Some(roles) = review.correction {
                     lines.push(t("herdr-picker-close-seats-changed"));
                     if !roles.is_empty() {
@@ -265,6 +278,7 @@ impl Close<'_> {
             }
             Self::Unavailable => {
                 lines.push(t("herdr-picker-close-unavailable"));
+                lines.extend(command);
                 "herdr-picker-close-refresh-help"
             }
             Self::Finished(reported, roles) => {
@@ -282,9 +296,8 @@ impl Close<'_> {
             }
             Self::Refused(reason, roles) => {
                 lines.push(t("herdr-picker-close-refused"));
-                if reason != "herdr-picker-close-refused" {
-                    lines.push(t(reason));
-                }
+                lines.push(reason.into());
+                lines.extend(command);
                 if !roles.is_empty() {
                     lines.push(t("cli-team-close-correction-unconfirmed"));
                     lines.extend(roles.iter().cloned());

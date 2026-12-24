@@ -391,16 +391,9 @@ pub(super) struct ClosureReview {
 impl ClosureReview {
     pub(super) fn from_status(status: ReadRunStatusResponse, actor: &MemberArgs) -> Option<Self> {
         let overview = status.member_overview.as_option()?;
-        let tasks = overview
-            .members
-            .iter()
-            .flat_map(|member| &member.open_tasks);
+        status.closure_seating_revision?;
         if status.run_id != actor.run
             || status.ended
-            || status.open_assignments != u64::try_from(tasks.clone().count()).ok()?
-            || tasks
-                .into_iter()
-                .any(|task| task.summary.as_deref().is_none_or(str::is_empty))
             || !overview.members.iter().any(|member| {
                 member.member_id == actor.as_member && member.is_coordinator == Some(true)
             })
@@ -415,9 +408,7 @@ impl ClosureReview {
     }
 
     pub(super) fn can_close(&self) -> bool {
-        self.previous_correction.is_none()
-            && self.status.close_ready != Some(false)
-            && self.status.open_assignments == 0
+        self.previous_correction.is_none() && self.status.close_ready == Some(true)
     }
 }
 
@@ -521,6 +512,40 @@ mod tests {
         assert!(!team.toggle(&pane));
         assert_eq!(team.selected(binding), Some("review"));
     }
+    #[test]
+    fn closure_follows_server_readiness_when_task_details_are_missing() {
+        let team = team();
+        let mut status = team.status;
+        status.run_id.clone_from(&team.actor.run);
+        status.open_assignments = 1;
+        status.closure_seating_revision = Some(17);
+        status.close_ready = Some(false);
+        assert!(
+            !ClosureReview::from_status(status.clone(), &team.actor)
+                .unwrap()
+                .can_close()
+        );
+
+        status.close_ready = None;
+        assert!(
+            !ClosureReview::from_status(status.clone(), &team.actor)
+                .unwrap()
+                .can_close()
+        );
+
+        status.close_ready = Some(true);
+        let ready = ClosureReview::from_status(status.clone(), &team.actor).unwrap();
+        assert!(ready.can_close());
+        assert_eq!(ready.status.closure_seating_revision, Some(17));
+
+        status.closure_seating_revision = None;
+        assert!(ClosureReview::from_status(status, &team.actor).is_none());
+
+        let mut status = ready.status;
+        status.run_id = "run:other-team".into();
+        assert!(ClosureReview::from_status(status, &team.actor).is_none());
+    }
+
     #[test]
     fn addition_reviews_distinct_targets_with_the_same_label() {
         let mut team = team();

@@ -287,7 +287,7 @@ enum Closure {
     Review(Box<seats::ClosureReview>),
     Unavailable,
     Finished(Option<bool>, Vec<String>),
-    Refused(&'static str, Vec<String>),
+    Refused(String, Vec<String>),
     Unknown(String),
 }
 
@@ -534,7 +534,7 @@ impl Popup {
                 ))
             }
             Err(error) => {
-                let failure = error.report();
+                let failure = error.terminal_report(self.language);
                 let roles = failure
                     .unconfirmed_correction_roles
                     .unwrap_or_default()
@@ -546,17 +546,10 @@ impl Popup {
                         fresh.previous_correction = Some(roles);
                         Closure::Review(Box::new(fresh))
                     } else {
-                        Closure::Refused("herdr-picker-close-seats-changed", roles)
+                        Closure::Refused(failure.message, roles)
                     }
                 } else {
-                    Closure::Refused(
-                        match failure.code {
-                            "run_has_open_assignments" => "herdr-picker-close-new-tasks",
-                            "delivery_input_unresolved" => "herdr-picker-close-input",
-                            _ => "herdr-picker-close-refused",
-                        },
-                        roles,
-                    )
+                    Closure::Refused(failure.message, roles)
                 }
             }
         });
