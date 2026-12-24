@@ -1067,13 +1067,13 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
     for (language, wait, retry) in [
         (
             Language::English,
-            "Check the Receipt with the command below",
-            "run the same command again once it is recorded",
+            "Use the suggested team show command to check the Receipt.",
+            "with the original Command ID",
         ),
         (
             Language::Japanese,
-            "下のコマンドで Receipt を確かめ",
-            "記録されていたら同じコマンドをもう一度",
+            "下の team show で Receipt を確認",
+            "元の Command ID のまま",
         ),
     ] {
         let failure = Failure::TaskInputUnresolved {
@@ -1090,7 +1090,14 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
             member_has_open_tasks: false,
             abandon_after_unix_ms: None,
         };
+        let command = "azami task close task:fixture --team=run:fixture --command-id=original";
+        let failure = Failure::SameCommandRetry {
+            error: Box::new(failure),
+            command: command.into(),
+            original_stdin: false,
+        };
         let report = failure.terminal_report(language);
+        assert_eq!(report.retry_same_command, Some(command));
         println!("Before: {}", baseline.terminal_report(language).message);
         println!("After: {}", report.message);
         assert_eq!(report.code, "delivery_input_unresolved");
@@ -1113,12 +1120,12 @@ fn task_close_with_a_result_explains_the_active_input_lease_in_both_languages() 
     for (language, waiting, closed) in [
         (
             Language::English,
-            "The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.",
+            "The Result is recorded. After the input reservation and grace period expire, run the suggested task close command with its original Command ID.",
             "Closed Task",
         ),
         (
             Language::Japanese,
-            "結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。",
+            "Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。",
             "を閉じました",
         ),
     ] {
