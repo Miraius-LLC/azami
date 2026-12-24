@@ -13,6 +13,8 @@
 
 ### Progress
 
+- **Use shorter references from a seat.** Task close and cancel accept unique eight-digit Task references. Routine text uses shorter references for generated IDs and a Team name where available. JSON and instructions for recovering an uncertain write keep the original IDs.
+
 - **Start a Team with its name.** Run `azami team create NAME` from a verified, unseated window to seat it as `lead`. If Azami finds active seats in the current window, it names their Teams and Roles and directs you to a new window. Add Roles and seats with `member add --new-role`.
 
 - **Set up a machine in one review flow.** `azami setup` lets you choose the display language, review local components and plugins, and see the registration command when needed. Cancel before confirming to leave the machine untouched. `--agent` limits the provider, and `--yes` applies the local plan and prints enrollment commands without starting registration. At a setup prompt, Ctrl+D on an empty line stops setup. Input closure reports `setup_input_closed` (exit 2) unless an earlier setup failure takes precedence.

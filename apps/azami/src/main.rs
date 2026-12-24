@@ -2390,7 +2390,7 @@ async fn write_member_contexts(
         }
         let mut bytes = Vec::new();
         azami_cli::member_current::write_overview(
-            &overview, &actor.run, own, &origin, &mut bytes, json, language,
+            &overview, &status, own, &origin, &mut bytes, json, language,
         )?;
         if json {
             values.push(

@@ -53,12 +53,12 @@ cli-task-report-kind-unknown = 不明な種類
 cli-task-report-no-body = 報告本文を取得できません。
 cli-task-reports-more = 続きは --page-token={ $token } を指定してください。
 cli-option-close-command-id = コマンド ID を指定します。例は --command-id close-review-1 です。{ -cli-command-id-recovery }
-cli-task-closed = Task { $id } を閉じました（command { $command }）。
+cli-task-closed = Task { $id } を閉じました。
 cli-option-cancel-command-id = コマンド ID を指定します。{ -cli-command-id-recovery }
 cli-option-cancel-reason = 必要に応じて Task を取り消す理由を記録します。
 cli-task-cancellation = Task { $id } は取り消されました。理由は「{ $reason }」です。
 cli-task-cancellation-no-reason = Task { $id } を取り消しました。理由の記載なし。
-cli-task-canceled = Task { $id } を取り消しました（command { $command }）。
+cli-task-canceled = Task { $id } を取り消しました。
 cli-error-ledger-contains-secret = 台帳へ書き込む前に入力から認証情報を取り除いてください。
 cli-error-task-already-closed = この Task はすでに閉じられています。
 cli-error-task-not-found = 選択した Team にこの Task が見つかりません。
@@ -1406,7 +1406,8 @@ cli-error-no-task-ready-to-close = 選択した Team に、現在の担当の Re
 cli-error-task-close-candidates =
     現在の担当の Result が記録された未完了の Task が複数あります。Task ID を指定してください。
     { $candidates }
-cli-option-task-close-target = Task ID。現在の担当の Result がある未完了 Task が 1 件だけなら省略できます。Command ID を指定して省略すると、記録済みの完了だけを照会します。
+cli-option-task-cancel-target = Task の名前、ID、または 8 桁の参照。
+cli-option-task-close-target = Task の名前、ID、または 8 桁の参照。現在の担当の Result がある未完了 Task が 1 件だけなら省略できます。Command ID を指定して省略すると、記録済みの完了だけを照会します。
 cli-error-member-add-no-window = 着席できる空き窓がありません。
 cli-error-member-add-window-candidates =
     着席できる窓が複数あります。下の Node と窓 ID で目的の窓を確認してください。同じラベルの窓があるときは目的の窓に固有のラベルを付け、ROLE@LABEL で指定してください。

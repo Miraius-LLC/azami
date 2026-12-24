@@ -86,7 +86,7 @@ SHALL keep canonical IDs.
 
 - **WHEN** a verified user reads one Message by short or complete ID as text
 - **THEN** the CLI prints the safely rendered body or expiry notice without an identifier heading
-- **AND** an inbox listing retains the full Message ID and sender, and JSON keeps canonical identities
+- **AND** an inbox listing identifies the Message and sender, and JSON keeps canonical identities
 
 ### Requirement: Keep routine native input concise
 

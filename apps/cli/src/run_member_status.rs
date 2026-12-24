@@ -140,15 +140,16 @@ pub(super) fn write(
     }
     for row in value["members"].as_array().into_iter().flatten() {
         line(&mut output, "", width)?;
-        let member = text(&row["member_id"]);
-        let short = azami_formation::ShortReference::from_member_id(member)
-            .map(|reference| reference.to_string());
-        line(&mut output, short.as_deref().unwrap_or(member), width)?;
+        line(
+            &mut output,
+            &crate::formation::member_display_id(text(&row["member_id"])),
+            width,
+        )?;
         let seat = &row["seat"];
         let node = text(&seat["node_id"]);
         let pane = text(&seat["pane_id"]);
         let window = match seat["node_display_name"].as_str() {
-            Some(name) => format!("{name} / {pane}"),
+            Some(name) => format!("{name} ({node}) / {pane}"),
             None => format!("{node} / {pane}"),
         };
         line(

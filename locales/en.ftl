@@ -53,12 +53,12 @@ cli-task-report-kind-unknown = unknown type
 cli-task-report-no-body = Report body is unavailable.
 cli-task-reports-more = Continue with --page-token={ $token }.
 cli-option-close-command-id = Choose a command ID, for example --command-id close-review-1. { -cli-command-id-recovery }
-cli-task-closed = Closed Task { $id } (command { $command }).
+cli-task-closed = Closed Task { $id }.
 cli-option-cancel-command-id = Choose a command ID. { -cli-command-id-recovery }
 cli-option-cancel-reason = Optionally record why the Task is canceled.
 cli-task-cancellation = Task { $id } canceled. Reason: { $reason }
 cli-task-cancellation-no-reason = Task { $id } canceled. No reason recorded.
-cli-task-canceled = Canceled Task { $id } (command { $command }).
+cli-task-canceled = Canceled Task { $id }.
 cli-error-ledger-contains-secret = Remove credentials from the input before writing it to the ledger.
 cli-error-task-already-closed = This Task is already closed.
 cli-error-task-not-found = This Task was not found in the selected Team.
@@ -1406,7 +1406,8 @@ cli-error-no-task-ready-to-close = No open Task in the selected Team has a Resul
 cli-error-task-close-candidates =
     More than one open Task has a current Result. Specify its Task ID.
     { $candidates }
-cli-option-task-close-target = Task ID. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
+cli-option-task-cancel-target = Task name, ID, or eight-digit reference.
+cli-option-task-close-target = Task name, ID, or eight-digit reference. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
 cli-error-member-add-no-window = No eligible unseated window was found.
 cli-error-member-add-window-candidates =
     More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.

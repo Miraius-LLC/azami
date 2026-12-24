@@ -278,6 +278,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "task-reference"
             }
             Some("TASK") if parent == Some("task") && name == "close" => "task-close-target",
+            Some("TASK") if parent == Some("task") && name == "cancel" => "task-cancel-target",
             Some("TASK") => "task",
             Some("DESTINATION") if parent == Some("message") && name == "write" => {
                 "message-destination"

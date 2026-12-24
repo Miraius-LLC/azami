@@ -202,10 +202,20 @@ pub fn write_current(
     };
     writeln!(output, "{}", message(language, key)).map_err(Failure::OutputFailed)?;
     for seat in seats {
+        let display_team = azami_formation::ShortReference::from_team_id(&seat.run_id)
+            .map_or_else(|| seat.run_id.clone(), |reference| reference.to_string());
+        let next = if key == "cli-member-current-one" {
+            "azami team show"
+        } else {
+            &seat.next_commands[0]
+        };
         writeln!(
             output,
             "Team: {} | Member: {} | Role: {}\nnext: {}",
-            seat.run_id, seat.member_id, seat.role, seat.next_commands[0]
+            display_team,
+            crate::formation::member_display_id(&seat.member_id),
+            seat.role,
+            next
         )
         .map_err(Failure::OutputFailed)?;
     }
@@ -288,13 +298,14 @@ pub fn select_overview(
 
 pub fn write_overview(
     overview: &azami_client::RunMemberOverview,
-    team: &str,
+    status: &azami_client::ReadRunStatusResponse,
     own_member: Option<&str>,
     origin: &str,
     mut output: impl Write,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    let team = status.run_id.as_str();
     let context = crate::run_member_status::Context {
         run: team,
         member: own_member,
@@ -304,11 +315,18 @@ pub fn write_overview(
     if json {
         return crate::write_json(output, &serde_json::json!({"result":{"team_id":team,"member_overview":value},"actor":{"mode":if own_member.is_some(){"member"}else{"operator"},"team_id":team,"member_id":own_member}})).map_err(Failure::OutputFailed);
     }
+    let display_team = status.team_name.as_deref().map_or_else(
+        || {
+            azami_formation::ShortReference::from_team_id(team)
+                .map_or_else(|| team.into(), |reference| reference.to_string().into())
+        },
+        std::borrow::Cow::Borrowed,
+    );
     writeln!(
         output,
         "Team: {} | Actor: {}",
-        team.escape_debug(),
-        own_member.unwrap_or("Operator").escape_debug()
+        display_team.escape_debug(),
+        crate::formation::member_display_id(own_member.unwrap_or("Operator")).escape_debug()
     )
     .map_err(Failure::OutputFailed)?;
     crate::run_member_status::write(&value, &context, output, language, 100)

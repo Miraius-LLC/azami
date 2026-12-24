@@ -2230,7 +2230,7 @@ pub fn write_task_reports(
             output,
             "{} {} ({label})",
             escape_terminal_text(&report.report_id, false),
-            escape_terminal_text(&report.member_id, false)
+            escape_terminal_text(&member_display_id(&report.member_id), false)
         )
         .map_err(Failure::OutputFailed)?;
         match report.body {
@@ -2315,6 +2315,10 @@ impl RecordedWrite {
 
 pub(crate) fn task_display_id(id: &str) -> std::borrow::Cow<'_, str> {
     azami_formation::ShortReference::from_task_id(id)
+        .map_or_else(|| id.into(), |reference| reference.to_string().into())
+}
+pub(crate) fn member_display_id(id: &str) -> std::borrow::Cow<'_, str> {
+    azami_formation::ShortReference::from_member_id(id)
         .map_or_else(|| id.into(), |reference| reference.to_string().into())
 }
 fn write_recorded_command_result(
@@ -2528,7 +2532,7 @@ impl InboxArgs {
                     "{} {} [{status}] {} {}",
                     entry.sequence,
                     escape_terminal_text(&task_display_id(&entry.assignment_id), false),
-                    escape_terminal_text(&entry.assignee_member_id, false),
+                    escape_terminal_text(&member_display_id(&entry.assignee_member_id), false),
                     escape_terminal_text(&entry.summary, false),
                 )
                 .map_err(Failure::OutputFailed)?;
