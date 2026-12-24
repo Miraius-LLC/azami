@@ -6189,7 +6189,10 @@ mod worker_connection {
         let final_json = status(&["--json"], run).await.unwrap();
         assert!(final_json.status.success(), "{final_json:?}");
         let final_json: serde_json::Value = serde_json::from_slice(&final_json.stdout).unwrap();
-        assert_eq!(final_json["result"]["team_id"], run);
+        assert_eq!(
+            final_json["result"]["contexts"][0]["result"]["team_id"],
+            run
+        );
         assert_eq!(
             before_b,
             ledger.read_run_events(&replacement).await.unwrap()
