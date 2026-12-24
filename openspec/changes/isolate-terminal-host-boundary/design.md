@@ -1007,3 +1007,22 @@ Delivery code remain reusable. A terminal that cannot prove foreground
 ownership or enforce a guarded action offers only the capabilities it
 can verify. Durable Team, seat, Result and Receipt formats remain
 terminal-independent.
+
+## Resolve the target once per foreground conversation
+
+The Worker compares native and adapter observations by foreground process
+start identity and conversation. It keeps the first adopted target and
+window ID independent of seats. An exactly matching adapter contributes
+its display label and a current correspondence to the adopted target.
+
+The adopted address and its terminal leader survive observation gaps.
+Missing or conflicting evidence withdraws the usable session until
+verification resumes. A verified terminal closure or a completed
+leader generation ends the choice. The existing pin stores the
+address across Worker replacement.
+
+The CLI and picker query the current local Worker for that correspondence
+over its existing same-user socket. The picker uses it for the source,
+rows and selection rechecks. Existing placement, foreground and delivery
+checks continue using the adopted target and conversation. An unavailable
+source observation takes precedence over a concurrent read deadline.

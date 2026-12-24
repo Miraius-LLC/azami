@@ -1,7 +1,7 @@
 # Task command cutover integration checks
 
 Verification revision: `9f2de4b3`, including `25af583`. Scope: integration of
-the [Team and Task CLI changes](../../openspec/changes/rename-run-to-team/proposal.md).
+the [Team and Task CLI changes](../../openspec/changes/archive/2026-12-24-rename-run-to-team/proposal.md).
 
 ## Integrated changes
 

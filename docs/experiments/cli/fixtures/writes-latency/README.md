@@ -1,5 +1,7 @@
 # Reproduce the write latency baseline
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/writes-latency`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/writes-latency).
+
 Start with the [experiment record](../../startup/writes-latency.md). Use
 an expendable worktree at the pinned revision with this directory
 available and a short, new absolute results directory. Keep the

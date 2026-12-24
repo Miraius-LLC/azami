@@ -1,78 +1,76 @@
 # Independent end-to-end checks
 
-`tests/e2e` is the non-published `azami-e2e` workspace crate. It launches one
-selected Azami executable for the Server, Worker and CLI. The harness owns a
-temporary home, XDG directories, TLS identity, SQLite file and controlling
-terminals. It reads CLI output and provider input on the same interfaces a user
-or provider uses. Its only Cargo dependencies are external libraries.
+The non-published `azami-e2e` crate in [tests/e2e](../tests/e2e) launches
+the selected Azami build as the Server, Worker, and CLI. It owns the
+temporary home, configuration, Ledger, and terminals. It verifies CLI
+results and reads input from the receiving conversation through the same
+interfaces that users and providers use.
 
-Scenes run only when someone starts `cargo xtask e2e`. The everyday check
-builds and lints the harness. A failing scene never blocks a push, CI, or
-a merge to `develop`. Keep it in the result table as a known failure.
-The suggested pre-merge run counts provide evidence for the integration
-decision and do not set a passing requirement.
+## Run scenarios
 
-Run the suite when changing window identity, seating, delivery, receipts,
-restart or replacement. Use `cargo xtask e2e --list` to list scenarios,
-`cargo xtask e2e team` to
-select a command family, or `cargo xtask e2e team/create` to select one action.
-Use `--agents codex` for a single-agent Team or `--agents claude,codex`
-for a mixed Team. Use `--real` or `--substitute` to restrict the execution
-mode. With no filters, the runner selects the available Teams, modes and
-Ledgers. It reports agent versions and gives a reason for each unexecuted
-scene. See [E2E conventions](conventions/e2e.md#run-it) for the plan and
-filters.
+Run from the checkout root after [setting up the development tools](development.md#set-up-and-check-a-checkout).
 
-## First scenario
-
-```rust,ignore
-let team = starts_team(a, "example").await?;
-let recipient = adds(a, b, &team).await?;
-let message = a.sends_to(&recipient, BODY).await?;
-b.conversation_shows_once(BODY).await?;
-reads(b, &message, BODY).await?;
+```sh
+cargo xtask e2e --list
+cargo xtask e2e --stage quick --agents codex
+cargo xtask e2e team --agents claude,codex --real
+cargo xtask e2e team/create --azami /path/to/azami --substitute
 ```
 
-The scenario sends distinct bodies in both directions between the assigned peers. Keep setup and
-transport in the harness. Put the expected outcomes next to the user actions.
-Wait for readiness, a provider event, or command completion against an
-absolute deadline. The delivery assertion reads the receiving conversation
-and checks the input count. Set `AZAMI_E2E_DROP_INPUT=b` to exercise a receiver that drops an input.
-The conversation assertion must fail even when the send is recorded.
+Select a command family such as `team` or one scenario such as `team/create`.
+The runner builds Azami from the checkout by default. Pass `--azami PATH`
+to test a specific executable as the Server, Worker, and CLI.
 
-## Checking a working Team
-
-After an action that might disrupt a Team, call the same check from the
-coordinator and two seated Members.
-
-```rust,ignore
-let selected = TeamCheck::new(&team);
-assert_team_alive(selected, [
-    Seat::new("lead", &mut coordinator),
-    Seat::new(&first_id, &mut first),
-    Seat::new(&second_id, &mut second),
-]).await?;
-```
-
-Supply the other active Team IDs and windows in the same isolated run, and
-any closed Team IDs and foreign input markers relevant to the scene.
-The check uses fresh inputs to verify membership, Messages in both directions,
-a complete Task, sender-visible delivery outcomes, and separation. Its error
-names the failed property. To verify the checker against one broken property
-at a time, run
-`cargo test -p azami-e2e --lib diagnoses_each_broken_property -- --ignored`.
-
-## Provider substitutes
-
-The Claude peer registers its session file and exposes the real local
-messaging socket. The Codex peer handles the local app-server requests used
-to identify the loaded thread and submit input. The peers report an append to
-their own conversation transcript. PTY ownership and cleanup are shared
-with the existing terminal fixtures where the contracts match.
-
-| Coverage | Initial choice |
+| Select | Options |
 | --- | --- |
-| Storage | Disposable SQLite |
-| Terminal | Two ordinary terminals |
-| Providers | Claude and Codex substitutes, each receiving a Message |
-| Later scenarios | PostgreSQL, terminal plugins (in their own packages), real agents, busy input, Task and Report, restart, replacement, conversation change and close |
+| Team composition | `--agents codex` selects one agent type. `--agents claude,codex` selects a mixed Team. |
+| Execution mode | `--real` runs installed agents with local model stand-ins. `--substitute` runs provider substitutes. The runner checks agent CLI availability for both modes. |
+| Ledger | `--ledger sqlite` or `--ledger postgres` filters the run plan. |
+| Parallelism | `--jobs N` allows up to N independent attempts at once. The default is one. |
+| Trial count and Team size | `--runs N` sets repetitions. `--members N` counts Members in addition to the coordinator. Use `--list` to see which scenarios support a custom size. A stage sets the trial count and Team size. |
+
+Use `--stage quick` for one substitute run on SQLite with the selected
+agent composition. Without an agent filter, quick uses a mixed Team when
+available. Use `--stage confidence` for five substitute runs on SQLite.
+The `release` stage adds real-agent runs on SQLite and substitute runs
+on PostgreSQL 19. See the [run counts and default plan](conventions/e2e.md#how-many-times)
+for the full matrix.
+
+PostgreSQL scenarios start a disposable instance using PostgreSQL 19 tools
+found via `pg_config` or in `AZAMI_E2E_POSTGRES_BIN`. Host-specific scenarios
+require their host tool. The runner reports missing prerequisites and
+unsupported scenarios with reasons.
+
+The everyday workspace check builds and lints the harness. Run scenarios
+on demand and keep known failures in the results used for integration.
+
+## Read the results
+
+Keep the scenario output with the tested build, platform, Ledger, agent mode,
+host, and run count. Record the event, the number of times the shared Team
+check ran and passed, and the reason for every skip. Read the receiving
+conversation to confirm delivery of the complete body.
+
+Classify failures as product failures, harness failures, or inconclusive
+runs. Start the [foundation rebuild](../TODO.md#rebuild-from-the-end-to-end-baseline)
+with confirmed product failures. Fix the harness or collect missing evidence
+before treating other failures as product defects.
+
+## Write a scenario
+
+Put ordinary-terminal scenarios under `tests/e2e/src/scenarios` and keep
+host-specific launchers and scenarios in the host's plugin. Follow the
+[Team creation scenario](../tests/e2e/src/scenarios/team/create.rs) for the
+sequence of setting up a Team, exercising an action, and checking that the
+Team still works.
+
+Wait for public window readiness, command completion, provider input, or
+a receipt against an absolute deadline. Check the exact body and input count
+in the receiving conversation. Provider substitutes expose the local
+interfaces the Worker uses and record the input they receive.
+
+After an action that might disrupt a Team, use the shared
+`assert_team_alive` check with its coordinator and two Members. It verifies
+the roster, Messages, Tasks, sender-visible outcomes, and isolation from
+neighboring or closed Teams. Pass the neighboring Team and any closed
+Team IDs or foreign input markers relevant to the scenario.

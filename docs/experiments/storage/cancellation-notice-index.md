@@ -21,6 +21,8 @@ anchor = "stopped-index-probes"
 
 # Limit cancellation notice discovery to matching Events
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/cancellation-notice-index`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/cancellation-notice-index).
+
 The measured cancellation index was outside develop.
 
 This is a plan and row-count comparison. End-to-end timing, paired A/A spread and maintenance duration: Not measured.
@@ -43,7 +45,7 @@ unsupported scan instrumentation.
 
 ## Conditions
 
-The [fixture](fixtures/cancellation-notice-index/measure.ts) seeds 65,000
+The [fixture](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/cancellation-notice-index/measure.ts) seeds 65,000
 synthetic Events in each disposable database, with 3 sparse notices, 40
 tail notices, and unrelated notices. Both phases use the same physical
 rows and run `ANALYZE`. Each phase measures each cursor once. The

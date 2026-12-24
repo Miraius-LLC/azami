@@ -10,6 +10,8 @@ revisit_when = "Repeat with the same alternating sequence after changing the mac
 
 # Worker service inspection and process exit latency
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/service-pair`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/service-pair).
+
 ## Preregistration
 
 Use release builds of `b091196c3` and the patched revision, with the

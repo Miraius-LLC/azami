@@ -33,7 +33,7 @@ pub async fn run(
     ];
     let created = lead.invoke(&args, None).await?;
     let id = string(&created["result"]["task_id"])?;
-    reviewer.await_task_input(id, summary).await?;
+    crate::team::await_task_delivery(lead, reviewer, &team.id, id, summary).await?;
     let replay = lead.invoke(&args, None).await?;
     team.check(lead, reviewer).await?;
     assert_eq!(replay["result"]["task_id"], id, "{replay}");
@@ -119,7 +119,8 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         "First Task advertised after {} ms: {task}",
         began.elapsed().as_millis()
     );
-    let received = reviewer.await_task_input(&task, body).await;
+    let received =
+        crate::team::await_task_delivery(&mut lead, &reviewer, &seated.id, &task, body).await;
     println!(
         "First Task transcript after {} ms: {received:?}",
         began.elapsed().as_millis()

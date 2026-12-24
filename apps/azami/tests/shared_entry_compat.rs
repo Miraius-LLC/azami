@@ -398,7 +398,17 @@ impl Fixture {
     }
 
     // Keep local terminal discovery separate from observations sent to the Server.
+    #[cfg(feature = "bundled-herdr")]
+    fn publish_local_terminal(&self) -> receipt_socket::FixtureTargets {
+        receipt_socket::serve_fixture_targets(self.bind_local_terminal(), &self.socket)
+    }
+
+    #[cfg(not(feature = "bundled-herdr"))]
     fn publish_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
+        self.bind_local_terminal()
+    }
+
+    fn bind_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
         let runtime = self
             .member_runtime
             .clone()
@@ -10549,6 +10559,7 @@ const MANAGED_REVIEW_SESSION: &str = "20000000-0000-4000-8000-000000000001";
 #[cfg(feature = "bundled-herdr")]
 async fn managed_claude_fixture(
     binary: &Path,
+    database: Option<&str>,
 ) -> (
     Fixture,
     Child,
@@ -10556,7 +10567,7 @@ async fn managed_claude_fixture(
     tokio::sync::watch::Sender<FixtureClaudeProcess>,
     ManagedFixtureChild,
 ) {
-    let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let fixture = Fixture::start_with_database(binary, false, database, true).await;
     let child = managed_fixture_child(&fixture, MANAGED_REVIEW_SESSION).await;
     let (foreground, updates) = tokio::sync::watch::channel(child.observation());
     let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
@@ -12003,10 +12014,29 @@ async fn connect_managed_claude(fixture: &Fixture) -> tokio::net::UnixStream {
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn managed_claude_live_parent_can_claim_after_server_replacement() {
-    use azami_client::ManagedClaudePhase;
+    exercise_managed_claude_after_server_replacement(None).await;
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    feature = "bundled-herdr"
+))]
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_managed_claude_live_parent_can_claim_after_server_replacement() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_managed_claude_after_server_replacement(Some(database.url())).await;
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    feature = "bundled-herdr"
+))]
+async fn exercise_managed_claude_after_server_replacement(database: Option<&str>) {
+    use azami_client::{ManagedClaudePhase, ReportManagedClaudeRequest};
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr, _foreground, mut child) =
-        managed_claude_fixture(binary).await;
+    let (mut fixture, mut worker, herdr, foreground, mut child) =
+        managed_claude_fixture(binary, database).await;
     let mut parent = connect_managed_claude(&fixture).await;
     let pid = child.process.id().unwrap();
     assert_eq!(
@@ -12051,6 +12081,42 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
     let claimed = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
     assert_eq!(claimed.phase, "claimed");
     assert_eq!(reserved["result"]["command_id"], claimed.command_id);
+    let native = claimed.successor_session_id;
+    let successor = managed_fixture_child(&fixture, &native).await;
+    foreground.send_replace(successor.observation());
+    let replacement = serde_json::json!(["herdr:claude", "claude", native]).to_string();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if fixture_seating_view(&fixture).await.is_some_and(|view| {
+                view.panes.iter().any(|pane| {
+                    pane.pane.pane_id == REVIEW_PANE
+                        && pane.pane.session.session_id == replacement
+                        && pane.binding_revision.is_some()
+                })
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("replacement observed at the original terminal");
+    let seated = relay_claude_report(
+        &mut parent,
+        successor.process.id().unwrap(),
+        ReportManagedClaudeRequest {
+            pane_id: REVIEW_PANE.into(),
+            parent_id: "10000000-0000-4000-8000-000000000001".into(),
+            session_id: native,
+            phase: ManagedClaudePhase::Started.into(),
+            command_id: claimed.command_id,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(seated.phase, "seated");
+    assert_eq!(seated.role_id, "review");
+    assert_ne!(seated.successor_member_id, "reviewer");
     stop(&mut worker).await;
     herdr.abort();
 }
@@ -12061,7 +12127,8 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
 async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let mut parent = connect_managed_claude(&fixture).await;
     let pid = child.process.id().unwrap();
     assert_eq!(
@@ -12147,7 +12214,8 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
     use azami_client::{ManagedClaudePhase, ReadRunStatusRequest, ReportManagedClaudeRequest};
 
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let mut parent = connect_managed_claude(&fixture).await;
     let pid = child.process.id().unwrap();
     assert_eq!(
@@ -12272,7 +12340,8 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
 #[cfg(feature = "bundled-herdr")]
 async fn managed_claude_rejects_an_unrelated_same_uid_peer() {
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let pid = child.process.id().unwrap();
     let mut other = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "managed_claude_unrelated_peer_entry"])
@@ -12328,7 +12397,8 @@ async fn managed_claude_unrelated_peer_entry() {
 async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let mut parent = connect_managed_claude(&fixture).await;
     assert_eq!(
         relay_managed_claude(
@@ -13478,7 +13548,16 @@ async fn stock_claude_keeps_both_seat_addresses_after_server_and_worker_replacem
 #[cfg(target_os = "macos")]
 async fn stock_claude_round_trip(mode: &str) {
     let binary = Path::new(CURRENT);
-    let mut fixture = Fixture::start(binary, false).await;
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_STOCK_WINDOW_URL").is_some() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STOCK_WINDOW_URL").unwrap();
+        azami_storage::Storage::open_ledger(&url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        Some(url)
+    } else {
+        None
+    };
+    let mut fixture = Fixture::start_with_database(binary, false, database.as_deref(), false).await;
     let directory = fixture.directory.path().to_owned();
     let path = directory.as_path();
     let mut terminals = stock_claude::spawn(path, mode, &fixture.database_url, &fixture.socket);
@@ -13608,6 +13687,25 @@ async fn stock_claude_round_trip(mode: &str) {
         .expect("Worker observed the leader before the alternate configuration was opened");
         std::fs::write(path.join("open-alternate-config"), "").unwrap();
     }
+    if mode == "mixed" {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some((source, view)) = leader_observations().await
+                    && source.pane_id.starts_with("tty:")
+                    && view
+                        .panes
+                        .iter()
+                        .any(|row| row.pane.pane_id == source.pane_id)
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the Worker published the native leader before the adapter");
+        std::fs::write(path.join("show-native-leader"), "").unwrap();
+    }
     let mut last_view = String::new();
     let (source, seats, windows) = timeout(Duration::from_secs(28), async {
         loop {
@@ -13626,14 +13724,20 @@ async fn stock_claude_round_trip(mode: &str) {
                     .iter()
                     .zip([("lead", "leader"), ("review", "reviewer")])
                     .filter_map(|(id, (role, member))| {
-                        let target = view.panes.iter().find(|view| {
-                            (mode != "herdr" || !view.pane.session.session_id.is_empty())
-                                && view
-                                    .pane
-                                    .label
-                                    .as_deref()
-                                    .is_some_and(|name| name.ends_with(&format!("({id})")))
-                        })?;
+                        let target =
+                            view.panes.iter().find(|view| {
+                                (mode != "herdr" || !view.pane.session.session_id.is_empty())
+                                    && (mode != "mixed"
+                                        || role != "lead"
+                                        || view.pane.label.as_deref().is_some_and(|label| {
+                                            label.starts_with("Fixture leader")
+                                        }))
+                                    && view
+                                        .pane
+                                        .label
+                                        .as_deref()
+                                        .is_some_and(|name| name.ends_with(&format!("({id})")))
+                            })?;
                         assert_eq!(
                             view.panes
                                 .iter()
@@ -13677,17 +13781,64 @@ async fn stock_claude_round_trip(mode: &str) {
             std::fs::read_to_string(path.join("worker.log")).unwrap_or_default()
         )
     });
-    worker_client
-        .start_run(StartRunRequest {
-            team_name: "native-fixture".into(),
-            command_id: "native-fixture".into(),
-            formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-            initial_seats: seats,
-            worker_create: Some(source).into(),
-            ..Default::default()
-        })
+    if mode == "mixed" {
+        let resolution = azami_worker::target_resolution::call(
+            &azami_worker::hook_receipts::socket_path_for_runtime(Some(&path.join("runtime")))
+                .unwrap(),
+            &azami_worker::target_resolution::Request {
+                sources: vec!["leader".into()],
+            },
+        )
         .await
-        .expect("registered Worker creates the Team from its leader observation");
+        .expect("the Worker resolves the leader adapter source");
+        assert_eq!(resolution.len(), 1);
+        assert_eq!(resolution[0].target, source.pane_id);
+        assert_eq!(
+            resolution[0].session.as_deref(),
+            Some(source.session_id.as_str())
+        );
+        let formation = path.join("native-fixture.toml");
+        std::fs::write(
+            &formation,
+            "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+        )
+        .unwrap();
+        let pids = std::fs::read_to_string(path.join("ready-windows")).unwrap();
+        let mut pids = pids.lines();
+        let leader = format!("lead=leader@Fixture leader ({})", pids.next().unwrap());
+        let reviewer = format!("review=reviewer@Claude Code ({})", pids.next().unwrap());
+        let output = fixture_command(path, binary)
+            .env("HERDR_PANE_ID", "leader")
+            .args(["--json", "team", "create", "native-fixture", "--formation"])
+            .arg(formation)
+            .args(["--seat", &leader, "--seat", &reviewer])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    } else {
+        worker_client
+            .start_run(StartRunRequest {
+                team_name: "native-fixture".into(),
+                command_id: "native-fixture".into(),
+                formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+                initial_seats: seats,
+                worker_create: Some(source).into(),
+                ..Default::default()
+            })
+            .await
+            .expect("registered Worker creates the Team from its leader observation");
+    }
+    if mode == "mixed"
+        && let Some(baseline) = std::env::var_os("AZAMI_TEST_STOCK_WINDOW_BASELINE")
+    {
+        stock_window_read_latency(path, Path::new(&baseline), binary).await;
+    }
     std::fs::write(path.join("seated"), "").unwrap();
     if mode == "alias-restart" {
         assert!(windows.contains_key("reviewer"));
@@ -13818,6 +13969,50 @@ async fn stock_claude_round_trip(mode: &str) {
     }
     assert!(status.success(), "real Claude round trip failed");
     stop(&mut worker).await;
+}
+
+#[cfg(target_os = "macos")]
+async fn stock_window_read_latency(path: &Path, baseline: &Path, candidate: &Path) {
+    let read = async |binary: &Path| {
+        let mut invocation = fixture_command(path, binary);
+        invocation
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "reviewer")
+            .args(["--json", "team", "show", "native-fixture"]);
+        let begin = std::time::Instant::now();
+        let output = invocation.output().await.unwrap();
+        let elapsed = begin.elapsed().as_micros();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let context = &response["result"]["contexts"][0];
+        let key = (
+            context["result"]["team_id"].clone(),
+            context["actor"].clone(),
+        );
+        assert!(key.0.is_string(), "{response}");
+        (key, elapsed)
+    };
+    let (expected, _) = read(baseline).await;
+    for binary in [candidate, baseline, candidate] {
+        assert_eq!(read(binary).await.0, expected);
+    }
+    for (label, pairs, second) in [("AA", 8, baseline), ("AB", 20, candidate)] {
+        for pair in 0..pairs {
+            let (a, b) = if pair % 2 == 0 {
+                (read(baseline).await, read(second).await)
+            } else {
+                let b = read(second).await;
+                (read(baseline).await, b)
+            };
+            assert_eq!(a.0, expected);
+            assert_eq!(b.0, expected);
+            println!("TARGET_RESOLUTION\t{label}\t{pair}\t{}\t{}", a.1, b.1);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -9,6 +9,8 @@ reason = "The existing Message source index removed the historical notice scan o
 
 # Frozen Team close notice lookup
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/close-notice-recovery-query`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/close-notice-recovery-query).
+
 ## Preregistration
 
 Compare the full waiting delivery query at 459e17b47 with a source-index
@@ -35,7 +37,7 @@ cohort with mismatched outputs or database errors.
 A is 459e17b47bbbe86cdb3d35352932fc0a03eeea36 and B is
 ccc7d1cd835867c583319f3f512305c67e3687bb. The plan control is A with
 the legacy pending predicate applied only to the frozen destination
-branch. See [the reproducer](close-notice-recovery-query/compare.ts).
+branch. See [the reproducer](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/close-notice-recovery-query/compare.ts).
 Run it from the repository root with
 `bun docs/experiments/storage/close-notice-recovery-query/compare.ts BACKEND HISTORY_ROWS COHORT OUTPUT_PREFIX`.
 For PostgreSQL set `AZAMI_CLOSE_QUERY_FIXTURE` to a loopback URL for a

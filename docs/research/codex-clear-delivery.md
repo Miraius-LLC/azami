@@ -78,7 +78,7 @@ disagreement. A separate authoritative pre-send read could reduce the
 window, but a switch after that read can still race enqueue. Until a
 runtime exposes that conditional enqueue, the source of truth needed to
 reject this case is missing. The existing
-[owned Codex pane design](../../openspec/changes/own-codex-pane-sessions/design.md)
+[owned Codex pane design](../../openspec/changes/archive/2026-12-24-own-codex-pane-sessions/design.md)
 sets that contract. No implementation change was made here.
 
 ## When the pane observation changes

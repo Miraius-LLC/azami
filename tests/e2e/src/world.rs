@@ -3,9 +3,11 @@ use std::{
     future::Future,
     io,
     net::TcpListener,
+    os::unix::fs::FileTypeExt as _,
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
+    rc::Rc,
     time::Duration,
 };
 
@@ -25,6 +27,9 @@ mod pty;
 
 pub mod departure;
 pub mod formation;
+mod seat_evidence;
+
+use seat_evidence::{Proof, SeatHistory, observed_seats};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub type TerminalLauncher<'a> =
@@ -94,6 +99,7 @@ pub struct World {
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: tempfile::TempDir,
+    seat_history: Rc<SeatHistory>,
 }
 
 impl World {
@@ -177,6 +183,7 @@ impl World {
             member_launcher: None,
             postgres,
             root,
+            seat_history: Rc::default(),
         };
         if agents == AgentMode::Real {
             crate::providers::stage_real(&world)?;
@@ -207,6 +214,7 @@ impl World {
             member_launcher: None,
             postgres: None,
             root,
+            seat_history: Rc::default(),
         };
         if node.agents == AgentMode::Real {
             crate::providers::stage_real(&node)?;
@@ -358,6 +366,7 @@ impl World {
     pub async fn stop_worker(&mut self) -> Result<()> {
         if let Some(mut worker) = self.worker.take() {
             worker.kill().await?;
+            self.seat_history.restarted();
         }
         Ok(())
     }
@@ -376,6 +385,7 @@ impl World {
             .as_mut()
             .ok_or_else(|| io::Error::other("Worker has not started"))?;
         stop_process(worker, self.deadline, "Worker").await?;
+        self.seat_history.restarted();
         self.worker.take();
         Ok(())
     }
@@ -385,7 +395,9 @@ impl World {
             .server
             .as_mut()
             .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
-        stop_process(server, self.deadline, "Server").await
+        stop_process(server, self.deadline, "Server").await?;
+        self.seat_history.restarted();
+        Ok(())
     }
 
     pub async fn restart_server(&mut self) -> Result<()> {
@@ -396,6 +408,7 @@ impl World {
             .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
         if server.id().is_some() {
             server.kill().await?;
+            self.seat_history.restarted();
         }
         self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
         *server = start_server(
@@ -653,6 +666,7 @@ impl World {
                 transcript,
             }),
             deadline: self.deadline,
+            seat_history: self.seat_history.clone(),
         })
     }
 }
@@ -968,6 +982,7 @@ pub struct Member {
     pub pid: u32,
     window: MemberWindow,
     deadline: Instant,
+    seat_history: Rc<SeatHistory>,
 }
 
 enum MemberWindow {
@@ -988,7 +1003,7 @@ impl Member {
     pub(crate) fn real_conversation(
         provider: &'static str,
         conversation: crate::real::TerminalConversation,
-        deadline: Instant,
+        world: &World,
     ) -> Result<Self> {
         let pid = conversation
             .pid()
@@ -998,7 +1013,8 @@ impl Member {
             session_id: None,
             pid,
             window: MemberWindow::Real(conversation),
-            deadline,
+            deadline: world.deadline,
+            seat_history: world.seat_history.clone(),
         })
     }
 
@@ -1006,14 +1022,15 @@ impl Member {
         provider: &'static str,
         conversation: crate::real::RealConversation<'static>,
         pid: u32,
-        deadline: Instant,
+        world: &World,
     ) -> Self {
         Self {
             provider: Some(provider),
             session_id: None,
             pid,
             window: MemberWindow::ExternalReal(Box::new(conversation)),
-            deadline,
+            deadline: world.deadline,
+            seat_history: world.seat_history.clone(),
         }
     }
 
@@ -1050,7 +1067,9 @@ impl Member {
         if session.is_empty() || self.session_id() == Some(session.as_str()) {
             return Err(io::Error::other("provider did not return a new conversation ID").into());
         }
+        let previous = self.conversation_key();
         self.session_id = Some(session);
+        self.seat_history.reset(&previous, self.conversation_key());
         Ok(())
     }
 
@@ -1070,7 +1089,107 @@ impl Member {
 
     pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         let output = self.cli_response(args, stdin).await?;
+        self.classify_cli_result(args, output).await
+    }
+
+    fn conversation_key(&self) -> String {
+        match (self.provider, self.session_id()) {
+            (Some(provider), Some(session)) => format!("{provider}:{session}"),
+            _ => self.pid.to_string(),
+        }
+    }
+
+    async fn classify_cli_result(&mut self, args: &[&str], output: Value) -> Result<Value> {
+        let key = self.conversation_key();
+        if let Ok(result) = successful_cli_output(args, &output) {
+            for seat in observed_seats(&result) {
+                if self.seat_history.record(key.clone(), seat, self.pid) {
+                    Signal::begin("verified public seat")
+                        .seen("the caller matches the public placement");
+                }
+            }
+            if let Some(proof) = self.seat_history.for_command(&key, args) {
+                match args {
+                    ["member", "move", member, ..] => self
+                        .seat_history
+                        .moved(&proof.seat.team, member.trim_start_matches("id=")),
+                    ["member", "delete", member, ..] => self
+                        .seat_history
+                        .removed(&proof.seat.team, Some(member.trim_start_matches("id="))),
+                    ["team", "close", ..] => self.seat_history.removed(&proof.seat.team, None),
+                    _ => {}
+                }
+            }
+            return Ok(result);
+        }
+
+        if let Some(reason) = seat_evidence::diagnostic(&output) {
+            if self.provider_socket().is_ok_and(|(_, endpoint)| {
+                endpoint
+                    .with_extension("paused")
+                    .metadata()
+                    .is_ok_and(|entry| entry.file_type().is_socket())
+            }) {
+                Signal::begin("seated conversation")
+                    .tool_failed("fixture parked the receiver's socket");
+            } else if let Some(proof) = self.seat_history.for_command(&key, args) {
+                if proof.window == self.pid
+                    && proof.generation == self.seat_history.generation.get()
+                {
+                    Signal::begin("seat temporarily unavailable").product_failed(&format!(
+                        "a previously verified seat refused the CLI: {reason}"
+                    ));
+                } else if let Some(restored) = self.observe_seat_return(&proof, &key).await? {
+                    // Only the existing read can be satisfied by a later observation.
+                    if args == ["member", "show", "--team", &proof.seat.team] {
+                        return Ok(restored);
+                    }
+                }
+            }
+        }
         successful_cli_output(args, &output)
+    }
+
+    async fn observe_seat_return(&mut self, proof: &Proof, key: &str) -> Result<Option<Value>> {
+        let signal = Signal::begin("seat temporarily unavailable");
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let args = ["member", "show", "--team", &proof.seat.team];
+        let observation = timeout_at(deadline, async {
+            loop {
+                let output = self.cli_response(&args, None).await?;
+                match successful_cli_output(&args, &output) {
+                    Ok(result) => {
+                        let seat = observed_seats(&result).find(|seat| {
+                            seat.team == proof.seat.team && seat.member == proof.seat.member
+                        });
+                        if let Some(seat) = seat {
+                            return Result::Ok((seat, result));
+                        }
+                    }
+                    Err(error) if seat_evidence::diagnostic(&output).is_none() => {
+                        return Err(error);
+                    }
+                    Err(_) => {}
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        match observation {
+            Ok(Ok((seat, result))) => {
+                self.seat_history.record(key.into(), seat, self.pid);
+                signal.seen("the same Team and Member became visible in this conversation");
+                Ok(Some(result))
+            }
+            Ok(Err(error)) if Instant::now() < deadline => {
+                signal.missing();
+                Err(error)
+            }
+            Ok(Err(_)) | Err(_) => {
+                signal.product_failed("seat temporarily unavailable: the previous seat did not return by the deadline");
+                Ok(None)
+            }
+        }
     }
 
     /// Send a fixture event to the substitute provider in this terminal.
@@ -1111,9 +1230,11 @@ impl Member {
         if rows.len() != bodies.len() {
             return Err(io::Error::other("Unexpected number of parallel CLI results").into());
         }
-        rows.iter()
-            .map(|row| successful_cli_output(args, row))
-            .collect()
+        let mut results = Vec::with_capacity(rows.len());
+        for row in rows {
+            results.push(self.classify_cli_result(args, row.clone()).await?);
+        }
+        Ok(results)
     }
 
     pub async fn invoke_failure(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
@@ -1185,6 +1306,9 @@ impl Member {
                 && !pending(&report)
             {
                 signal.missing();
+                if seat_evidence::diagnostic(&output).is_some() {
+                    self.classify_cli_result(&["pane", "list"], output).await?;
+                }
                 return Err(io::Error::other(format!("window inventory failed: {report}")).into());
             }
             if Instant::now() >= deadline {
@@ -1590,6 +1714,83 @@ mod transcript_tests {
         let doubled = json!(format!("{body}\n{body}"));
         fs::write(&transcript, format!("{doubled}\n"))?;
         assert!(check_inputs(&conversation_inputs(&transcript)?, matches).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod seat_recovery_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn denied_writes_are_not_replayed_while_a_previously_observed_seat_recovers() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let (control, peer) = UnixStream::pair()?;
+        let mut member = Member {
+            provider: Some("fixture"),
+            session_id: Some("conversation".into()),
+            pid: 10,
+            window: MemberWindow::Substitute(SubstituteWindow {
+                directory: directory.path().to_owned(),
+                terminal: None,
+                cli: BufReader::new(control),
+                input: UnixListener::bind(directory.path().join("input.sock"))?,
+                transcript: directory.path().join("conversation.jsonl"),
+            }),
+            deadline: Instant::now() + Duration::from_secs(2),
+            seat_history: Rc::default(),
+        };
+        let proof = json!({"status": 0, "stdout": json!({"result":{"contexts":[{
+            "actor":{"team_id":"run:test","member_id":"reviewer"},
+            "result":{"member_overview":{"members":[{
+                "member_id":"reviewer","seat":{"node_id":"node","pane_id":"pane"}
+            }]}}
+        }]}}).to_string()});
+        let denial = json!({"status": 15, "stderr": json!({"code": "client_member_credential_rejected",
+            "diagnostic":{"reason":"member_observation_unavailable"}
+        }).to_string()});
+        let change = ["task", "close", "task:test", "--team", "run:test"];
+
+        // An unconfirmed seat and a confirmed one return the original error.
+        assert!(
+            member
+                .classify_cli_result(&change, denial.clone())
+                .await
+                .is_err()
+        );
+        member
+            .classify_cli_result(&["member", "show", "--team", "run:test"], proof.clone())
+            .await?;
+        assert!(
+            member
+                .classify_cli_result(&change, denial.clone())
+                .await
+                .is_err()
+        );
+
+        member.seat_history.restarted();
+        let cleanup = async {
+            let mut peer = BufReader::new(peer);
+            let mut request = String::new();
+            peer.read_line(&mut request).await?;
+            let request: Value = serde_json::from_str(&request)?;
+            assert_eq!(
+                request["args"],
+                json!(["member", "show", "--team", "run:test"])
+            );
+            peer.get_mut()
+                .write_all(format!("{proof}\n").as_bytes())
+                .await?;
+            Result::Ok(peer)
+        };
+        let (result, peer) =
+            tokio::join!(member.classify_cli_result(&change, denial.clone()), cleanup);
+        assert!(result.is_err());
+        let _peer = peer?;
+        member.seat_history.restarted();
+        member.deadline = Instant::now();
+        assert!(member.classify_cli_result(&change, denial).await.is_err());
         Ok(())
     }
 }

@@ -1,5 +1,7 @@
 # Reproduce the CLI cutover coverage trial
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/cli-cutover-coverage`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/cli-cutover-coverage).
+
 Start with [the experiment record](../../startup/cli-cutover-coverage.md).
 The product revision is `ca06ea977`. Use a disposable checkout, a new
 absolute scratch directory, and the shared check runner. The checkout's

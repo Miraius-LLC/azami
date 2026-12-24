@@ -21,7 +21,8 @@ git switch -c clarify-setup-docs
 ```
 
 Follow the [development setup](docs/development.md#set-up-and-check-a-checkout)
-to install the tools, enable the Git hooks, and run the initial workspace check.
+to install the tools, including the pinned external OpenSpec CLI, enable the
+Git hooks, and run the initial workspace check.
 
 ## Check your work and open a pull request
 
@@ -86,13 +87,14 @@ request, as can behavior-preserving edits such as typo fixes and refactors.
    `specs/<capability>/spec.md` inside that change. If the capability has a
    consolidated specification, check [OpenSpec specs](openspec/specs/) as well.
 2. Create a named change. For example, run
-   `mise exec -- .config/openspec-ci new change improve-setup-guidance`.
+   `sh .config/openspec-ci new change improve-setup-guidance`.
+   See [Install OpenSpec](docs/development.md#install-openspec) for setup.
 3. Under `openspec/changes/improve-setup-guidance/`, explain the problem and
    scope in `proposal.md` and record the design and implementation tasks.
    Write the behavior and scenarios in a delta file at
    `openspec/changes/<change>/specs/<capability>/spec.md` for each affected
    capability, substituting the change and capability names. Validate the
-   proposal with `mise exec -- .config/openspec-ci validate improve-setup-guidance --strict`.
+   proposal with `sh .config/openspec-ci validate improve-setup-guidance --strict`.
 4. Open a draft pull request with the proposal for feedback before
    implementing the behavior. Once the proposal is agreed on, add the
    implementation to the same pull request and mark it ready for review.

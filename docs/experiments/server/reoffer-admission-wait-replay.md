@@ -136,3 +136,38 @@ Compare the same schedule and fixture again if stable polls start
 reading Event payloads or if the scope expands to Message notice
 discovery or the notification sweep. Measure those paths separately
 with the database clock and Node state allowed to change.
+
+## Historical follow-up with independent notice preparation
+
+The follow-up at `76fbf0a1f` repeated the same 20,024-Event fixture
+after integrating independent Task, cancellation and Message notice
+preparation. The first attempt passed the cancellation writer case
+and stopped before sampling because a replaced subscription with an
+unpublished Message reservation ended without the expected retryable
+error. The follow-up preserved that error on generation replacement.
+
+SQLite in memory and PostgreSQL 19.0 on tmpfs used the same Linux test
+executable. Each backend completed one warm-up per arm, one A/A pair
+and two A/B pairs in opposite orders. A/A variation was zero. The
+control again loaded 63 full histories and returned 1,261,512 Event
+rows per sample. The sequence-aware arm loaded zero full histories
+and returned zero Event rows with the same waiting decisions. The
+16 added observations matched the tracked sample file byte for byte.
+The subscription fixture issued a due Task check while a held SQLite
+writer blocked cancellation preparation. Without the measurement
+flag, it also read zero full histories on the unchanged admission
+wait and resumed after admission on both backends.
+
+The selected Server checks passed on SQLite (16) and PostgreSQL (3).
+One Storage scan check, formatting, targeted Clippy and strict
+OpenSpec validation passed. The full workspace and deployment were
+outside the trial. Notice latency and the frequency of writer
+overlap in production remain unmeasured. The
+[current scheduling decision](current-recovery-contention.md#decision-and-remaining-scheduling-threshold)
+applies to the separate production change.
+
+| Restricted evidence | SHA-256 |
+| --- | --- |
+| Test executable | `ecd6f81949375ed4fe77f67401bbd5bbd19dfd2fe39ab6285f33b1a2cb94e36b` |
+| Stopped run | `2edb80afe3c92646b3c6498e6b9ac9ab7981c616187b529e9c59721280ce6b3f` |
+| Completed run | `12f4cfb1fa2229b01fc2d04d8a9202c2e371eafeeeb3ed82dafa62b272ed656c` |

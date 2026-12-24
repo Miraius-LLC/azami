@@ -122,8 +122,9 @@ or storage crates, even through intermediate packages. The CLI and Worker
 may depend on `packages/config` to resolve their settings. The Worker may
 also depend on `packages/agent-runtime` for runtime definitions and on
 `packages/message` for handoff contracts. The Worker uses the public plugin
-API, and the bundled Herdr provider depends only on that API among
-workspace crates. The server calls application use cases
+API. The bundled Herdr provider uses that API and has a development
+dependency on `azami-e2e` for its end-to-end scenarios. The harness has no
+workspace dependencies. The server calls application use cases
 and storage through their declared boundaries. The workspace check
 rejects every dependency path from the API server to `packages/i18n`.
 The configuration and client crates share origin validation through the

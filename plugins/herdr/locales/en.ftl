@@ -16,6 +16,7 @@ herdr-picker-activity-working = working
 herdr-picker-activity-blocked = waiting for human confirmation
 herdr-picker-activity-unknown = unknown
 herdr-picker-source-unavailable = This window is unavailable for Team creation. Refresh with R to check its seat.
+herdr-picker-source-observation = The Worker could not verify this window. Press R to refresh.
 herdr-picker-edit-help = ↵ apply
 herdr-picker-review-help = q back
 herdr-picker-review-resize = Make this window larger to review every seat.

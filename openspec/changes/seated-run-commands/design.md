@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-The [Team CLI command table](../rename-run-to-team/design.md#stage-1-authoritative-command-table)
+The [Team CLI command table](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table)
 owns current spellings, selectors and authority. The existing operations
 (Stage A) use `member add` to fill vacant Roles, `member delete` for removals,
 and `member move` for moves.

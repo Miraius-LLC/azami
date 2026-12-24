@@ -19,6 +19,8 @@ mod observations;
 pub mod receipt_host;
 #[cfg(unix)]
 pub mod reconnect;
+#[cfg(unix)]
+pub mod target_resolution;
 
 pub use catalog::product_catalog;
 #[cfg(windows)]

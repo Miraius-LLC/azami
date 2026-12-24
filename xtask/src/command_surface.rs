@@ -673,7 +673,8 @@ fn after_tests() { let _ = "task reports"; }
     #[test]
     fn canonical_table_never_contains_a_forbidden_form() {
         let design = fs::read_to_string(
-            crate::workspace_root().join("openspec/changes/rename-run-to-team/design.md"),
+            crate::workspace_root()
+                .join("openspec/changes/archive/2026-12-24-rename-run-to-team/design.md"),
         )
         .unwrap();
         let table = design.split("## Hidden input aliases").next().unwrap();

@@ -10,6 +10,8 @@ revisit_when = "Use the same installed command, fixture and thresholds after a c
 
 # Installed Team, Node and local CLI latency
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/team-node-latency`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/team-node-latency).
+
 ## Preregistration
 
 Measure the installed arm64 `8c113febfe2abf9a5fa2c9a7b9ade424992444ea` binary from process launch through exit. Use the deployed Server only for seated read commands. Use a disposable PostgreSQL 19 restoration of a stopped dump for writes that reach the Server. Restore without original owner or grants and run ANALYZE. Use a private temporary home for local writes.

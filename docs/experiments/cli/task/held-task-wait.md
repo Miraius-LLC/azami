@@ -22,6 +22,8 @@ anchor = "fixed-hold-follow-up"
 
 # Held Task wait
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/held-task-wait-fixture`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture).
+
 <a id="original-implementation"></a>
 
 ## Preregistration
@@ -31,7 +33,7 @@ and the Formation hot-path Report wait fixture (research commits
 `b76a0eda` and `1642d535`). The factor is replacing paced short reads with
 a Team-local commit wake for at most 16 Tasks and returning the exact Report
 body in the same invocation. Compare `1b0e5177` with `5ed9b393`, using the
-same [instrumentation](../held-task-wait-fixture/instrument.ts) and
+same [instrumentation](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture/instrument.ts) and
 [scenario](../held-task-wait-fixture/scenario.rs) in disposable source copies.
 The candidate and baseline are built independently in Cargo's test profile
 and each runs with its own matching CLI and Server code.
@@ -55,7 +57,7 @@ This includes the Server, fixture scheduling and tracing. It excludes
 PostgreSQL and CLI child CPU. Use its quantization and A/A spread when
 interpreting CPU and retain the timing as descriptive.
 
-The [runner](../held-task-wait-fixture/run.sh) records platform, load,
+The [runner](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture/run.sh) records platform, load,
 binary hashes, exit status and boundary marks. Run one warm-up per arm and
 cohort, then ten A/A and ten alternate-order A/B pairs. Retain incomplete
 samples with the reason. Run the first pair for every cohort as a screen,
@@ -258,7 +260,7 @@ at about 14, 5,019 and 10,022 ms.
 Use base `1b0e5177` and candidate `f58d6f5d` with the same local
 PostgreSQL and two-pane fixture. For the fixed arm add `--fixed-hold`
 to the instrumentation command and set `AZAMI_FIXED_HOLD=1`. Apply
-[pacing telemetry](../held-task-wait-fixture/pacing.ts) to both source
+[pacing telemetry](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture/pacing.ts) to both source
 copies, passing `--candidate` on the candidate. Its timing starts
 after the second full-duration batch begins. For the race, the gate
 holds that second batch before subscription. The first diagnostic

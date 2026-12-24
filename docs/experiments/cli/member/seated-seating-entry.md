@@ -11,6 +11,8 @@ anchor = "results"
 
 # Shared Formation entry for Member add, move, and delete
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/postgres-command-round-trips`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/postgres-command-round-trips).
+
 ## Preregistration
 
 Compare the seated coordinator's CLI path at baseline

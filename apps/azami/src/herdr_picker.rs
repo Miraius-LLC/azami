@@ -417,9 +417,14 @@ impl Popup {
                     },
                 })
             });
-        self.panes = self
-            .pane_data
-            .displayed(node, self.origin.pane.as_deref(), fallback);
+        self.panes = self.pane_data.displayed(
+            node,
+            self.enrolled
+                .as_deref()
+                .map(Enrolled::pane)
+                .or(self.origin.pane.as_deref()),
+            fallback,
+        );
         if !self.loading() && self.draft.reconcile(&self.panes) {
             self.review = None;
             if self.pane_message.is_none() {
@@ -1001,37 +1006,74 @@ impl PaneReader {
         let Ok(host) = picker_host() else {
             return Some("herdr-picker-create-connect");
         };
-        match origin
-            .load_windows(
-                host,
-                deadline,
-                |windows, verified| {
-                    let _ = send.send(PaneUpdate::Windows(windows, verified));
-                },
-                async |session, host| {
-                    Self::load_server(session, source, host, &settings, team_index, deadline, send)
-                        .await
-                },
-            )
+        let snapshot = match origin
+            .snapshot(&host, deadline, |windows| {
+                let _ = send.send(PaneUpdate::Windows(windows, false));
+            })
             .await
         {
-            Ok(message) => message,
-            Err(error) => Some(error.diagnostic()),
-        }
+            Ok(snapshot) => snapshot,
+            Err(error) => return Some(error.diagnostic()),
+        };
+        let session = snapshot.source_session().cloned();
+        let (publish_targets, targets) = tokio::sync::oneshot::channel::<Vec<_>>();
+        let (_, message) = tokio::join!(
+            async {
+                let mut windows = snapshot.windows(deadline).await;
+                if let Ok(resolved) = targets.await {
+                    adopt_window_targets(&mut windows, &resolved);
+                    let _ = send.send(PaneUpdate::Windows(windows, true));
+                }
+            },
+            async {
+                let resolved =
+                    match timeout_at(deadline, super::composition::adapter_targets(Vec::new()))
+                        .await
+                    {
+                        Ok(Ok(resolved)) => resolved,
+                        Ok(Err(_)) => return Some(reads::SOURCE_OBSERVATION),
+                        Err(_) => return Some(READ_TIMEOUT),
+                    };
+                let source_target = resolved
+                    .iter()
+                    .find(|target| target.source == source)
+                    .cloned();
+                let _ = publish_targets.send(resolved);
+                Self::load_server(
+                    (session, source_target),
+                    &settings,
+                    team_index,
+                    deadline,
+                    send,
+                )
+                .await
+            },
+        );
+        message
     }
 
     async fn load_server(
-        session: Option<azami_plugin::SessionId>,
-        source: String,
-        host: azami_plugin_herdr::HerdrWorkerHost,
+        (session, target): (
+            Option<azami_plugin::SessionId>,
+            Option<azami_worker::target_resolution::Target>,
+        ),
         settings: &azami_config::ResolvedSettings<'_>,
         team_index: usize,
         deadline: Instant,
         send: &mpsc::UnboundedSender<PaneUpdate>,
     ) -> Option<&'static str> {
-        let Some(session) = session else {
-            return Some("herdr-picker-source-unavailable");
+        let Some(target) = target.filter(|target| {
+            session
+                .as_ref()
+                .is_some_and(|session| Some(session.0.as_str()) == target.source_session.as_deref())
+        }) else {
+            return Some(reads::SOURCE_OBSERVATION);
         };
+        let Some(session) = target.session.clone().map(azami_plugin::SessionId) else {
+            return Some(reads::SOURCE_OBSERVATION);
+        };
+        let source = target.target.clone();
+        let host = super::composition::ResolvedAdapterMember::new(target);
         let enrolled = match Enrolled::new(source, &session, host, settings) {
             Ok(enrolled) => enrolled,
             Err(error) => return Some(picker_connection_error(&error)),
@@ -1054,6 +1096,10 @@ impl PaneReader {
                     Ok(vacant_source)
                 }
                 Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => Err(READ_TIMEOUT),
+                Ok(Err(azami_client::ClientError::MemberBinding(
+                    azami_client::MemberBindingFailure::ObservationMissing
+                    | azami_client::MemberBindingFailure::ObservationUnavailable(_),
+                ))) => Err(reads::SOURCE_OBSERVATION),
                 Ok(Err(error)) => Err(create::refusal(error)),
             }
         };
@@ -1151,8 +1197,63 @@ async fn recheck_local_seats<'a>(
     changed: &'static str,
 ) -> Result<(), &'static str> {
     source.ok_or("herdr-picker-create-window")?;
-    let host = picker_host()?;
-    azami_plugin_herdr::picker::recheck_selections(&host, node, selected, changed).await
+    let mut local = selected.filter(|binding| binding.node == node).peekable();
+    if local.peek().is_none() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let targets = timeout_at(deadline, super::composition::adapter_targets(Vec::new()))
+        .await
+        .map_err(|_| READ_TIMEOUT)?
+        .map_err(|_| reads::SOURCE_OBSERVATION)?;
+    let seats = local
+        .map(|binding| {
+            let target = targets
+                .iter()
+                .find(|target| {
+                    target.target == binding.pane
+                        && target.session.as_deref().unwrap_or_default() == binding.session
+                        && binding
+                            .window_id
+                            .as_ref()
+                            .is_none_or(|window| target.window.as_ref() == Some(window))
+                })
+                .ok_or(changed)?;
+            Ok::<_, &'static str>(azami_plugin_herdr::picker::SelectedSeat {
+                pane: &target.source,
+                session: target.source_session.as_deref().unwrap_or_default(),
+                window: target.source_window.as_deref(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    match azami_plugin_herdr::picker::selected_sessions_match(&picker_host()?, &seats, deadline)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(changed),
+        Err(error) => Err(error.diagnostic()),
+    }
+}
+
+fn adopt_window_targets(
+    windows: &mut [azami_plugin_herdr::picker::PickerWindow],
+    targets: &[azami_worker::target_resolution::Target],
+) {
+    for window in windows {
+        let Some(target) = targets.iter().find(|target| {
+            target.source == window.id
+                && target.source_session.as_deref()
+                    == window.session.as_ref().map(|session| session.0.as_str())
+                && target.source_window == window.window_id
+        }) else {
+            window.session = None;
+            window.window_id = None;
+            continue;
+        };
+        window.id.clone_from(&target.target);
+        window.session = target.session.clone().map(azami_plugin::SessionId);
+        window.window_id.clone_from(&target.window);
+    }
 }
 
 const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
@@ -1181,8 +1282,21 @@ async fn read_node_view(
     let deadline = Instant::now() + std::time::Duration::from_secs(2);
     origin
         .read_from_source(&host, deadline, async |session| {
+            let target = timeout_at(
+                deadline,
+                super::composition::adapter_targets(vec![source.to_owned()]),
+            )
+            .await
+            .map_err(|_| READ_TIMEOUT)?
+            .map_err(|_| reads::SOURCE_OBSERVATION)?
+            .into_iter()
+            .find(|target| {
+                target.source == source && target.source_session.as_ref() == Some(&session.0)
+            })
+            .ok_or(reads::SOURCE_OBSERVATION)?;
+            let adopted = target.session.as_deref().ok_or(reads::SOURCE_OBSERVATION)?;
             request.worker_create = Some(
-                azami_cli::enrolled_create_source((source, &session.0), &())
+                azami_cli::enrolled_create_source((&target.target, adopted), &())
                     .map_err(|_| "herdr-picker-create-connect")?,
             )
             .into();

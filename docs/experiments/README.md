@@ -1,7 +1,10 @@
 # Experiments
 
 Find records by workspace area, performance decisions by outcome, and
-measurement evidence by workload.
+measurement evidence by workload. Historical fixture commands use the tools
+and source revision recorded for their trial. See the
+[development setup](../development.md#set-up-and-check-a-checkout) for current
+checkout requirements.
 
 <a id="topic-index"></a>
 
@@ -121,6 +124,11 @@ sample counts. Mark tail estimates from small samples as descriptive.
 [Linux perf stat manual](https://www.man7.org/linux/man-pages/man1/perf-stat.1.html)
 
 ### Raw records and cleanup
+
+Historical TypeScript fixtures and their shell launchers are available at
+[`0f062f052:docs/experiments`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments).
+Use that revision for the fixture commands in those records. New fixtures
+use Rust, with POSIX sh reserved for thin command launchers.
 
 Keep small publishable fixtures and raw outputs beside the record.
 Azami stores larger originals in durable artifact storage. Record SHA-256

@@ -6,13 +6,13 @@ migrations, benchmarks, or tests were run.
 
 ## Confirmed in Azami
 
-- The [Stage 2 command table](../../openspec/changes/rename-run-to-team/design.md#stage-2-explicitly-deferred)
+- The [Stage 2 command table](../../openspec/changes/archive/2026-12-24-rename-run-to-team/design.md#stage-2-explicitly-deferred)
   reserves `team create NAME` and requires an explicit Team, `--name`, and
   `--command-id` for `team rename`. The current coordinator and the owning
   Operator may rename. For creation, positional `NAME` and `--name` must
   agree when both are present. `--team` on create selects the existing
   source Team for a Member. It has a different meaning from the new name.
-- The [retained constraints](../../openspec/changes/rename-run-to-team/design.md#stage-2-retained-design-constraints)
+- The [retained constraints](../../openspec/changes/archive/2026-12-24-rename-run-to-team/design.md#stage-2-retained-design-constraints)
   specify 1–63 bytes of lowercase ASCII letters or digits in segments
   separated by single hyphens. Explicit invalid or occupied names fail.
   With no explicit name, use the valid Formation ID or the lowest free

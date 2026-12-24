@@ -93,7 +93,7 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
             let id = task["result"]["task_id"]
                 .as_str()
                 .ok_or_else(|| io::Error::other(format!("missing Task ID: {task}")))?;
-            reviewer.await_task_input(id, summary).await?;
+            crate::team::await_task_delivery(lead, reviewer, &team.id, id, summary).await?;
             reject_second_create(&team, lead, "rebuilding", "second-team", id).await?;
             Some(id.to_owned())
         } else {

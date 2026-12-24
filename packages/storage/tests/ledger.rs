@@ -4009,9 +4009,28 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
             .phase,
         "reserved"
     );
+    assert!(
+        f.storage
+            .claim_managed_restart(
+                ("node", "another-window"),
+                (origin, &token),
+                &launch,
+                |_, _| -> std::future::Ready<Option<()>> {
+                    panic!("an exit for another target cannot claim this reservation")
+                }
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     let claimed = f
         .storage
-        .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
+        .claim_managed_restart(
+            ("node", &f.worker_binding.pane_id),
+            (origin, &token),
+            &launch,
+            |_, _| async { Some(()) },
+        )
         .await
         .unwrap()
         .unwrap();
@@ -4032,7 +4051,12 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     ));
     assert!(
         f.storage
-            .claim_managed_restart("node", (origin, &token), &launch, |_, _| async { Some(()) })
+            .claim_managed_restart(
+                ("node", &f.worker_binding.pane_id),
+                (origin, &token),
+                &launch,
+                |_, _| async { Some(()) }
+            )
             .await
             .unwrap()
             .is_none()

@@ -12,6 +12,8 @@ revisit_when = "Measure the same seated and Operator command cases after changin
 
 # PostgreSQL round trips by CLI command
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/postgres-command-round-trips`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/postgres-command-round-trips).
+
 ## Preregistration
 
 Measure the 22 requested command forms with a fresh CLI process against one
@@ -62,12 +64,12 @@ and auxiliary Teams can grow the Ledger across rounds, even though the
 operation inputs and occupied-role forms stay equivalent. The first round
 warms the same cases. Alternating rounds reverse the independent group.
 
-The direct counter in [the probe](fixtures/postgres-command-round-trips/pg-wire.ts)
+The direct counter in [the probe](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/postgres-command-round-trips/pg-wire.ts)
 observes a simple Query or extended Sync and the corresponding
 ReadyForQuery on the physical PostgreSQL connection. This is a
 protocol exchange, independent of TCP packet boundaries. A prepared
 statement can require a separate Sync before it executes. The
-[temporary attribution in the disposable SQLx source](fixtures/postgres-command-round-trips/instrument.ts)
+[temporary attribution in the disposable SQLx source](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/postgres-command-round-trips/instrument.ts)
 associates the RPC of origin with the backend PID, per-connection
 ordinal and message kind. Each counted SQL statement matches both the
 proxy's completed command and the server's `log_statement=all` output

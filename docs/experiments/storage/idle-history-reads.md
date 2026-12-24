@@ -22,6 +22,8 @@ revisit_when = "Use a validated seating batch with shared command identity befor
 
 # Idle PostgreSQL history reads by Server loop
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/idle-history`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/idle-history).
+
 ## Preregistration
 
 Use disposable PostgreSQL 19 and release builds of `df164d9f` and

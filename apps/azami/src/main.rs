@@ -1593,7 +1593,11 @@ async fn run_command(
             if json || team.is_some() || !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            managed_claude::run()
+            #[cfg(feature = "bundled-herdr")]
+            let target = composition::hook_target().map(azami_plugin::TargetId);
+            #[cfg(not(feature = "bundled-herdr"))]
+            let target = None;
+            managed_claude::run(target)
                 .await
                 .map_err(|error| Failure::AgentLaunch {
                     diagnostic: error.to_string(),
@@ -2818,7 +2822,15 @@ async fn create_from_enrolled_pane(
         recorded
     } else {
         if binding.owned_generation.is_empty() {
-            match configured_member_seats_with_binding(verified_binding).await {
+            match discover_configured_member_seats(
+                &configuration,
+                &settings,
+                &client,
+                &binding,
+                member_phase_deadline(&settings)?,
+            )
+            .await
+            {
                 Ok(seats) if !seats.is_empty() => {
                     if let azami_cli::RunSubcommand::Start {
                         name,
@@ -2932,7 +2944,7 @@ struct MemberConfiguration {
 #[cfg(any(unix, windows))]
 enum MemberCaller {
     #[cfg(unix)]
-    Adapter,
+    Adapter { adopted: bool },
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Native,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -2958,7 +2970,11 @@ impl MemberConfiguration {
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
-            return Self::new(TargetId(pane), MemberCaller::Adapter, claude_session);
+            return Self::new(
+                TargetId(pane),
+                MemberCaller::Adapter { adopted: false },
+                claude_session,
+            );
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -2981,7 +2997,7 @@ impl MemberConfiguration {
 
     #[cfg(unix)]
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
-        Self::new(pane, MemberCaller::Adapter, None)
+        Self::new(pane, MemberCaller::Adapter { adopted: true }, None)
     }
 
     fn new(
@@ -3181,6 +3197,16 @@ async fn observe_member_connection(
             )),
         ))
     };
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    let mut target = pane.clone();
+    #[cfg(not(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    )))]
+    let target = pane.clone();
     let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
         tokio::time::timeout_at(deadline, async {
             match &configuration.caller {
@@ -3224,34 +3250,55 @@ async fn observe_member_connection(
                     Ok((host, session, String::new()))
                 }
                 #[cfg(unix)]
-                MemberCaller::Adapter => {
+                MemberCaller::Adapter { adopted } => {
                     #[cfg(all(
                         feature = "bundled-herdr",
                         any(target_os = "linux", target_os = "macos")
                     ))]
                     {
-                        let host = composition::member_host()?;
                         let expected = caller.map(azami_worker::claude::member_binding);
-                        let session = host
-                            .member_binding_at(pane, expected.as_ref())
-                            .await
-                            .map_err(observation_failed)?;
-                        if let Some(session) = &session
-                            && configuration.claude_session.is_some()
-                            && expected.as_ref() != Some(session)
+                        let candidates = if *adopted {
+                            Vec::new()
+                        } else {
+                            vec![pane.0.clone()]
+                        };
+                        let mut resolution = composition::adapter_targets(candidates)
+                            .await?
+                            .into_iter()
+                            .find(|candidate| {
+                                if *adopted {
+                                    candidate.target == pane.0
+                                } else {
+                                    candidate.source == pane.0
+                                }
+                            })
+                            .ok_or_else(composition::missing_target)?;
+                        if *adopted {
+                            resolution = composition::verify_adapter_target(&resolution).await?;
+                        }
+                        if let (Some(expected), Some(source)) =
+                            (expected.as_ref(), resolution.source_session.as_ref())
+                            && &expected.0 != source
                         {
                             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                                 MemberBindingFailure::CallerSessionMismatch,
                             )));
                         }
-                        Ok((host, session, String::new()))
+                        target.0.clone_from(&resolution.target);
+                        let session = resolution.session.clone().map(SessionId);
+                        let host = composition::ResolvedAdapterMember::new(resolution);
+                        Ok((
+                            Arc::new(host) as Arc<dyn WorkerHost>,
+                            session,
+                            String::new(),
+                        ))
                     }
                     #[cfg(not(all(
                         feature = "bundled-herdr",
                         any(target_os = "linux", target_os = "macos")
                     )))]
                     {
-                        let _ = caller;
+                        let _ = (caller, adopted);
                         Err(Failure::MemberConnection(ClientError::MemberBinding(
                             MemberBindingFailure::ObservationMissing,
                         )))
@@ -3273,7 +3320,7 @@ async fn observe_member_connection(
             .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?
             .value
             .to_string(),
-        pane: pane.clone(),
+        pane: target,
         session,
         owned_generation,
     };
@@ -3311,30 +3358,41 @@ async fn configured_member_seats_with_binding(
     let settings = configuration.resolve()?;
     let deadline = member_phase_deadline(&settings)?;
     tokio::time::timeout_at(deadline, async {
-        let (host, binding) =
+        let (_, binding) =
             configured_member_binding(&configuration, &settings, verified_binding).await?;
         let worker = enrolled_worker_client(
             &binding.origin,
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
-        azami_worker::discover_member_seats(
-            &host,
-            &worker,
-            &binding.pane,
-            &binding.session,
-            deadline.saturating_duration_since(tokio::time::Instant::now()),
-        )
-        .await
-        .map_err(|error| match error {
-            azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
-                Failure::MemberPreparationTimedOut {
-                    deadline: deadline.into_std(),
-                }
-            }
-            azami_worker::MemberCredentialExchangeError::Client(error) => {
-                Failure::MemberConnection(error)
-            }
-        })
+        discover_configured_member_seats(&configuration, &settings, &worker, &binding, deadline)
+            .await
+    })
+    .await
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })?
+}
+
+#[cfg(any(unix, windows))]
+async fn discover_configured_member_seats(
+    configuration: &MemberConfiguration,
+    settings: &ResolvedSettings<'_>,
+    worker: &Client,
+    binding: &MemberConnectionBinding,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
+    tokio::time::timeout_at(deadline, async {
+        let response = worker
+            .discover_member_seats(azami_client::DiscoverMemberSeatsRequest {
+                pane_id: binding.pane.0.clone(),
+                session_id: binding.session.0.clone(),
+                ..Default::default()
+            })
+            .await
+            .map_err(Failure::MemberConnection)?;
+        let (_, observed) = observe_member_connection(configuration, settings).await?;
+        verify_selected_binding(Some(binding), &observed)?;
+        Ok(response.seats)
     })
     .await
     .map_err(|_| Failure::MemberPreparationTimedOut {
@@ -3992,6 +4050,29 @@ async fn run_worker(
                                 return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        LocalHookReport::ResolveTargets(request) => {
+                            let provider = local_host.clone();
+                            let connected = generation.borrow().is_some();
+                            tokio::spawn(async move {
+                                let targets = if connected {
+                                    tokio::time::timeout(
+                                        azami_worker::target_resolution::BUDGET,
+                                        provider.resolve_adapter_targets(&request),
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                                } else {
+                                    Some(Vec::new())
+                                };
+                                if let Some(targets) = targets {
+                                    azami_worker::target_resolution::reply(peer, targets).await;
+                                }
+                            });
+                        }
+                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                        LocalHookReport::ResolveTargets(_) => {}
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Reconnect(request) => {
                             use azami_worker::reconnect::{Reply, VerifiedReconnect, reply};

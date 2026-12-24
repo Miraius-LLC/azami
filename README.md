@@ -65,6 +65,8 @@ records the reason when it detects a condition that prevents Delivery. In
 an ordinary terminal, Azami follows a verified `/clear` in the same Claude
 Code process and window. See the
 [conversation recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
+A Claude Code session started with `azami agent create claude` can also
+[reopen in the same terminal](docs/architecture/agent-and-shell-integration.md#start-a-fresh-claude-code-conversation-in-the-same-terminal) on macOS or Linux.
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 

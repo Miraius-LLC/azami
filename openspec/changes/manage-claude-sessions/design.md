@@ -54,6 +54,11 @@ make a launch eligible.
 ### 2. Prove startup and require ordinary seating
 
 The parent can launch locally with no terminal adapter or enrolled Worker.
+Before handing the foreground to Claude, the executable supplies the
+active adapter's target or derives the ordinary target from the launcher's
+foreground controlling terminal. Keep that target through both child
+launches. Use the same relay request fields and verify the actual child
+through the Worker's existing observation of that target.
 In a restart it accepts a claim only for the exact child it owned and
 waited for. Verify the new child process generation and the chosen native
 UUID using the launch-scoped Claude `SessionStart` report with source
@@ -66,8 +71,17 @@ and kernel process generation. It checks that the reported launch is
 still a direct child of that peer and that the host identifies that
 process as foreground for the same observed native identity. An exit
 report must refer to the recorded child generation after it has ended.
-The Worker binds this local connection to a Server stream and retains the
-verified launch across a Server reconnect. Closing the local connection
+An ordinary terminal is no longer observed when it has no agent. The
+Worker reports the exit only after the same launcher regains foreground
+ownership of that terminal. The Server can claim with no current target
+entry only from that authenticated exit, in the same Worker connection
+generation and for the reserved target and old conversation. The next
+child still needs a current ordinary observation before seating.
+The Worker binds this local connection to a Server stream. When reopening
+the stream it restores the last verified Running report accepted on that
+same local connection, using the current Worker generation. This restores
+the launch before an exit report can be processed, even if the child
+exited while the Server was unavailable. Closing the local connection
 drops the stream. A cancelled frame exchange closes the local socket.
 If the Worker itself is replaced, the parent leaves managed waiting and
 directs the coordinator to inspect the original Command ID.
@@ -80,8 +94,9 @@ replacement as the current, eligible target using the ordinary host
 provider. Match the verified child and selected session to the current
 Node, target, session and observation revision. Reuse ordinary seat
 validation and the seating writer's current coordinator, Worker, old
-placement and work checks. If the host has no equivalent current
-observation without Herdr, limit that environment to the local launcher.
+placement and work checks. An ordinary terminal uses its native Worker
+observation. An adapter supplies its observation through composition.
+An environment without a current verified observation supports local launch.
 Leave the child unseated when the eligible binding cannot be verified.
 
 A successful Transfer installs one new Member with the same Role and a

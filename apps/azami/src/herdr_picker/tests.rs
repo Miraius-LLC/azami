@@ -100,19 +100,41 @@ fn picker_can_select_a_native_claude_binding_without_a_herdr_session() {
         panes: vec![pane("Review", ObservationFreshness::Current, Some(session))],
         ..Default::default()
     });
-    let windows = vec![PickerWindow {
-        id: "Review".into(),
+    let mut windows = vec![PickerWindow {
+        id: "raw-adapter".into(),
         name: "Native Claude".into(),
         group: String::new(),
         group_id: "tab".into(),
         nearby: true,
         activity: Activity::Idle,
         agent: None,
-        session: Some(azami_plugin::SessionId(session.into())),
+        session: Some(azami_plugin::SessionId("adapter-session".into())),
         window_id: None,
         repo_unverified: false,
     }];
-    let panes = place_windows(windows, observed, Some("fixture-node"), None);
+    let mut mapping = azami_worker::target_resolution::Target {
+        source: "raw-adapter".into(),
+        source_session: Some("adapter-session".into()),
+        source_window: None,
+        target: "Review".into(),
+        session: Some(session.into()),
+        window: None,
+    };
+    let mut stale = windows.clone();
+    mapping.source_session = Some("old-session".into());
+    adopt_window_targets(&mut stale, std::slice::from_ref(&mapping));
+    let stale = place_windows(
+        stale,
+        observed.clone(),
+        Some("fixture-node"),
+        Some("Review"),
+    );
+    assert!(stale[0].binding.is_none());
+
+    mapping.source_session = Some("adapter-session".into());
+    adopt_window_targets(&mut windows, &[mapping]);
+    let panes = place_windows(windows, observed, Some("fixture-node"), Some("Review"));
+    assert!(panes[0].source);
     let mut popup = popup();
     popup.draft.cycle(&panes, true);
     let intent = popup.draft.review().unwrap();

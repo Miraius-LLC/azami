@@ -9,4 +9,4 @@ reason = "The CLI uses the existing endpoint, deadline, and credential resolutio
 +++
 
 The CLI command bindings and Worker-issued Member credentials are tracked
-separately in the [Formation CLI tasks](../../../openspec/changes/expose-formation-cli/tasks.md).
+separately in the [Formation CLI tasks](../../../openspec/changes/archive/2026-12-24-expose-formation-cli/tasks.md).

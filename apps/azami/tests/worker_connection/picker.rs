@@ -57,7 +57,7 @@ fn resize(terminal: &File, width: u16, height: u16) {
 struct Popup {
     child: Child,
     terminal: File,
-    _receipt: Option<azami_worker::hook_receipts::Listener>,
+    _receipt: Option<crate::receipt_socket::FixtureTargets>,
 }
 
 impl Popup {
@@ -117,7 +117,7 @@ impl Popup {
                 let listener =
                     azami_worker::hook_receipts::Listener::bind(&receipt_socket).unwrap();
                 listener.publish_provider_socket(socket).unwrap();
-                listener
+                crate::receipt_socket::serve_fixture_targets(listener, socket)
             });
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();

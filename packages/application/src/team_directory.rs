@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::{LoadRunError, RunAuthorizationError, RunIntent, RunLifecycle, RunPrincipal};
-use azami_formation::{RoleId, Run};
+use azami_formation::{RoleId, Run, message::same_message_owner};
 use azami_storage::LedgerError;
 
 /// Check the owner requirement for a matching directory seat and return the
@@ -119,12 +119,12 @@ pub fn authorize_team_directory(
     principal: &RunPrincipal,
     machine: Option<&str>,
 ) -> Result<TeamDirectory, RunAuthorizationError> {
-    let mut coordinator_teams = BTreeSet::new();
+    let mut owners = BTreeSet::new();
     let mut context = Vec::new();
-    let (operator, node) = match principal {
+    match principal {
         RunPrincipal::Operator { operator_id } if !operator_id.trim().is_empty() => {
             context.extend(["operator".into(), operator_id.clone()]);
-            (Some(operator_id.as_str()), None)
+            owners.insert(operator_id.as_str());
         }
         RunPrincipal::Member { run, binding, .. } => {
             // A token for a retired seat cannot bootstrap another seat's authority.
@@ -155,35 +155,29 @@ pub fn authorize_team_directory(
                             owner.into(),
                         ]);
                         if coordinator {
-                            coordinator_teams.insert(team.id().0.as_str());
+                            owners.insert(owner);
                         }
                     }
                 }
             }
-            if coordinator_teams.is_empty() {
-                return Err(RunAuthorizationError::Denied);
-            }
-            (None, Some(binding.node_id.as_str()))
         }
         _ => return Err(RunAuthorizationError::Denied),
-    };
+    }
+    if owners.is_empty() {
+        return Err(RunAuthorizationError::Denied);
+    }
     let entries = teams
         .iter()
         .filter(|team| !team.is_ended())
         .filter(|team| {
-            operator.is_some_and(|operator| team.operator_id() == Some(operator))
-                || coordinator_teams.contains(team.id().0.as_str())
-                || team
-                    .start_facts()
-                    .enrolled_create
-                    .as_ref()
-                    .is_some_and(|creator| Some(creator.node_id.as_str()) == node)
+            owners
+                .iter()
+                .any(|owner| same_message_owner(Some(owner), team.operator_id()))
         })
         .filter_map(|team| {
             let coordinator_node_id = team
                 .occupant(&team.start_facts().definition.coordinator)
                 .and_then(|member| team.seat_binding(member))
-                .filter(|binding| node.is_none_or(|node| binding.node_id == node))
                 .map(|binding| binding.node_id.clone());
             if machine.is_some_and(|machine| coordinator_node_id.as_deref() != Some(machine)) {
                 return None;

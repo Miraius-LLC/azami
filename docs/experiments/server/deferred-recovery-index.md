@@ -52,6 +52,8 @@ anchor = "invalid-attempts"
 
 # Discover deferred Tasks with an evidence index
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/server/fixtures/deferred-recovery-index`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/deferred-recovery-index).
+
 The measured evidence-index migration and probe are outside develop.
 
 The timing results depend on backend, history and reconnect conditions. Machine independence is Unverified.
@@ -102,7 +104,7 @@ snapshot acceptance from the earlier connection setup. The timing ends
 at the first observation of the published retry schedule. Fixture setup
 and cleanup are outside each sample.
 
-Use [the index probe](fixtures/deferred-recovery-index/measure-index.ts)
+Use [the index probe](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/deferred-recovery-index/measure-index.ts)
 from the candidate checkout with a disposable PostgreSQL database
 named `recovery_lock` in a private Unix-socket cluster. Set
 `AZAMI_TEST_POSTGRES_DISPOSABLE=1` and point `AZAMI_SCAN_TMP` at a
@@ -328,7 +330,7 @@ The final restricted verification and measurement log has SHA-256
 
 ### Checksums for accompanying artifacts
 
-- [measure-index.ts](fixtures/deferred-recovery-index/measure-index.ts) — SHA-256 `6eb4340f9fc4fb10f934f7820e007d42d3db2f91210c9c9d7f7b7aa54c284963`.
+- [measure-index.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/deferred-recovery-index/measure-index.ts) — SHA-256 `6eb4340f9fc4fb10f934f7820e007d42d3db2f91210c9c9d7f7b7aa54c284963`.
 
 ## Decision
 

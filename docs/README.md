@@ -73,6 +73,7 @@
   - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
   - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
   - [CLI and client command-path audit](research/cli-pattern-sweep.md)
+  - [Antigravity invocation delivery trial](research/antigravity-invocation-delivery-trial.md)
   - [CLI selector defaults and shorter commands](research/cli-defaults.md)
   - [Coordinator announcement design](research/coordinator-announcements.md)
   - [Consolidated diagnostic decisions](research/error-explanations-2026-12-15.md)
@@ -96,6 +97,8 @@
   - [Installed owned Codex delivery acceptance](reviews/owned-codex-delivery-acceptance.md)
   - [Member observations under load](reviews/observation-under-load.md)
   - [Release candidate implementation evidence](reviews/release-candidates.md)
+  - [PostgreSQL rollback with a restored window](reviews/postgres-retained-ledger-rollback.md)
+  - [Task list pagination during a handover](reviews/task-list-pagination-audit.md)
   - [Shipped OpenSpec closeout](reviews/shipped-openspec-closeout.md) and [Stage 1 command surface verification](reviews/stage1-command-surface.md)
   - [Worker login status regression](reviews/worker-login-status.md) and [saved PATH verification](reviews/worker-service-path.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.

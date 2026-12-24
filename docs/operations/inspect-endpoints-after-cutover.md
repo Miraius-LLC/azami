@@ -47,63 +47,24 @@ systemctl --user show \
   azami-worker.service 2>/dev/null
 ```
 
-On macOS, run this in the owning GUI login. It reads the manager output
-privately, discards its diagnostics and prints only a state category and
-whether a PID was present.
-Keep raw manager output out of shared terminals and agent logs.
-
-```sh
-bun -e '
-try {
-  const job = Bun.spawnSync(
-    ["/bin/launchctl", "print", Bun.argv[1]],
-    { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
-  );
-  if (job.exitCode !== 0) throw new Error();
-  const output = job.stdout.toString();
-  const state = /^\tstate = ([a-z][a-z ]*)$/m.exec(output)?.[1];
-  if (!state) throw new Error();
-  const hasPid = /^\tpid = [1-9][0-9]*$/m.test(output);
-  console.log(state === "running" ? "running" : "loaded");
-  console.log(hasPid ? "pid present" : "pid absent");
-} catch {
-  console.log("unverified");
-  process.exitCode = 1;
-}' -- "gui/$(id -u)/org.azami.worker" 2>/dev/null
-```
+On macOS, inspect `launchctl print` privately from the owning GUI login.
+Look for the top-level `state` and `pid` of `gui/<UID>/org.azami.worker`.
+Report only `running` or `loaded` and whether a PID was present. An
+inaccessible job or missing state is `unverified`. Keep raw output and
+diagnostics out of shared terminals and agent logs.
 
 Use the Linux PID only for local process correlation and report status
 categories. Treat a nonzero inspection exit or inaccessible login
 session or user bus as unverified, then repeat from the actual service
 account. Check for non-service Workers on both operating systems.
 
-To scan a known, privately selected transcript with Bun, pass its path
-through a shell variable and print counts only. This is a conservative
-prefix scan. A hit can come from quoted text, so only use it to select
-sessions for local inspection. Invalid input or scan failure must remain
-unverified.
-
-```sh
-bun -e '
-try {
-  const transcript = Bun.file(Bun.argv[1]);
-  if (transcript.size > 64 * 1024 * 1024) throw new Error();
-  const counts = { v1: 0, v2: 0, v3: 0, other: 0 };
-  const content = new TextDecoder("utf-8", { fatal: true })
-    .decode(await transcript.arrayBuffer());
-  for (const [, version] of content.matchAll(/\[azami-delivery:([^\s\]]*)/g)) {
-    if (version === "v1" || version === "v2" || version === "v3") counts[version]++;
-    else counts.other++;
-  }
-  console.log(JSON.stringify(counts));
-} catch {
-  console.log("unverified");
-  process.exitCode = 1;
-}' -- "$transcript" 2>/dev/null
-```
-
-Use a bounded local reader or the provider's history view for larger
-transcripts. Never request a new agent turn just to inspect history.
+For a transcript, inspect only the literal `[azami-delivery:` prefix and
+count the version token up to the closing bracket or whitespace. Report
+counts for v1, v2, v3, and other versions. Quoted text can contain a hit,
+so use the counts only to select sessions for local inspection. An
+unreadable transcript is `unverified`. Use the provider's history view
+for large transcripts. Never request a new agent turn just to inspect
+history.
 
 ## Decide whether the endpoint can change
 

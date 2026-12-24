@@ -1,5 +1,7 @@
 # Message placement census fixture
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/message-placement`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/message-placement), [`docs/experiments/cli/fixtures/postgres-command-round-trips`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/postgres-command-round-trips).
+
 Start with the
 [PostgreSQL command census fixture](../postgres-command-round-trips/README.md).
 For each checkout at the revisions in the

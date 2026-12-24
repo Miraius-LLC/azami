@@ -2,24 +2,20 @@
 
 ## Purpose
 
-Remove a saved local Operator credential for the selected Server origin without exposing the credential.
+Keep Server administration local and prevent a saved Operator credential
+from granting authority to user and agent commands.
 
 ## Requirements
 
-### Requirement: Forget the local Operator credential by origin
+### Requirement: Retire saved Operator credentials from the CLI
 
-The CLI SHALL expose a local forget operation for the effective Operator
-origin. Code enrollment SHALL be the entry point for acquiring saved
-Operator credentials. Outputs SHALL omit credential values.
+The CLI SHALL refuse the former Operator credential commands and acting
+flags at command entry. An enrolled Node and a verified seat SHALL supply
+the authority for ordinary Formation commands. Server-local administration
+SHALL keep its protected entry point.
 
-#### Scenario: Forget the saved credential
+#### Scenario: An old installation has saved Operator credentials
 
-- **WHEN** the Operator runs `azami operator forget`
-- **THEN** the CLI attempts both stores independently and reports for each whether removal is confirmed
-- **AND** an unknown protected file location is unconfirmed
-- **AND** it leaves other origins, Worker credentials, and server-side credentials unchanged
-
-#### Scenario: Invalid origin
-
-- **WHEN** the configured origin is invalid
-- **THEN** the CLI reports the failure without changing saved credentials
+- **WHEN** an ordinary command runs with a saved Operator credential from an older installation
+- **THEN** that credential grants no authority for the command
+- **AND** the CLI never displays the saved credential value

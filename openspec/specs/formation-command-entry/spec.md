@@ -26,16 +26,28 @@ diagnostic and SHALL disclose no additional information about a Task.
 
 #### Scenario: Uncertain Task create without a known Team
 
-- **WHEN** Task creation cannot establish its outcome or Team
-- **THEN** the CLI offers `azami task list --all` for inspection
-- **AND** the diagnostic explains matching by `command_id` in the JSON list and continuing with a returned page cursor
-- **AND** the diagnostic explains that an explicit Command ID without `--team` only reconciles a prior command and creates no Task
-- **AND** retry safety remains false
+- **WHEN** Task creation cannot establish its outcome
+- **THEN** the CLI offers a read-only lookup with the original Command ID and without creation inputs
+- **AND** an unknown outcome remains unknown and retry safety remains false
+
+#### Scenario: Look up a Task by its original Command ID
+
+- **WHEN** the original authorized caller runs Task create with a Command ID and no creation inputs
+- **THEN** Azami returns the recorded Task for that Command ID if it can verify the caller and scope
+- **AND** the lookup never creates a Task or reoffers a Delivery
+- **AND** a supplied Team selector narrows the lookup and does not change it into a write
+
+#### Scenario: Repeat the complete Task creation inputs
+
+- **WHEN** an authorized caller supplies the recipient, summary and acceptance criteria with a Command ID
+- **THEN** Azami uses the same write path whether the Team is explicit or resolved from the caller's seat
+- **AND** a repeated write requires the original actor and intent to return the original Task
+- **AND** supplying only part of the creation inputs fails before any write
 
 #### Scenario: Inspect Task create help
 
 - **WHEN** a caller requests `azami task create --help`
-- **THEN** the Command ID option explains that omitting `--team` only looks up a prior command and creates no Task
+- **THEN** the Command ID option explains the read-only form without creation inputs
 
 ### Requirement: Retire standalone seated command paths
 
@@ -77,3 +89,55 @@ Worker and use the shared Formation entry for supported seated operations.
 - **WHEN** a verified Windows caller continues a wait using a returned cursor
 - **THEN** the CLI uses the same verified report reader and the explicit cursor
 - **AND** local automatic checkpoint storage remains Unix-only
+
+### Requirement: Resolve exact Task recipients
+
+Task creation SHALL use the Message Member selector syntax.
+
+#### Scenario: Select an exact Member for a Task
+
+- **WHEN** a coordinator creates a Task for `id=MEMBER_ID`
+- **THEN** only the Member with that exact ID in the selected Team can receive the Task
+- **AND** reconciliation of a recorded create resolves the selector against the original seating
+
+### Requirement: Resolve convenient write targets through verified entry
+
+The CLI SHALL select Team, Task, and window targets using the existing verified
+scope and SHALL keep the resolved identities fixed for the write and its
+reconciliation. It SHALL refuse empty or ambiguous selections before mutating
+the Ledger.
+
+#### Scenario: Close a named Team
+
+- **WHEN** a seated coordinator runs `team close NAME` and the name resolves to one Team through their verified seat
+- **THEN** the CLI closes that Team using its resolved Team ID and the normal closure conditions
+- **AND** a missing name or ID, or an ambiguous name, does not close a Team
+
+#### Scenario: Close the only Task ready for closure
+
+- **WHEN** a coordinator runs `task close` with one verified Team and exactly one open Task has a Result from its current assignment
+- **THEN** the CLI closes that Task using its resolved Task ID
+- **AND** Progress and Results from earlier assignments do not count
+
+#### Scenario: Look up closure with a shorthand and a Command ID
+
+- **WHEN** the coordinator supplies a Command ID with `team close NAME` or with `task close` without a Task ID
+- **THEN** the CLI only looks up a matching recorded closure, without choosing a current Team by name or a new Task candidate
+- **AND** if no matching closure can be confirmed, it explains how to recover using the original immutable target ID
+
+#### Scenario: More than one Task is ready to close
+
+- **WHEN** multiple open Tasks in the selected Team have a current Result
+- **THEN** the CLI shows their IDs, summaries and assignees and does not close a Task
+
+#### Scenario: No Task is ready to close
+
+- **WHEN** the selected Team has no open Task with a current Result
+- **THEN** the CLI explains why no Task was closed
+
+#### Scenario: Add a Member to the only eligible window
+
+- **WHEN** a coordinator omits the window for a new or vacant Role and exactly one window can be seated
+- **THEN** the addition uses that verified window's identity
+- **AND** if several windows can be seated, the CLI shows the candidates and does not add a Member
+- **AND** if candidates share a label, the CLI explains how to choose one by giving it a unique label before using `ROLE@LABEL`

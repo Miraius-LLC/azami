@@ -862,7 +862,7 @@ async fn attach(
                                 let seat = Arc::clone(&seat);
                                 let verifier = verifier.clone();
                                 Box::pin(async move {
-                                    seat.allows_placement(&team, &member, Some(&placement)).await
+                                    seat.allows_placement(&team, &member, &placement).await
                                         && verifier.window_matches(&window).await
                                 })
                             }) as MessageCheck
@@ -902,7 +902,7 @@ async fn attach(
                                 let seat = seat.clone();
                                 let same_window = verifier.window_id().as_deref() == Some(window.as_str());
                                 Box::pin(async move {
-                                    same_window && seat.allows_placement(&team, &member, Some(&placement)).await
+                                    same_window && seat.allows_placement(&team, &member, &placement).await
                                 })
                             }) as MessageCheck
                         });

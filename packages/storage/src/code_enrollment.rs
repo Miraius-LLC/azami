@@ -163,14 +163,6 @@ impl Request<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientStatus {
-    Active,
-    Revoked,
-    Unknown,
-}
-
 pub enum Decision<'a> {
     Approve(&'a str),
     Deny,
@@ -371,24 +363,6 @@ impl Storage {
         self.confirm_enrollment_write(tx, result).await
     }
 
-    pub async fn revoke_enrolled_client(
-        &self,
-        origin: &str,
-        id: &str,
-        authority: &Digest,
-    ) -> Result<bool, LedgerError> {
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            let control = db::control(&mut tx).await?;
-            if control.recovery != 0 || !control.authorizes(authority) {
-                return Ok(false);
-            }
-            db::revoke_client(&mut tx, origin, id).await
-        }
-        .await;
-        self.confirm_enrollment_write(tx, result).await
-    }
-
     /// Resolve the exact enrolled credential rather than the shared Operator principal.
     pub async fn enrolled_client_id(
         &self,
@@ -396,14 +370,6 @@ impl Storage {
         digest: &Digest,
     ) -> Result<Option<String>, LedgerError> {
         db::authenticate_client(self, origin, digest).await
-    }
-
-    pub async fn enrolled_client_status(
-        &self,
-        origin: &str,
-        id: &str,
-    ) -> Result<ClientStatus, LedgerError> {
-        db::client_status(self, origin, id).await
     }
 
     pub async fn authenticate_enrolled_client(
