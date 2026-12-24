@@ -10,7 +10,7 @@ use crate::team::{Seat, TeamCheck, assert_team_alive};
 use crate::{
     Member, Result, World,
     providers::{self, Provider},
-    world::{departure::ready_target, formation::starts_team},
+    world::{departure::ready_seating_target, formation::starts_team},
 };
 
 fn rows<'a>(value: &'a Value, pointer: &str) -> Result<&'a [Value]> {
@@ -139,7 +139,7 @@ async fn seat_team(
     author: &mut Member,
 ) -> Result<Seating> {
     world.start_worker().await?;
-    ready_target(world, lead).await?;
+    ready_seating_target(world, lead).await?;
     let team = starts_team(lead, "first-team").await?;
     let lead_id = current_seat(lead, &team).await?;
     let reviewer_id = seat_at(world, lead, reviewer, &team, "reviewer").await?;
@@ -209,7 +209,7 @@ async fn assign_role(
     role: &str,
     options: &[&str],
 ) -> Result<String> {
-    let target = ready_target(world, member).await?;
+    let target = ready_seating_target(world, member).await?;
     let role_at_target = format!("{role}@{target}");
     let mut args = vec!["member", "add", "--team", team];
     args.extend_from_slice(options);

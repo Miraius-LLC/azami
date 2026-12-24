@@ -29,7 +29,7 @@ pub async fn run(
     ];
     let created = lead.invoke(&args, None).await?;
     let id = string(&created["result"]["task_id"])?;
-    reviewer.await_input_line(summary).await?;
+    reviewer.await_task_input(id, summary).await?;
     let replay = lead.invoke(&args, None).await?;
     team.check(lead, reviewer).await?;
     assert_eq!(replay["result"]["task_id"], id, "{replay}");
@@ -46,5 +46,77 @@ pub async fn run(
     // The original payload still appears only once after replaying the write.
     assert!(reviewer.has_input_line(summary)?);
     assert!(!lead.has_input_line(summary)?);
+    Ok(())
+}
+
+/// The receiver gets no fixture prompt before the first Task.
+pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provider) -> Result<()> {
+    use tokio::time::{Duration, Instant, timeout_at};
+
+    use crate::world::{
+        departure::{ready_target, target_rows},
+        formation::{SeatedTeam, starts_team},
+    };
+
+    let mut lead = coordinator.start(world, "lead").await?;
+    let mut verifier = coordinator.start(world, "verifier").await?;
+    lead.await_targets(2).await?;
+    let verifier_target = ready_target(world, &mut verifier).await?;
+    let team = starts_team(&mut lead, "first-task").await?;
+    let before = lead.invoke(&["pane", "list"], None).await?;
+    let known = target_rows(&before)?;
+    let mut reviewer = recipient.start_unprompted(world, "reviewer").await?;
+    let mut last_inventory = before.clone();
+    let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+    let target = timeout_at(deadline, async {
+        loop {
+            last_inventory = lead.invoke(&["pane", "list"], None).await?;
+            for row in target_rows(&last_inventory)? {
+                if known.iter().all(|old| old["target_id"] != row["target_id"]) {
+                    println!("First Task recipient: {row}");
+                    return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(
+                        string(&row["target_id"])?.to_owned(),
+                    );
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        std::io::Error::other(format!(
+            "unprompted window not in public inventory: {last_inventory}"
+        ))
+    })??;
+    let seated = SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?;
+    let body = "First Task without a human prompt.";
+    let began = Instant::now();
+    let task = issue(&mut lead, &format!("id={}", seated.reviewer_id), body).await?;
+    println!(
+        "First Task advertised after {} ms: {task}",
+        began.elapsed().as_millis()
+    );
+    let received = reviewer.await_task_input(&task, body).await;
+    println!(
+        "First Task transcript after {} ms: {received:?}",
+        began.elapsed().as_millis()
+    );
+    if received.is_err() {
+        let report = list::get(&mut lead, false).await?;
+        let row = list::entry(&report, &task)?;
+        println!("First Task sender state: {row}");
+    }
+    received?;
+    let assignments = list::get(&mut reviewer, false).await?;
+    let match_row = list::entry(&assignments, &task)?;
+    assert_eq!(match_row["summary"], body, "{match_row}");
+    assert_eq!(
+        match_row["assignee_member_id"], seated.reviewer_id,
+        "{match_row}"
+    );
+    let mut windows = [lead, reviewer, verifier];
+    seated.check_alive(&mut windows, &[], &[], &[], &[]).await?;
+    for window in windows {
+        window.stop().await?;
+    }
     Ok(())
 }

@@ -9,6 +9,7 @@ const SCENARIOS: &[&str] = &[
     "task/read",
     "task/wait",
     "task/write",
+    "member/add",
     "member/delete",
     "member/move",
     "member/show",
@@ -81,6 +82,21 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     world.finish().await?;
                     return Ok(ExitCode::SUCCESS);
                 }
+                let mut failed = false;
+                if selection == "task/create" && mode == AgentMode::Real {
+                    let peer = runner.with_file_name("azami-e2e-peer");
+                    for (index, recipient) in available.iter().enumerate() {
+                        let coordinator = available[(index + 1) % available.len()];
+                        println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
+                        let mut world = World::start_real(binary, &peer).await?;
+                        world.start_worker().await?;
+                        if let Err(error) = task::create::first_task(&world, coordinator, recipient).await {
+                            failed = true;
+                            eprintln!("FAIL first Task ({}): {error}", recipient.name);
+                        }
+                        world.finish().await?;
+                    }
+                }
                 for (index, provider_a) in available.iter().enumerate() {
                     for provider_b in &available[index + 1..] {
                         println!(
@@ -110,7 +126,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         world.finish().await?;
                     }
                 }
-                Ok(ExitCode::SUCCESS)
+                Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
             })
         });
     match result {

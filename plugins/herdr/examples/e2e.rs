@@ -15,12 +15,20 @@ mod member_add;
 mod member_delete;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/message/mod.rs"]
+mod message;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/server/restart.rs"]
 mod server_restart;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/task/create.rs"]
 mod task_create;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/task/mod.rs"]
+mod task;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/team/create.rs"]
@@ -36,6 +44,16 @@ const MEMBER_DELETE: &str = "member/delete";
 const SERVER_RESTART: &str = "server/restart";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
+const MESSAGE_ACTIONS: [&str; 3] = ["message/write", "message/read", "message/list"];
+const TASK_ACTIONS: [&str; 7] = [
+    "task/cancel",
+    "task/close",
+    TASK_CREATE,
+    "task/list",
+    "task/read",
+    "task/wait",
+    "task/write",
+];
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::main(flavor = "current_thread")]
@@ -55,13 +73,13 @@ async fn main() -> azami_e2e::Result<()> {
             list_scenarios();
             Ok(())
         }
-        (
-            Some(
-                scenario @ (TEAM_CREATE | MEMBER_ADD | MEMBER_DELETE | SERVER_RESTART | TASK_CREATE
-                | WORKER_RESTART),
-            ),
-            None,
-        ) => {
+        (Some(scenario), None)
+            if matches!(
+                scenario,
+                TEAM_CREATE | MEMBER_ADD | MEMBER_DELETE | SERVER_RESTART | WORKER_RESTART
+            ) || MESSAGE_ACTIONS.contains(&scenario)
+                || TASK_ACTIONS.contains(&scenario) =>
+        {
             let Some(herdr) = real::executable() else {
                 eprintln!(
                     "SKIP {scenario}: Herdr is not installed or AZAMI_TEST_HERDR does not identify an executable"
@@ -69,6 +87,12 @@ async fn main() -> azami_e2e::Result<()> {
                 std::process::exit(77);
             };
             let mode = AgentMode::selected()?;
+            if mode != AgentMode::Substitute
+                && (MESSAGE_ACTIONS.contains(&scenario) || TASK_ACTIONS.contains(&scenario))
+            {
+                eprintln!("SKIP {scenario}: this host scenario uses substitute agents");
+                std::process::exit(77);
+            }
             let providers = available(mode)?;
             if providers.len() < 2 {
                 eprintln!("SKIP {scenario}: need two registered {mode:?} agent launchers");
@@ -85,9 +109,18 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_ADD => member_add::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_DELETE => member_delete::run(binary, &peer, &herdr, &providers).await,
                 SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
-                TASK_CREATE => task_create::first_task(binary, &peer, &herdr, &providers).await,
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
-                _ => team_create::run(binary, &peer, &herdr, &providers).await,
+                TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
+                _ if MESSAGE_ACTIONS.contains(&scenario) => {
+                    message::run(binary, &peer, &herdr, scenario).await
+                }
+                _ => {
+                    task::run(binary, &peer, &herdr, scenario, &providers).await?;
+                    if scenario == TASK_CREATE {
+                        task_create::first_task(binary, &peer, &herdr, &providers).await?;
+                    }
+                    Ok(())
+                }
             }
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown Herdr E2E scenario").into()),
@@ -111,7 +144,21 @@ fn list_scenarios() {
     println!("{MEMBER_ADD}");
     println!("{MEMBER_DELETE}");
     println!("{SERVER_RESTART}");
-    println!("{TASK_CREATE}");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
+    for scenario in TASK_ACTIONS {
+        println!("{scenario}");
+    }
+    for scenario in MESSAGE_ACTIONS {
+        print!("{scenario}");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for event in match scenario {
+            "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
+            "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+            _ => &[],
+        } {
+            print!("\t{event}");
+        }
+        println!();
+    }
 }
