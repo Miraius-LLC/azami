@@ -393,19 +393,28 @@ pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
 }
 
 pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
-    let saw_summary = member.has_input_line(summary)?;
-    let Some(prompt) = PROVIDERS
+    let prompt = PROVIDERS
         .iter()
         .find(|provider| Some(provider.id) == member.provider())
         .and_then(|provider| provider.task_prompt)
-    else {
-        return Ok(saw_summary);
-    };
-    let saw_prompt = member.has_input_line(&prompt(task))?;
-    if saw_summary && saw_prompt {
-        return Err(io::Error::other("a conversation received two Task inputs").into());
-    }
-    Ok(saw_summary || saw_prompt)
+        .map(|prompt| prompt(task));
+    let short = task
+        .strip_prefix("task:assign-")
+        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .and_then(|id| id.get(..8));
+    member.has_matching_input(|input| {
+        let input = input_body(member, input);
+        let mut lines = input.lines();
+        let header = lines.next().unwrap_or_default();
+        if Some(header) == prompt.as_deref() {
+            return true;
+        }
+        header
+            .strip_prefix("Task ")
+            .and_then(|header| header.split_whitespace().next())
+            .is_some_and(|id| id == task || short == Some(id))
+            && lines.any(|line| line == summary)
+    })
 }
 
 pub(crate) fn input_body<'a>(member: &Member, input: &'a str) -> &'a str {
