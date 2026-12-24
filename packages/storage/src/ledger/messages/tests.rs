@@ -797,7 +797,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             node,
             window,
             &recipient.binding.session_id,
-            (member, &recipient.binding.pane_id),
+            member,
             "abcdef12",
         )
         .await
@@ -923,7 +923,7 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
                     node,
                     window,
                     &seat.binding.session_id,
-                    (&seat.placement.seat.member, &seat.binding.pane_id),
+                    &seat.placement.seat.member,
                     reference,
                 )
                 .await
@@ -1124,7 +1124,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
                 node,
                 window,
                 &recipient.binding.session_id,
-                (&recipient.placement.seat.member, &recipient.binding.pane_id),
+                &recipient.placement.seat.member,
                 "ff445566",
             )
             .await
@@ -5130,7 +5130,7 @@ async fn continuation_contract(storage: Storage) {
                 "node",
                 original_window,
                 &a.session_id,
-                (&lead.placement.seat.member, &a.pane_id),
+                &lead.placement.seat.member,
                 "aabbccdd"
             )
             .await
@@ -7035,7 +7035,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             node,
             lead_window,
             "later-session",
-            (&successor, "later-pane"),
+            &successor,
             "abcdef23",
         )
         .await
@@ -7134,7 +7134,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             node,
             lead_window,
             "later-session",
-            (&successor, "later-pane"),
+            &successor,
             "abcdef27",
         )
         .await
@@ -7219,7 +7219,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 lead_window,
                 "later-session",
-                (&successor, "later-pane"),
+                &successor,
                 "abcdef25",
             )
             .await
@@ -7305,7 +7305,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 "next-window",
                 "next-session",
-                (&MemberId("window-loss-next".into()), "next-pane"),
+                &MemberId("window-loss-next".into()),
                 "abcdef28",
             )
             .await
@@ -7342,7 +7342,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 "next-window",
                 "next-session",
-                (&MemberId("window-loss-next".into()), "next-pane"),
+                &MemberId("window-loss-next".into()),
                 "abcdef26",
             )
             .await
@@ -7369,7 +7369,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 "next-window",
                 "next-session",
-                (&MemberId("window-loss-next".into()), "next-pane"),
+                &MemberId("window-loss-next".into()),
                 "abcdef24",
             )
             .await

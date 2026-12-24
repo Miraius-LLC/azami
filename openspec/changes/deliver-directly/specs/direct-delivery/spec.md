@@ -276,6 +276,13 @@ told once with the reason.
 - **AND** a later heartbeat SHALL retry a transient Ledger failure while the placement still differs
 - **AND** only a Task known to be unsent SHALL receive a replacement input offer
 
+#### Scenario: A terminal moves to a different pane
+
+- **WHEN** the same terminal moves to a different pane and the observed conversation still matches the seat
+- **THEN** direct Message delivery can follow the terminal
+- **AND** if the observed conversation has also changed, the Server waits for a seat rebind before offering a Message body to that conversation
+- **AND** a Message with unconfirmed input remains bound to the conversation of its original offer
+
 #### Scenario: Herdr has not reported the current Codex conversation
 
 - **WHEN** the Herdr pane has a stable window and gives no conversation ID

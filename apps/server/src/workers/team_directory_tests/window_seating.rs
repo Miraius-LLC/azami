@@ -663,7 +663,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                             "node",
                             "old-window",
                             "recipient",
-                            (&member, "recipient"),
+                            &member,
                             reference
                         )
                         .await
@@ -1043,7 +1043,7 @@ async fn exercise_observed_rebind(url: &str) {
                 "node",
                 "kept-window",
                 session,
-                (&recipient, "kept-window"),
+                &recipient,
                 reference,
             )
             .await

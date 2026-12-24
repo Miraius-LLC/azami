@@ -116,14 +116,14 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
-    let claim = async |delivery, member: &MemberId, pane, window, session, kind| {
+    let claim = async |delivery, member: &MemberId, window, session, kind| {
         storage
             .claim_direct_offer_with_body(
                 delivery,
                 "waiting-fixture-node",
                 window,
                 session,
-                (member, pane, false, kind),
+                (member, kind),
                 "abcdef01",
             )
             .await
@@ -135,7 +135,6 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
         claim(
             "delivery:waiting-fixture-1",
             &first,
-            "new-adapter-pane",
             "tty:adapter-window",
             "new-adapter-session",
             DirectWindowKind::Adapter,
@@ -147,7 +146,6 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
         claim(
             "delivery:waiting-fixture-2",
             &second,
-            "different-native-pane",
             "opaque-native-window",
             "different-native-session",
             DirectWindowKind::NativeTerminal,
@@ -159,7 +157,6 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
         claim(
             "delivery:waiting-fixture-2",
             &second,
-            "pane-2",
             "opaque-native-window",
             "s2",
             DirectWindowKind::NativeTerminal,

@@ -974,7 +974,7 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        recipient: (&MemberId, &str),
+        member: &MemberId,
         preferred_reference: &str,
     ) -> Result<Option<(String, bool)>, MessageError> {
         self.claim_direct_offer_with_body(
@@ -982,7 +982,7 @@ impl Storage {
             node,
             window,
             session,
-            (recipient.0, recipient.1, false, DirectWindowKind::Adapter),
+            (member, DirectWindowKind::Adapter),
             preferred_reference,
         )
         .await
@@ -991,8 +991,7 @@ impl Storage {
 
     /// Pin a waiting row to direct delivery and register its hook reference
     /// before sending the offer. An already reserved legacy offer keeps its route.
-    /// Reports and notices match the placement session before offering a body.
-    /// Callers also require that match for a native Claude Message.
+    /// The observed session must match the current placement before offering a body.
     ///
     /// # Errors
     /// Returns a storage error if the choice or the hook reference cannot commit.
@@ -1002,12 +1001,7 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        (member, pane, require_seated_session, window_kind): (
-            &MemberId,
-            &str,
-            bool,
-            DirectWindowKind,
-        ),
+        (member, window_kind): (&MemberId, DirectWindowKind),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         // Replay against one committed reader snapshot before taking the writer.
@@ -1140,10 +1134,8 @@ impl Storage {
                            WHERE s.team_id = azami_direct_deliveries.team_id AND s.member_id = azami_direct_deliveries.member_id
                              AND s.node_id = $2 AND s.window_id = $3
                              AND s.session_id <> ''
-                             AND (NOT $16 OR s.session_id <> s.window_id)
-                             AND (s.session_id = $9 OR (
-                                 azami_direct_deliveries.kind = 'message' AND NOT $14
-                                 AND NOT $16 AND s.pane_id <> $13)))
+                             AND (NOT $14 OR s.session_id <> s.window_id)
+                             AND s.session_id = $9)
                        AND ((kind NOT IN ('message', 'report') AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
                          OR input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
@@ -1171,7 +1163,7 @@ impl Storage {
                          ) OR (kind = 'non_delivery' AND EXISTS (
                            SELECT 1 FROM azami_ledger_events e
                            WHERE e.sequence = azami_direct_deliveries.event_sequence
-                             AND e.event_type = 'assignment_reported' AND e.occurred_at > $15)))
+                             AND e.event_type = 'assignment_reported' AND e.occurred_at > $13)))
                      RETURNING (SELECT s.placement_event_id FROM azami_delivery_seats s
                          WHERE s.team_id = azami_direct_deliveries.team_id
                            AND s.member_id = azami_direct_deliveries.member_id)",
@@ -1180,7 +1172,6 @@ impl Storage {
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
                 .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
-                .bind(pane).bind(require_seated_session)
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .fetch_optional(conn)
