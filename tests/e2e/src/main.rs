@@ -18,6 +18,7 @@ const SCENARIOS: &[&str] = &[
     "message/write",
     "team/close",
     "worker/start",
+    "worker/restart",
 ];
 
 fn main() -> ExitCode {
@@ -73,16 +74,19 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     println!("SKIP {selection}: requires two registered {mode:?} agents.");
                     return Ok(ExitCode::from(77));
                 }
-                if selection == "worker/start" {
+                if matches!(selection, "worker/start" | "worker/restart") {
                     if mode != AgentMode::Substitute {
                         println!("SKIP {selection}: this scenario uses substitute agents.");
                         return Ok(ExitCode::from(77));
                     }
-                    let peer = runner.with_file_name("azami-e2e-peer");
-                    let mut world = World::start(binary, &peer).await?;
-                    let outcome = worker::start::after_window(&mut world, available[0], available[1]).await;
-                    let finish = world.finish().await;
-                    outcome.and(finish)?;
+                    if selection == "worker/start" {
+                        let mut world = World::start(binary, &peer).await?;
+                        let outcome = worker::start::after_window(&mut world, available[0], available[1]).await;
+                        let finish = world.finish().await;
+                        outcome.and(finish)?;
+                    } else {
+                        worker::restart::run(binary, &peer, available[0], available[1]).await?;
+                    }
                     return Ok(ExitCode::SUCCESS);
                 }
                 if selection.starts_with("message/") {
