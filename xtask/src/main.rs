@@ -162,6 +162,7 @@ fn main() -> ExitCode {
                     "--locked",
                     "--no-default-features",
                 ])
+                && check_standalone_round_trip()
                 && run_workspace_tests(postgres.is_some())
                 && run(&["test", "--doc", "--workspace", "--locked"]);
             if ok {
@@ -256,6 +257,35 @@ fn check_figures(write: bool) -> bool {
             false
         }
     }
+}
+
+fn check_standalone_round_trip() -> bool {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        println!(
+            "Skipping the standalone Task and Message round trip: the native seat fixture requires Linux or macOS."
+        );
+        return true;
+    }
+    let start = std::time::Instant::now();
+    let passed = run(&[
+        "nextest",
+        "run",
+        "--workspace",
+        "--locked",
+        "--profile",
+        "ci",
+        "--no-default-features",
+        "--test",
+        "shared_entry_compat",
+        "--no-tests=fail",
+        "-E",
+        "test(=native_seats::native_seats_complete_task_and_recover_message_reply_without_terminal_plugin)",
+    ]);
+    println!(
+        "Standalone Task and Message round trip: {:.3} seconds.",
+        start.elapsed().as_secs_f64()
+    );
+    passed
 }
 
 fn run_workspace_tests(postgres: bool) -> bool {

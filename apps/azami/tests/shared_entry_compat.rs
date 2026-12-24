@@ -9,7 +9,10 @@ mod fixture_operator;
 
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    not(feature = "bundled-herdr")
+))]
 #[path = "shared_entry_compat/native_seats.rs"]
 mod native_seats;
 #[path = "support/receipt_socket.rs"]

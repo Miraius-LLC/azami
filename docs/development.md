@@ -72,7 +72,9 @@ uses this task when it runs the full workspace check.
 The workspace check validates dependency boundaries, runs OpenSpec at the
 version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,
 a workspace type check without default features, nextest, and documentation
-tests.
+tests. On Linux and macOS it also runs the standalone Task and Message round
+trip once with default features disabled. Windows skips this runtime test
+because the fixture uses Unix terminals.
 `cargo xtask check` also works directly when the check tools are on the
 command path.
 
@@ -84,8 +86,6 @@ See [Releasing](release.md) for the maintainer release workflow.
 The regular build includes the bundled Herdr integration. To check the CLI
 with no terminal plugin, run
 `cargo build --locked -p azami --no-default-features --bin azami`.
-CI checks that the standalone product dependency graph excludes the plugin
-and runs its Team help entry point.
 
 ## Verify on native Windows
 
