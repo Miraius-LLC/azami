@@ -929,7 +929,6 @@ const OBSERVATION_UNAVAILABLE: Refusal = Refusal {
     status: 503,
     message: "member_observation_unavailable",
 };
-#[cfg(feature = "bundled-herdr")]
 const PERMISSION_DENIED: Refusal = Refusal {
     status: 403,
     message: "permission denied",
