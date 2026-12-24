@@ -450,7 +450,16 @@ impl WorkerTransport {
             let Some(session) = window.session.as_deref() else {
                 continue;
             };
-            if window.window_id.as_deref() != Some(&window_id) || session == saved_session {
+            let Some(current_window) = window.window_id.as_deref() else {
+                continue;
+            };
+            let changed_session = current_window == window_id && session != saved_session;
+            let changed_window = current_window != window_id
+                && session == saved_session
+                && !windows
+                    .values()
+                    .any(|observed| observed.window_id.as_deref() == Some(&window_id));
+            if !changed_session && !changed_window {
                 continue;
             }
             if saved_session.is_empty() {

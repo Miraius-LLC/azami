@@ -58,6 +58,9 @@ impl WorkerTransport {
             return;
         };
         let (_, revision, window) = &observation;
+        let current_windows = window
+            .as_ref()
+            .and_then(|_| self.connections.observed_window_ids(node, generation));
         let verified = self
             .connections
             .observed_window_rebind_verified(&destination);
@@ -68,10 +71,13 @@ impl WorkerTransport {
                 (
                     window.as_deref(),
                     revision,
-                    azami_storage::ObservedRebindSource::Native { verified },
+                    azami_storage::ObservedRebindSource::Native {
+                        verified,
+                        current_windows: current_windows.as_ref(),
+                    },
                 ),
                 credential,
-                async {
+                async |restored_window| {
                     let guard = self
                         .connections
                         .create_observations
@@ -86,7 +92,10 @@ impl WorkerTransport {
                         && self
                             .connections
                             .observed_window_rebind_verified(&destination)
-                            == verified)
+                            == verified
+                        && (!restored_window
+                            || self.connections.observed_window_ids(node, generation)
+                                == current_windows))
                         .then_some(guard)
                 },
             )
@@ -134,7 +143,7 @@ impl WorkerTransport {
                     },
                 ),
                 credential,
-                async {
+                |_| async {
                     let observations = self
                         .connections
                         .create_observations

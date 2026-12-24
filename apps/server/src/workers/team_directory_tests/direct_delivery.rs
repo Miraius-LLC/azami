@@ -4956,7 +4956,11 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                 report(
                     generation,
                     3,
-                    snapshot(vec![pane(target, target, "different-window")]),
+                    snapshot(vec![pane(
+                        target,
+                        "unrelated-conversation",
+                        "different-window",
+                    )]),
                 )
                 .await;
                 assert!(

@@ -5,6 +5,38 @@ use crate::MemberPlacement;
 use azami_formation::DeliveryRecoveryProof;
 use sha2::{Digest, Sha256};
 
+async fn set_rebind_window(
+    connection: LedgerConnection<'_>,
+    team: &str,
+    member: &str,
+    placement: &str,
+    window: &str,
+) -> Result<(), LedgerError> {
+    const SQL: &str = "UPDATE azami_delivery_seats SET window_id = $1
+                       WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(SQL)
+                .bind(window)
+                .bind(team)
+                .bind(member)
+                .bind(placement)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let marked = match connection {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    }
+    .map_err(|_| LedgerError::Write)?;
+    if marked != 1 {
+        return Err(LedgerError::SeatBindingChanged);
+    }
+    Ok(())
+}
+
 fn same_window_agent(old: &str, new: &str) -> bool {
     let agent = |session: &str| {
         serde_json::from_str::<[String; 3]>(session)
@@ -91,6 +123,7 @@ pub struct ObservedWindowRebind {
 pub enum ObservedRebindSource<'a> {
     Native {
         verified: bool,
+        current_windows: Option<&'a HashSet<String>>,
     },
     Owned {
         ended_session: &'a str,
@@ -99,23 +132,48 @@ pub enum ObservedRebindSource<'a> {
 }
 
 impl Storage {
-    /// Carry existing placements to the current conversation of a verified window.
+    /// Restore the window marker of a verified conversation or carry a placement
+    /// to a replacement conversation in the same verified window.
     ///
     /// The observation guard is acquired after the writer and keeps the verified
     /// generation and revision current until the Ledger decides the transaction.
     ///
     /// # Errors
     /// Returns a rejected Worker credential or a Ledger error.
-    pub async fn rebind_observed_window<G: Send + 'static>(
+    pub async fn rebind_observed_window<G: Send + 'static, F: Future<Output = Option<G>> + Send>(
         &self,
         destination: &SeatBinding,
         (window, revision, source): (Option<&str>, &str, ObservedRebindSource<'_>),
         (origin, credential): (&str, &[u8; 32]),
-        confirm: impl Future<Output = Option<G>> + Send,
+        confirm: impl FnOnce(bool) -> F + Send,
     ) -> Result<ObservedWindowRebind, LedgerError> {
         let mut read = self.begin_ledger_read().await?;
-        let seats = enrolled_seats::seats_before_window_change(&mut read.0, destination).await;
-        if read.finish(seats).await?.is_empty() {
+        let current_windows = match source {
+            ObservedRebindSource::Native {
+                current_windows, ..
+            } => current_windows,
+            ObservedRebindSource::Owned { .. } => None,
+        };
+        let replacement_window = current_windows.and(window);
+        let restores_window = |seat: &enrolled_seats::CurrentSeat| {
+            current_windows.is_some_and(|windows| {
+                seat.window_id.as_ref().is_some_and(|old| {
+                    replacement_window.is_some_and(|new| new != old) && !windows.contains(old)
+                })
+            })
+        };
+        let seats = enrolled_seats::seats_before_window_change(
+            &mut read.0,
+            destination,
+            replacement_window,
+        )
+        .await;
+        if !read
+            .finish(seats)
+            .await?
+            .iter()
+            .any(|seat| seat.session_id != destination.session_id || restores_window(seat))
+        {
             return Ok(ObservedWindowRebind::default());
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -123,12 +181,33 @@ impl Storage {
         let result = async {
             crate::workers::require_worker(&mut tx, &destination.node_id, origin, credential)
                 .await?;
-            let seats = enrolled_seats::seats_before_window_change(&mut tx.0, destination).await?;
+            let seats = enrolled_seats::seats_before_window_change(
+                &mut tx.0,
+                destination,
+                replacement_window,
+            )
+            .await?;
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
+            let mut restored_window = false;
             for seat in seats {
+                if seat.session_id == destination.session_id {
+                    if let Some(window) = replacement_window.filter(|_| restores_window(&seat)) {
+                        // The existing placement and its delivery evidence still apply.
+                        set_rebind_window(
+                            tx.connection(),
+                            &seat.team_id,
+                            &seat.member_id,
+                            &seat.placement_event_id,
+                            window,
+                        )
+                        .await?;
+                        restored_window = true;
+                    }
+                    continue;
+                }
                 let (matches_launch, delivery) = match source {
-                    ObservedRebindSource::Native { verified } => (
+                    ObservedRebindSource::Native { verified, .. } => (
                         verified && same_window_agent(&seat.session_id, &destination.session_id),
                         RebindDelivery::Native,
                     ),
@@ -228,7 +307,7 @@ impl Storage {
                     continued,
                 });
             }
-            guard = confirm.await;
+            guard = confirm(restored_window).await;
             if guard.is_none() {
                 return Err(LedgerError::TargetSessionIneligible);
             }
@@ -657,33 +736,14 @@ pub(super) async fn append_rebind(
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if let Some(window) = observed_window {
-        let sql = "UPDATE azami_delivery_seats SET window_id = $1
-                   WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4";
-        let query = |conn| {
-            sqlx::query(sql)
-                .bind(window)
-                .bind(&request.run.0)
-                .bind(&request.member.0)
-                .bind(&entry.event_id)
-                .execute(conn)
-        };
-        let marked = match tx.connection() {
-            LedgerConnection::Sqlite(conn) => {
-                query(conn).await.map(|result| result.rows_affected())
-            }
-            LedgerConnection::Postgres(conn) => sqlx::query(sql)
-                .bind(window)
-                .bind(&request.run.0)
-                .bind(&request.member.0)
-                .bind(&entry.event_id)
-                .execute(conn)
-                .await
-                .map(|result| result.rows_affected()),
-        }
-        .map_err(|_| LedgerError::Write)?;
-        if marked != 1 {
-            return Err(LedgerError::SeatBindingChanged);
-        }
+        set_rebind_window(
+            tx.connection(),
+            &request.run.0,
+            &request.member.0,
+            &entry.event_id,
+            window,
+        )
+        .await?;
     }
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
         messages::direct::retarget_coordinator_deliveries(tx, run).await?;

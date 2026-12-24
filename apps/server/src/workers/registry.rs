@@ -357,6 +357,19 @@ fn owned_offer_revision(binding: &SeatBinding, revision: &BindingRevision) -> Op
     Some(hex::encode(digest.finalize()))
 }
 
+fn current_window_ids(projection: &ObservationProjection) -> Option<HashSet<String>> {
+    (projection.is_current()
+        && !projection
+            .panes()
+            .any(|pane| pane.observation.may_hide_window()))
+    .then(|| {
+        projection
+            .panes()
+            .filter_map(|pane| pane.observation.window_id.clone())
+            .collect()
+    })
+}
+
 fn unique_seating_window(projection: &ObservationProjection, pane_id: &str) -> Option<String> {
     let PaneView::Current(pane) = projection.pane(pane_id) else {
         return None;
@@ -1903,16 +1916,7 @@ impl WorkerConnections {
             current.observation.foreground_launch()?;
             projection.current_input_binding_revision(node, pane, session)?;
             let window = unique_seating_window(projection, pane)?;
-            if projection
-                .panes()
-                .any(|pane| pane.observation.may_hide_window())
-            {
-                return None;
-            }
-            let current_windows = projection
-                .panes()
-                .filter_map(|pane| pane.observation.window_id.clone())
-                .collect();
+            let current_windows = current_window_ids(projection)?;
             Some(azami_storage::ObservedCreateSource {
                 binding: SeatBinding {
                     node_id: node.into(),
@@ -1922,6 +1926,19 @@ impl WorkerConnections {
                 },
                 current_windows,
             })
+        })
+        .flatten()
+    }
+
+    pub(super) fn observed_window_ids(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<HashSet<String>> {
+        self.with_active_projection(node, |current, projection| {
+            (current == generation)
+                .then(|| current_window_ids(projection))
+                .flatten()
         })
         .flatten()
     }

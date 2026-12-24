@@ -176,7 +176,8 @@ told once with the reason.
 - **THEN** the item stays waiting while the window match is ambiguous
 - **AND** removing the duplicate wakes the original item when the surviving pane is unchanged
 - **AND** the item is offered once to the surviving window without a resend or reconnection
-- **AND** reusing the pane address with a different window ID does not wake that item
+- **AND** reusing the pane address with a different window and conversation does not wake that item
+- **AND** a verified return of the same conversation can restore the window under the member session recovery rules
 
 #### Scenario: A temporary failure ends in the same window
 

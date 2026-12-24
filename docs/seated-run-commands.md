@@ -100,6 +100,13 @@ reconciliation. If the seat needs recovery, the coordinator can
 The owning Operator can
 [restore the coordinator's seat](#restore-the-coordinators-seat).
 
+## Restore delivery after a machine restarts
+
+If the same conversation returns in the same pane after a machine restart,
+Azami restores its seat automatically once the Worker reports a current
+layout and confirms the old window is gone. Waiting Messages, Reports, and
+notices can then reach the seat, including a coordinator's seat.
+
 ## Reconnect after Claude exits in the same pane
 
 From the new foreground Claude Code conversation on macOS or Linux, run:

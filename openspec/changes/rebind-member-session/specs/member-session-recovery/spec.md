@@ -19,6 +19,25 @@ Member ID. Read-only reconciliation SHALL use the original Member ID.
 - **THEN** the preview identifies the Member holding that Role and uses its exact Member ID in the confirmation command
 - **AND** a confirmation reference cannot retarget the placement if the Role occupant changes
 
+### Requirement: Refresh the window of an unchanged conversation
+
+When current authenticated Worker observations show the exact conversation
+at its recorded Node and pane in a different window, and the old window
+is absent from the current layout, the Server SHALL update the seat's
+window and resume pending direct delivery. It SHALL verify the evidence
+through commit and preserve the placement and Delivery history.
+
+#### Scenario: The same conversation returns after a machine restart
+
+- **WHEN** the Worker reports a new window for the same conversation in its recorded pane and the old window is absent
+- **THEN** the seat's window changes and pending Messages, Reports, and notices can be offered to the new window
+- **AND** the same rule applies to a coordinator's seat
+
+#### Scenario: The observation cannot prove continuity
+
+- **WHEN** the conversation differs, the old window is still present, or the observation is no longer current
+- **THEN** the Server does not refresh the window
+
 ### Requirement: Explicitly confirm one replacement placement
 
 An authenticated coordinator of an active Team SHALL confirm an exact
