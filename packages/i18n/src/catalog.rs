@@ -41,9 +41,7 @@ impl Catalog {
 
     /// Parse a catalog whose language tag comes from a product catalog registry.
     pub fn for_tag(tag: &str, source: &str) -> Result<Self, CatalogError> {
-        let resource = FluentResource::try_new(source.to_owned()).map_err(|(_, errors)| {
-            CatalogError::Syntax(errors.into_iter().map(FluentError::from).collect())
-        })?;
+        let resource = parse_resource(source)?;
         let locale = tag.parse().map_err(|_| CatalogError::LanguageTag)?;
         let mut bundle = FluentBundle::new_concurrent(vec![locale]);
         // Keep interpolated terminal and machine-readable values byte-for-byte.
@@ -52,6 +50,14 @@ impl Catalog {
             .add_resource(resource)
             .map_err(CatalogError::Resource)?;
         Ok(Self(bundle))
+    }
+
+    /// Add a caller-owned resource to this language using the same Fluent terms.
+    pub fn with_source(mut self, source: &str) -> Result<Self, CatalogError> {
+        self.0
+            .add_resource(parse_resource(source)?)
+            .map_err(CatalogError::Resource)?;
+        Ok(self)
     }
 
     /// Render a message value. Formatting failures return an error instead of partial text.
@@ -84,6 +90,12 @@ impl Catalog {
             })
         }
     }
+}
+
+fn parse_resource(source: &str) -> Result<FluentResource, CatalogError> {
+    FluentResource::try_new(source.to_owned()).map_err(|(_, errors)| {
+        CatalogError::Syntax(errors.into_iter().map(FluentError::from).collect())
+    })
 }
 
 #[cfg(test)]

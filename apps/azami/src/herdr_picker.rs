@@ -22,7 +22,7 @@ use azami_client::{
 };
 use azami_config::PublicValue;
 use azami_formation::FormationDefinition;
-use azami_i18n::{Catalog, CatalogError, MessageValue};
+use azami_i18n::{Catalog, CatalogError};
 use azami_plugin_herdr::picker::controls::{Action, Controls, Edit, Editing, Panel, Place};
 use azami_plugin_herdr::picker::panes::{self, Binding, Pane, PaneData};
 use azami_plugin_herdr::picker::reads::{self, Directory, Pending, Updates};
@@ -1233,34 +1233,11 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         .map_err(Failure::OutputFailed)
 }
 
-fn label(catalog: &PopupCatalog, key: &str) -> String {
+fn label(catalog: &Catalog, key: &str) -> String {
     catalog.render(key, &[]).unwrap_or_else(|_| key.to_owned())
 }
 
-struct PopupCatalog {
-    picker: Catalog,
-    product: Catalog,
-}
-
-impl PopupCatalog {
-    fn render(
-        &self,
-        key: &str,
-        values: &[(&str, MessageValue<'_>)],
-    ) -> Result<String, CatalogError> {
-        match self.picker.render(key, values) {
-            Err(CatalogError::MissingMessage(_)) => self.product.render(key, values),
-            result => result,
-        }
-    }
-}
-
-fn product_catalog(language: Language) -> Result<PopupCatalog, CatalogError> {
-    Ok(PopupCatalog {
-        picker: Catalog::new(
-            language,
-            azami_plugin_herdr::picker::catalog_source(language.tag()),
-        )?,
-        product: azami_cli::product_catalog(language)?,
-    })
+fn product_catalog(language: Language) -> Result<Catalog, CatalogError> {
+    azami_cli::product_catalog(language)?
+        .with_source(azami_plugin_herdr::picker::catalog_source(language.tag()))
 }

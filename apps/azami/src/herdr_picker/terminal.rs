@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal as _, Write};
 
 use azami_cli::Language;
-use azami_i18n::MessageValue;
+use azami_i18n::{Catalog, MessageValue};
 use azami_message::formation as notice;
 use azami_plugin_herdr::picker::{
     Activity,
@@ -11,7 +11,7 @@ use azami_plugin_herdr::picker::{
 };
 use crossterm::event::KeyCode;
 
-use super::{Closure, Outcome, Popup, PopupCatalog, Tab, label};
+use super::{Closure, Outcome, Popup, Tab, label};
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
     terminal_screen::{Screen, clip, plain, wrap},
@@ -21,7 +21,7 @@ const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);
 
 pub(super) async fn run(
     popup: &mut Popup,
-    catalog: &PopupCatalog,
+    catalog: &Catalog,
     language: Language,
 ) -> io::Result<()> {
     let mut screen = Screen::open(io::stdout())?;
@@ -36,7 +36,7 @@ pub(super) async fn run(
 
 struct Session<'a> {
     popup: &'a mut Popup,
-    catalog: &'a PopupCatalog,
+    catalog: &'a Catalog,
     language: Language,
     style: Style,
 }
@@ -74,7 +74,7 @@ impl view::Session for Session<'_> {
     }
 }
 
-fn review_fits(popup: &Popup, catalog: &PopupCatalog, width: u16, height: u16) -> bool {
+fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> bool {
     if popup.tab != Tab::Picker {
         return true;
     }
@@ -108,7 +108,7 @@ fn review_fits(popup: &Popup, catalog: &PopupCatalog, width: u16, height: u16) -
 pub(super) fn draw(
     output: &mut impl Write,
     popup: &Popup,
-    catalog: &PopupCatalog,
+    catalog: &Catalog,
     language: Language,
     width: u16,
     height: u16,
