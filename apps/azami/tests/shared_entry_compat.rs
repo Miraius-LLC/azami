@@ -7814,7 +7814,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn sqlite_enrolled_window_moves_coordinator() {
-    check_coordinator_recovery(None).await;
+    check_coordinator_recovery(None, false).await;
 }
 
 #[tokio::test]
@@ -7822,15 +7822,36 @@ async fn sqlite_enrolled_window_moves_coordinator() {
 async fn postgres_enrolled_window_moves_coordinator() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
-    check_coordinator_recovery(Some(&url)).await;
+    check_coordinator_recovery(Some(&url), false).await;
 }
 
-async fn check_coordinator_recovery(database: Option<&str>) {
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn sqlite_revoked_coordinator_node_can_be_replaced_and_team_closed() {
+    check_coordinator_recovery(None, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_revoked_coordinator_node_can_be_replaced_and_team_closed() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_coordinator_recovery(Some(database.url()), true).await;
+}
+
+async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool) {
     use azami_formation::RunTransition;
     use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut source, herdr) = seated_fixture(binary, database, None).await;
+    let (mut fixture, mut source, herdr) = if revoke_source {
+        let fixture =
+            Fixture::start_before_spawn(binary, false, database, false, None, true, |_, _| {})
+                .await;
+        let herdr = start_fake_herdr(&fixture.socket);
+        seat_fixture(fixture, binary, herdr).await
+    } else {
+        seated_fixture(binary, database, None).await
+    };
     let operator = with_fixture_ca(
         &fixture,
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap(),
@@ -7913,63 +7934,92 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     assert_eq!(error["code"], "coordinator_recovery_ineligible");
     assert_eq!(history(&storage).await, before);
 
-    let source = old_client
-        .connect_observing_worker(WorkerHandshake {
-            heartbeat_interval_ms: 500,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let publish = async |sequence, panes| {
-        assert_eq!(
-            source
-                .report_observations(
-                    sequence,
-                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                        panes,
-                        ..Default::default()
-                    })),
-                )
+    if revoke_source {
+        let config = fixture.directory.path().join("server.toml");
+        let (status, result) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &[
+                    "server",
+                    "--config",
+                    config.to_str().unwrap(),
+                    "node",
+                    "delete",
+                    &source_node,
+                ],
+                None,
+                false,
+            )
+            .await;
+        assert!(status.success(), "{result}");
+        assert_eq!(result["result"]["status"], "confirmed");
+        assert!(
+            old_client
+                .connect_observing_worker(WorkerHandshake::default())
                 .await
-                .unwrap(),
-            azami_client::WorkerObservationOutcome::Accepted
+                .is_err()
         );
-    };
-    let source_panes: Vec<_> = panes
-        .into_iter()
-        .map(|row| row.pane.into_option().unwrap())
-        .collect();
-    publish(1, source_panes.clone()).await;
-    let (status, error) = invoke().await;
-    assert_eq!(status.code(), Some(5), "{error}");
-    assert_eq!(error["code"], "coordinator_recovery_ineligible");
-    assert_eq!(history(&storage).await, before);
+        assert_eq!(history(&storage).await, before);
+    } else {
+        let source = old_client
+            .connect_observing_worker(WorkerHandshake {
+                heartbeat_interval_ms: 500,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let publish = async |sequence, panes| {
+            assert_eq!(
+                source
+                    .report_observations(
+                        sequence,
+                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        })),
+                    )
+                    .await
+                    .unwrap(),
+                azami_client::WorkerObservationOutcome::Accepted
+            );
+        };
+        let source_panes: Vec<_> = panes
+            .into_iter()
+            .map(|row| row.pane.into_option().unwrap())
+            .collect();
+        publish(1, source_panes.clone()).await;
+        let (status, error) = invoke().await;
+        assert_eq!(status.code(), Some(5), "{error}");
+        assert_eq!(error["code"], "coordinator_recovery_ineligible");
+        assert_eq!(history(&storage).await, before);
 
-    let mut hidden = source_panes.clone();
-    hidden
-        .iter_mut()
-        .find(|pane| pane.pane_id == PANE)
-        .unwrap()
-        .session = None.into();
-    publish(2, hidden).await;
-    let (status, error) = invoke().await;
-    assert_eq!(status.code(), Some(5), "{error}");
-    assert_eq!(history(&storage).await, before);
+        let mut hidden = source_panes.clone();
+        hidden
+            .iter_mut()
+            .find(|pane| pane.pane_id == PANE)
+            .unwrap()
+            .session = None.into();
+        publish(2, hidden).await;
+        let (status, error) = invoke().await;
+        assert_eq!(status.code(), Some(5), "{error}");
+        assert_eq!(history(&storage).await, before);
 
-    let mut relocated = source_panes.clone();
-    relocated
-        .iter_mut()
-        .find(|pane| pane.pane_id == PANE)
-        .unwrap()
-        .pane_id = "source-other-pane".into();
-    publish(3, relocated).await;
-    let (status, error) = invoke().await;
-    assert_eq!(status.code(), Some(5), "{error}");
-    assert_eq!(history(&storage).await, before);
+        let mut relocated = source_panes.clone();
+        relocated
+            .iter_mut()
+            .find(|pane| pane.pane_id == PANE)
+            .unwrap()
+            .pane_id = "source-other-pane".into();
+        publish(3, relocated).await;
+        let (status, error) = invoke().await;
+        assert_eq!(status.code(), Some(5), "{error}");
+        assert_eq!(history(&storage).await, before);
 
-    let mut ended = source_panes;
-    ended.retain(|pane| pane.pane_id != PANE);
-    publish(4, ended).await;
+        let mut ended = source_panes;
+        ended.retain(|pane| pane.pane_id != PANE);
+        publish(4, ended).await;
+    }
     let request = MoveCoordinatorRequest {
         team_id: TEAM.into(),
         member_id: "leader".into(),
@@ -8037,6 +8087,23 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     )
     .await;
     assert_eq!(inbox["result"]["messages"][0]["body"], MESSAGE_BODY);
+    if revoke_source {
+        successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["task", "close", "task:matrix-task", "--team", TEAM],
+            None,
+        )
+        .await;
+        successful_member(&fixture, binary, PANE, &["team", "close", TEAM], None).await;
+        assert!(
+            history(&storage)
+                .await
+                .iter()
+                .any(|event| matches!(event.entry.event.transition, RunTransition::End))
+        );
+    }
     stop(&mut destination).await;
     stop(&mut fixture.server).await;
     herdr.abort();

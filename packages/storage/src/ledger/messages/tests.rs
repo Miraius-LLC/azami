@@ -4401,7 +4401,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             command("confirmed-rebind"),
             authority,
             crate::RebindDelivery::Native,
-            async |_| Ok(((), Ok(None))),
+            async |_, _| Ok(((), Ok(None))),
         )
         .await
         .unwrap();

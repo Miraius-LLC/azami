@@ -36,6 +36,24 @@ pub(super) async fn active_enrolled_node(
     Ok(registered.is_some())
 }
 
+pub(super) async fn explicitly_revoked_node(
+    connection: LedgerConnection<'_>,
+    origin: &str,
+    node: &str,
+) -> Result<bool, LedgerError> {
+    let revoked = query_worker_connection!(connection, |connection| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT node_id FROM azami_worker_registrations
+             WHERE origin = $1 AND node_id = $2 AND revoked AND worker_digest IS NULL",
+        )
+        .bind(origin)
+        .bind(node)
+        .fetch_optional(connection)
+    })
+    .map_err(|_| LedgerError::Read)?;
+    Ok(revoked.is_some())
+}
+
 pub(super) async fn require_worker(
     transaction: &mut LedgerWriteTx,
     node: &str,

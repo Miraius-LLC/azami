@@ -947,7 +947,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -3124,7 +3124,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -4045,7 +4045,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -4270,7 +4270,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
             },
             authority,
             azami_storage::RebindDelivery::Native,
-            async |_| Ok(((), Ok(Some("window-successor".into())))),
+            async |_, _| Ok(((), Ok(Some("window-successor".into())))),
         )
         .await
         .unwrap();

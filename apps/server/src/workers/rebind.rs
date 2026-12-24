@@ -199,11 +199,15 @@ impl WorkerTransport {
         old: &SeatBinding,
         destination: &SeatBinding,
         revision: &str,
+        source_revoked: bool,
     ) -> Result<Option<String>, LedgerError> {
         if relocate {
-            return self
-                .connections
-                .check_recovery_target(old, destination, revision);
+            return self.connections.check_recovery_target(
+                old,
+                destination,
+                revision,
+                source_revoked,
+            );
         }
         self.connections.check_rebind(old, destination, revision)
     }
@@ -280,7 +284,7 @@ impl WorkerTransport {
                 },
                 authority,
                 delivery,
-                async |old| {
+                async |old, source_revoked| {
                     let guard = self
                         .connections
                         .create_observations
@@ -298,7 +302,13 @@ impl WorkerTransport {
                         )
                     };
                     let checked = self
-                        .check_replacement(relocate, &old, &destination, &target.revision)
+                        .check_replacement(
+                            relocate,
+                            &old,
+                            &destination,
+                            &target.revision,
+                            source_revoked,
+                        )
                         .and_then(|window| {
                             if delivery == RebindDelivery::OwnedTask
                                 && !self.connections.owned_rebind_delivery_ready(&destination)
