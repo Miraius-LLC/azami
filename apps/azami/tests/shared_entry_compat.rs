@@ -4306,7 +4306,10 @@ async fn check_shorter_write_targets(database: Option<&str>) {
             .await;
         assert!(!status.success(), "{refusal}");
         assert_eq!(refusal["code"], "team_target_id_required");
-        assert_eq!(trace.take_all(), [DISCOVER_SEATS]);
+        assert_eq!(
+            trace.take_all(),
+            ["HandshakeService/Handshake", DISCOVER_SEATS]
+        );
     }
     let closed = successful_member(
         &fixture,
