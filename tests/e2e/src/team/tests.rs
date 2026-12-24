@@ -136,7 +136,7 @@ impl Conversation for Window {
             ] => {
                 let id = format!("task:{command}");
                 replay.input[1].push(format!("Task {id}\n{summary}"));
-                replay.task = json!({"task_id": id, "command_id": command,
+                replay.task = json!({"task_id": id, "kind": 1, "command_id": command,
                     "summary": if self.fault == Fault::WrongAssignment { "Wrong Task" } else { *summary },
                     "assignee_member_id": "one", "status": "open",
                     "delivery_receipts": [{"stage_code": "turn_started"}]});
