@@ -1,5 +1,7 @@
 # Reproduce the Ledger writer contention baseline
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/ledger-lock-contention`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/ledger-lock-contention).
+
 Build from the pinned baseline into a disposable archive. The probe
 adds no product behavior to the worktree. It tags synthetic CLI requests
 and times PostgreSQL writer completion events. The primary run used the

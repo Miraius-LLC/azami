@@ -415,3 +415,10 @@ without waiting for A2 or changing what existing installations do.
     binaries together.
   - **Shared edits** 5.1 and 5.2 must land first. Coordinate release
     workflow and upgrade edits with the automatic Delivery cutover.
+
+## 6. Resolve the same window in the Worker, CLI, and picker
+
+- [x] Exercise discovery with each observation source arriving first.
+- [x] Preserve adopted identities with and without seats, including across Worker replacement.
+- [x] Resolve the CLI and picker source through the Worker and report a missing observation directly.
+- [x] Compare the added local lookup cost at the same CLI entry point.

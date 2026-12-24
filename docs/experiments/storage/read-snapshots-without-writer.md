@@ -21,6 +21,8 @@ revisit_when = "Use the read and write transaction wrappers to complete the shar
 
 # Read snapshots without the Ledger writer fence
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/ledger-lock-contention`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/ledger-lock-contention).
+
 ## Preregistration
 
 Compare the pinned `f83582b4` product with the candidate using the
@@ -62,7 +64,7 @@ Use the baseline and candidate archives described in the
 [fixture instructions](fixtures/ledger-lock-contention/README.md),
 run the same script once per revision in each ABBA position, and pass
 the four resulting directories to the
-[comparison script](fixtures/ledger-lock-contention/compare.ts).
+[comparison script](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/ledger-lock-contention/compare.ts).
 
 ### Discarded trace comparison
 

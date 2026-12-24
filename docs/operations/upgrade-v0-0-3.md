@@ -180,7 +180,7 @@ service switch.
 Update Formation files from `[assignment_defaults]` to `[task_defaults]`
 and keep their `version = 1`. Keep original files with the old deployment.
 New commands and JSON use the names in the
-[CLI conventions](../conventions/cli.md#stage-1-command-surface).
+[CLI conventions](../conventions/cli.md#command-surface).
 
 | Earlier command | v0.0.3 command |
 | --- | --- |

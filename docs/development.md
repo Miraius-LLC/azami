@@ -2,8 +2,16 @@
 
 ## Set up and check a checkout
 
-Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
-checkout, run these commands in order:
+Install Git, mise, rustup, and a native linker. In a fresh checkout, review
+`.config/mise.toml` and `.config/mise.lock` before running project tools.
+If you trust the configuration, run this once from the checkout root.
+
+```sh
+mise trust
+```
+
+[Install the pinned OpenSpec CLI](#install-openspec), then run these commands
+from the checkout root.
 
 ```sh
 mise install
@@ -11,14 +19,11 @@ mise exec -- lefthook install
 mise run check
 ```
 
-If mise reports that the project configuration is untrusted, review
-`.config/mise.toml` and `.config/mise.lock`. If you trust the configuration,
-run `mise trust` from the checkout root and then run the commands above.
-
-mise installs the tools declared by the project, including Bun for OpenSpec.
+mise installs the tools declared by the project. The OpenSpec launcher
+checks the version and forwards commands to the external installation.
 rustup selects the Rust toolchain specified in `rust-toolchain.toml`. The
-second command installs the Git hooks in this checkout. Lefthook reads
-`.config/lefthook.yml` and loads hook scripts from `.config/lefthook/`.
+`lefthook install` command installs the Git hooks in this checkout. Lefthook
+reads `.config/lefthook.yml` and loads hook scripts from `.config/lefthook/`.
 The pre-commit hook checks formatting, scans staged changes with Gitleaks,
 and rejects lines starting with `<<<<<<<` or `>>>>>>>` in staged files.
 After resolving a merge or cherry-pick conflict, stage the resolved files
@@ -70,7 +75,7 @@ returns an error, the task reports a check failure. The pre-push hook also
 uses this task when it runs the full workspace check.
 
 The workspace check validates dependency boundaries, runs OpenSpec at the
-version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,
+version pinned in `.config/openspec-version`, and runs formatting, Clippy,
 a workspace type check without default features, nextest, and documentation
 tests. On Linux and macOS it also runs the standalone Task and Message round
 trip once with default features disabled. Windows skips this runtime test
@@ -86,6 +91,28 @@ See [Releasing](release.md) for the maintainer release workflow.
 The regular build includes the bundled Herdr integration. To check the CLI
 with no terminal plugin, run
 `cargo build --locked -p azami --no-default-features --bin azami`.
+
+## Install OpenSpec
+
+Use the external OpenSpec version pinned in `.config/openspec-version`.
+The npm package requires Node.js 22.20.0 or later. With Node.js and npm
+available, run these commands from the checkout root:
+
+```sh
+npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"
+openspec --version
+```
+
+Keep the installed `openspec` on PATH. On Windows, the install command
+also works in PowerShell.
+
+## Run the independent end-to-end suite
+
+Run `cargo xtask e2e --stage quick` before integrating changes to window
+identity, seats, delivery, Receipts, or process restarts and replacement.
+The workspace check builds and lints the harness. Run the scenarios locally
+to collect behavioral evidence, and use the
+[E2E guide](independent-e2e.md) to select scenarios and read their results.
 
 ## Verify on native Windows
 
@@ -286,7 +313,7 @@ specification exists for each modified or removed requirement. Strict
 validation of pending changes and eligibility to archive a dependent
 change are separate checks. Archive the accepted change establishing
 the base before the changes that modify it. See the
-[Team lifecycle example](../openspec/changes/establish-formation-run-lifecycle/tasks.md).
+[Team lifecycle example](../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md).
 
 ## Rehearse restoring both sides of the Ledger cutover
 

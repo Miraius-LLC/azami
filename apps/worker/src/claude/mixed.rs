@@ -11,14 +11,16 @@ use std::{
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, TargetId, WorkerHost,
-    claude_process::ProcessConversation,
+    claude_process::{ProcessConversation, process_stamp, worker_effective_uid},
     worker::{ContinuityLost, ObservationUpdates},
 };
 use tokio::sync::mpsc;
 
+use crate::target_resolution::{Request, Target};
+
 use super::{
     plain::PlainClaude,
-    window_pins::{Alias, Leader, Process, WindowPins},
+    window_pins::{Alias, Leader, Pin, Process, WindowPins},
 };
 
 type Panes = HashMap<TargetId, Pane>;
@@ -28,6 +30,7 @@ struct Pane {
     observation: PaneObservation,
     process: Option<Process>,
     conversation: Option<String>,
+    terminal: Option<(TargetId, Leader)>,
     continuity_only: bool,
     owned: Option<azami_plugin::worker::OwnedLaunch>,
 }
@@ -35,11 +38,27 @@ struct Pane {
 impl Pane {
     fn read(observation: PaneObservation, updates: &dyn ObservationUpdates) -> Self {
         let target = &observation.target;
+        let process = updates.qualified_foreground_process(target);
+        let conversation = updates
+            .foreground_claude_conversation(target)
+            .map(str::to_owned);
+        let terminal = process
+            .filter(|_| {
+                observation.kind == azami_plugin::worker::TargetKind::Adapter
+                    && conversation.is_some()
+            })
+            .and_then(|(pid, start)| {
+                let (terminal, foreground) = super::native_foreground(pid)?;
+                let same_process = process_stamp(pid, worker_effective_uid()?)?.0 == start;
+                same_process.then_some((
+                    terminal,
+                    Leader(foreground.instance.0, foreground.instance.1),
+                ))
+            });
         Self {
-            process: updates.qualified_foreground_process(target),
-            conversation: updates
-                .foreground_claude_conversation(target)
-                .map(str::to_owned),
+            process,
+            conversation,
+            terminal,
             continuity_only: updates.continuity_only(target),
             owned: updates.owned_launch(target),
             observation,
@@ -141,6 +160,22 @@ struct Choice {
     observation: PaneObservation,
     alias: Option<Alias>,
     process: Option<Process>,
+    leader: Option<Leader>,
+}
+
+impl Choice {
+    fn pending(&self) -> Pane {
+        let mut observation = self.observation.clone();
+        observation.session = None;
+        Pane {
+            observation,
+            process: self.process,
+            conversation: None,
+            terminal: None,
+            continuity_only: true,
+            owned: None,
+        }
+    }
 }
 
 impl Alias {
@@ -157,8 +192,7 @@ struct Choices {
     // aliases currently backed by the native terminal instead of the plugin
     fallback: HashMap<TargetId, TargetId>,
     hidden: HashSet<TargetId>,
-    ttys_published_during_ambiguity: HashSet<TargetId>,
-    native_pins: HashMap<Process, TargetId>,
+    resolved_adapters: HashMap<TargetId, Target>,
 }
 
 impl Windows {
@@ -168,6 +202,79 @@ impl Windows {
             publishes_observations,
             ..Self::default()
         }
+    }
+
+    fn restore_pins(&self, pins: Vec<Pin>) {
+        use azami_plugin::worker::TargetKind;
+
+        let mut choices = self.choices.lock().expect("window choices");
+        for Pin {
+            terminal,
+            leader,
+            process,
+            alias,
+        } in pins
+        {
+            choices
+                .canonical
+                .entry(TargetId(terminal.clone()))
+                .or_insert_with(|| {
+                    let (target, window_id, kind) = alias.as_ref().map_or_else(
+                        || {
+                            (
+                                terminal.clone(),
+                                terminal.clone(),
+                                TargetKind::NativeTerminal,
+                            )
+                        },
+                        |alias| {
+                            (
+                                alias.target.clone(),
+                                alias.window.clone(),
+                                TargetKind::Adapter,
+                            )
+                        },
+                    );
+                    Choice {
+                        observation: PaneObservation {
+                            kind,
+                            target: TargetId(target),
+                            label: None,
+                            workspace_id: None,
+                            window_id: Some(window_id),
+                            session: None,
+                        },
+                        alias,
+                        process: Some(process),
+                        leader: Some(leader),
+                    }
+                });
+        }
+    }
+
+    fn forget_closed_terminal(&self, terminal: &TargetId) {
+        self.choices
+            .lock()
+            .expect("window choices")
+            .canonical
+            .remove(terminal);
+    }
+
+    pub(super) fn resolve(&self, request: &Request) -> Vec<Target> {
+        let choices = self.choices.lock().expect("window choices");
+        if request.sources.is_empty() {
+            return choices.resolved_adapters.values().cloned().collect();
+        }
+        request
+            .sources
+            .iter()
+            .filter_map(|source| {
+                choices
+                    .resolved_adapters
+                    .get(&TargetId(source.clone()))
+                    .cloned()
+            })
+            .collect()
     }
 
     pub(super) fn hidden(&self, target: &TargetId) -> bool {
@@ -197,11 +304,7 @@ impl Windows {
                     return Some(identity);
                 };
                 let observation = &choice.observation;
-                if observation.target == identity.target
-                    || choices
-                        .ttys_published_during_ambiguity
-                        .contains(&identity.target)
-                {
+                if observation.target == identity.target {
                     return Some(identity);
                 }
                 let proof = choice.alias.as_ref().filter(|alias| {
@@ -227,13 +330,10 @@ impl Windows {
         evidence: impl Fn(&TargetId) -> Option<(Leader, ProcessConversation)>,
     ) -> Panes {
         let mut choices = self.choices.lock().expect("window choices");
-        choices.native_pins.retain(|process, terminal| {
-            native.contains_key(terminal)
-                || plugin.values().any(|pane| pane.process == Some(*process))
-        });
         choices.fallback.clear();
+        let mut resolved = HashMap::new();
+        let mut unverified = HashSet::new();
         choices.hidden.clear();
-        choices.ttys_published_during_ambiguity.clear();
         let mut current: Panes = plugin
             .iter()
             .filter(|(target, _)| !target.0.starts_with("tty:"))
@@ -286,25 +386,84 @@ impl Windows {
                 || plugin
                     .get(&observation.target)
                     .is_some_and(|pane| pane.observation.window_id == observation.window_id)
+                || choice.leader.is_some_and(|leader| !leader.ended())
         });
 
-        // An adapter-only view cannot make the old native window look gone.
-        // Keep its address pending until the native route supplies its proof.
+        // A qualified adapter can establish the initial address before the
+        // native socket is discovered. The OS terminal identity records which
+        // native view must later agree with that choice.
         for pane in counterparts.values().flatten() {
-            let Some(terminal) = pane
-                .process
-                .and_then(|process| choices.native_pins.get(&process))
-            else {
+            let Some((terminal, leader)) = pane.terminal.as_ref() else {
                 continue;
             };
-            if !native.contains_key(terminal) {
-                let mut pending = (*pane).clone();
-                pending.observation.target = terminal.clone();
-                pending.observation.kind = azami_plugin::worker::TargetKind::NativeTerminal;
-                pending.observation.window_id = Some(terminal.0.clone());
-                pending.observation.session = None;
-                current.insert(terminal.clone(), pending);
+            if native.contains_key(terminal) || choices.canonical.contains_key(terminal) {
+                continue;
             }
+            let (Some(process), Some(conversation), Some(window), Some(session)) = (
+                pane.process,
+                pane.conversation.as_ref(),
+                pane.observation.window_id.as_ref(),
+                pane.observation.session.as_ref(),
+            ) else {
+                continue;
+            };
+            let alias = Alias {
+                target: pane.observation.target.0.clone(),
+                window: window.clone(),
+                binding: session.id.0.clone(),
+                process,
+                verified_conversation: Some(conversation.clone()),
+            };
+            if let Some(pins) = pins
+                && self.publishes_observations
+                && let Err(error) = pins.save(&terminal.0, *leader, process, Some(&alias))
+            {
+                window_store_error(error);
+            }
+            choices.canonical.insert(
+                terminal.clone(),
+                Choice {
+                    observation: pane.observation.clone(),
+                    alias: Some(alias),
+                    process: Some(process),
+                    leader: Some(*leader),
+                },
+            );
+        }
+
+        // The saved address survives incomplete observation of either source.
+        // A matching adapter can use the original address directly. Other
+        // addresses remain hidden until the native route proves continuity.
+        let Choices {
+            canonical, hidden, ..
+        } = &mut *choices;
+        for (terminal, choice) in canonical {
+            if native.contains_key(terminal) {
+                continue;
+            }
+            let address = &choice.observation;
+            if let Some(other) = choice
+                .process
+                .and_then(|process| counterparts.get(&process).copied().flatten())
+                .or_else(|| {
+                    counterparts.values().flatten().copied().find(|pane| {
+                        pane.terminal
+                            .as_ref()
+                            .is_some_and(|(seen, _)| seen == terminal)
+                    })
+                })
+            {
+                if address.target == other.observation.target
+                    && address.window_id == other.observation.window_id
+                {
+                    continue;
+                }
+                current.remove(&other.observation.target);
+                hidden.insert(other.observation.target.clone());
+            }
+            current
+                .entry(address.target.clone())
+                .or_insert_with(|| choice.pending());
         }
         for (target, local) in native {
             if local
@@ -323,6 +482,17 @@ impl Windows {
             let evidence = evidence(target)
                 .filter(|(_, owner)| local.process == Some((owner.pid, owner.generation)));
             if self.pins.is_some() && evidence.is_none() {
+                if let Some(other) = counterpart {
+                    unverified.insert(other.observation.target.clone());
+                }
+                if let Some(choice) = choices.canonical.get(target) {
+                    if let Some(other) = counterpart {
+                        current.remove(&other.observation.target);
+                    }
+                    current
+                        .entry(choice.observation.target.clone())
+                        .or_insert_with(|| choice.pending());
+                }
                 continue;
             }
             let fresh_alias = counterpart
@@ -349,6 +519,11 @@ impl Windows {
                         && counterpart.is_some_and(|other| other.observation.window_id.is_some())
                         && !ambiguous(local.process)
                     {
+                        if let Some(other) = counterpart
+                            && let Some(pending) = current.get_mut(&other.observation.target)
+                        {
+                            pending.observation.session = None;
+                        }
                         continue;
                     }
                     let first = if self.pins.is_some()
@@ -363,6 +538,7 @@ impl Windows {
                         observation: first.observation.clone(),
                         alias: fresh_alias.clone(),
                         process: local.process,
+                        leader: evidence.as_ref().map(|(leader, _)| *leader),
                     };
                     if let Some(((pins, (leader, owner)), saved)) = persistent.zip(saved) {
                         match saved {
@@ -408,8 +584,8 @@ impl Windows {
                     .as_ref()
                     .is_some_and(|alias| ambiguous(Some(alias.process)))
             {
-                // Keep the saved choice for recovery, but publish only the
-                // independently verified TTY while the plugin claims conflict.
+                // The independently qualified native route can stay usable
+                // only when it already owns this address.
                 let alias_target = choice.observation.target.clone();
                 let alias_process = choice
                     .alias
@@ -417,17 +593,16 @@ impl Windows {
                     .map(|alias| alias.process)
                     .or(choice.process);
                 if alias_target != *target {
+                    let pending = choice.pending();
                     choices.fallback.remove(&alias_target);
                     if alias_may_still_own_target(&alias_target, alias_process) {
                         choices.hidden.insert(alias_target.clone());
-                        current.remove(&alias_target);
+                        current.insert(alias_target, pending);
                     }
-                }
-                if evidence.is_some() {
+                } else if evidence.is_some() {
                     current.insert(target.clone(), local.clone());
-                    choices
-                        .ttys_published_during_ambiguity
-                        .insert(target.clone());
+                } else {
+                    current.insert(target.clone(), choice.pending());
                 }
                 continue;
             }
@@ -441,33 +616,48 @@ impl Windows {
                 }
                 choice.process = local.process;
             }
-            // The same verified plugin window can report a new conversation.
-            // Preserve the window choice and refresh the fallback proof.
-            let mut conflicting_conversation = false;
-            if let Some(other) = counterpart
-                && other.observation.target == choice.observation.target
-                && other.observation.window_id == choice.observation.window_id
-            {
-                if let Some(alias) = fresh_alias {
-                    if choice.alias.as_ref() != Some(&alias)
-                        && let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
-                        && self.publishes_observations
-                        && let Err(error) = pins.save(
-                            &target.0,
-                            *leader,
-                            (owner.pid, owner.generation),
-                            Some(&alias),
-                        )
-                    {
-                        window_store_error(error);
-                    }
-                    choice.observation = other.observation.clone();
-                    choice.alias = Some(alias);
-                } else if let Some(pane) = current.get_mut(&other.observation.target) {
-                    // Both sources see this process, but disagree about its conversation.
-                    pane.observation.session = None;
-                    conflicting_conversation = true;
+            // Refresh conversation evidence at the adopted address. A restarted
+            // adapter can confirm the same foreground without changing that address.
+            let same_adapter_window = counterpart.filter(|other| {
+                other.observation.target == choice.observation.target
+                    && other.observation.window_id == choice.observation.window_id
+            });
+            let refreshed = fresh_alias.clone().and_then(|mut proof| {
+                if same_adapter_window.is_none() {
+                    let previous = choice
+                        .alias
+                        .as_ref()
+                        .filter(|old| old.process == proof.process)?;
+                    proof.target.clone_from(&previous.target);
+                    proof.window.clone_from(&previous.window);
                 }
+                Some(proof)
+            });
+            let mut conflicting_conversation = false;
+            if let Some(alias) = refreshed {
+                if choice.alias.as_ref() != Some(&alias)
+                    && let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
+                    && self.publishes_observations
+                    && let Err(error) = pins.save(
+                        &target.0,
+                        *leader,
+                        (owner.pid, owner.generation),
+                        Some(&alias),
+                    )
+                {
+                    window_store_error(error);
+                }
+                if let Some(other) = same_adapter_window {
+                    choice.observation = other.observation.clone();
+                }
+                choice.process = Some(alias.process);
+                choice.alias = Some(alias);
+            } else if let Some(other) = same_adapter_window
+                && let Some(pane) = current.get_mut(&other.observation.target)
+            {
+                // Both sources see the process and disagree about its conversation.
+                pane.observation.session = None;
+                conflicting_conversation = true;
             }
             let canonical = choice.observation.clone();
             let fallback_binding = choice
@@ -488,17 +678,19 @@ impl Windows {
             }
 
             if &canonical.target == target {
-                if let Some(process) = local.process {
-                    choices
-                        .native_pins
-                        .retain(|known, terminal| terminal != target || *known == process);
-                    choices.native_pins.insert(process, target.clone());
-                }
+                let mut local = local.clone();
                 if let Some(other) = counterpart {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
+                    if fresh_alias.is_some() {
+                        local.observation.label.clone_from(&other.observation.label);
+                        resolved.insert(
+                            other.observation.target.clone(),
+                            resolution(&other.observation, &local.observation),
+                        );
+                    }
                 }
-                current.insert(target.clone(), local.clone());
+                current.insert(target.clone(), local);
             } else if counterpart.is_none_or(|other| {
                 other.observation.target != canonical.target
                     || other.observation.window_id != canonical.window_id
@@ -526,12 +718,36 @@ impl Windows {
                     choices
                         .fallback
                         .insert(canonical.target.clone(), target.clone());
+                    if let Some(other) = counterpart
+                        && fresh_alias.is_some()
+                    {
+                        local.observation.label.clone_from(&other.observation.label);
+                        resolved.insert(
+                            other.observation.target.clone(),
+                            resolution(&other.observation, &local.observation),
+                        );
+                    }
                 } else {
                     local.observation.session = None;
                 }
                 current.insert(canonical.target, local);
             }
         }
+        for (source, pane) in plugin {
+            if let Some(published) = current.get(source)
+                && !choices.hidden.contains(source)
+                && !unverified.contains(source)
+                && (pane.process.is_none() || pane.observation.session.is_some())
+                && published.observation.session == pane.observation.session
+                && published.observation.window_id == pane.observation.window_id
+            {
+                resolved.insert(
+                    source.clone(),
+                    resolution(&pane.observation, &published.observation),
+                );
+            }
+        }
+        choices.resolved_adapters = resolved;
         current
     }
 
@@ -547,16 +763,11 @@ impl Windows {
                 .and_then(|result| result)
             {
                 Ok((pins, known)) => {
-                    self.choices.lock().expect("window choices").native_pins = known;
+                    self.restore_pins(known);
                     Some(pins)
                 }
                 Err(error) => {
                     window_store_error(error);
-                    self.choices
-                        .lock()
-                        .expect("window choices")
-                        .native_pins
-                        .clear();
                     None
                 }
             }
@@ -594,6 +805,19 @@ impl Windows {
                 window_layout_changed: false,
             }),
         })
+    }
+}
+
+fn resolution(source: &PaneObservation, adopted: &PaneObservation) -> Target {
+    let session =
+        |observation: &PaneObservation| observation.session.as_ref().map(|s| s.id.0.clone());
+    Target {
+        source: source.target.0.clone(),
+        source_session: session(source),
+        source_window: source.window_id.clone(),
+        target: adopted.target.0.clone(),
+        session: session(adopted),
+        window: adopted.window_id.clone(),
     }
 }
 
@@ -653,6 +877,7 @@ impl ObservationUpdates for Updates {
                     change = self.native.next() => {
                         let change = change?;
                         if let ObservationChange::NativeWindowClosed(target) = &change {
+                            self.windows.forget_closed_terminal(target);
                             self.pending.push_back(ObservationChange::NativeWindowClosed(target.clone()));
                         }
                         apply(&mut self.native_panes, change, &*self.native)?;
@@ -720,6 +945,7 @@ mod tests {
                 observation,
                 process: Some((pid, NonZeroU64::MIN)),
                 conversation: Some("conversation".into()),
+                terminal: None,
                 continuity_only: false,
                 owned: None,
             },
@@ -779,21 +1005,28 @@ mod tests {
             drop(original);
 
             let replacement = Windows::persistent(directory, true);
-            replacement.choices.lock().unwrap().native_pins =
-                replacement.pins.as_ref().unwrap().prepare().unwrap();
+            replacement.restore_pins(replacement.pins.as_ref().unwrap().prepare().unwrap());
             if expected == "tty:plain" {
+                replacement.merge(
+                    &Panes::new(),
+                    &Panes::new(),
+                    replacement.pins.as_deref(),
+                    evidence,
+                );
                 let partial = replacement.merge(
                     &Panes::new(),
                     &plugin,
                     replacement.pins.as_deref(),
                     evidence,
                 );
-                assert_eq!(partial.len(), 2);
+                assert_eq!(partial.len(), 1);
+                assert!(!partial.contains_key(&TargetId("pane".into())));
                 assert!(
-                    partial[&TargetId("pane".into())]
-                        .observation
-                        .session
-                        .is_some()
+                    replacement
+                        .resolve(&Request {
+                            sources: vec!["pane".into()]
+                        })
+                        .is_empty()
                 );
                 assert_eq!(
                     partial[&target].observation.window_id,
@@ -814,7 +1047,11 @@ mod tests {
                 ambiguous.extend([pane("other-pane", "other-window", SYNTHETIC_PID)]);
                 let pinned = replacement.pins.as_deref();
                 let duplicates = replacement.merge(&native, &ambiguous, pinned, evidence);
-                assert!(duplicates.contains_key(&TargetId("tty:plain".into())));
+                assert!(
+                    duplicates
+                        .values()
+                        .all(|pane| pane.observation.session.is_none())
+                );
                 assert!(replacement.alias(&target).is_none());
 
                 let recovered = replacement.merge(&native, &Panes::new(), pinned, evidence);
@@ -845,6 +1082,470 @@ mod tests {
         );
         assert!(view[&TargetId("pane".into())].observation.session.is_none());
         assert!(replacement.alias(&TargetId("pane".into())).is_none());
+    }
+
+    #[test]
+    fn compares_a_new_terminal_with_reopening_claude_in_a_pinned_terminal() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        let root = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let leader = Leader(
+            pid,
+            process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0,
+        );
+        let evidence = |pid| {
+            move |_: &TargetId| {
+                Some((
+                    leader,
+                    ProcessConversation {
+                        pid,
+                        generation: NonZeroU64::MIN,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            }
+        };
+        let native = |pid| Panes::from([pane("tty:plain", "tty:plain", pid)]);
+        let (adapter_id, mut adapter_pane) = pane("pane", "plugin-id", OTHER_SYNTHETIC_PID);
+        adapter_pane.observation.label = Some("Adapter label".into());
+        let adapter = Panes::from([(adapter_id.clone(), adapter_pane)]);
+
+        let old = Windows::persistent(root.path().join("old"), true);
+        old.pins.as_ref().unwrap().prepare().unwrap();
+        old.merge(
+            &native(SYNTHETIC_PID),
+            &Panes::new(),
+            old.pins.as_deref(),
+            evidence(SYNTHETIC_PID),
+        );
+        let reopened = old.merge(
+            &native(OTHER_SYNTHETIC_PID),
+            &adapter,
+            old.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert!(reopened.contains_key(&TargetId("tty:plain".into())));
+        assert!(!reopened.contains_key(&adapter_id));
+        assert_eq!(
+            reopened[&TargetId("tty:plain".into())]
+                .observation
+                .label
+                .as_deref(),
+            Some("Adapter label")
+        );
+        let request = Request {
+            sources: vec!["pane".into()],
+        };
+        assert_eq!(old.resolve(&request)[0].target, "tty:plain");
+        assert_eq!(
+            old.resolve(&request)[0].window.as_deref(),
+            Some("tty:plain")
+        );
+        let restarted = Windows::persistent(root.path().join("old"), true);
+        restarted.pins.as_ref().unwrap().prepare().unwrap();
+        restarted.merge(
+            &native(OTHER_SYNTHETIC_PID),
+            &adapter,
+            restarted.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert_eq!(restarted.resolve(&request), old.resolve(&request));
+
+        let mut stale = adapter.clone();
+        stale.get_mut(&adapter_id).unwrap().conversation = Some("old".into());
+        old.merge(
+            &native(OTHER_SYNTHETIC_PID),
+            &stale,
+            old.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert!(old.resolve(&request).is_empty());
+
+        let fresh = Windows::persistent(root.path().join("fresh"), true);
+        fresh.pins.as_ref().unwrap().prepare().unwrap();
+        fresh.merge(
+            &Panes::new(),
+            &adapter,
+            fresh.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert_eq!(
+            fresh.merge(
+                &native(OTHER_SYNTHETIC_PID),
+                &adapter,
+                fresh.pins.as_deref(),
+                evidence(OTHER_SYNTHETIC_PID)
+            ),
+            adapter,
+        );
+        assert_eq!(fresh.resolve(&request)[0].target, "pane");
+    }
+
+    #[test]
+    fn window_choices_survive_short_observation_sequences() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum View {
+            Missing,
+            Current,
+            Previous,
+            Unreadable,
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Event {
+            WorkerRestart,
+            AdapterRestart,
+            Empty,
+            Clear,
+            ReopenAgent,
+            Close,
+            Duplicate,
+        }
+
+        let pid = std::process::id();
+        let leader = Leader(
+            pid,
+            process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0,
+        );
+        let views = [
+            View::Missing,
+            View::Current,
+            View::Previous,
+            View::Unreadable,
+        ];
+        let pairs = views
+            .into_iter()
+            .flat_map(|native| views.map(move |adapter| (native, adapter)))
+            .collect::<Vec<_>>();
+
+        for initial in [None, Some(false), Some(true)] {
+            for &first in &pairs {
+                for event in [
+                    Event::WorkerRestart,
+                    Event::AdapterRestart,
+                    Event::Empty,
+                    Event::Clear,
+                    Event::ReopenAgent,
+                    Event::Close,
+                    Event::Duplicate,
+                ] {
+                    for &second in &pairs {
+                        let mut windows = Windows::default();
+                        let mut terminal = TargetId("tty:before".into());
+                        let mut process = (SYNTHETIC_PID, NonZeroU64::MIN);
+                        let mut raw = "adapter-before";
+                        let mut window = "adapter-window-before";
+                        let mut conversation = "a";
+                        let mut chosen = initial.map(|adapter| {
+                            let alias = adapter.then(|| Alias {
+                                target: raw.into(),
+                                window: window.into(),
+                                binding: "adapter-a".into(),
+                                process,
+                                verified_conversation: Some("a".into()),
+                            });
+                            let key = alias.as_ref().map_or_else(
+                                || (terminal.clone(), terminal.0.clone()),
+                                |alias| (TargetId(alias.target.clone()), alias.window.clone()),
+                            );
+                            windows.restore_pins(vec![Pin {
+                                terminal: terminal.0.clone(),
+                                leader,
+                                process,
+                                alias,
+                            }]);
+                            key
+                        });
+                        let sequence = format!("{initial:?} → {first:?} → {event:?} → {second:?}");
+                        // The oracle only inspects public rows and resolved addresses.
+                        let step =
+                            |windows: &Windows,
+                             terminal: &TargetId,
+                             process: Process,
+                             raw: &str,
+                             window: &str,
+                             conversation: &str,
+                             (native, adapter): (View, View),
+                             duplicate: bool,
+                             chosen: &mut Option<(TargetId, String)>| {
+                                let make =
+                                    |view: View, target: &str, window: &str, adapter: bool| {
+                                        let mut panes = Panes::new();
+                                        if view != View::Missing {
+                                            let (key, mut row) = pane(target, window, process.0);
+                                            row.process = Some(process);
+                                            row.terminal = Some((terminal.clone(), leader));
+                                            let observed = match view {
+                                                View::Current => Some(conversation),
+                                                View::Previous => Some(if conversation == "a" {
+                                                    "b"
+                                                } else {
+                                                    "a"
+                                                }),
+                                                _ => None,
+                                            };
+                                            row.conversation = observed.map(str::to_owned);
+                                            if let Some(observed) = observed {
+                                                let source =
+                                                    if adapter { "adapter" } else { "native" };
+                                                row.observation.session.as_mut().unwrap().id =
+                                                    SessionId(format!("{source}-{observed}"));
+                                            } else {
+                                                row.observation.session = None;
+                                            }
+                                            panes.insert(key, row);
+                                        }
+                                        panes
+                                    };
+                                let native_rows = make(native, &terminal.0, &terminal.0, false);
+                                let mut adapter_rows = make(adapter, raw, window, true);
+                                if duplicate && !adapter_rows.is_empty() {
+                                    adapter_rows.extend(make(
+                                        adapter,
+                                        "duplicate",
+                                        "duplicate-window",
+                                        true,
+                                    ));
+                                }
+                                let evidence = |_: &TargetId| {
+                                    let row = native_rows.get(terminal)?;
+                                    Some((
+                                        leader,
+                                        ProcessConversation {
+                                            pid: process.0,
+                                            generation: process.1,
+                                            session_id: row.conversation.clone()?,
+                                        },
+                                    ))
+                                };
+                                let public =
+                                    windows.merge(&native_rows, &adapter_rows, None, evidence);
+                                assert!(public.len() <= 1, "{sequence}: {public:?}");
+                                let usable: Vec<_> = public
+                                    .values()
+                                    .filter(|row| row.observation.session.is_some())
+                                    .collect();
+                                assert!(usable.len() <= 1, "{sequence}: {public:?}");
+                                if let Some(row) = usable.first() {
+                                    let address = (
+                                        row.observation.target.clone(),
+                                        row.observation.window_id.clone().unwrap(),
+                                    );
+                                    assert_eq!(
+                                        chosen.get_or_insert_with(|| address.clone()),
+                                        &address,
+                                        "{sequence}"
+                                    );
+                                }
+                                if let Some((target, window)) = chosen.as_ref() {
+                                    assert_eq!(
+                                        public
+                                            .get(target)
+                                            .and_then(|row| row.observation.window_id.as_ref()),
+                                        Some(window),
+                                        "{sequence}"
+                                    );
+                                }
+                                let listed = windows.resolve(&Request {
+                                    sources: Vec::new(),
+                                });
+                                let requested = windows.resolve(&Request {
+                                    sources: vec![raw.into()],
+                                });
+                                assert_eq!(
+                                    listed
+                                        .iter()
+                                        .filter(|item| item.source == raw)
+                                        .cloned()
+                                        .collect::<Vec<_>>(),
+                                    requested,
+                                    "{sequence}"
+                                );
+                                for item in listed {
+                                    let row = &public[&TargetId(item.target.clone())].observation;
+                                    assert_eq!(row.window_id, item.window, "{sequence}");
+                                    assert_eq!(
+                                        row.session.as_ref().map(|session| &session.id.0),
+                                        item.session.as_ref(),
+                                        "{sequence}"
+                                    );
+                                }
+                                if duplicate
+                                    || matches!(
+                                        (native, adapter),
+                                        (View::Current, View::Previous)
+                                            | (View::Previous, View::Current)
+                                    )
+                                    || adapter == View::Unreadable
+                                {
+                                    assert!(requested.is_empty(), "{sequence}");
+                                }
+                                public
+                            };
+
+                        let first_public = step(
+                            &windows,
+                            &terminal,
+                            process,
+                            raw,
+                            window,
+                            conversation,
+                            first,
+                            false,
+                            &mut chosen,
+                        );
+                        match event {
+                            Event::WorkerRestart => {
+                                windows = Windows::default();
+                                if let Some((target, id)) = &chosen {
+                                    let alias = if target == &terminal {
+                                        None
+                                    } else {
+                                        let session = first_public
+                                            .get(target)
+                                            .and_then(|row| row.conversation.as_deref())
+                                            .unwrap_or("a");
+                                        Some(Alias {
+                                            target: target.0.clone(),
+                                            window: id.clone(),
+                                            binding: format!("adapter-{session}"),
+                                            process,
+                                            verified_conversation: Some(session.into()),
+                                        })
+                                    };
+                                    windows.restore_pins(vec![Pin {
+                                        terminal: terminal.0.clone(),
+                                        leader,
+                                        process,
+                                        alias,
+                                    }]);
+                                }
+                            }
+                            Event::AdapterRestart => {
+                                raw = "adapter-after";
+                                window = "adapter-window-after";
+                            }
+                            Event::Empty => {
+                                step(
+                                    &windows,
+                                    &terminal,
+                                    process,
+                                    raw,
+                                    window,
+                                    conversation,
+                                    (View::Missing, View::Missing),
+                                    false,
+                                    &mut chosen,
+                                );
+                            }
+                            Event::Clear => conversation = "b",
+                            Event::ReopenAgent => {
+                                process = (OTHER_SYNTHETIC_PID, NonZeroU64::MIN);
+                                conversation = "b";
+                            }
+                            Event::Close => {
+                                windows.forget_closed_terminal(&terminal);
+                                terminal = TargetId("tty:after".into());
+                                process = (OTHER_SYNTHETIC_PID, NonZeroU64::MIN);
+                                raw = "adapter-after";
+                                window = "adapter-window-after";
+                                chosen = None;
+                            }
+                            Event::Duplicate => {}
+                        }
+                        step(
+                            &windows,
+                            &terminal,
+                            process,
+                            raw,
+                            window,
+                            conversation,
+                            second,
+                            matches!(event, Event::Duplicate),
+                            &mut chosen,
+                        );
+                        let settled = step(
+                            &windows,
+                            &terminal,
+                            process,
+                            raw,
+                            window,
+                            conversation,
+                            (View::Current, View::Current),
+                            false,
+                            &mut chosen,
+                        );
+                        let (target, _) = chosen.as_ref().unwrap();
+                        assert!(settled[target].observation.session.is_some(), "{sequence}");
+                        assert_eq!(
+                            windows
+                                .resolve(&Request {
+                                    sources: vec![raw.into()]
+                                })
+                                .len(),
+                            1,
+                            "{sequence}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_a_restarted_adapter_to_the_original_published_window() {
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let adapter = Panes::from([pane("original", "window-before", SYNTHETIC_PID)]);
+        let evidence = |_: &TargetId| {
+            Some((
+                Leader(SYNTHETIC_PID, NonZeroU64::MIN),
+                ProcessConversation {
+                    pid: SYNTHETIC_PID,
+                    generation: NonZeroU64::MIN,
+                    session_id: "conversation".into(),
+                },
+            ))
+        };
+        for source in ["original", "replacement"] {
+            let windows = Windows::default();
+            assert_eq!(windows.merge(&native, &adapter, None, evidence), adapter);
+            let (target, mut pane) = pane(source, "window-after", SYNTHETIC_PID);
+            pane.observation.label = Some("Updated label".into());
+            let mut restarted = Panes::from([(target.clone(), pane)]);
+            let view = windows.merge(&native, &restarted, None, evidence);
+            let request = Request {
+                sources: vec![source.into()],
+            };
+            assert_eq!(view.len(), 1);
+            assert_eq!(
+                windows.resolve(&request),
+                [Target {
+                    source: source.into(),
+                    source_session: Some(format!("session-{SYNTHETIC_PID}")),
+                    source_window: Some("window-after".into()),
+                    target: "original".into(),
+                    session: Some(format!("session-{SYNTHETIC_PID}")),
+                    window: Some("window-before".into()),
+                }]
+            );
+            assert_eq!(
+                view[&TargetId("original".into())]
+                    .observation
+                    .label
+                    .as_deref(),
+                Some("Updated label")
+            );
+            restarted.get_mut(&target).unwrap().conversation = Some("different".into());
+            windows.merge(&native, &restarted, None, evidence);
+            assert!(windows.resolve(&request).is_empty());
+        }
     }
 
     #[test]

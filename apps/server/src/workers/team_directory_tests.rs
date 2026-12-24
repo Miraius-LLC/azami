@@ -182,7 +182,7 @@ impl Fixture {
     }
 
     async fn seed_at_session(&self, id: &str, owner: &str, session: &str) {
-        self.seed_team(id, owner, session, None).await;
+        self.seed_team(id, owner, session, "node", None).await;
     }
 
     async fn seed_node_team(&self, id: &str) {
@@ -190,6 +190,7 @@ impl Fixture {
             id,
             "operator",
             id,
+            "node",
             Some(azami_formation::EnrolledCreate {
                 node_id: "node".into(),
                 pane_id: id.into(),
@@ -204,12 +205,13 @@ impl Fixture {
         id: &str,
         owner: &str,
         session: &str,
+        node: &str,
         enrolled_create: Option<azami_formation::EnrolledCreate>,
     ) {
         let run = RunId(id.into());
         let actor = if enrolled_create.is_some() {
             SeatingActor::EnrolledWorker {
-                node_id: "node".into(),
+                node_id: node.into(),
             }
         } else {
             SeatingActor::Operator {
@@ -241,7 +243,7 @@ impl Fixture {
                 member: MemberId("leader".into()),
                 binding: SeatBinding {
                     window_id: None,
-                    node_id: "node".into(),
+                    node_id: node.into(),
                     pane_id: id.into(),
                     session_id: session.into(),
                 },
@@ -687,9 +689,11 @@ async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
 #[tokio::test]
 async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
     Fixture::sqlite(async |fixture| {
-        for id in ["a", "c", "e"] {
-            fixture.seed_node_team(id).await;
-        }
+        fixture.seed_node_team("a").await;
+        fixture
+            .seed_team("c", "operator", "c", "remote-node", None)
+            .await;
+        fixture.seed_node_team("e").await;
         fixture.observe(1, "a").await;
         let member = fixture.credential("leader", "a").await;
         for bearer in ["directory-operator", member.as_str()] {

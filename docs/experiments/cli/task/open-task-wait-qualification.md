@@ -9,6 +9,8 @@ reason = "Targetless waits used no Task refresh or per-Task RPC, and explicit wa
 
 # Qualify targetless held Task waits after integration
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/open-task-wait-qualification-fixture`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/open-task-wait-qualification-fixture), [`docs/experiments/cli/held-task-wait-fixture`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/held-task-wait-fixture).
+
 ## Preregistration
 
 Compare explicit targets (A) with omitted targets (B) using the same
@@ -17,7 +19,7 @@ The [earlier PostgreSQL cost comparison](open-task-wait-cost.md) left
 long idle, larger history, mixed workload, latency and drain open.
 Use the [held-wait fixture](../held-task-wait-fixture/scenario.rs) with its
 synthetic verified panes, real CLI children and commit wake. The
-[updated overlay](../open-task-wait-qualification-fixture/instrument.ts)
+[updated overlay](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/open-task-wait-qualification-fixture/instrument.ts)
 adapts that fixture to the shared prepared read entry point.
 Use Linux x86-64 and the Cargo test profile, with one matrix at a time
 under the shared heavy-check queue. Use the fixture's fresh file-backed

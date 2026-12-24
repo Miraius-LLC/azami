@@ -16,7 +16,7 @@ mod trial;
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -42,7 +42,7 @@ fn check_tracked_fixture_sources(root: &Path) -> bool {
         Ok(output) if output.status.success() && output.stdout.is_empty() => true,
         Ok(output) if output.status.success() => {
             eprintln!(
-                "Use shell, TypeScript, or Rust for fixtures. Replace these tracked files:\n{}",
+                "Use Rust or POSIX shell for fixtures. Replace these tracked files:\n{}",
                 String::from_utf8_lossy(&output.stdout),
             );
             false
@@ -62,43 +62,12 @@ fn check_tracked_fixture_sources(root: &Path) -> bool {
 }
 
 fn validate_openspec() -> bool {
-    let root = workspace_root();
-    run_openspec_validator(
-        Command::new("bun")
-            .current_dir(root)
-            .arg(root.join(".config/openspec-ci.ts"))
-            .args(["validate", "--all", "--strict"]),
-        io::stdout(),
-        io::stderr(),
-    )
-}
-
-fn run_openspec_validator(
-    command: &mut Command,
-    mut stdout: impl Write,
-    mut stderr: impl Write,
-) -> bool {
-    // Bun can set O_NONBLOCK on its output file descriptions.
-    let output = match command
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => {
-            eprintln!("Could not run the OpenSpec validator ({error}).");
-            return false;
-        }
-    };
-
-    let stdout_result = stdout.write_all(&output.stdout);
-    let stderr_result = stderr.write_all(&output.stderr);
-    if let Err(error) = stdout_result.and(stderr_result) {
-        eprintln!("Could not forward OpenSpec validator output ({error}).");
-        return false;
-    }
-    output.status.success()
+    Command::new("sh")
+        .current_dir(workspace_root())
+        .args([".config/openspec-ci", "validate", "--all", "--strict"])
+        .status()
+        .inspect_err(|error| eprintln!("Could not run the OpenSpec validator ({error})."))
+        .is_ok_and(|status| status.success())
 }
 
 fn main() -> ExitCode {
@@ -140,6 +109,9 @@ fn main() -> ExitCode {
             } else {
                 ExitCode::FAILURE
             }
+        }
+        (Some("check-server-enrollment"), Some(container), Some(origin), None) => {
+            trial::check_image_enrollment(container, origin)
         }
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
@@ -242,6 +214,7 @@ fn main() -> ExitCode {
             eprintln!("       cargo xtask trial");
             eprintln!("       cargo xtask experiment <name> [arguments...]");
             eprintln!("       cargo xtask check-command-surface");
+            eprintln!("       cargo xtask check-server-enrollment CONTAINER ORIGIN");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
             eprintln!("       cargo xtask check-release-version <tag> <object>");
@@ -878,7 +851,13 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-plugin-herdr"],
         row: "plugins/",
-        allowed: Some(&["packages/plugin"]),
+        allowed: Some(&["packages/plugin", "tests/e2e"]),
+    },
+    // The independent test harness uses Azami through its executable.
+    DependencyRule {
+        crates: &["azami-e2e"],
+        row: "tests/e2e",
+        allowed: Some(&[]),
     },
     // Workspace tooling is outside the product dependency table.
     DependencyRule {
@@ -1114,36 +1093,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn openspec_output_is_forwarded_without_using_inherited_streams() {
-        for exit_code in [0, 7] {
-            let inherited_stdout = tempfile::tempfile().unwrap();
-            let inherited_stderr = tempfile::tempfile().unwrap();
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let success = run_openspec_validator(
-                Command::new("bun")
-                    .args([
-                        "-e",
-                        r#"console.log("validations"); console.error("diagnostics"); process.exit(Number(process.argv.at(-1)))"#,
-                        "--",
-                        &exit_code.to_string(),
-                    ])
-                    .stdout(Stdio::from(inherited_stdout.try_clone().unwrap()))
-                    .stderr(Stdio::from(inherited_stderr.try_clone().unwrap())),
-                &mut stdout,
-                &mut stderr,
-            );
-
-            assert_eq!(success, exit_code == 0);
-            assert_eq!(stdout, b"validations\n");
-            assert_eq!(stderr, b"diagnostics\n");
-
-            assert_eq!(inherited_stdout.metadata().unwrap().len(), 0);
-            assert_eq!(inherited_stderr.metadata().unwrap().len(), 0);
-        }
-    }
-
-    #[test]
     fn rejects_new_dependency_violations() {
         let edges = BTreeSet::from([
             ("azami-cli", "azami-core"),
@@ -1151,6 +1100,7 @@ mod tests {
             ("azami-cli", "azami-server"),
             ("azami-cli", "azami-storage"),
             ("azami-core", "azami-plugin-herdr"),
+            ("azami-e2e", "azami-storage"),
             ("azami-plugin-herdr", "azami-core"),
             ("azami-plugin", "azami-formation"),
         ]);
@@ -1163,6 +1113,7 @@ mod tests {
                 "Workspace rule apps/cli forbids azami-cli -> azami-server.",
                 "Workspace rule apps/cli forbids azami-cli -> azami-storage.",
                 "Workspace rule packages/core forbids azami-core -> azami-plugin-herdr.",
+                "Workspace rule tests/e2e forbids azami-e2e -> azami-storage.",
                 "Workspace rule packages/plugin forbids azami-plugin -> azami-formation.",
                 "Workspace rule plugins/ forbids azami-plugin-herdr -> azami-core.",
             ]
@@ -1419,6 +1370,7 @@ edition = "2024"
             ("azami-protocol", "azami-formation"),
             ("azami-core", "azami-plugin"),
             ("azami-plugin-herdr", "azami-plugin"),
+            ("azami-plugin-herdr", "azami-e2e"),
             ("azami-server", "azami-application"),
             ("azami-server", "azami-config"),
             ("azami-application", "azami-formation"),

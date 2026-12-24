@@ -4,6 +4,8 @@ use std::{future::Future, pin::Pin};
 
 use tokio::sync::mpsc;
 
+pub const SOURCE_OBSERVATION: &str = "herdr-picker-source-observation";
+
 pub type Pending<T> = Pin<Box<dyn Future<Output = T>>>;
 
 pub struct Updates<T> {
@@ -102,12 +104,17 @@ pub async fn finish_pane_read(
     let (panes, team) = tokio::select! {
         biased;
         panes = &mut panes => {
+            if panes == Err(SOURCE_OBSERVATION) {
+                return Some(SOURCE_OBSERVATION);
+            }
             let team = if panes == Ok(true) { Ok(()) } else { team.await };
             (panes, team)
         }
         team = &mut team => (panes.await, team),
     };
-    if panes == Err(timeout) || team == Err(timeout) {
+    if panes == Err(SOURCE_OBSERVATION) {
+        Some(SOURCE_OBSERVATION)
+    } else if panes == Err(timeout) || team == Err(timeout) {
         Some(timeout)
     } else if panes == Ok(true) {
         None
@@ -140,5 +147,21 @@ pub async fn next_ready<Pane, Page>(
     tokio::select! {
         update = panes => ReadUpdate::Pane(update),
         page = directory => ReadUpdate::Page(page),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finish_pane_read;
+
+    #[tokio::test]
+    async fn preserves_a_source_observation_failure_when_the_team_read_times_out() {
+        let message = finish_pane_read(
+            async { Err("herdr-picker-source-observation") },
+            async { Err("herdr-picker-read-timeout") },
+            "herdr-picker-read-timeout",
+        )
+        .await;
+        assert_eq!(message, Some("herdr-picker-source-observation"));
     }
 }

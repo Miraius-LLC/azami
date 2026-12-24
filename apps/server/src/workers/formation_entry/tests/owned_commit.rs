@@ -50,7 +50,7 @@ async fn contract(url: &str) {
     verify_stock_execute_loses_its_prepared_scope(&storage).await;
     verify_owned_message_commit_order(&storage, false).await;
     verify_owned_message_commit_order(&storage, true).await;
-    verify_owned_cli_close_authority(&storage).await;
+    verify_owned_coordinator_authority(&storage).await;
     verify_owned_cli_prepare_rejects_reconnect(&storage).await;
     verify_stale_owned_close_records_no_notice(&storage).await;
     for (scenario, loss) in [
@@ -148,7 +148,9 @@ async fn verify_owned_cli_prepare_rejects_reconnect(storage: &Arc<Storage>) {
     assert!(fresh.headers.contains_key(FORMATION_PREPARATION_HEADER));
 }
 
-async fn verify_owned_cli_close_authority(storage: &Arc<Storage>) {
+async fn verify_owned_coordinator_authority(storage: &Arc<Storage>) {
+    use azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
+
     let scenario = "owned-cli-close";
     let OwnedTaskFixture {
         transport,
@@ -163,6 +165,69 @@ async fn verify_owned_cli_close_authority(storage: &Arc<Storage>) {
     let lead_team = RunId(format!("run:{scenario}-lead"));
     let before_lead = storage.read_run_events(&lead_team).await.unwrap();
     let before_member = storage.read_run_events(&team).await.unwrap();
+    let coordinator_event =
+        azami_storage::placement_event_id(&before_lead, &MemberId("actor".into())).unwrap();
+    let list = Intent::TaskList {
+        cursor: None,
+        open_only: true,
+    };
+    let read = PrepareFormationEntryRequest {
+        version: OWNED_PLACEMENT_READ_VERSION,
+        route: i32::from(list.route() as u8).into(),
+        team_id: lead_team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        owned_generation: GENERATION.into(),
+        owned_actor: FormationEntryActor {
+            team_id: lead_team.0.clone(),
+            member_id: "actor".into(),
+            placement_event_id: coordinator_event.into(),
+            ..Default::default()
+        }
+        .into(),
+        payload_digest: list.payload_digest().to_vec(),
+        ..Default::default()
+    };
+    let placement = transport
+        .prepare_formation_scope(&ctx, read.clone())
+        .await
+        .expect("a Message can resolve the live coordinator placement");
+    let [coordinator] = placement.body.actors.as_slice() else {
+        panic!("expected the same coordinator placement");
+    };
+    assert_eq!(coordinator.member_id, "actor");
+    assert_eq!(coordinator.placement_event_id, coordinator_event);
+    assert!(!placement.headers.contains_key(FORMATION_PREPARATION_HEADER));
+    let discovered = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                team_id: String::new(),
+                owned_actor: FormationEntryActor::default().into(),
+                ..read.clone()
+            },
+        )
+        .await
+        .expect("tools select the Member seat without the coordinator seat");
+    let [selected] = discovered.body.actors.as_slice() else {
+        panic!("expected the Member placement");
+    };
+    assert_eq!(selected.team_id, actor.team_id);
+    assert_eq!(selected.member_id, actor.member_id);
+    assert_eq!(selected.placement_event_id, actor.placement_event_id);
+    let refused = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                owned_actor: coordinator.clone().into(),
+                ..read
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, connectrpc::ErrorCode::PermissionDenied);
+
     let request = PrepareFormationEntryRequest {
         version: 1,
         route: i32::from(Intent::TeamClose.route() as u8).into(),

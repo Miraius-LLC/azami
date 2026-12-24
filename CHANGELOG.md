@@ -16,9 +16,9 @@
 
 - **Omit targets that your seat already determines.** Create a Task for the only eligible recipient, fill the only vacant Role when one window is ready, check a recorded Message from a single seat, or rename the only Team you coordinate. When recovering a coordinator, the registered Node can supply its only matching Team.
 
-- **Use canonical selectors and command names.** Give the Member as a positional argument to `member show`. Task and Message history and the Team directory use their default page sizes and keep cursor-based continuation. Use `member move`, `node add SERVER`, and the canonical installation verbs.
+- **Find seats and continue history from the CLI.** Give the Member as a positional argument to `member show`. Task and Message history and the Team directory return a continuation cursor when more results are available.
 
-- **Use shorter references from a seat.** Task close and cancel accept unique eight-digit Task references. Routine text uses shorter references for generated IDs and a Team name where available. JSON and instructions for recovering an uncertain write keep the original IDs.
+- **Use shorter references from a seat.** Task close and cancel accept eight-character Task references. Routine text uses shorter references for generated IDs and a Team name where available. JSON and instructions for recovering an uncertain write keep the original IDs.
 
 - **Restore the coordinator after Node revocation.** If the coordinator’s machine was lost permanently, a Server administrator can revoke that Node. In a verified window on another registered Node, use `member move` to recover the seat. See [seat recovery](docs/seated-run-commands.md#restore-the-coordinators-seat).
 
@@ -26,18 +26,30 @@
 
 - **Set up a machine in one review flow.** `azami setup` lets you choose the display language, review local components and plugins, and see the registration command when needed. Cancel before confirming to leave the machine untouched. `--agent` limits the provider, and `--yes` applies the local plan and prints enrollment commands without starting registration. At a setup prompt, Ctrl+D on an empty line stops setup. Input closure reports `setup_input_closed` (exit 2) unless an earlier setup failure takes precedence.
 - **Install on Linux with mise.** The [getting-started guide](docs/getting-started.md#install-azami) uses an explicit version of the published x86-64 GNU/Linux build. Homebrew remains the macOS channel. Windows Worker and Member trials use a matching Windows 11 x64 candidate.
-- **Create and manage Teams from verified seats.** Name Teams and find active Teams across machines with `team list`. Use the enrolled window or the Herdr popup to review and create a Team. The popup can deliver the coordinator guide after confirming a new Team. A seated coordinator can fill vacant Roles in one batch, create Roles and seat their first Members with `member add --new-role`, or close the Team. `member show` discovers verified seats. New Member IDs cannot use the reserved names `self` or `coordinator`.
+- **Find active Teams across machines with `team list`.** A seated coordinator can fill several vacant Roles in one batch. New Member IDs cannot use the reserved names `self` or `coordinator`.
 - **Read an ended Team by ID.** The final coordinator can run `azami team show TEAM-ID` from the same conversation on the same registered Node, even without late Delivery Receipts, while name lookup and `team list` remain limited to active Teams.
 - **Find current work faster in Team status.** Terminal `team show` puts seats, open Tasks, and unresolved delivery first and links to detailed history. JSON retains the detailed projection. Authorized Team and Member views identify Nodes by their configured display names.
 - **Run an owned Codex Member on macOS, Linux, or Windows.** A verified, seated owned conversation can receive Tasks automatically on macOS and Linux when idle. Input waits while you type, run a turn, or respond to an approval. On Windows, enroll with `node add SERVER` and open the owned conversation in Herdr for a coordinator to seat. The Worker keeps its Node across restarts and stores credentials in Credential Manager. Windows Members receive Messages, list Tasks, and submit Results from the conversation. Task pickup is manual. See the [owned Codex walkthrough](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 - **Send Messages within or across Teams.** Contact a seated teammate or the coordinator of a named Team. Claude Code and Codex receive the whole body when native handoff succeeds. Private Team Messages show the exact reply address so replies reach the original Member. Recorded Messages remain readable within body retention. Use `message list` to distinguish waiting for the recipient's machine to connect, queued input, started input, and an unknown outcome. The former cross-Team broadcast destination is removed. Address one Member or Team per send.
-- **Read recent work with short commands.** `message read` returns the latest received Message. `task read` returns the latest Report for the selected Task. Use `--history` for older entries and continue with the returned page token. Tokens stay within their original scope. From a verified seat, unique eight-digit references work for Messages and Tasks in supported commands. Full IDs still work.
+- **Read recent work with short commands.** `message read` returns the latest received Message. `task read` returns the latest Report for the selected Task. Use `--history` for older entries and continue with the returned page token. Tokens stay within their original scope. From a verified seat, short references also work for supported Message and Task lookups.
 - **List and wait for open work.** `task list` keeps Tasks with Results visible until they close. Use `--all` for closed and canceled Tasks and Delivery history. Breaking for JSON readers, `next_after` is now a string cursor tied to the same Team and seat. `task wait` reads a matching Result or, with `-p`, Progress. Omit Task IDs to wait on all readable open Tasks in one Team. The CLI remembers where an all-open wait stopped. Use `--after 0` to replay from the beginning for named Tasks or all open Tasks. See [Task wait](docs/task-wait.md).
 - **Keep a Claude Code seat through `/clear`.** Azami follows a verified conversation change in the same ordinary terminal and Claude process. An unsent Message for the old conversation can resume on the new seat. A late Receipt still identifies its original conversation. Use `member move` when the seat needs explicit recovery. See [seat recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+- **Reopen Claude Code in the same ordinary terminal.** On macOS or Linux, start it with `azami agent create claude`. Once Claude Code exits and the Member has no open Tasks or unresolved input, use `azami member move MEMBER --fresh` from the coordinator seat. Check the returned Member ID before assigning work. See [fresh Claude conversations](docs/architecture/agent-and-shell-integration.md#start-a-fresh-claude-code-conversation-in-the-same-terminal).
 - **Receive Task Reports in the coordinator’s conversation.** On an eligible native route, Progress and Results arrive with their full body. A Result starts with the command to close the Task. Use `task read` when you want to consult the recorded Report.
 
 ### Improvements
 
+- **Find Teams on other Nodes from a coordinator seat.** `azami team list` shows active Teams for the same owner across registered Nodes.
+
+- **Select a seat by its exact window ID.** Use the ID shown by `azami pane list` when several windows share a label.
+
+- **Remove unused Client credential status and revocation code.** Node enrollment and recovery continue to use live approval codes.
+
+- **Start a Team by name from an ordinary terminal.** `azami team create NAME` now uses the window that the running Worker has verified instead of refusing with `member_observation_unavailable`.
+
+- **Deliver Messages to a coordinator running in an owned Codex window.** Messages sent to a coordinator opened with `azami agent create codex` now reach the conversation instead of staying in the waiting state.
+
+- **Use the same verified window in the CLI and Picker.** When the Worker confirms that native and adapter observations describe the same foreground conversation, both surfaces use the same seat target and keep the adapter’s window label. The Picker explains when it cannot verify its source window. After replacing the executable, use `azami worker restart` to restart both managed Worker processes. Claude Code keeps running during the restart. An existing `agent create claude` launcher needs a new launch before it can accept a later `member move --fresh` request.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
@@ -72,6 +84,9 @@
 
 ### Verification
 
+- **Run independent end-to-end scenarios with `cargo xtask e2e`.** The local suite exercises Team workflows through real Azami commands and isolated agent conversations.
+- Contributor and release checks run with Rust and the [pinned external OpenSpec CLI](docs/development.md#set-up-and-check-a-checkout). Bun is no longer required for a checkout or CI.
+- Read the [rollback rehearsal](docs/reviews/postgres-retained-ledger-rollback.md), [Task page handover audit](docs/reviews/task-list-pagination-audit.md), and the recorded limits of [Receipt lookup](docs/experiments/storage/sent-message-receipt-lookup.md#indexed-notice-lookup-probe) and [Antigravity invocation delivery](docs/research/antigravity-invocation-delivery-trial.md).
 - Run shared workspace checks on [native Windows with MSVC](docs/development.md#verify-on-native-windows). Release packages remain available for Linux and macOS.
 - Identify development builds as `0.0.3-dev`, with commit and source state in `azami --version` and the startup logs. Release checks reject mismatched versions and development tags. Numbered candidates stay out of the latest and Homebrew channels, and publication retries fill only missing assets.
 
@@ -239,7 +254,7 @@ These December 6–7 development entries describe the
 - The Worker durably saves validated hook Receipts before acknowledging them.
   After a Worker or server restart, it resends a saved Receipt with the
   original Delivery ID and Receipt command ID. The replay leaves the agent's
-  input untouched. See [Receipt recovery](openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md#scenario-recover-a-locally-accepted-hook-receipt-after-a-worker-restart).
+  input untouched. See [Receipt recovery](openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md#scenario-recover-a-locally-accepted-hook-receipt-after-a-worker-restart).
 - Pair a Worker with a server using a one-time input through
   `azami worker pairing` and `azami worker join`. Operators can revoke
   a Worker with `azami worker revoke`. An enrolled Worker reconnects to

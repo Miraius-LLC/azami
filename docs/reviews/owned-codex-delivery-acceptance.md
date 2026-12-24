@@ -1,5 +1,7 @@
 # Installed owned Codex Delivery acceptance
 
+> Historical fixture source at `0f062f052`: [`docs/reviews/fixtures/owned-codex-acceptance`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/reviews/fixtures/owned-codex-acceptance).
+
 Use this runbook for 2.4 and 3 of the [owned Codex Delivery tasks](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 Keep one evidence set per OS and candidate. Use a separate eligible coordinator.
 Record any unavailable function as blocked and any missed observation as unverified.

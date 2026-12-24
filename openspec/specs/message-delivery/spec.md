@@ -174,3 +174,136 @@ SHALL preserve the existing binding and admission checks.
 - **THEN** the Worker SHALL use the existing bounded notice retry
 - **AND** sender lookups SHALL show the cause during retries and after expiry
 - **AND** the first successful admission SHALL permit only one input
+
+### Requirement: Select a dedicated Codex endpoint for a verified Herdr window
+
+The Worker SHALL address a dedicated Codex listener only when the
+observed Herdr window, live Codex client, local socket peer and target
+thread agree. Immediately before submitting input, the Worker SHALL
+verify on the submitting connection that the expected thread is the sole
+selectable loaded conversation. The existing Member authority and input
+checks SHALL apply.
+
+#### Scenario: A Message reaches a working dedicated Codex window
+
+- **WHEN** a Message targets the verified thread of a dedicated Codex window with a steerable active turn
+- **THEN** the Worker sends the Message through that window's listener using the existing steer rules
+- **AND** another window receives no copy
+
+#### Scenario: A pending Task reaches a newly launched dedicated window
+
+- **WHEN** a Member seat is waiting for a conversation and the same Herdr window starts a verified dedicated Codex launch
+- **AND** that listener exposes one selectable loaded thread before its first turn
+- **THEN** the Worker publishes that thread for the existing seat and sends the pending Task through the verified listener
+- **AND** the Worker does not switch listeners or type into the pane to start the Task
+
+#### Scenario: A window uses existing delivery
+
+- **WHEN** the verified window uses no dedicated launcher
+- **THEN** the Worker keeps its existing native route without requesting foreground process information for dedicated discovery
+
+#### Scenario: The dedicated listener cannot be confirmed
+
+- **WHEN** the dedicated listener is unavailable, belongs to another process or thread, or has more than one selectable conversation
+- **THEN** the Worker reports non-submission and submits no input through a different listener
+- **AND** if observation of a known dedicated launch times out, the previous thread report does not complete the waiting seat
+- **AND** if input may already have been sent, it retains the uncertain outcome and reconciles that attempt without another input
+
+### Requirement: Own the lifetime of a dedicated Codex launch
+
+On Unix hosts that support the terminal integration, `azami agent create
+codex` SHALL launch a dedicated local App Server and its foreground TUI.
+The command SHALL use a private listener unique to the launch. It SHALL
+clean up its processes and listener when the TUI exits or either Azami
+launch process is stopped. An ordinary terminal SHALL be sufficient to
+start the command.
+
+#### Scenario: A launch is interrupted before the TUI is ready
+
+- **WHEN** the launcher or guardian exits while the listener is starting
+- **THEN** the surviving owner stops the launched processes and removes the private listener
+
+#### Scenario: The guardian exits while the TUI is open
+
+- **WHEN** the guardian is stopped after the TUI starts
+- **THEN** the launcher stops the process group and restores its terminal
+
+### Requirement: Show when an unoffered Message is waiting for a connection
+
+The Server SHALL distinguish a disconnected recipient in sender-facing delivery status.
+
+#### Scenario: The recipient is disconnected before the first offer
+
+- **WHEN** a Member sends a Message or lists sent Messages, and the recipient's Worker is disconnected before the first offer
+- **THEN** the response SHALL show that delivery waits for the recipient's machine to connect
+- **AND** waiting for the recipient's first conversation takes precedence over connection status
+
+### Requirement: Wait for confirmation while reconciling a Message
+
+While the Worker is checking the same offer without writing additional input,
+the sent list and lookup SHALL show confirmation pending and the Server SHALL
+withhold the unknown-outcome notification. The existing duplicate-input
+prevention SHALL continue to apply.
+
+#### Scenario: A Receipt arrives during reconciliation
+
+- **WHEN** a Worker reports ongoing read-only reconciliation and the original Message later gets a start Receipt
+- **THEN** the Message shows started and no unknown-outcome notification is created
+
+#### Scenario: Reconciliation ends without confirmation
+
+- **WHEN** a direct offer remains unconfirmed when the check ends or the disconnected Worker's lease lapses, including when no outcome report was received
+- **THEN** the sender can see the unknown outcome and receives at most one notification
+
+#### Scenario: A Message body expires
+
+- **WHEN** a Message body expires without delivery evidence, including an announcement recipient whose offer never started
+- **THEN** the sender receives at most one notification for that delivery
+
+#### Scenario: A Worker reconnects within its lease
+
+- **WHEN** a Worker reconnects before its previous lease lapses and receives a read-only reoffer
+- **THEN** the sent list and lookup show confirmation pending without notifying the sender
+
+#### Scenario: The Codex endpoint stays unavailable on a connected Worker
+
+- **WHEN** the Codex endpoint stays unavailable throughout the delivery time budget for a read-only check
+- **THEN** the Worker makes one last bounded read-only check on its existing heartbeat schedule before reporting an unconfirmed outcome once
+- **AND** the Server preserves any recorded Codex queue acceptance
+- **AND** confirmation from a returning endpoint or a Receipt follows the existing outcome path
+
+### Requirement: Short lookup after a recorded Message write
+
+A recorded Message's terminal response SHALL use its eight-digit lookup reference when available and preserve the sender's Team scope. Uncertain write guidance and JSON SHALL continue to use the original full identifiers.
+
+#### Scenario: A Message is recorded on the sending seat
+
+- **WHEN** the terminal reports a recorded Message with an eight-digit reference
+- **THEN** its lookup command uses that reference and supplies no destination or body
+
+### Requirement: Record verified Claude socket handoff separately from turn start
+
+The Worker SHALL record a Worker-sourced `received` Receipt when it writes
+the complete Delivery frame to the verified Claude Code socket. Turn start
+SHALL still require separate agent-side evidence.
+
+#### Scenario: A complete write reaches a verified socket
+
+- **WHEN** a Worker writes the complete frame to the verified destination socket
+- **THEN** it records `received` once for the admitted Delivery even without a turn-start Receipt
+
+#### Scenario: The Server connection drops before the Receipt is confirmed
+
+- **WHEN** a Worker has written the complete frame and loses its Server connection before recording the Receipt is confirmed
+- **THEN** it retains the Receipt for that Delivery in memory and retries it with the same Command ID on reconnection as the same Node
+- **AND** this retry does not write any input to the socket
+
+#### Scenario: A write can have sent only part of a frame
+
+- **WHEN** a socket write can have sent bytes but the Worker cannot confirm the complete frame was written
+- **THEN** it leaves input unconfirmed and does not resend automatically
+
+#### Scenario: Codex acknowledges queue insertion
+
+- **WHEN** Codex acknowledges queue insertion without evidence of input acceptance
+- **THEN** the Worker does not use the acknowledgement as a Receipt

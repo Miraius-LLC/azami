@@ -12,6 +12,8 @@ revisit_when = "Run the Windows workspace check on the boxed implementation befo
 
 # Message write placement Event lookups
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/message-placement`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/message-placement).
+
 <a id="preregistration"></a>
 
 ## Preregistration

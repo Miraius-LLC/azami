@@ -10,7 +10,7 @@ its first prompt. In a macOS trial, a private App Server accepted an
 enqueue to A after the attached TUI selected B. The new client owns the
 conversation instead of inferring which thread another UI has selected.
 [Windows feasibility record](../support-native-windows-worker/design.md#stage-2-live-identity-trial) ·
-[macOS ordering probe](../own-codex-pane-sessions/design.md#installed-build-ordering-probe)
+[macOS ordering probe](../archive/2026-12-24-own-codex-pane-sessions/design.md#installed-build-ordering-probe)
 
 ## Goals / Non-Goals
 

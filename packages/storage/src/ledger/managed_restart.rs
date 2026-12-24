@@ -243,7 +243,7 @@ impl Storage {
     /// Rejects a stale Worker credential or failed ledger transaction.
     pub async fn claim_managed_restart<G: Send, F: Future<Output = Option<G>> + Send>(
         &self,
-        node: &str,
+        (node, pane): (&str, &str),
         credential: WorkerCredential<'_>,
         launch: &ExitedLaunch,
         live_claim: impl FnOnce(String, SeatBinding) -> F + Send,
@@ -252,8 +252,8 @@ impl Storage {
         let pending = in_ledger!(read.connection(), |db| {
             sqlx::query_scalar::<_, bool>("SELECT EXISTS (
                 SELECT 1 FROM azami_managed_restarts
-                WHERE node_id = $1 AND parent_id = $2 AND exited_session = $3 AND phase = 'reserved')")
-                .bind(node).bind(&launch.parent).bind(&launch.session).fetch_one(db)
+                WHERE node_id = $1 AND parent_id = $2 AND exited_session = $3 AND pane_id = $4 AND phase = 'reserved')")
+                .bind(node).bind(&launch.parent).bind(&launch.session).bind(pane).fetch_one(db)
         })
         .map_err(|_| LedgerError::Read);
         if !read.finish(pending).await? {
@@ -264,8 +264,8 @@ impl Storage {
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
             let Some(mut candidate) = in_ledger!(tx.connection(), |db| {
                 sqlx::query_as::<_, RestartReservation>("SELECT * FROM azami_managed_restarts
-                    WHERE node_id = $1 AND parent_id = $2 AND exited_session = $3 AND phase = 'reserved'")
-                    .bind(node).bind(&launch.parent).bind(&launch.session).fetch_optional(db)
+                    WHERE node_id = $1 AND parent_id = $2 AND exited_session = $3 AND pane_id = $4 AND phase = 'reserved'")
+                    .bind(node).bind(&launch.parent).bind(&launch.session).bind(pane).fetch_optional(db)
             }).map_err(|_| LedgerError::Read)? else {
                 return Ok(None);
             };

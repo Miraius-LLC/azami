@@ -420,21 +420,30 @@ impl Trial {
             return Err(TrialError::Stage("enrollment_origin_already_used"));
         }
 
-        let mut cmd = self.command(&tool("bun")?);
-        cmd.arg(self.repo.join(".config/trial/register.ts"))
-            .arg(binary)
-            .arg(&origin)
-            .arg(&config)
+        let mut request = self.command(binary);
+        request
+            .args(["--lang", "en", "node", "add", &origin, "--executable"])
             .arg(self.root.join("unavailable-worker"));
+        let mut approve = self.command(binary);
+        approve
+            .args(["--lang", "en", "server", "node", "add", "--config"])
+            .arg(&config);
         self.operator_enrollment = Some((binary.to_owned(), origin.clone()));
-        let enrolled = self.checked(&mut cmd, "code_enrollment", None, false)?;
-        let node = std::str::from_utf8(&enrolled)
-            .map_err(|_| TrialError::Stage("enrollment_node"))?
-            .trim()
-            .to_owned();
-        if node.is_empty() || node.lines().count() != 1 {
-            return Err(TrialError::Stage("enrollment_node"));
-        }
+        let node = super::enrollment::enroll(
+            &mut self.processes,
+            &mut request,
+            &mut approve,
+            super::enrollment::ServiceFailure::IsolatedTrial,
+            Instant::now() + Duration::from_secs(25),
+        )
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                TrialError::Interrupted
+            } else {
+                TrialError::Stage("code_enrollment")
+            }
+        })?;
+        self.record("code_enrollment", 0);
         // Runtime has no inherited Herdr selector. Named session, HOME and XDG
         // are private before the server starts, not merely checked afterward.
         let mut cmd = self.herdr();

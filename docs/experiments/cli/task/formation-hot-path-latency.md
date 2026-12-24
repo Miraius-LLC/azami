@@ -32,6 +32,8 @@ anchor = "stopped-pending-wait-replacement"
 
 # Formation and Message hot-path latency
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/hot-path-fixture`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture).
+
 The timing instrumentation and the pending-wait replacement setup were outside develop.
 
 A product A/B candidate was Not measured. Timing and queue attribution depend on the machine and workload.
@@ -125,17 +127,17 @@ workload. There was no optimization build and no product A/B. The HTTP/HTTPS
 control uses the same local endpoint logic and Curl HTTP/1.1. It avoids remote
 DNS, pooling, or the Azami Rustls client.
 
-The [instrumentation](../hot-path-fixture/instrument.ts) applies only to a fresh
+The [instrumentation](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/instrument.ts) applies only to a fresh
 export of the pinned revision. Compile with
 `mise exec -- cargo test --locked -p azami --test cli_smoke --no-run`.
 Set `HOT_TEST_BINARY` to Cargo's printed test executable and
 `HOT_CLI_BINARY` to the matching `target/debug/azami`. Supply PostgreSQL
 server and client binary directories and a new short temporary
-`HOT_DATA_DIR` to [run.sh](../hot-path-fixture/run.sh), under the shared
+`HOT_DATA_DIR` to [run.sh](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/run.sh), under the shared
 heavy-check admission tool where available. The first series uses the
 instrumentation before the final Task-read render and SQL-kind additions.
-[The summarizer](../hot-path-fixture/summarize.ts) computes the tables from
-the recorded boundaries. The [separate connect probe](../hot-path-fixture/connect.ts)
+[The summarizer](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/summarize.ts) computes the tables from
+the recorded boundaries. The [separate connect probe](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/connect.ts)
 uses a self-signed temporary certificate and verifies it with Curl's
 `--cacert`. The original fixture checks output content with its existing
 assertions; new timing markers are kept out of stdout.
@@ -165,8 +167,8 @@ bound. See [poll loop](../../../../apps/azami/src/main.rs#L3180),
 | Result / progress returned | Default waits for Result; text may show fresh Progress on stderr while still waiting. `--progress` also returns on fresh Progress. `--after` suppresses consumed Progress for the same actor and retains Result matching. JSON exits with identity, kind and cursor. |
 | Body available to the coordinator | Run `task read` for the matched Task and use the returned Report identity to select the entry. Wait gets metadata only. The first nonempty report page uses 2 RPCs and 20 SQL exchanges; later pages may be needed in long histories. Expired text can remain unavailable although the Result still matches. |
 
-Timing uses [the supplemental overlay](../hot-path-fixture/watch.ts) and
-[runner](../hot-path-fixture/watch-run.sh) with the same disposable DB setup,
+Timing uses [the supplemental overlay](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/watch.ts) and
+[runner](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/watch-run.sh) with the same disposable DB setup,
 test-profile build and public machine role as above. One warm-up and six
 measured arms across three A/A pairs **per row**. All completed the expected
 Report identity and body checks. One-minute shared load 27.14–28.92.
@@ -190,7 +192,7 @@ dominates these selected arrival phases. Nominal five-second idle cap is
 not a deadline for discovery: remote RTT, SQL and provider delays are
 additional. [Wait originals](../hot-path-fixture/watch-samples.txt), SHA-256
 `1358263cd355869f13ab42e3f2b7707498ea797b90d1e136a4a34608493debd3`.
-[The summarizer](../hot-path-fixture/watch-summary.ts) uses nearest-rank
+[The summarizer](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/watch-summary.ts) uses nearest-rank
 percentiles. The disposable cluster shut down on completion.
 
 **Separate machines and replacement.** The waiter verifies its own seat
@@ -399,13 +401,13 @@ and synthetic fixture procedure are committed.
 
 ### Checksums for accompanying artifacts
 
-- [instrument.ts](../hot-path-fixture/instrument.ts) — SHA-256 `7cd73e34a4589aaef86e8f4d43b9bde643d4bffc43f4313ea8eea7a36c0d7607`.
-- [run.sh](../hot-path-fixture/run.sh) — SHA-256 `ec3b510e0311b8793ca61213ecc9f7475a4868f9fc30758620c0af80a212cb33`.
-- [summarize.ts](../hot-path-fixture/summarize.ts) — SHA-256 `1d6cdaeb03b58f73d5ab3c0032602a4e8bf8899022eb4dab7ba33d2da0831b9c`.
-- [connect.ts](../hot-path-fixture/connect.ts) — SHA-256 `3876369520f0a925ca9eab344740f3a8d3ca6baa777ac92ffc9c0e4b8c0bfe55`.
-- [watch.ts](../hot-path-fixture/watch.ts) — SHA-256 `822cf83787a7df29cfc728837a5cdf4fa27b1bb5edfca1259f1331335667282e`.
-- [watch-run.sh](../hot-path-fixture/watch-run.sh) — SHA-256 `26695230fa94e84a8d3007f53157d0f42eb2d0870faa5a725eb0672ff8037c9f`.
-- [watch-summary.ts](../hot-path-fixture/watch-summary.ts) — SHA-256 `1c4b53dd9185ed87a9b9b27fd33e8f669e74c5bb5674a10c8ad40ad13fd5e7eb`.
+- [instrument.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/instrument.ts) — SHA-256 `7cd73e34a4589aaef86e8f4d43b9bde643d4bffc43f4313ea8eea7a36c0d7607`.
+- [run.sh](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/run.sh) — SHA-256 `ec3b510e0311b8793ca61213ecc9f7475a4868f9fc30758620c0af80a212cb33`.
+- [summarize.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/summarize.ts) — SHA-256 `1d6cdaeb03b58f73d5ab3c0032602a4e8bf8899022eb4dab7ba33d2da0831b9c`.
+- [connect.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/connect.ts) — SHA-256 `3876369520f0a925ca9eab344740f3a8d3ca6baa777ac92ffc9c0e4b8c0bfe55`.
+- [watch.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/watch.ts) — SHA-256 `822cf83787a7df29cfc728837a5cdf4fa27b1bb5edfca1259f1331335667282e`.
+- [watch-run.sh](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/watch-run.sh) — SHA-256 `26695230fa94e84a8d3007f53157d0f42eb2d0870faa5a725eb0672ff8037c9f`.
+- [watch-summary.ts](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/hot-path-fixture/watch-summary.ts) — SHA-256 `1c4b53dd9185ed87a9b9b27fd33e8f669e74c5bb5674a10c8ad40ad13fd5e7eb`.
 
 ## Decision
 

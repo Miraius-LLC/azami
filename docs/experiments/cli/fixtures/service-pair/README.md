@@ -1,5 +1,7 @@
 # Reproduce the service command latency comparison
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/service-pair`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/service-pair).
+
 Start with the [experiment record](../../worker/service-command-latency.md).
 Use a disposable checkout of each measured source, a short private
 results directory, and a Docker context containing a cached PostgreSQL

@@ -52,6 +52,7 @@ test "$line" = /exit
         .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("HOME", directory.path())
+        .env("XDG_RUNTIME_DIR", directory.path())
         .current_dir(directory.path())
         .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
         .stdout(Stdio::from(terminal.slave.try_clone().unwrap()))

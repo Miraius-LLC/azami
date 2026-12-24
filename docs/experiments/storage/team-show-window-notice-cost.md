@@ -10,6 +10,8 @@ revisit_when = "Repeat authorized Team status with retained notices and represen
 
 # Team status window notice read
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/team-show-window-notice-cost`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/team-show-window-notice-cost).
+
 ## Preregistration
 
 Compare deployed baseline `d6257deb8873027823aab0429b4de2a7e4e8c2d5`
@@ -153,7 +155,7 @@ latency criterion.
 
 ## Originals and cleanup
 
-Run [the Bun driver](team-show-window-notice-cost/run.ts) with the
+Run [the Bun driver](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/team-show-window-notice-cost/run.ts) with the
 PostgreSQL 19 bin directory, the two pinned binaries and a new output
 directory, inside a shared-check slot under `taskset -c 8-11`. The
 driver applies [seed.sql](team-show-window-notice-cost/seed.sql) once

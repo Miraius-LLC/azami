@@ -8,7 +8,7 @@ a recipient still needs when given only the delivered Task.
 
 | Original task | Assessment at review | Evidence and disposition |
 | --- | --- | --- |
-| 1.1 | Already met | The executable uses `task write TASK`, `task list`, `team show`, and `member show`. These are the Stage 1 forms. [CLI conventions](../conventions/cli.md#stage-1-command-surface) |
+| 1.1 | Already met | The executable uses `task write TASK`, `task list`, `team show`, and `member show`. These are the Stage 1 forms. [CLI conventions](../conventions/cli.md#command-surface) |
 | 2.1 | Still needed, implemented here | The three-line header identified the recipient and commands. The new localized lines explain scope-first work, receipt handling, actual stdin results, blockers, and unavailable reporting. The complete guarded heredoc lives in the Member skill and getting-started guide. [Delivery renderer](../../apps/worker/src/delivery.rs) |
 | 2.2 | Still needed, implemented here | The bilingual rendering fixture checks the six-line header, quoted observable IDs, exact request bytes and trailing frame with a marker-like body. Existing queue payload-size bounds still apply. [Worker fixtures](../../apps/worker/src/delivery.rs) |
 | 2.3 | Still needed, implemented here | Existing guides explain reporting and optional skills. A new short entry documents what to do from a delivered Task and links to the existing stdin example. [Agent integration](../architecture/agent-and-shell-integration.md#start-from-a-delivered-task) |

@@ -29,6 +29,7 @@ use azami_worker::{
     reconnect::{
         REQUEST_BUDGET, Reply as ReconnectReply, VerifiedReconnect, reply as reconnect_reply,
     },
+    target_resolution,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
@@ -60,8 +61,8 @@ const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
-// Version 9 makes the delivery build part of the required Hello frame.
-const CHILD_VERSION: u32 = 9;
+// Version 10 adds forwarded target lookups to the managed link.
+const CHILD_VERSION: u32 = 10;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -163,6 +164,11 @@ enum ToChild {
         attempt: u64,
         evidence: Box<VerifiedReconnect>,
     },
+    ResolveTargets {
+        attempt: u64,
+        generation: String,
+        request: target_resolution::Request,
+    },
     Stop,
 }
 
@@ -197,6 +203,11 @@ enum FromChild {
         outcome: RetirementOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
         refusal: Option<WorkerRetirementReason>,
+    },
+    ResolvedTargets {
+        attempt: u64,
+        generation: String,
+        targets: Option<Vec<target_resolution::Target>>,
     },
     Reconnected {
         attempt: u64,
@@ -801,10 +812,27 @@ pub(crate) struct HostPlan {
     pub working_directory: PathBuf,
 }
 
-type ReconnectReplies = std::collections::BTreeMap<(String, u64), oneshot::Sender<ReconnectReply>>;
+enum LocalReply {
+    Reconnect(oneshot::Sender<ReconnectReply>),
+    Targets {
+        peer: UnixStream,
+        deadline: tokio::time::Instant,
+    },
+}
+
+impl LocalReply {
+    fn pending(&self) -> bool {
+        match self {
+            Self::Reconnect(reply) => !reply.is_closed(),
+            Self::Targets { deadline, .. } => tokio::time::Instant::now() < *deadline,
+        }
+    }
+}
+
+type LocalReplies = BTreeMap<(String, u64), LocalReply>;
 
 struct DeliveryChild {
-    reconnects: Arc<Mutex<ReconnectReplies>>,
+    reconnects: Arc<Mutex<LocalReplies>>,
     process: Child,
     // The selected executable can be replaced by its package manager. The
     // verified copy pins the exact content for the life of this child.
@@ -877,7 +905,7 @@ async fn probe_child_version(executable: &Path) -> Result<(), Error> {
 fn host_child_link(
     stream: UnixStream,
     observed: AdmissionStatus,
-    incoming_reconnects: Arc<Mutex<ReconnectReplies>>,
+    incoming_reconnects: Arc<Mutex<LocalReplies>>,
     adapter_observation: AdapterObservation,
 ) -> Link<FromChild> {
     Link::new_filtered(stream, move |message| match message {
@@ -896,12 +924,27 @@ fn host_child_link(
             generation,
             reply,
         } => {
-            if let Some(waiting) = incoming_reconnects
+            if let Some(LocalReply::Reconnect(waiting)) = incoming_reconnects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&(generation, attempt))
             {
                 let _ = waiting.send(reply);
+            }
+            None
+        }
+        FromChild::ResolvedTargets {
+            attempt,
+            generation,
+            targets,
+        } => {
+            if let Some(LocalReply::Targets { peer, .. }) = incoming_reconnects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&(generation, attempt))
+                && let Some(targets) = targets
+            {
+                tokio::spawn(target_resolution::reply(peer, targets));
             }
             None
         }
@@ -956,7 +999,7 @@ async fn spawn_child(
     };
     let admission = AdmissionStatus::new();
     let observed = admission.clone();
-    let reconnects = Arc::<Mutex<ReconnectReplies>>::default();
+    let reconnects = Arc::<Mutex<LocalReplies>>::default();
     let incoming_reconnects = Arc::clone(&reconnects);
     let adapter_observation = Arc::default();
     Ok(DeliveryChild {
@@ -1578,6 +1621,7 @@ struct SessionStartHint {
 enum LocalSeatRequest {
     Continuation(VerifiedContinuationUse),
     Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
+    ResolveTargets(String, target_resolution::Request, tokio::net::UnixStream),
 }
 
 pub(crate) async fn run_host(
@@ -1701,6 +1745,13 @@ pub(crate) async fn run_host(
                                     reconnect_reply(peer, result).await;
                                 });
                             }
+                            (LocalHookReport::ResolveTargets(request), _) => {
+                                let _ = uses.try_send(LocalSeatRequest::ResolveTargets(
+                                    child.generation,
+                                    request,
+                                    peer,
+                                ));
+                            }
                             (LocalHookReport::Reconnect(_), None) => {
                                 tokio::spawn(reconnect_reply(peer, ReconnectReply::Unsupported));
                             }
@@ -1756,6 +1807,7 @@ pub(crate) async fn run_host(
             LocalSeatRequest::Reconnect(_, reply) => {
                 let _ = reply.send(ReconnectReply::WorkerUnavailable);
             }
+            LocalSeatRequest::ResolveTargets(_, _, _) => {}
         }
     }
     receipt_task.abort();
@@ -1921,6 +1973,7 @@ async fn serve_host(
                 let generation = match &request {
                     LocalSeatRequest::Continuation(evidence) => &evidence.generation,
                     LocalSeatRequest::Reconnect(evidence, _) => &evidence.generation,
+                    LocalSeatRequest::ResolveTargets(generation, _, _) => generation,
                 };
                 let current = child.as_mut().filter(|current| {
                     current.opened && current.committing.is_none()
@@ -1938,10 +1991,29 @@ async fn serve_host(
                         let key = (evidence.generation.clone(), attempt);
                         {
                             let mut reconnects = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            reconnects.retain(|_, waiting| !waiting.is_closed());
-                            reconnects.insert(key.clone(), reply);
+                            reconnects.retain(|_, waiting| waiting.pending());
+                            reconnects.insert(key.clone(), LocalReply::Reconnect(reply));
                         }
                         if current.link.send(&ToChild::Reconnect { attempt, evidence: Box::new(evidence) }).await.is_err() {
+                            current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+                        }
+                    }
+                    (LocalSeatRequest::ResolveTargets(generation, request, peer), Some(current)) => {
+                        reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
+                        let attempt = reconnect_attempt;
+                        let key = (generation.clone(), attempt);
+                        {
+                            let mut replies = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            replies.retain(|_, waiting| waiting.pending());
+                            if replies.len() >= 8 {
+                                continue;
+                            }
+                            replies.insert(key.clone(), LocalReply::Targets {
+                                peer,
+                                deadline: tokio::time::Instant::now() + target_resolution::BUDGET,
+                            });
+                        }
+                        if current.link.send(&ToChild::ResolveTargets { attempt, generation, request }).await.is_err() {
                             current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
                         }
                     }
@@ -2123,6 +2195,7 @@ async fn child_bridge(
     let adapter = AdapterReport { endpoint };
     let hints = azami_worker::continuation::SessionStartHints::default();
     let mut uses = tokio::task::JoinSet::new();
+    let mut resolutions = tokio::task::JoinSet::new();
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
     let mut pending_open = None;
@@ -2183,6 +2256,11 @@ async fn child_bridge(
                 worker = None;
                 pending_open = Some((connection, open, opened));
             }
+            result = resolutions.join_next(), if !resolutions.is_empty() => {
+                if let Some(Ok(reply)) = result {
+                    link.send(&reply).await?;
+                }
+            }
             result = uses.join_next(), if !uses.is_empty() => {
                 if let Some(Ok(Some((generation, attempt, reply)))) = result {
                     link.send(&FromChild::Reconnected { generation, attempt, reply }).await?;
@@ -2229,6 +2307,18 @@ async fn child_bridge(
                     if let Some(worker) = &worker {
                         hints.schedule_local(worker.generation().into(), Arc::clone(&provider), observation);
                     }
+                }
+                Some(ToChild::ResolveTargets { attempt, generation, request }) => {
+                    let connected = worker.as_ref().is_some_and(|worker| worker.generation() == generation);
+                    let provider = provider.clone();
+                    resolutions.spawn(async move {
+                        let targets = if connected {
+                            timeout(target_resolution::BUDGET, provider.resolve_adapter_targets(&request)).await.ok().and_then(Result::ok)
+                        } else {
+                            Some(Vec::new())
+                        };
+                        FromChild::ResolvedTargets { attempt, generation, targets }
+                    });
                 }
                 Some(ToChild::Reconnect { attempt, evidence }) => {
                     let generation = evidence.generation.clone();

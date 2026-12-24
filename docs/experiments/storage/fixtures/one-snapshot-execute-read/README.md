@@ -1,5 +1,7 @@
 # Reproduce Execute and full-history measurements
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/all-commands-census`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/all-commands-census), [`docs/experiments/storage/fixtures/one-snapshot-execute-read`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/one-snapshot-execute-read).
+
 Use the [census fixture](../../../cli/fixtures/all-commands-census/README.md)
 and the [experiment plan](../../one-snapshot-execute-read.md). Export
 two disposable source archives from the baseline and candidate product

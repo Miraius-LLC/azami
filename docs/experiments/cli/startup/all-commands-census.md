@@ -42,6 +42,8 @@ revisit_when = "Use the expanded history probes and compare the same command cas
 
 # CLI command latency and ledger work
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/all-commands-census`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/all-commands-census), [`docs/experiments/storage/fixtures/idle-history`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/idle-history).
+
 ## Preregistration
 
 Use revision `ec282484`, a release CLI and Server built together, and

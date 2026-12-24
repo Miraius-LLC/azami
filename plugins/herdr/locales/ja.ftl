@@ -16,6 +16,7 @@ herdr-picker-activity-working = 作業中
 herdr-picker-activity-blocked = 人の確認待ち
 herdr-picker-activity-unknown = 不明
 herdr-picker-source-unavailable = この窓からはチームを作成できません。R で席の情報を更新できます。
+herdr-picker-source-observation = Worker がこの窓を確認できませんでした。R を押して読み直してください。
 herdr-picker-edit-help = ↵ 適用
 herdr-picker-review-help = q 戻る
 herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。

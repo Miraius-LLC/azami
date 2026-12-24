@@ -38,6 +38,8 @@ anchor = "routine-member-read-follow-up"
 
 # Committed Team history in read snapshots
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/committed-history-reads`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/committed-history-reads).
+
 ## Preregistration
 
 Compare `65c2816f` with the same source plus read-side history reuse.
@@ -370,7 +372,7 @@ nonempty slices, partition searches, returned Events, and decoded
 SQL rows. This follow-up compares structural counts. No latency or
 throughput conclusion is planned.
 
-The [test overlay](fixtures/committed-history-reads/tail-traversal.ts)
+The [test overlay](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/committed-history-reads/tail-traversal.ts)
 is applied with Bun in a disposable checkout. Pass `contiguous` at
 `ff467d76` or `chunked` at `0aa4da55`, then run the existing
 `shared_history_overlap_postgres` trial in release mode on a fresh,
@@ -432,9 +434,9 @@ PostgreSQL contract tests compare authorization and results against full
 replay across reseating, Team end, eviction, and invalid history. This
 follow-up measures work counts only.
 
-The [overlay](fixtures/committed-history-reads/routine-counts.ts)
+The [overlay](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/committed-history-reads/routine-counts.ts)
 extends the existing `postgres_member_cli_round_trip_budget` fixture.
-Use the [runner](fixtures/committed-history-reads/run-routine-counts.sh)
+Use the [runner](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/committed-history-reads/run-routine-counts.sh)
 with a disposable, separately overlaid checkout per revision, a scratch
 directory, and a PostgreSQL 19 binary directory. Run the overlay from
 the checkout root with Bun. Compare `a7c98f86` and `d0d0a6b5` using the

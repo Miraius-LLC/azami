@@ -1,5 +1,7 @@
 # Reproduce the command census
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/all-commands-census`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/all-commands-census).
+
 Start from the [experiment record](../../startup/all-commands-census.md). Apply
 the measurement overlay to a disposable archive of the baseline.
 

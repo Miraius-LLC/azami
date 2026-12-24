@@ -1,6 +1,8 @@
 //! Private correspondence stored under the existing ledger writer fence.
 
-use azami_formation::message::{MessageBodyError, MessageEndpoint, MessagePlacement, MessageRoute};
+use azami_formation::message::{
+    MessageBodyError, MessageEndpoint, MessagePlacement, MessageRoute, same_message_owner,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::FromRow;
@@ -499,7 +501,12 @@ async fn projected_destination(
         coordinator
     } else {
         let (target_coordinator, target_owner) = message_team_start(tx, target_team).await?;
-        if !route.allows(same_team, owner == target_owner, is_coordinator, sender) {
+        if !route.allows(
+            same_team,
+            same_message_owner(owner.as_deref(), target_owner.as_deref()),
+            is_coordinator,
+            sender,
+        ) {
             return Err(MessageError::DestinationUnavailable);
         }
         target_coordinator

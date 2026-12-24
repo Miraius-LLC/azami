@@ -254,7 +254,7 @@ async fn approve(storage: &Storage, started: &Started) {
     );
 }
 
-async fn check_local_authority(storage: &Storage, current_id: &str) {
+async fn check_local_authority(storage: &Storage) {
     const CLIENT: Digest = [18; 32];
     for (id, candidates) in [
         ("client-only", vec![(Scope::Client, [75; 32])]),
@@ -515,70 +515,6 @@ async fn check_local_authority(storage: &Storage, current_id: &str) {
             .unwrap(),
         None
     );
-
-    assert_eq!(
-        storage
-            .enrolled_client_status(ORIGIN, current_id)
-            .await
-            .unwrap(),
-        ClientStatus::Active
-    );
-    assert_eq!(
-        storage
-            .enrolled_client_status(ORIGIN, "other")
-            .await
-            .unwrap(),
-        ClientStatus::Unknown
-    );
-    assert!(
-        !storage
-            .revoke_enrolled_client(ORIGIN, "other", &OPERATOR)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !storage
-            .revoke_enrolled_client("https://other.example", current_id, &OPERATOR)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !storage
-            .revoke_enrolled_client(ORIGIN, current_id, &CLIENT)
-            .await
-            .unwrap()
-    );
-    assert!(
-        storage
-            .revoke_enrolled_client(ORIGIN, current_id, &OPERATOR)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !storage
-            .revoke_enrolled_client(ORIGIN, current_id, &OPERATOR)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .enrolled_client_status(ORIGIN, current_id)
-            .await
-            .unwrap(),
-        ClientStatus::Revoked
-    );
-    assert!(matches!(
-        call(
-            storage,
-            "revoked-review",
-            Request::ApprovalStatus {
-                authority: CLIENT,
-                handle: &preview.handle
-            }
-        )
-        .await,
-        Err(Refusal::AuthorityRejected),
-    ));
 }
 
 async fn check_changed_approval_authority(storage: &Storage) {
@@ -944,7 +880,7 @@ async fn check_registry(url: &str) {
     db::set_fixture_deadline(&storage, enrolled_id, active.expires_at_ms).await;
 
     check_changed_approval_authority(&storage).await;
-    check_local_authority(&storage, &active.effects[0].credential_id).await;
+    check_local_authority(&storage).await;
 
     let fresh = [90; 32];
     storage

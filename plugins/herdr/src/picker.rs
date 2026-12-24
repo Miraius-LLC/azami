@@ -174,28 +174,6 @@ impl PickerOrigin {
         Ok(result)
     }
 
-    /// Publish the local windows while the caller reads its authorized view.
-    ///
-    /// # Errors
-    /// Returns the reason the source snapshot could not be started.
-    pub async fn load_windows<T>(
-        &self,
-        host: HerdrWorkerHost,
-        deadline: Instant,
-        show: impl Fn(Vec<PickerWindow>, bool),
-        read: impl AsyncFnOnce(Option<SessionId>, HerdrWorkerHost) -> T,
-    ) -> Result<T, PickerSnapshotError> {
-        let snapshot = self
-            .snapshot(&host, deadline, |windows| show(windows, false))
-            .await?;
-        let session = snapshot.source_session().cloned();
-        let (_, result) = tokio::join!(
-            async { show(snapshot.windows(deadline).await, true) },
-            read(session, host),
-        );
-        Ok(result)
-    }
-
     /// Read the picker from the same Herdr socket used by the Worker.
     ///
     /// # Errors
@@ -389,28 +367,6 @@ impl PickerSnapshotError {
             Self::TimedOut => "herdr-picker-read-timeout",
             Self::Unavailable => "herdr-picker-herdr-unavailable",
         }
-    }
-}
-
-/// Verify local selections against the currently running terminal.
-///
-/// # Errors
-/// Returns a popup diagnostic if the observations changed or could not be read.
-pub async fn recheck_selections<'a>(
-    host: &HerdrWorkerHost,
-    node: &str,
-    selected: impl Iterator<Item = &'a panes::Binding>,
-    changed: &'static str,
-) -> Result<(), &'static str> {
-    let seats = selected
-        .filter(|binding| binding.node == node)
-        .map(panes::Binding::selected)
-        .collect::<Vec<_>>();
-    let deadline = Instant::now() + std::time::Duration::from_secs(2);
-    match selected_sessions_match(host, &seats, deadline).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(changed),
-        Err(error) => Err(error.diagnostic()),
     }
 }
 

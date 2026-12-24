@@ -50,8 +50,9 @@ jobs:
         run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh"
       - name: Verify complete release workflow
         run: cargo run --quiet --locked --package xtask -- release-workflow
-      - run: mise exec -- bun test ./.config/release/test-candidate.test.ts
       - run: cargo xtask check-plugin-compatibility
+      - name: Install the external OpenSpec CLI
+        run: npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"
       - name: Run workspace checks with PostgreSQL 19
         env:
           AZAMI_TEST_WORKER_SQLITE_DIR: /dev/shm
@@ -91,5 +92,8 @@ jobs:
       - name: Check the native macOS Keychain
         if: runner.os == 'macOS'
         run: sh .config/release/check-native-keyring.sh
+      - name: Install the external OpenSpec CLI
+        shell: bash
+        run: npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"
       - name: Run native workspace checks
         run: mise exec -- cargo xtask check

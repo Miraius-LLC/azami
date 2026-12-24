@@ -52,7 +52,7 @@ resolution must keep each operation's existing authorization. Names add no
 cross-Team privileges.
 [Directory authorization](../../packages/application/src/team_directory.rs#L38),
 [research](../research/team-names.md#questions-for-design),
-[retained Stage 2 design](../../openspec/changes/rename-run-to-team/design.md#stage-2-retained-design-constraints),
+[retained Stage 2 design](../../openspec/changes/archive/2026-12-24-rename-run-to-team/design.md#stage-2-retained-design-constraints),
 [CLI decision](../adr/0009-object-first-cli.md).
 
 The review uses the December 15 decision to start 0.0.3 with a fresh ledger

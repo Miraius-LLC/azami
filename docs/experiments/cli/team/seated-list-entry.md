@@ -11,6 +11,8 @@ anchor = "results"
 
 # Shared Formation entry for seated lists
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/message-shared-entry`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/message-shared-entry).
+
 ## Preregistration
 
 Compare seated `team list`, `member list --team run:entry-compat`, and
@@ -90,7 +92,7 @@ and removed the disposable PostgreSQL cluster after sampling.
 
 Provide a compatible `psql` and the PostgreSQL 19 Server binary directory
 in `AZAMI_TEST_PG_BIN`. Build the baseline archive with the pinned toolchain
-and use the existing [disposable fixture runner](../../storage/fixtures/message-shared-entry/postgres.sh).
+and use the existing [disposable fixture runner](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/message-shared-entry/postgres.sh).
 
 ```sh
 mkdir -p target/list-baseline-src target/list-baseline-bin
