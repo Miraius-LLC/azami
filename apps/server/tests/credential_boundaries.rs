@@ -51,7 +51,13 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
             .confirm("node", seat, seat, &projection, now, lifetimes)
             .unwrap();
         credentials
-            .issue(authorization, seat, &projection, now)
+            .issue(
+                authorization,
+                ("http://127.0.0.1:1", [0; 32]),
+                seat,
+                &projection,
+                now,
+            )
             .unwrap()
             .unwrap()
     };
@@ -119,7 +125,13 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
             .confirm("node", seat, seat, &projection, now, lifetimes)
             .unwrap();
         credentials
-            .issue(authorization, seat, &projection, now)
+            .issue(
+                authorization,
+                ("http://127.0.0.1:1", [0; 32]),
+                seat,
+                &projection,
+                now,
+            )
             .unwrap()
             .unwrap()
     };
@@ -213,7 +225,13 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     assert!(authorization.authenticate(&binding, &projection, now));
     let mut credentials = MemberCredentials::default();
     let token = credentials
-        .issue(authorization, &binding, &projection, now)
+        .issue(
+            authorization,
+            ("http://127.0.0.1:1", [0; 32]),
+            &binding,
+            &projection,
+            now,
+        )
         .unwrap()
         .unwrap();
     assert!(credentials.authenticate(&token, &binding, &projection, now));
@@ -228,7 +246,13 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     assert!(!credentials.authenticate(&token, &binding, &projection, expiry));
     let refreshed = issue(&projection, expiry);
     let new_token = credentials
-        .issue(refreshed, &binding, &projection, expiry)
+        .issue(
+            refreshed,
+            ("http://127.0.0.1:1", [0; 32]),
+            &binding,
+            &projection,
+            expiry,
+        )
         .unwrap()
         .unwrap();
     assert!(credentials.authenticate(&new_token, &binding, &projection, expiry));
@@ -250,7 +274,13 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     assert!(!credentials.authenticate(&new_token, &binding, &projection, expiry));
     assert!(
         credentials
-            .issue(late_authorization, &binding, &projection, expiry)
+            .issue(
+                late_authorization,
+                ("http://127.0.0.1:1", [0; 32]),
+                &binding,
+                &projection,
+                expiry
+            )
             .unwrap()
             .is_none()
     );
@@ -425,7 +455,13 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
         .unwrap();
     let mut credentials = MemberCredentials::default();
     let member_token = credentials
-        .issue(authorization, &binding, &observations, now)
+        .issue(
+            authorization,
+            ("http://127.0.0.1:1", [0; 32]),
+            &binding,
+            &observations,
+            now,
+        )
         .unwrap()
         .unwrap();
 

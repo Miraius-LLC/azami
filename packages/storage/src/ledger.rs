@@ -1508,6 +1508,7 @@ impl Storage {
             expected_revision,
             binding_is_current: admission.binding_is_current,
             notice,
+            derived_team_credential: admission.derived_team_credential,
         };
         append_command_with_admission(
             self,
@@ -1622,6 +1623,7 @@ impl Storage {
                     intent_digest: None,
                     binding_is_current: Box::new(|_| true),
                     notice: None,
+                    derived_team_credential: None,
                 }),
                 None,
             )
@@ -4342,6 +4344,17 @@ async fn append_in_transaction(
     let run = &first.event.run;
     let content = write.take_content();
     let actor = write.actor();
+    if let CommandWrite::Seating(SeatingPreconditions {
+        derived_team_credential: Some((origin, digest)),
+        ..
+    }) = &write
+    {
+        let node = first
+            .node_id
+            .as_deref()
+            .ok_or(LedgerError::WorkerCredentialRejected)?;
+        crate::workers::require_worker(transaction, node, origin, digest).await?;
+    }
     if let Some(expected) = &first.actor.expected_placement_event {
         let member = match actor {
             Some(SeatingActor::Member { member, .. }) => member,

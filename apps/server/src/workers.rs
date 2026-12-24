@@ -646,6 +646,26 @@ impl WorkerTransport {
         })
     }
 
+    pub(crate) fn member_worker_credential<'a>(
+        &self,
+        context: &'a RequestContext,
+    ) -> Result<(&'a str, crate::config::TokenHash), ConnectError> {
+        let rejected = || MemberAuthFailure::Rejected.rpc_error();
+        let origin = &context
+            .extensions()
+            .get::<RequestOrigin>()
+            .ok_or_else(rejected)?
+            .0;
+        let token = crate::bearer_token(context.headers()).ok_or_else(rejected)?;
+        let digest = self
+            .members
+            .lock()
+            .expect("Member credentials mutex")
+            .worker_digest(token, origin, std::time::Instant::now())
+            .ok_or_else(rejected)?;
+        Ok((origin.as_str(), digest))
+    }
+
     fn member_credential_is_current(&self, token: &SecretString, seat: &MemberBinding) -> bool {
         self.connections
             .with_active_projection(&seat.node_id, |_, projection| {
@@ -1237,38 +1257,33 @@ impl WorkerService for WorkerTransport {
             .into_option()
             .ok_or_else(member_binding_rejected)?;
         let snapshot = self.current_member_seat(&node, binding).await?;
+        let credential = request_credential(&ctx)?;
         let token = self
-            .with_current_member_seat(
-                request_credential(&ctx)?,
-                snapshot,
-                |seat, generation, projection| {
-                    if generation != revision.connection_generation {
-                        return Err(member_binding_rejected());
-                    }
-                    let now = std::time::Instant::now();
-                    let mut members = self.members.lock().expect("Member credentials mutex");
-                    let pending = members
-                        .take_preparation(seat, proof, now)
-                        .map_err(|error| match error {
-                            PreparationRejection::Unrecognized => member_binding_rejected(),
-                            PreparationRejection::Expired => {
-                                ConnectError::permission_denied(MEMBER_PREPARATION_EXPIRED)
-                            }
-                        })?;
-                    if revision.binding_token != pending.revision().opaque_token() {
-                        return Err(member_binding_rejected());
-                    }
-                    let authorization = pending
-                        .confirm(&node, seat, seat, projection, now, self.lifetimes)
-                        .ok_or_else(|| {
-                            ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED)
-                        })?;
-                    members
-                        .issue(authorization, seat, projection, now)
-                        .map_err(|_| registry_unavailable())?
-                        .ok_or_else(member_binding_rejected)
-                },
-            )
+            .with_current_member_seat(credential, snapshot, |seat, generation, projection| {
+                if generation != revision.connection_generation {
+                    return Err(member_binding_rejected());
+                }
+                let now = std::time::Instant::now();
+                let mut members = self.members.lock().expect("Member credentials mutex");
+                let pending = members
+                    .take_preparation(seat, proof, now)
+                    .map_err(|error| match error {
+                        PreparationRejection::Unrecognized => member_binding_rejected(),
+                        PreparationRejection::Expired => {
+                            ConnectError::permission_denied(MEMBER_PREPARATION_EXPIRED)
+                        }
+                    })?;
+                if revision.binding_token != pending.revision().opaque_token() {
+                    return Err(member_binding_rejected());
+                }
+                let authorization = pending
+                    .confirm(&node, seat, seat, projection, now, self.lifetimes)
+                    .ok_or_else(|| ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED))?;
+                members
+                    .issue(authorization, credential, seat, projection, now)
+                    .map_err(|_| registry_unavailable())?
+                    .ok_or_else(member_binding_rejected)
+            })
             .await?;
         let mut header =
             HeaderValue::from_str(token.expose_secret()).map_err(|_| registry_unavailable())?;

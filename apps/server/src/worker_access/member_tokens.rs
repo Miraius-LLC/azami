@@ -12,8 +12,14 @@ use crate::{config::TokenHash, observations::ObservationProjection};
 /// Server-local authorizations indexed by a digest of each opaque bearer.
 #[derive(Default)]
 pub struct MemberCredentials {
-    issued: HashMap<TokenHash, MemberCredentialAuthorization>,
+    issued: HashMap<TokenHash, IssuedMember>,
     prepared: HashMap<TokenHash, PreparedExchange>,
+}
+
+struct IssuedMember {
+    authorization: MemberCredentialAuthorization,
+    origin: String,
+    worker_digest: TokenHash,
 }
 
 struct PreparedExchange {
@@ -31,7 +37,8 @@ impl MemberCredentials {
     pub(crate) fn prune_expired(&mut self, now: Instant) {
         self.prepared
             .retain(|_, preparation| now < preparation.expires_at);
-        self.issued.retain(|_, member| now < member.expires_at);
+        self.issued
+            .retain(|_, member| now < member.authorization.expires_at);
     }
 
     /// Keep concurrent preparations independent until consumption or expiry.
@@ -80,8 +87,19 @@ impl MemberCredentials {
     /// Locate the Run and Member to load before checking a bearer.
     pub(crate) fn binding(&self, token: &SecretString, now: Instant) -> Option<MemberBinding> {
         let digest = token_digest(token.expose_secret());
-        let authorization = self.issued.get(&digest)?;
+        let authorization = &self.issued.get(&digest)?.authorization;
         (now < authorization.expires_at).then(|| authorization.binding.clone())
+    }
+
+    pub(crate) fn worker_digest(
+        &self,
+        token: &str,
+        origin: &str,
+        now: Instant,
+    ) -> Option<TokenHash> {
+        let issued = self.issued.get(&token_digest(token))?;
+        (origin == issued.origin && now < issued.authorization.expires_at)
+            .then_some(issued.worker_digest)
     }
 
     /// Issue a credential while the verified binding is still current.
@@ -94,6 +112,7 @@ impl MemberCredentials {
     pub fn issue(
         &mut self,
         authorization: MemberCredentialAuthorization,
+        (origin, worker_digest): (&str, TokenHash),
         current_seat: &MemberBinding,
         observations: &ObservationProjection,
         now: Instant,
@@ -105,7 +124,11 @@ impl MemberCredentials {
         let digest = token_digest(token.expose_secret());
         match self.issued.entry(digest) {
             Entry::Vacant(entry) => {
-                entry.insert(authorization);
+                entry.insert(IssuedMember {
+                    authorization,
+                    origin: origin.to_owned(),
+                    worker_digest,
+                });
                 Ok(Some(token))
             }
             Entry::Occupied(_) => Ok(None),
@@ -121,9 +144,11 @@ impl MemberCredentials {
         now: Instant,
     ) -> bool {
         let digest = token_digest(token.expose_secret());
-        self.issued
-            .get(&digest)
-            .is_some_and(|member| member.authenticate(current_seat, observations, now))
+        self.issued.get(&digest).is_some_and(|member| {
+            member
+                .authorization
+                .authenticate(current_seat, observations, now)
+        })
     }
 }
 

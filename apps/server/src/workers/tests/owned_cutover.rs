@@ -310,7 +310,13 @@ async fn retired_stock_observation_invalidates_an_issued_member_credential() {
                 .members
                 .lock()
                 .unwrap()
-                .issue(authorized, &binding, projection, now)
+                .issue(
+                    authorized,
+                    ("http://127.0.0.1:1", [0; 32]),
+                    &binding,
+                    projection,
+                    now,
+                )
                 .unwrap()
                 .unwrap()
         })
