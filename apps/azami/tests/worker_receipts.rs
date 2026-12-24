@@ -1264,6 +1264,7 @@ async fn postgres_oversized_codex_payload_is_deferred_before_input() {
 #[cfg(unix)]
 async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     use azami_client::{CreateAssignmentRequest, MemberCredentialBinding, ReadInboxRequest};
+    use azami_worker::{WorkerLifecycle, run_connection_with_worker_and_receipts_observed};
     // Keep both the Codex executable and daemon discovery inside the fixture.
     const QUEUE_MARKER: &str = "AZAMI_TEST_PAYLOAD_QUEUE_MARKER";
     let root = tempfile::tempdir().unwrap();
@@ -1329,16 +1330,25 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let catalog =
         azami_worker::native_input::runtime_catalog(azami_cli::Language::English).unwrap();
     let (stop, stopped) = oneshot::channel();
+    let snapshot_accepted = tokio::sync::Notify::new();
     let (handled, mut handled_offers) = tokio::sync::mpsc::unbounded_channel();
     // Keep the reconnect state out of the shared test future's stack.
-    let worker = Box::pin(azami_worker::run_connection_with_worker_and_receipts(
+    let worker = Box::pin(run_connection_with_worker_and_receipts_observed(
         &client,
         timing,
         Some(Box::new(ReplacementFixtureHost)),
-        async {
-            let _ = stopped.await;
-        },
+        (
+            async {
+                let _ = stopped.await;
+            },
+            |event| {
+                if event == WorkerLifecycle::SnapshotAccepted {
+                    snapshot_accepted.notify_one();
+                }
+            },
+        ),
         async |worker, gate, offer| {
+            let action = offer.action.as_known();
             azami_worker::native_input::handle_offer(
                 &CodexPayloadFixtureHost,
                 &catalog,
@@ -1348,12 +1358,15 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                 Duration::from_secs(5),
             )
             .await?;
-            handled.send(()).unwrap();
+            handled.send(action).unwrap();
             Ok(())
         },
         async || std::future::pending().await,
     ));
     let exercise = async {
+        // Task creation during the initial observation gap uses recovery.
+        // This fixture exercises the initial fenced offer and its deferral Event.
+        snapshot_accepted.notified().await;
         let binding = MemberCredentialBinding {
             run_id: run.0.clone(),
             member_id: "member".into(),
@@ -1361,23 +1374,31 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             session_id: SESSION.into(),
             ..Default::default()
         };
-        let assigned = replacement_fixture_create(
-            &client,
-            &binding,
-            CreateAssignmentRequest {
-                command_id: format!("{}:assign", run.0),
-                run_id: run.0.clone(),
-                member_id: "member".into(),
-                summary: "x".repeat(131_000),
-                acceptance_criteria: vec!["Read the Assignment from inbox".into()],
-                ..Default::default()
-            },
-        )
-        .await;
-        handled_offers
-            .recv()
+        let request = CreateAssignmentRequest {
+            command_id: format!("{}:assign", run.0),
+            run_id: run.0.clone(),
+            member_id: "member".into(),
+            summary: "x".repeat(131_000),
+            acceptance_criteria: vec!["Read the Assignment from inbox".into()],
+            ..Default::default()
+        };
+        use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
+        let prepared = client
+            .clone()
+            .prepare_formation_entry(replacement_fixture_task_prepare(&binding, &request))
             .await
-            .expect("the Worker handles the offer");
+            .unwrap()
+            .expect("shared Formation entry is required");
+        let Reply::CreatedTask(assigned) = prepared.execute(request.into()).await.unwrap() else {
+            panic!("expected the Task creation reply");
+        };
+        assert_eq!(
+            handled_offers
+                .recv()
+                .await
+                .expect("the Worker handles the offer"),
+            Some(azami_client::DeliveryAction::FencedHandOff)
+        );
         let events = storage.read_run_events(&run).await.unwrap();
         assert!(
             !events.iter().any(|event| matches!(
@@ -2348,14 +2369,11 @@ fn assert_worker_reconnect_log(stderr: &str) {
 }
 
 #[cfg(unix)]
-async fn replacement_fixture_create(
-    worker: &Client,
+fn replacement_fixture_task_prepare(
     binding: &azami_client::MemberCredentialBinding,
-    request: azami_client::CreateAssignmentRequest,
-) -> azami_client::CreateAssignmentResponse {
-    use azami_client::formation_entry::{
-        Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result as Reply,
-    };
+    request: &azami_client::CreateAssignmentRequest,
+) -> azami_client::formation_entry::PrepareFormationEntryRequest {
+    use azami_client::formation_entry::{Intent, PrepareFormationEntryRequest};
 
     let intent = Intent::TaskCreate {
         recipient: &request.member_id,
@@ -2363,7 +2381,7 @@ async fn replacement_fixture_create(
         editable_paths: &request.editable_paths,
         acceptance: &request.acceptance_criteria,
     };
-    let prepare = PrepareFormationEntryRequest {
+    PrepareFormationEntryRequest {
         version: 1,
         route: i32::from(intent.route() as u8).into(),
         pane_id: binding.pane_id.clone(),
@@ -2373,7 +2391,18 @@ async fn replacement_fixture_create(
         command_id: request.command_id.clone(),
         payload_digest: intent.payload_digest().to_vec(),
         ..Default::default()
-    };
+    }
+}
+
+#[cfg(unix)]
+async fn replacement_fixture_create(
+    worker: &Client,
+    binding: &azami_client::MemberCredentialBinding,
+    request: azami_client::CreateAssignmentRequest,
+) -> azami_client::CreateAssignmentResponse {
+    use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
+
+    let prepare = replacement_fixture_task_prepare(binding, &request);
     let prepared = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match worker
