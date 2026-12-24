@@ -245,6 +245,10 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
         REVIEW_SESSION,
         Some(observations),
     );
+    let config = fixture.directory.path().join("config");
+    herdr_registration::register(&config);
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap();
     register_worker(&fixture, &operator).await;
     let mut first = worker(&fixture, binary, true);
     let lead = observation(&operator, "fixture coordinator", |row| {

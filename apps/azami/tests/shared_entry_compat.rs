@@ -4736,7 +4736,7 @@ mod fixture_terminal;
 #[path = "fixtures/stock_claude.rs"]
 mod stock_claude;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "bundled-herdr"))]
 #[path = "shared_entry_compat/native_seat_acceptance.rs"]
 mod native_seat_acceptance;
 
