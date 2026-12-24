@@ -136,11 +136,7 @@ pub(super) fn write(
         width,
     )?;
     if scope == "none" {
-        line(&mut output, text(&value["reason"]), width)?;
-        if detailed.is_none() {
-            line(&mut output, &message(language, "receipt-history"), width)?;
-        }
-        return Ok(());
+        return line(&mut output, text(&value["reason"]), width);
     }
     for row in value["members"].as_array().into_iter().flatten() {
         line(&mut output, "", width)?;
@@ -288,8 +284,7 @@ pub(super) fn write(
         }
     }
     let Some(context) = detailed else {
-        line(&mut output, &message(language, "compact-guidance"), width)?;
-        return line(&mut output, &message(language, "compact-history"), width);
+        return line(&mut output, &message(language, "compact-guidance"), width);
     };
     line(&mut output, &message(language, "guidance"), width)?;
     if context.member.is_some() {

@@ -349,8 +349,21 @@ fn write_created_team_result(
 }
 
 fn status_command(run: &str) -> String {
+    status_command_with_format(run, "")
+}
+
+/// Commands that inspect a Receipt use the JSON status view.
+pub fn team_receipt_inspection_command(run: &str) -> String {
+    let short = azami_formation::ShortReference::from_team_id(run).map(|id| id.to_string());
+    status_command_with_format(short.as_deref().unwrap_or(run), "--json ")
+}
+
+fn status_command_with_format(run: &str, format: &str) -> String {
     let separator = if run.starts_with('-') { "-- " } else { "" };
-    format!("azami team show {separator}{}", quote_shell_word(run))
+    format!(
+        "azami team show {format}{separator}{}",
+        quote_shell_word(run)
+    )
 }
 
 /// Read and render the current state of one authorized Run.
@@ -839,6 +852,15 @@ impl RecoveryOutput<'_> {
         detailed: bool,
     ) -> Result<(), Failure> {
         let task = escape_terminal_text(&task_display_id(self.task_id), false);
+        if !detailed && self.state == "stopped" {
+            let text = render_run_message(
+                language,
+                "cli-team-task-delivery-stopped",
+                &[("task", MessageValue::Text(&task))],
+            )
+            .unwrap_or(task);
+            return writeln!(output, "{text}").map_err(Failure::OutputFailed);
+        }
         let delivery = escape_terminal_text(self.current_delivery_id, false);
         let state = escape_terminal_text(self.state, false);
         let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
@@ -971,6 +993,7 @@ async fn write_status(
                 run
             },
             team_name,
+            prioritize_current_recovery: !json,
             ..Default::default()
         })
         .await
@@ -1195,14 +1218,28 @@ fn render_status(
         .unwrap_or_else(|| format!("Vacant Roles: {roles}"));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
+    let current_recovery = |recovery: &&RecoveryOutput<'_>| match recovery.state {
+        "recovered" => false,
+        "stopped" => status.member_overview["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row["open_tasks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|task| task["task_id"] == recovery.task_id)
+            }),
+        _ => true,
+    };
     if let Some(notice) = status.latest_pending_delivery
         && !status
             .cancellation_notices
             .iter()
             .any(|cancel| cancel.delivery_id == notice.delivery_id)
         && !status.delivery_recovery.iter().any(|recovery| {
-            recovery.current_delivery_id == notice.delivery_id
-                && !matches!(recovery.state, "recovered" | "stopped")
+            recovery.current_delivery_id == notice.delivery_id && current_recovery(&recovery)
         })
     {
         let task = task_display_id(notice.task_id);
@@ -1258,27 +1295,21 @@ fn render_status(
     }) {
         notice.write(&mut output, language, false)?;
     }
-    for recovery in status
-        .delivery_recovery
-        .iter()
-        .filter(|recovery| !matches!(recovery.state, "recovered" | "stopped"))
-    {
+    for recovery in status.delivery_recovery.iter().filter(current_recovery) {
         recovery.write(&mut output, language, false)?;
         if recovery.reason_code == "payload_too_large" {
             PAYLOAD_SIZE_GUIDANCE.write(&mut output, language)?;
         }
     }
+    let history = inbox_command(identity, true);
     if status.recovery_details_in_task_list {
-        let command = format!(
-            "azami task list --team={} --all",
-            quote_shell_word(identity)
-        );
+        let command = &history;
         let message = render_run_message(
             language,
             "cli-recovery-more-in-task-list",
-            &[("command", MessageValue::Text(&command))],
+            &[("command", MessageValue::Text(command))],
         )
-        .unwrap_or(command);
+        .unwrap_or_else(|| history.clone());
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     let width = std::env::var("COLUMNS")
@@ -1287,6 +1318,22 @@ fn render_status(
         .filter(|v| *v >= 2)
         .unwrap_or(80);
     crate::run_member_status::write(&status.member_overview, None, &mut output, language, width)?;
+    let receipts = status_command_with_format(identity, "--json ");
+    let guidance = if status.ended {
+        render_run_message(language, "cli-team-ended-receipt-history", &[])
+    } else {
+        render_run_message(
+            language,
+            "cli-team-history",
+            &[
+                ("tasks", MessageValue::Text(&history)),
+                ("receipts", MessageValue::Text(&receipts)),
+            ],
+        )
+    };
+    if let Some(guidance) = guidance {
+        writeln!(output, "{guidance}").map_err(Failure::OutputFailed)?;
+    }
     Ok(())
 }
 
@@ -2177,6 +2224,17 @@ fn valid_task_list_cursor_format(cursor: &str) -> bool {
         })
 }
 
+fn inbox_command(team: &str, all: bool) -> String {
+    let mut command = "azami task list".to_owned();
+    if !team.is_empty() {
+        command.push_str(&format!(" --team={}", quote_shell_word(team)));
+    }
+    if all {
+        command.push_str(" --all");
+    }
+    command
+}
+
 impl InboxArgs {
     /// The opaque cursor from the previous page for this seat.
     pub fn cursor(&self) -> Option<&str> {
@@ -2189,14 +2247,7 @@ impl InboxArgs {
 
     /// Preserve the selected view when continuing a resolved Team context.
     pub fn team_command(&self, team: &str) -> String {
-        let mut command = "azami task list".to_owned();
-        if !team.is_empty() {
-            command.push_str(&format!(" --team={}", quote_shell_word(team)));
-        }
-        if self.all {
-            command.push_str(" --all");
-        }
-        command
+        inbox_command(team, self.all)
     }
 
     /// Check the cursor format and Team selection before opening a connection.
@@ -5201,6 +5252,10 @@ mod team_status_rendering {
                 scope: "run".into(),
                 members: vec![azami_client::RunMemberStatus {
                     member_id: "member-fixture".into(),
+                    open_tasks: vec![azami_client::OpenTaskStatus {
+                        task_id: "open-stopped".into(),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -5208,6 +5263,8 @@ mod team_status_rendering {
             .into(),
             delivery_recovery: [
                 ("retired-delivery", "recovered", "receipt_recorded"),
+                ("open-stopped", "stopped", "task_or_destination_changed"),
+                ("closed-stopped", "stopped", "task_or_destination_changed"),
                 ("deferred-delivery", "waiting", "worker_at_capacity"),
                 (
                     "confirming-delivery",
@@ -5265,6 +5322,11 @@ mod team_status_rendering {
             render_status(response.clone(), &context, &mut output, false, language).unwrap();
             let output = String::from_utf8(output).unwrap();
             assert!(output.contains("member-fixture"), "{output}");
+            let stopped = match language {
+                Language::English => "Task open-stopped: Automatic delivery stopped.",
+                Language::Japanese => "Task open-stopped: 自動配送を停止しました。",
+            };
+            assert!(output.lines().any(|line| line == stopped), "{output}");
             assert!(
                 output
                     .lines()
@@ -5289,6 +5351,7 @@ mod team_status_rendering {
                 "retired-delivery",
                 "confirmed-cancel",
                 "event:receipt",
+                "closed-stopped",
                 "delivery:deferred-delivery",
             ] {
                 assert!(!output.contains(history), "{output}");

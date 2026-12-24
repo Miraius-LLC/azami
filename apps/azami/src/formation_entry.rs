@@ -1092,6 +1092,14 @@ async fn complete_task(
                 word(&request.assignment_id),
                 word(&selected.run),
             )
+        } else if subcommand == "close"
+            && (matches!(
+                &error,
+                azami_client::TaskCompletionError::UnresolvedInput { .. }
+            ) || matches!(&error, azami_client::TaskCompletionError::Client(error)
+                    if error.code() == "delivery_input_lease_active"))
+        {
+            azami_cli::team_receipt_inspection_command(&selected.run)
         } else {
             azami_cli::team_inspection_command(&selected.run)
         };
@@ -2006,6 +2014,15 @@ pub(super) async fn contexts(
     intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Option<PreparedContexts>, Failure> {
+    contexts_with_recovery(team, intent, binding, false).await
+}
+
+pub(super) async fn contexts_with_recovery(
+    team: Option<&str>,
+    intent: Intent<'_>,
+    binding: &mut Option<MemberConnectionBinding>,
+    prioritize_current_recovery: bool,
+) -> Result<Option<PreparedContexts>, Failure> {
     let selector = MemberArgs {
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
@@ -2065,6 +2082,7 @@ pub(super) async fn contexts(
             WireCommand::from(azami_client::ReadRunStatusRequest {
                 run_id: scoped_team,
                 message_recipients_only: recipients_only,
+                prioritize_current_recovery,
                 ..Default::default()
             })
         }

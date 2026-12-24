@@ -21209,6 +21209,10 @@ pub struct ReadRunStatusRequest {
     ///
     /// Field 3: `message_recipients_only`
     pub message_recipients_only: bool,
+    /// Prioritize current recovery for the terminal view while retaining the default history order.
+    ///
+    /// Field 4: `prioritize_current_recovery`
+    pub prioritize_current_recovery: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -21218,6 +21222,7 @@ impl ::core::fmt::Debug for ReadRunStatusRequest {
             .field("run_id", &self.run_id)
             .field("team_name", &self.team_name)
             .field("message_recipients_only", &self.message_recipients_only)
+            .field("prioritize_current_recovery", &self.prioritize_current_recovery)
             .finish()
     }
 }
@@ -21269,6 +21274,9 @@ impl ::buffa::Message for ReadRunStatusRequest {
         if self.message_recipients_only {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if self.prioritize_current_recovery {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -21287,6 +21295,9 @@ impl ::buffa::Message for ReadRunStatusRequest {
         }
         if self.message_recipients_only {
             ::buffa::types::put_bool_field(3u32, self.message_recipients_only, buf);
+        }
+        if self.prioritize_current_recovery {
+            ::buffa::types::put_bool_field(4u32, self.prioritize_current_recovery, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -21327,6 +21338,13 @@ impl ::buffa::Message for ReadRunStatusRequest {
                 )?;
                 self.message_recipients_only = ::buffa::types::decode_bool(buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.prioritize_current_recovery = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -21338,6 +21356,7 @@ impl ::buffa::Message for ReadRunStatusRequest {
         self.run_id.clear();
         self.team_name = ::core::option::Option::None;
         self.message_recipients_only = false;
+        self.prioritize_current_recovery = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -72572,6 +72591,10 @@ pub mod __buffa {
             ///
             /// Field 3: `message_recipients_only`
             pub message_recipients_only: bool,
+            /// Prioritize current recovery for the terminal view while retaining the default history order.
+            ///
+            /// Field 4: `prioritize_current_recovery`
+            pub prioritize_current_recovery: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusRequestView<'a> {
@@ -72633,6 +72656,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.prioritize_current_recovery = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -72665,6 +72697,7 @@ pub mod __buffa {
                     run_id: self.run_id.to_string(),
                     team_name: self.team_name.map(|s| s.to_string()),
                     message_recipients_only: self.message_recipients_only,
+                    prioritize_current_recovery: self.prioritize_current_recovery,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -72690,6 +72723,9 @@ pub mod __buffa {
                 if self.message_recipients_only {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if self.prioritize_current_recovery {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -72711,6 +72747,13 @@ pub mod __buffa {
                     ::buffa::types::put_bool_field(
                         3u32,
                         self.message_recipients_only,
+                        buf,
+                    );
+                }
+                if self.prioritize_current_recovery {
+                    ::buffa::types::put_bool_field(
+                        4u32,
+                        self.prioritize_current_recovery,
                         buf,
                     );
                 }
@@ -72825,6 +72868,13 @@ pub mod __buffa {
             #[must_use]
             pub fn message_recipients_only(&self) -> bool {
                 self.0.reborrow().message_recipients_only
+            }
+            /// Prioritize current recovery for the terminal view while retaining the default history order.
+            ///
+            /// Field 4: `prioritize_current_recovery`
+            #[must_use]
+            pub fn prioritize_current_recovery(&self) -> bool {
+                self.0.reborrow().prioritize_current_recovery
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ReadRunStatusRequestView<'static>>>

@@ -91,7 +91,8 @@ can arrive and start work unexpectedly.
   conversation Claude Code has selected.
 - **For current Team delivery issues**, run `azami team show TEAM`.
   The coordinator or owning Operator can add `--json` for Team-wide
-  Receipt history. Input may have arrived even if
+  Receipt history. The history commands in the terminal view select the
+  same Team when a window has several seats. Input may have arrived even if
   there is no Receipt. Check the original Task's state with the coordinator.
   While acceptance is uncertain, avoid resending input or repeating work.
 

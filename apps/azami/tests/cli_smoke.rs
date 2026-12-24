@@ -11199,7 +11199,7 @@ mod worker_connection {
         assert_eq!(report["retry_safe"], false);
         assert_eq!(
             report["next_commands"],
-            serde_json::json!([format!("azami team show '{run}'")])
+            serde_json::json!([format!("azami team show --json '{run}'")])
         );
         assert_eq!(report["retry_same_command"], repeat_close);
         for (output, wait, retry) in [
@@ -12096,6 +12096,35 @@ mod worker_connection {
         assert!(multiple.status.success(), "{multiple:?}");
         let contexts: serde_json::Value = serde_json::from_slice(&multiple.stdout).unwrap();
         assert_eq!(contexts["result"]["contexts"].as_array().unwrap().len(), 2);
+        let shown =
+            invoke_with_format("lead-pane", &["--lang", "en"], &["team", "show", run], None)
+                .await
+                .unwrap();
+        assert!(shown.status.success(), "{shown:?}");
+        let shown = String::from_utf8(shown.stdout).unwrap();
+        let (tasks, receipts) = shown
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("History: ")
+                    .and_then(|commands| commands.split_once(" / "))
+            })
+            .unwrap_or_else(|| panic!("{shown}"));
+        assert_eq!(tasks, "azami task list --team='member-cli' --all");
+        assert_eq!(receipts, "azami team show --json 'member-cli'");
+        for command in [tasks, receipts] {
+            let args: Vec<_> = command
+                .split_ascii_whitespace()
+                .skip(1)
+                .map(|argument| argument.replace('\'', ""))
+                .collect();
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            let response = invoke_seated("lead-pane", &args).await.unwrap();
+            assert!(response.status.success(), "{command}: {response:?}");
+            let response: serde_json::Value = serde_json::from_slice(&response.stdout).unwrap();
+            let contexts = response["result"]["contexts"].as_array().unwrap();
+            assert_eq!(contexts.len(), 1, "{command}: {response}");
+            assert_eq!(contexts[0]["actor"]["team_id"], run, "{command}");
+        }
         let narrowed = invoke_seated("lead-pane", &["task", "list", "--team", follow_run])
             .await
             .unwrap();

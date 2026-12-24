@@ -9,3 +9,15 @@ Terminal Team status SHALL show unresolved delivery issues, including deferred d
 - **WHEN** one attempt has a recorded Receipt and another still needs confirmation or recovery
 - **THEN** Team status shows the unresolved attempt and omits the recovered history from text
 - **AND** authorized Team status JSON still contains the delivery evidence
+
+#### Scenario: Historical recovery rows fill the first page
+
+- **WHEN** confirmed rows would fill the recovery limit ahead of unresolved work
+- **THEN** the existing terminal read prioritizes unresolved work before applying that limit
+- **AND** a stopped delivery for an open Task remains visible
+
+#### Scenario: The caller needs a Receipt
+
+- **WHEN** Team status points to history or an unresolved Task closure points to a Receipt
+- **THEN** the suggested commands select the same Team
+- **AND** the Receipt command uses JSON
