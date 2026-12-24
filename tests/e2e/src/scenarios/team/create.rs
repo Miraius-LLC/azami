@@ -46,9 +46,12 @@ pub async fn adds(a: &mut Member, b: &mut Member, team: &str) -> Result<String> 
     let id = response["result"]["added"][0]["member_id"]
         .as_str()
         .ok_or_else(|| io::Error::other(format!("Missing new Member ID: {response}")))?;
-    for member in [a, b] {
+    for (member, recipient) in [(a, id), (b, "lead")] {
         let listed = member.invoke(&["member", "list", team], None).await?;
-        assert!(listed.to_string().contains(id), "{listed}");
+        let recipients = listed["result"]["contexts"][0]["message_recipient_ids"]
+            .as_array()
+            .ok_or_else(|| io::Error::other(format!("Missing Message recipients: {listed}")))?;
+        assert!(recipients.iter().any(|id| id == recipient), "{listed}");
     }
     Ok(id.into())
 }
