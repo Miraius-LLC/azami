@@ -28,6 +28,9 @@ fn main() -> ExitCode {
         azami_e2e::providers::list();
         for scenario in SCENARIOS {
             print!("{scenario}");
+            if scenario.starts_with("task/") {
+                print!("\t@members");
+            }
             if scenario.starts_with("member/") || *scenario == "team/close" {
                 print!("\t@substitute");
             }

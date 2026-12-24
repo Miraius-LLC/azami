@@ -137,7 +137,7 @@ fn list_scenarios() {
     println!("{TEAM_CREATE}\t@substitute");
     println!("{WORKER_RESTART}\t@substitute");
     for scenario in TASK_ACTIONS {
-        println!("{scenario}\t@substitute");
+        println!("{scenario}\t@substitute\t@members");
     }
     for scenario in MESSAGE_ACTIONS {
         print!("{scenario}");

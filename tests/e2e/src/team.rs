@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::Member;
-use crate::{Result, counts::TEAM_WINDOWS, trace::Signal};
+use crate::{Result, trace::Signal};
 
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
@@ -97,59 +97,40 @@ impl<'a, C> Seat<'a, C> {
     }
 }
 
-/// Verify the Team from the coordinator's window and two seated Member windows.
+/// Verify the Team from its coordinator and each seated Member.
 /// Scenes supply the coordinator first. Each invocation writes fresh probe text.
-pub async fn assert_team_alive<C: Conversation>(
+pub async fn assert_team_alive<'a, C: Conversation + 'a>(
     team: TeamCheck<'_, C>,
-    mut seats: [Seat<'_, C>; TEAM_WINDOWS],
+    mut seats: impl AsMut<[Seat<'a, C>]>,
 ) -> Result<()> {
+    let seats = seats.as_mut();
+    if seats.len() < 2 {
+        return Err(io::Error::other("the Team check needs a coordinator and a Member").into());
+    }
     println!("CHECK team_alive BEGIN");
-    step("membership", membership(&team, &mut seats).await)?;
+    step("membership", membership(&team, seats).await)?;
 
     let probe = Uuid::new_v4().simple().to_string();
-    let [a, b, c] = &mut seats;
-    let messages = [
-        (
-            0,
-            1,
-            step(
-                "messages",
-                send(team.team, a, b, &format!("{probe}-a-b")).await,
-            )?,
-        ),
-        (
-            1,
-            0,
-            step(
-                "messages",
-                send(team.team, b, a, &format!("{probe}-b-a")).await,
-            )?,
-        ),
-        (
-            1,
-            2,
-            step(
-                "messages",
-                send(team.team, b, c, &format!("{probe}-b-c")).await,
-            )?,
-        ),
-        (
-            2,
-            1,
-            step(
-                "messages",
-                send(team.team, c, b, &format!("{probe}-c-b")).await,
-            )?,
-        ),
-    ];
-    let work = step("tasks", task(team.team, a, b, &probe).await)?;
+    let mut messages = Vec::new();
+    for right in 1..seats.len() {
+        let left = right - 1;
+        let (before, after) = seats.split_at_mut(right);
+        let (a, b) = (&mut before[left], &mut after[0]);
+        let sent = send(team.team, a, b, &format!("{probe}-{left}-{right}")).await;
+        messages.push((left, right, step("messages", sent)?));
+        let sent = send(team.team, b, a, &format!("{probe}-{right}-{left}")).await;
+        messages.push((right, left, step("messages", sent)?));
+    }
+    let (lead, members) = seats.split_at_mut(1);
+    let (lead, reviewer) = (&mut lead[0], &mut members[0]);
+    let work = step("tasks", task(team.team, lead, reviewer, &probe).await)?;
     step(
         "clear outcome",
-        outcome(team.team, &mut seats, &messages, &work).await,
+        outcome(team.team, seats, &messages, &work).await,
     )?;
     step(
         "separation",
-        separation(team, &mut seats, &messages, &work).await,
+        separation(team, seats, &messages, &work).await,
     )?;
     println!("CHECK team_alive PASS");
     Ok(())
@@ -157,7 +138,7 @@ pub async fn assert_team_alive<C: Conversation>(
 
 async fn membership<C: Conversation>(
     expected: &TeamCheck<'_, C>,
-    seats: &mut [Seat<'_, C>; TEAM_WINDOWS],
+    seats: &mut [Seat<'_, C>],
 ) -> Result<()> {
     let team = expected.team;
     let directory = seats[0]
@@ -187,7 +168,7 @@ async fn membership<C: Conversation>(
             && result["vacant_role_ids"]
                 .as_array()
                 .is_none_or(Vec::is_empty),
-        "expected an open Team with exactly three occupied roles",
+        "expected an open Team with the supplied occupied roles",
     )?;
     let coordinator = seats[0]
         .conversation
@@ -394,7 +375,7 @@ type Route = (usize, usize, Message);
 
 async fn outcome(
     team: &str,
-    seats: &mut [Seat<'_, impl Conversation>; TEAM_WINDOWS],
+    seats: &mut [Seat<'_, impl Conversation>],
     messages: &[Route],
     task: &Work,
 ) -> Result<()> {
@@ -459,7 +440,7 @@ async fn outcome(
 
 async fn separation<C: Conversation>(
     team: TeamCheck<'_, C>,
-    seats: &mut [Seat<'_, C>; TEAM_WINDOWS],
+    seats: &mut [Seat<'_, C>],
     messages: &[Route],
     task: &Work,
 ) -> Result<()> {
@@ -499,7 +480,7 @@ async fn separation<C: Conversation>(
 }
 
 fn confined<C: Conversation>(
-    seats: &[Seat<'_, C>; TEAM_WINDOWS],
+    seats: &[Seat<'_, C>],
     other_windows: &[&C],
     recipient: usize,
     contains: impl Fn(&C) -> Result<bool>,

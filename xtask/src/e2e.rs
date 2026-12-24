@@ -20,7 +20,7 @@ mod inventory;
 use counts::{CONFIDENCE_RUNS, DEFAULT_JOBS, QUICK_RUNS, REAL_RUNS};
 use inventory::{Installed, Tool};
 
-const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents NAME[,NAME...]] [--real | --substitute] [--jobs N] [--runs N | --stage quick|confidence|release]";
+const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents NAME[,NAME...]] [--real | --substitute] [--jobs N] [--members N] [--runs N | --stage quick|confidence|release]";
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     match Options::parse(args).and_then(|options| check(&options)) {
@@ -38,6 +38,7 @@ struct Options {
     azami: Option<PathBuf>,
     agents: Option<Vec<String>>,
     jobs: usize,
+    members: usize,
     plans: Vec<Plan>,
 }
 
@@ -73,9 +74,11 @@ impl Options {
             azami: None,
             agents: None,
             jobs: DEFAULT_JOBS,
+            members: counts::MEMBER_WINDOWS,
             plans: Vec::new(),
         };
         let (mut ledger, mut mode, mut runs, mut stage, mut jobs) = (None, None, None, None, None);
+        let mut members = None;
         let invalid = || io::Error::other(USAGE);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -95,6 +98,9 @@ impl Options {
                 "--substitute" if mode.is_none() => mode = Some("substitute"),
                 "--runs" if runs.is_none() => runs = Some(positive(args.next(), "--runs")?),
                 "--jobs" if jobs.is_none() => jobs = Some(positive(args.next(), "--jobs")?),
+                "--members" if members.is_none() => {
+                    members = Some(positive(args.next(), "--members")?);
+                }
                 "--stage" if stage.is_none() => {
                     stage = Some(args.next().ok_or_else(invalid)?);
                 }
@@ -107,8 +113,8 @@ impl Options {
                 _ => return Err(invalid()),
             }
         }
-        if stage.is_some() && runs.is_some() {
-            return Err(io::Error::other("--stage defines --runs"));
+        if stage.is_some() && (runs.is_some() || members.is_some()) {
+            return Err(io::Error::other("--stage defines --runs and --members"));
         }
         let plan = |ledger: &str, mode, runs, repeat_core_only, mixed_only| Plan {
             ledger: ledger.into(),
@@ -119,6 +125,13 @@ impl Options {
         };
         let runs = runs.unwrap_or(QUICK_RUNS);
         options.jobs = jobs.unwrap_or(DEFAULT_JOBS);
+        options.members = members.unwrap_or(counts::MEMBER_WINDOWS);
+        if options.members < counts::MEMBER_WINDOWS {
+            return Err(io::Error::other(format!(
+                "--members requires at least {}",
+                counts::MEMBER_WINDOWS
+            )));
+        }
         options.plans = match stage.as_deref() {
             None => vec![
                 plan("sqlite", "substitute", runs, false, false),
@@ -315,11 +328,16 @@ fn check(options: &Options) -> io::Result<bool> {
             }
             let mut distinct = false;
             let mut substitute = false;
+            let mut sized = false;
             let mut events = Vec::new();
             for event in fields {
                 match event {
                     "@distinct" => {
                         distinct = true;
+                        continue;
+                    }
+                    "@members" => {
+                        sized = true;
                         continue;
                     }
                     "@substitute" => {
@@ -345,13 +363,14 @@ fn check(options: &Options) -> io::Result<bool> {
             if selector.is_none_or(|filter| {
                 matches!(filter, "--list" | "--help") || matches_selector(scenario, filter)
             }) {
-                selected.push((
+                selected.push(Scenario {
                     suite,
-                    scenario.to_owned(),
-                    events.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                    name: scenario.into(),
+                    events: events.into_iter().map(str::to_owned).collect(),
                     distinct,
                     substitute,
-                ));
+                    sized,
+                });
             }
         }
     }
@@ -372,10 +391,19 @@ fn check(options: &Options) -> io::Result<bool> {
         println!(
             "Agents: {names} (--agents NAME[,NAME...]); use --real or --substitute to select a mode."
         );
-        for (suite, name, events, distinct, substitute) in selected {
+        for Scenario {
+            suite,
+            name,
+            events,
+            distinct,
+            substitute,
+            sized,
+        } in selected
+        {
             let distinct = if distinct { " | distinct agents" } else { "" };
             let substitute = if substitute { " | substitute only" } else { "" };
-            println!("{name}\t{}{distinct}{substitute}", suite.label());
+            let members = if sized { " | supports --members" } else { "" };
+            println!("{name}\t{}{distinct}{substitute}{members}", suite.label());
             for event in events {
                 println!("  {event}");
             }
@@ -432,7 +460,10 @@ fn check(options: &Options) -> io::Result<bool> {
         print_tool("PostgreSQL 19", probe);
     }
     print_machine();
-    println!("Jobs: {}", options.jobs);
+    println!(
+        "Jobs: {} | Requested Members: {}",
+        options.jobs, options.members
+    );
     let running = Instant::now();
     let mut prepared = Vec::new();
     for plan in &options.plans {
@@ -442,6 +473,7 @@ fn check(options: &Options) -> io::Result<bool> {
             postgres.as_ref(),
             &active,
             requested.is_some(),
+            options.members,
             plan,
         ));
     }
@@ -510,8 +542,11 @@ fn check(options: &Options) -> io::Result<bool> {
                 } else {
                     let executable = azami.display().to_string().replace('\'', "'\\''");
                     let agents = scene.agents_argument();
+                    let members = scene
+                        .members
+                        .map_or_else(String::new, |count| format!(" --members {count}"));
                     eprintln!(
-                        "  cargo xtask e2e {} --azami '{executable}' --ledger {} --{} --agents {agents}",
+                        "  cargo xtask e2e {} --azami '{executable}' --ledger {} --{} --agents {agents}{members}",
                         scene.name, plan.ledger, plan.mode,
                     );
                 }
@@ -559,7 +594,14 @@ fn check(options: &Options) -> io::Result<bool> {
     Ok(all_passed)
 }
 
-type Scenario<'a> = (&'a Suite, String, Vec<String>, bool, bool);
+struct Scenario<'a> {
+    suite: &'a Suite,
+    name: String,
+    events: Vec<String>,
+    distinct: bool,
+    substitute: bool,
+    sized: bool,
+}
 
 struct Scheduled<'a> {
     suite: &'a Suite,
@@ -570,6 +612,7 @@ struct Scheduled<'a> {
     group: [Agent<'a>; 2],
     runs: usize,
     controlled: bool,
+    members: Option<usize>,
 }
 
 impl Scheduled<'_> {
@@ -591,6 +634,9 @@ impl Scheduled<'_> {
                 "AZAMI_E2E_CONTROLLED",
                 if self.controlled { "1" } else { "0" },
             );
+        if let Some(members) = self.members {
+            command.env("AZAMI_E2E_MEMBERS", members.to_string());
+        }
         for (tool, installed) in self.group {
             command.env(&tool.override_key, &installed.path);
         }
@@ -695,6 +741,7 @@ fn prepare<'a>(
     postgres: Option<&io::Result<Installed>>,
     active: &[Agent<'a>],
     explicit: bool,
+    requested_members: usize,
     plan: &Plan,
 ) -> (&'static str, Vec<Scheduled<'a>>, usize) {
     let groups = groups(active, plan, explicit);
@@ -706,7 +753,15 @@ fn prepare<'a>(
     let database = postgres.filter(|_| plan.ledger == "postgres");
     let mut planned = Vec::new();
     let mut skipped = 0;
-    for (suite, name, events, distinct, substitute) in selected {
+    for Scenario {
+        suite,
+        name,
+        events,
+        distinct,
+        substitute,
+        sized,
+    } in selected
+    {
         let mut reasons = Vec::new();
         if !cfg!(any(target_os = "linux", target_os = "macos")) {
             reasons.push("the scenario runner requires Unix controlling terminals".into());
@@ -733,8 +788,18 @@ fn prepare<'a>(
             let team = group
                 .map(|group| format!("{},{}", group[0].0.executable, group[1].0.executable))
                 .unwrap_or_else(|| "none".into());
+            let members = sized.then_some(requested_members);
+            let windows = members.map_or_else(
+                || "Members: fixed by scene".into(),
+                |members| {
+                    format!(
+                        "Members: {members} | Team windows: {}",
+                        members as u128 + counts::COORDINATOR_WINDOWS as u128,
+                    )
+                },
+            );
             let context = format!(
-                "{name} | {} | {ledger} | {} | agents {team}",
+                "{name} | {} | {ledger} | {} | agents {team} | {windows}",
                 suite.label(),
                 plan.mode,
             );
@@ -771,6 +836,7 @@ fn prepare<'a>(
                 group: *group,
                 runs,
                 controlled,
+                members,
             });
         }
     }
@@ -1207,6 +1273,10 @@ mod tests {
         assert_eq!(parse(&["--substitute"])?.plans.len(), 2);
         assert!(parse(&["--real", "--substitute"]).is_err());
         assert!(parse(&["--jobs", "0"]).is_err());
+        assert_eq!(parse(&[])?.members, counts::MEMBER_WINDOWS);
+        assert!(parse(&["--members", "1"]).is_err());
+        assert!(parse(&["--stage", "quick", "--members", "3"]).is_err());
+        assert_eq!(parse(&["--members", "3"])?.members, 3);
         assert_eq!(parse(&["--stage", "quick", "--jobs", "16"])?.jobs, 16);
         Ok(())
     }
