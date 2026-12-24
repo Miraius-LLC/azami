@@ -13,6 +13,9 @@ mod pairing_terminal;
 #[path = "support/socket.rs"]
 mod socket_fixture;
 
+#[path = "support/skill_discovery.rs"]
+mod skill_discovery;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -26,12 +29,14 @@ use serde_json::Value;
 fn setup_root() -> tempfile::TempDir {
     // setup_env puts the receipt socket's runtime directory under this root.
     #[cfg(unix)]
-    return tempfile::Builder::new()
+    let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
     #[cfg(not(unix))]
-    tempfile::tempdir().unwrap()
+    let root = tempfile::tempdir().unwrap();
+    skill_discovery::isolate_skill_discovery(root.path());
+    root
 }
 
 fn env(root: &Path, agents: &[&str]) -> Command {
