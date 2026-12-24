@@ -434,10 +434,10 @@ impl Provider {
 
 pub(crate) fn stage_real(world: &World) -> Result<()> {
     let team = available(AgentMode::Real)?;
-    for provider in PROVIDERS.iter().filter(|provider| {
-        team.iter()
-            .any(|selected| std::ptr::eq(*provider, *selected))
-    }) {
+    for provider in PROVIDERS
+        .iter()
+        .filter(|provider| team.iter().any(|selected| provider.id == selected.id))
+    {
         if let Some(stage) = provider.stage_real {
             stage(world, &provider.real_executable()?)?;
         }
