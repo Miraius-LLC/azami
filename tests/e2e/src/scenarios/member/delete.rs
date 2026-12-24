@@ -45,7 +45,11 @@ pub async fn delete_from_fixture(
             a.await_target_labels(&[label]).await?;
             label.to_owned()
         }
-        None => ready_target(&world, &mut b).await?,
+        None => {
+            // The coordinator still has authority to find the former Member's window.
+            a.await_target_id(&pane).await?;
+            pane.clone()
+        }
     };
     let replacement = replace_member(&mut a, &team, &destination).await?;
     assert_ne!(replacement, original);

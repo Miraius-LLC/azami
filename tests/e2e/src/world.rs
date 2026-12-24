@@ -1285,6 +1285,16 @@ impl Member {
         .await
     }
 
+    pub(crate) async fn await_target_id(&mut self, id: &str) -> Result<()> {
+        self.await_inventory(self.deadline, |targets| {
+            targets
+                .iter()
+                .any(|target| target["target_id"] == id)
+                .then_some(())
+        })
+        .await
+    }
+
     async fn await_inventory<T>(
         &mut self,
         deadline: Instant,
