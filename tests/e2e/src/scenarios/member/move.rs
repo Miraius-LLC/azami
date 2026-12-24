@@ -74,6 +74,7 @@ enum Incident {
 pub(crate) async fn replace_agents(
     binary: &Path,
     peer: &Path,
+    coordinator: &Provider,
     source: &Provider,
     destination: &Provider,
 ) -> Result<()> {
@@ -95,7 +96,7 @@ pub(crate) async fn replace_agents(
             continue;
         }
         println!("RUN {case}");
-        match replace_agent(binary, peer, source, destination, incident).await {
+        match replace_agent(binary, peer, coordinator, source, destination, incident).await {
             Ok(()) => println!("PASS {case}"),
             Err(error) => {
                 clean = false;
@@ -112,6 +113,7 @@ pub(crate) async fn replace_agents(
 async fn replace_agent(
     binary: &Path,
     peer: &Path,
+    coordinator: &Provider,
     source: &Provider,
     destination: &Provider,
     incident: Incident,
@@ -132,9 +134,9 @@ async fn replace_agent(
         (source.start(&world, "old").await?, None)
     };
     let mut windows = [
-        destination.start(&world, "lead").await?,
+        coordinator.start(&world, "lead").await?,
         old,
-        destination.start(&world, "observer").await?,
+        source.start(&world, "observer").await?,
     ];
     let team = SeatedTeam::create(&world, &mut windows, "replacement").await?;
     let checked = check_replacement(
@@ -448,7 +450,7 @@ pub(crate) async fn resume_elsewhere(
     let mut windows = [
         coordinator.start(&world, "lead").await?,
         source.start(&world, "original").await?,
-        coordinator.start(&world, "observer").await?,
+        source.start(&world, "observer").await?,
     ];
     let team = SeatedTeam::create(&world, &mut windows, "resume-elsewhere").await?;
     let [mut lead, mut old, observer] = windows;

@@ -132,7 +132,7 @@ async fn exercise(
     let mut windows = [
         sender.start(world, "coordinator").await?,
         reviewer,
-        sender.start(world, "verifier").await?,
+        recipient.start(world, "verifier").await?,
     ];
     let team = SeatedTeam::create(world, &mut windows, "restart-team").await?;
     let [lead, reviewer, verifier] = &mut windows;

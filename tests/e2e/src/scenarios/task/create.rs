@@ -63,7 +63,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
     };
 
     let mut lead = coordinator.start(world, "lead").await?;
-    let mut verifier = coordinator.start(world, "verifier").await?;
+    let mut verifier = recipient.start(world, "verifier").await?;
     lead.await_targets(2).await?;
     let verifier_target = ready_target(world, &mut verifier).await?;
     let team = starts_team(&mut lead, "first-task").await?;

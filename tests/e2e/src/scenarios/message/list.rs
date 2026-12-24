@@ -195,11 +195,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     use crate::providers;
 
     let available = providers::available(world.agents())?;
-    let receiving_provider = super::receipt_provider(&available)?;
-    let lead_provider = available
-        .iter()
-        .find(|provider| !std::ptr::eq(**provider, receiving_provider))
-        .ok_or_else(|| io::Error::other("Message list needs two providers"))?;
+    let [lead_provider, receiving_provider] = available.as_slice() else {
+        return Err(io::Error::other("Runner did not assign the Message seats").into());
+    };
     let mut lead = lead_provider.start(world, "lead").await?;
     let mut reviewer = receiving_provider.start(world, "reviewer").await?;
     let mut author = super::start_author_with_held_receipts(receiving_provider, world).await?;
