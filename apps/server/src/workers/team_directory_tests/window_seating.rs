@@ -1943,16 +1943,39 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
 #[tokio::test]
 async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinator() {
+    sqlite_pending_window_notice(false).await;
+}
+
+#[tokio::test]
+async fn pending_window_notice_recovers_after_writer_contention() {
+    sqlite_pending_window_notice(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_pending_window_notice_retries_only_addressing() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_pending_window_notice(database.url(), Some(false)).await;
+}
+
+async fn sqlite_pending_window_notice(contended: bool) {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
+    check_pending_window_notice(sqlite_fixture.url(), contended.then_some(true)).await;
+    sqlite_fixture
+        .close()
+        .expect("remove the closed SQLite fixture");
+}
+
+async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use futures_util::StreamExt as _;
 
     let render: crate::WindowTaskNoticeRenderer =
         |_, _, _, _, tasks| Some(format!("Window closed during {}", tasks[0].0));
-    Fixture::with_notice_renderer(sqlite_fixture.url(), Some(render)).await.run(async |fixture| {
+    Fixture::with_notice_renderer(url, Some(render)).await.run(async |fixture| {
     let transport = &fixture.transport;
     let lifecycle = &transport.lifecycle;
     let run = RunId("run:pending-window-notice".into());
@@ -2196,7 +2219,56 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
         },
     )
     .await;
-    observe("replacement", 2, vec![pane("other"), pane("lead")]).await;
+    let observer = observe("replacement", 2, vec![pane("other"), pane("lead")]);
+    if let Some(contended) = retry {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dispatch = &transport.direct_dispatch;
+        let pause_attempt = || {
+            let (seen, waiting) = tokio::sync::oneshot::channel();
+            *dispatch.before_pending_window_notice.lock().unwrap() = Some(seen);
+            waiting
+        };
+        let first = pause_attempt();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let ((), first) = tokio::time::timeout_at(deadline, async {
+            tokio::join!(observer, async { first.await.unwrap() })
+        }).await.unwrap();
+        let ordinary_dispatches = dispatch.node_dispatches.load(Relaxed);
+        let second = pause_attempt();
+        let first_failure = async {
+            first.resume.send(()).unwrap();
+            let (started, succeeded) = tokio::time::timeout_at(deadline, first.finished).await.unwrap().unwrap();
+            assert!(!succeeded);
+            started
+        };
+        use azami_storage::test_fixtures::{reject_pending_window_notice, with_fixture_writer_lock};
+        let first_start = if contended {
+            let started = with_fixture_writer_lock(&transport.storage, first_failure).await.unwrap();
+            reject_pending_window_notice(&transport.storage, true).await.unwrap();
+            started
+        } else {
+            reject_pending_window_notice(&transport.storage, true).await.unwrap();
+            first_failure.await
+        };
+        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        let second = tokio::time::timeout_at(deadline, second).await.unwrap().unwrap();
+        let third = pause_attempt();
+        second.resume.send(()).unwrap();
+        let (second_start, succeeded) = tokio::time::timeout_at(deadline, second.finished).await.unwrap().unwrap();
+        assert!(!succeeded);
+        assert!(second_start.duration_since(first_start) >= Duration::from_millis(200));
+
+        let third = tokio::time::timeout_at(deadline, third).await.unwrap().unwrap();
+        assert_eq!(dispatch.node_dispatches.load(Relaxed), ordinary_dispatches);
+        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        reject_pending_window_notice(&transport.storage, false).await.unwrap();
+        third.resume.send(()).unwrap();
+        let (third_start, succeeded) = tokio::time::timeout_at(deadline, third.finished).await.unwrap().unwrap();
+        assert!(succeeded);
+        assert!(third_start.duration_since(second_start) >= Duration::from_millis(400));
+    } else {
+        observer.await;
+    }
     let notice = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
         .await
         .expect("seating the coordinator wakes the original notice")
@@ -2208,7 +2280,8 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
     );
     assert_eq!(notice.member_id, "returned-lead");
     assert_eq!(notice.message.body, "Window closed during task:work");
-    release.send(()).unwrap();
+    release.resume.send(()).unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(2), release.finished).await.unwrap().unwrap().1);
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
         .read_status(&operator, &run)
@@ -2226,9 +2299,6 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
         1
     );
     }).await;
-    sqlite_fixture
-        .close()
-        .expect("remove the closed SQLite fixture");
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

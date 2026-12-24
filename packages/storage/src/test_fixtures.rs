@@ -639,6 +639,49 @@ pub async fn hide_fixture_seated_windows(storage: &Storage, hide: bool) {
     tx.finish(Ok(())).await.unwrap();
 }
 
+/// Reject pending notice removal after its Message has been written in the transaction.
+///
+/// # Errors
+/// Returns a storage error if the disposable fixture cannot change the trigger.
+pub async fn reject_pending_window_notice(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let outcome = match tx.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            let statement = if reject {
+                "CREATE TRIGGER reject_fixture_window_notice
+                 BEFORE DELETE ON azami_pending_window_notices
+                 BEGIN SELECT RAISE(FAIL, 'fixture rejects window notice'); END"
+            } else {
+                "DROP TRIGGER reject_fixture_window_notice"
+            };
+            sqlx::raw_sql(statement)
+                .execute(connection)
+                .await
+                .map(|_| ())
+        }
+        LedgerConnection::Postgres(connection) => {
+            let statement = if reject {
+                "CREATE FUNCTION reject_fixture_window_notice() RETURNS trigger LANGUAGE plpgsql
+                 AS 'BEGIN RAISE EXCEPTION ''fixture rejects window notice''; END;';
+                 CREATE TRIGGER reject_fixture_window_notice
+                 BEFORE DELETE ON azami_pending_window_notices
+                 FOR EACH ROW EXECUTE FUNCTION reject_fixture_window_notice();"
+            } else {
+                "DROP TRIGGER reject_fixture_window_notice ON azami_pending_window_notices;
+                 DROP FUNCTION reject_fixture_window_notice();"
+            };
+            sqlx::raw_sql(statement)
+                .execute(connection)
+                .await
+                .map(|_| ())
+        }
+    };
+    tx.finish(outcome.map_err(|_| LedgerError::Write)).await
+}
+
 /// Inject a failure after insertion of an automatic rebind in the SQLite fixture.
 pub async fn reject_fixture_observed_rebind(
     storage: &Storage,

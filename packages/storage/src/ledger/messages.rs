@@ -106,6 +106,8 @@ pub enum MessageError {
     Page,
     #[error("the Message capacity limit was reached")]
     Capacity,
+    #[error("the Message ledger record is invalid")]
+    InvalidRecord,
     #[error("the Message ledger operation failed")]
     Storage,
     #[error("the Message commit could not be confirmed")]
@@ -121,6 +123,9 @@ impl From<LedgerError> for MessageError {
             LedgerError::MemberObservationUnavailable => Self::ObservationUnavailable,
             LedgerError::ContainsSecret => Self::Secret,
             LedgerError::CommandConflict => Self::Conflict,
+            LedgerError::EventKindUnavailable
+            | LedgerError::InvalidEvent
+            | LedgerError::InvalidCommand => Self::InvalidRecord,
             _ => Self::Storage,
         }
     }

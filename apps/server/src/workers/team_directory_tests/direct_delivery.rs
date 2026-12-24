@@ -5233,7 +5233,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
         let after_dispatch = tokio::time::timeout(Duration::from_secs(1), gate.lock())
             .await.expect("window notices must not hold the dispatch gate");
         drop(after_dispatch);
-        release_notice.send(()).unwrap();
+        release_notice.resume.send(()).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
 
         pending_at_restart = send(&replacement).await;
