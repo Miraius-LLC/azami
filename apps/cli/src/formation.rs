@@ -599,7 +599,7 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
             delivery_id: &notice.delivery_id,
             task_id: &notice.assignment_id,
             reason: None,
-            reason_code: "handoff_outcome_unknown",
+            reason_code: "awaiting_handoff",
             guidance: render_run_message(Language::English, PENDING_DELIVERY_GUIDANCE, &[]),
             next_commands: None,
             detail: None,
@@ -863,10 +863,11 @@ impl RecoveryOutput<'_> {
             ("reason", MessageValue::Text(&reason)),
             ("next", MessageValue::Text(&next)),
         ];
-        let message_key = if reason_code == "report_recorded_input_unconfirmed" {
-            "cli-task-list-reported-input-unconfirmed"
-        } else {
-            "cli-delivery-recovery"
+        let message_key = match reason_code {
+            "report_recorded_input_unconfirmed" => "cli-task-list-reported-input-unconfirmed",
+            "awaiting_input_confirmation" => "cli-task-input-awaiting-confirmation",
+            "input_outcome_unknown" => "cli-task-input-outcome-unknown",
+            _ => "cli-delivery-recovery",
         };
         let message = render_run_message(language, message_key, &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
@@ -4029,6 +4030,44 @@ mod tests {
         assert_eq!(json["result"]["report_id"], "report:fixture");
         assert_eq!(json["result"]["delivery_stage"], "not_registered");
         assert!(json["result"].get("next_commands").is_none());
+    }
+
+    #[test]
+    fn task_list_distinguishes_confirmation_from_expired_input() {
+        use super::Language;
+
+        for (language, confirming, unknown) in [
+            (
+                Language::English,
+                "Awaiting input confirmation",
+                "Input outcome unknown",
+            ),
+            (Language::Japanese, "入力の確認待ち", "入力結果が不明"),
+        ] {
+            for (state, reason, expected, absent) in [
+                (
+                    "confirming_input",
+                    "awaiting_input_confirmation",
+                    confirming,
+                    unknown,
+                ),
+                ("uncertain", "input_outcome_unknown", unknown, confirming),
+            ] {
+                let summary = azami_client::DeliveryRecoverySummary {
+                    task_id: "task:fixture".into(),
+                    state: state.into(),
+                    reason_code: reason.into(),
+                    ..Default::default()
+                };
+                let mut output = Vec::new();
+                super::RecoveryOutput::from(&summary)
+                    .write(&mut output, language)
+                    .unwrap();
+                let text = String::from_utf8(output).unwrap();
+                assert!(text.contains(expected), "{text}");
+                assert!(!text.contains(absent), "{text}");
+            }
+        }
     }
 
     #[test]

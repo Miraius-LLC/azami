@@ -305,7 +305,8 @@ the Task open until the coordinator closes it. Use `--all` to include closed
 and canceled work, and `--json` to read scope and acceptance criteria.
 
 Team show and Task list with `--all` display the Receipts available to the authenticated
-actor. Native submission can leave the input outcome unknown. For a
+actor. Admitted input shows `confirming_input` while it awaits confirmation.
+If the reservation expires without confirmation, the result becomes unknown. For a
 native Delivery, the Worker can report `turn_started` from `agent_hook`
 after the agent hook evidence matches the bound native session and
 Delivery correlation token. The JSON fields `stage_code` and `source_code` give stable English
@@ -316,7 +317,8 @@ Each is either `null` or an object with `seconds` and `nanos`. Use
 `after_team_end` flag marks Receipts recorded after Team end.
 
 Delivery notices include a stable English `reason_code` in JSON. Pending
-input uses `handoff_outcome_unknown`. A deferral can include
+handoff uses `awaiting_handoff`. Admitted input uses
+`awaiting_input_confirmation` until confirmed or expired. A deferral can include
 `non_submission` with `route_code` and `reason_code`. A recorded
 abandonment uses `coordinator_reported_unknown_outcome` or
 `operator_reported_unknown_outcome` for an explicit command. The author's
@@ -331,7 +333,7 @@ available. For a Claude Code session socket on Linux or macOS, the
 Worker must be able to verify socket ownership for the intended session.
 If `non_submission` is present, its route and reason distinguish an expired
 deadline, a session mismatch, an unavailable adapter, and a refusal before
-input. For `handoff_outcome_unknown`, inspect Receipts for the same Delivery
+input. For `input_outcome_unknown`, inspect Receipts for the same Delivery
 before taking another write action. Under Claude Code's default inbound
 policy, each Azami Delivery to a `bypassPermissions` pane needs its own
 approval in Claude Code. If the target pane shows a held peer message for
@@ -700,8 +702,13 @@ longer has a seat on the Team. This form requires an updated Server.
 
 Use `azami message list` to see the latest 20 recipients of Messages
 sent from your current Member seat. An announcement has one row per recipient.
-Each row shows when the delivery last changed and whether it is waiting, handed
-off to the window, started, or unknown. An older delivery may be unconfirmed
+Each row shows when the delivery last changed and whether it is waiting,
+awaiting confirmation, handed off to the window, started, or unknown.
+While the Worker checks the original offer, the list and lookup show
+`awaiting_confirmation`. If the Worker disconnects and its connection lease
+lapses, the next maintenance sweep can mark the outcome unknown and notify
+the sender.
+An older delivery may be unconfirmed
 in this list when its input was permitted but the list finds no receipt. The
 body preview is limited to its first 240 bytes and is omitted once the body
 expires.

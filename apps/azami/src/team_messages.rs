@@ -704,6 +704,43 @@ mod tests {
     }
 
     #[test]
+    fn message_confirmation_pending_has_the_same_label_in_lookup_and_list() {
+        let page = SentTeamMessagePage {
+            messages: vec![azami_client::team_messages::SentTeamMessage {
+                receipt: TeamMessageReceipt {
+                    delivery_stage: Some("awaiting_confirmation".into()),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (language, expected) in [
+            (Language::English, "Awaiting confirmation"),
+            (Language::Japanese, "確認待ち"),
+        ] {
+            assert_eq!(
+                render_message_notice(
+                    language,
+                    Some("awaiting_confirmation"),
+                    "pending",
+                    None,
+                    false
+                ),
+                expected
+            );
+            let mut output = Vec::new();
+            write_sent(&mut output, &page, false, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(expected), "{output}");
+            for unwanted in ["Unknown", "Ask the recipient", "分からない", "送り直さず"] {
+                assert!(!output.contains(unwanted), "{output}");
+            }
+        }
+    }
+
+    #[test]
     fn sent_output_renders_one_line_per_recipient_and_reports_the_remaining_count() {
         let mut page = SentTeamMessagePage {
             messages: vec![azami_client::team_messages::SentTeamMessage {

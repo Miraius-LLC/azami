@@ -25,6 +25,32 @@ pub(super) enum DirectOfferOutcome {
 }
 
 impl WorkerTransport {
+    pub(crate) async fn sweep_disconnected_messages(&self, now: Instant) {
+        let Some(protected) = self.connections.workers_with_direct_lease(now) else {
+            return;
+        };
+        match self
+            .storage
+            .notice_disconnected_messages(&protected, async {
+                // Keep generation publication outside the notice transaction.
+                let guard = self.connections.create_observations.read().await;
+                self.connections
+                    .workers_with_direct_lease(now)
+                    .map(|protected| (guard, protected))
+            })
+            .await
+        {
+            Ok(senders) => {
+                for sender in senders {
+                    self.wake_direct(sender);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not settle disconnected Message confirmations")
+            }
+        }
+    }
+
     pub(super) async fn notice_lost_windows(
         &self,
         node: &str,
@@ -1396,18 +1422,22 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
             );
-        let codex_unknown = message
-            && request.outcome.as_known() == Some(DirectDeliveryOutcome::InputUnknown)
-            && matches!(
-                reported_route,
-                Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
-            );
-        let offer_outcome = if !failed {
-            DirectOfferOutcome::HandedOff
-        } else if codex_unknown && request.reconciliation_pending.unwrap_or(true) {
-            DirectOfferOutcome::ReconcilingCodex
-        } else {
-            DirectOfferOutcome::Failed
+        let (outcome, offer_outcome) = match outcome {
+            DirectMessageOutcome::InputUnknown(_)
+                if message
+                    && request.reconciliation_pending == Some(true)
+                    && matches!(
+                        reported_route,
+                        Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
+                    ) =>
+            {
+                (
+                    DirectMessageOutcome::ReconcilingCodex,
+                    DirectOfferOutcome::ReconcilingCodex,
+                )
+            }
+            _ if !failed => (outcome, DirectOfferOutcome::HandedOff),
+            _ => (outcome, DirectOfferOutcome::Failed),
         };
         let Some((_, gate)) = self.connections.direct_gate(&node) else {
             return Err(ConnectError::failed_precondition(

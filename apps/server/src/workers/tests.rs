@@ -3901,6 +3901,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         let automatic = DeliveryId("automatic-expiry".into());
         let automatic_bind = prepare_delivery(&automatic, [9; 32], false).await;
         admit(&automatic, &automatic_bind).await;
+        let admitted = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(
+            admitted
+                .delivery_recovery_summaries()
+                .iter()
+                .any(|summary| summary.current_delivery_id == automatic.0
+                    && summary.state == "confirming_input"
+                    && summary.reason_code == "awaiting_input_confirmation")
+        );
         let receipt_wins = DeliveryId("receipt-wins-expiry".into());
         let receipt_bind = prepare_delivery(&receipt_wins, [11; 32], false).await;
         admit(&receipt_wins, &receipt_bind).await;
@@ -4006,6 +4015,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             competing.sweep(&restarted, due)
         );
         let settled = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(settled.delivery_recovery_summaries().iter().any(|summary| {
+            summary.current_delivery_id == automatic.0
+                && summary.state == "uncertain"
+                && summary.reason_code == "input_outcome_unknown"
+        }));
         assert!(!settled.has_unresolved_delivery_input(&automatic));
         assert!(settled.delivery_receipts(&automatic).is_empty());
         assert!(!settled.delivery_is_pending(&automatic));

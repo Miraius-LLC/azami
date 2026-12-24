@@ -151,7 +151,6 @@ cli-delivery-reason = { $reason ->
     [awaiting_handoff] waiting for handoff evidence
     [receipt_recorded] matching handoff evidence is recorded
     [recovery_unavailable] required Worker or Ledger reader support is unavailable
-    [handoff_outcome_unknown] the handoff outcome is unknown
     [worker_unavailable] the Worker is unavailable
     [worker_offline] the destination Worker is disconnected
     [worker_maintenance] the Worker paused delivery for maintenance
@@ -186,8 +185,7 @@ cli-delivery-non-submission-reason = { $reason ->
 cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pending: { cli-delivery-reason }.
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
-    Check Receipts for this Delivery. Do not resend based on silence.
-    If the outcome is still unresolved, the Server records it after the input reservation and grace period expire.
+    Wait for confirmation before resending. If the reservation and grace period expire without confirmation, the Server records an unknown outcome.
     Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and the agent conversation open there. Check the Worker log to learn why input could not be sent.
@@ -621,6 +619,8 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
 cli-delivery-recovery-next = Next check (Unix ms; — means unscheduled): { $time }.
 cli-delivery-recovery-capacity = Queued for automatic recovery.
 cli-task-list-reported-input-unconfirmed = Task { $task }: Delivery { $delivery }, attempt { $attempt }: Report recorded (automatic input unconfirmed). Do not resend or enter the Task again.
+cli-task-input-awaiting-confirmation = Task { $task }: Awaiting input confirmation
+cli-task-input-outcome-unknown = Task { $task }: Input outcome unknown. Do not resend.
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Canceled Task { $task }{ $scope }
@@ -920,6 +920,7 @@ cli-message-connection = The operation could not obtain a valid server reply. Ch
 cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
 cli-message-delivery-waiting = Waiting
+cli-message-delivery-awaiting-confirmation = Awaiting confirmation
 cli-message-delivery-handed-off = Handed off to the window
 cli-message-delivery-codex-queued = Accepted into the Codex queue
 cli-message-delivery-codex-awaiting-pickup = Waiting for the conversation to start reading it

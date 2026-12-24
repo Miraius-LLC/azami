@@ -151,7 +151,6 @@ cli-delivery-reason = { $reason ->
     [awaiting_handoff] 引き渡しの証拠を待っています
     [receipt_recorded] 一致する引き渡しの証拠を記録しました
     [recovery_unavailable] 必要な Worker または Ledger reader の対応がありません
-    [handoff_outcome_unknown] 引き渡し結果が不明です
     [worker_unavailable] Worker を利用できません
     [worker_offline] 届け先の Worker が接続していません
     [worker_maintenance] Worker はメンテナンスのため配送受付を一時停止しています
@@ -186,8 +185,7 @@ cli-delivery-non-submission-reason = { $reason ->
 cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ cli-delivery-reason }。
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
-    この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
-    結果が未解決なら、入力の予約期限と猶予期間の満了後に Server が結果を不明として記録します。
+    確認を待ってください。予約期限と猶予期間が過ぎても確認できなければ、Server が結果を不明として記録します。
     手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で届け先のペインと、そこで開いているエージェントの会話を確認してください。入力を送れなかった理由は Worker のログで確認できます。
@@ -621,6 +619,8 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
 cli-delivery-recovery-next = 次回確認（Unix ms、— は予定なし）: { $time }。
 cli-delivery-recovery-capacity = 順番待ちです。元の配送を自動で再確認します。
 cli-task-list-reported-input-unconfirmed = Task { $task }: Delivery { $delivery }、試行 { $attempt }: Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。
+cli-task-input-awaiting-confirmation = Task { $task }: 入力の確認待ち
+cli-task-input-outcome-unknown = Task { $task }: 入力結果が不明です。再送しないでください。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
 worker-task-cancellation = 取り消した Task { $task }{ $scope }
@@ -920,6 +920,7 @@ cli-message-connection = 有効なサーバー応答を確認できませんで�
 cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
+cli-message-delivery-awaiting-confirmation = 確認待ち
 cli-message-delivery-handed-off = 窓に渡した
 cli-message-delivery-codex-queued = Codex の列に入れました
 cli-message-delivery-codex-awaiting-pickup = 会話が読み始めるのを待っています

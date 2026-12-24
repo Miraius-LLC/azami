@@ -1891,8 +1891,8 @@ printf '%s\n' '{"id":2,"result":{}}'
                 .iter()
                 .find(|summary| summary.current_delivery_id == delivery)
                 .expect("the sender can inspect the submitted delivery");
-            assert_eq!(current.state, "uncertain");
-            assert_eq!(current.reason_code, "input_outcome_unknown");
+            assert_eq!(current.state, "confirming_input");
+            assert_eq!(current.reason_code, "awaiting_input_confirmation");
         }
     };
     tokio::select! {

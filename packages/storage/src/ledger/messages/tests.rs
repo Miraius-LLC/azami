@@ -1675,6 +1675,20 @@ async fn formation_messages_use_each_committed_seat(storage: &Storage) {
 
 async fn contract(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
+    Box::pin(async {
+        let writer = storage.begin_ledger_write().await.unwrap();
+        let notices = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            storage
+                .notice_disconnected_messages(&[], std::future::ready(None::<((), Vec<String>)>)),
+        )
+        .await
+        .expect("an empty sweep must not wait for the writer")
+        .unwrap();
+        assert!(notices.is_empty());
+        writer.finish(Ok(())).await.unwrap();
+    })
+    .await;
     let _reader = storage.register_ledger_reader().await.unwrap();
     worker(&storage, "node-a", 1).await;
     worker(&storage, "node-b", 2).await;
@@ -2559,11 +2573,12 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         .unwrap()
         .unwrap();
     let receipt = storage
-        .submit_announcement(
+        .submit_direct_announcement(
             AnnouncementScope::Member(lead.scope()),
             &id,
             BODY,
             || Ok(()),
+            &|_| false,
         )
         .await
         .unwrap();
@@ -2643,6 +2658,88 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
                 .is_empty()
         );
     }
+
+    let delivery = format!("delivery:{}", original.receipt.id);
+    let window = "announcement-expiry-window";
+    storage
+        .remember_direct_window(
+            node,
+            &other.binding.pane_id,
+            &other.binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .claim_direct_offer(
+                &delivery,
+                node,
+                window,
+                &other.binding.session_id,
+                &other.placement.seat.member,
+                "abcd0123",
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let (_, early_notice, _) = storage
+        .record_direct_message_outcome(
+            &delivery,
+            node,
+            (window, None),
+            other.scope().credential,
+            DirectMessageOutcome::ReconcilingCodex,
+        )
+        .await
+        .unwrap();
+    assert!(early_notice.is_none());
+    let unoffered = storage
+        .message_inbox(different_pane.scope(), None, None)
+        .await
+        .unwrap();
+    let [unoffered] = unoffered.messages.as_slice() else {
+        panic!("expected one unoffered announcement");
+    };
+    let unoffered = format!("delivery:{}", unoffered.receipt.id);
+    assert_eq!(
+        crate::test_fixtures::direct_input_evidence(storage, &unoffered)
+            .await
+            .unwrap(),
+        (0, false, None)
+    );
+    for id in [&delivery, &unoffered] {
+        crate::test_fixtures::expire_fixture_message(storage, id)
+            .await
+            .unwrap();
+    }
+    let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
+    assert_eq!(
+        notified
+            .iter()
+            .filter(
+                |sender| sender.team == lead.team() && sender.member == lead.placement.seat.member
+            )
+            .count(),
+        2
+    );
+    for id in [&delivery, &unoffered] {
+        let notice = format!("non-delivery:{id}");
+        assert!(
+            crate::test_fixtures::direct_input_evidence(storage, &notice)
+                .await
+                .is_ok()
+        );
+    }
+    assert!(
+        storage
+            .sweep_messages_with_notices()
+            .await
+            .unwrap()
+            .1
+            .is_empty()
+    );
 }
 
 async fn announcement_notices_share_a_binding(storage: &Storage) {

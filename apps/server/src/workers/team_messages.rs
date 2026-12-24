@@ -191,6 +191,7 @@ impl WorkerTransport {
                                         .to_owned()
                                 })
                                 .unwrap_or(item.stage);
+                            let reason = item.reason.filter(|_| stage != "awaiting_confirmation");
                             SentTeamMessage {
                                 receipt: TeamMessageReceipt {
                                     message_id: item.message_id,
@@ -200,7 +201,7 @@ impl WorkerTransport {
                                     recipient_member_id: item.recipient.member.0,
                                     accepted_unix_ms: item.accepted_ms,
                                     delivery_stage: Some(stage),
-                                    notice_reason: item.reason,
+                                    notice_reason: reason,
                                     ..Default::default()
                                 }
                                 .into(),
@@ -440,13 +441,9 @@ impl WorkerTransport {
         stage: &'a str,
         awaiting_outcome: Option<(&str, &str)>,
     ) -> &'a str {
-        if awaiting_outcome.is_some_and(|(node, delivery)| {
-            self.connections.has_unresolved_direct_offer(node, delivery)
-        }) {
-            "waiting"
-        } else {
-            stage
-        }
+        awaiting_outcome
+            .and_then(|(node, delivery)| self.connections.live_direct_stage(node, delivery))
+            .unwrap_or(stage)
     }
 }
 
