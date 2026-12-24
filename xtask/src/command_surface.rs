@@ -456,7 +456,7 @@ mod tests {
             "locales/en.ftl",
             "apps/cli/assets/skills/a/SKILL.md",
             "apps/worker/src/delivery.rs",
-            "openspec/changes/archive/2026-12-24-rename-run-to-team/design.md",
+            "openspec/changes/rename-run-to-team/design.md",
         ] {
             assert!(included(path, current), "{path}");
         }
