@@ -211,8 +211,8 @@ keep its logs when it fails.
    decision. The scene stays as it was.
 
 Before trusting a new check, break the behavior it guards and see it fail.
-A run that selects no scene fails. Report passed, failed and skipped scenes
-separately.
+A run that selects no scene fails. A required scene that cannot run is a
+failure with a reason.
 
 ## Keep the basic workflow passing
 
@@ -226,11 +226,37 @@ Every scene that passes the baseline must keep passing. If a change makes
 one fail, remove that change from the integration. Track an existing
 failure with the step where it will be fixed.
 
+## How many times
+
+The shared counts live in `tests/e2e/src/counts.rs`.
+
+| Stage | Runs per selected scene |
+| --- | --- |
+| `quick` (default) | One run with substitutes and SQLite |
+| `confidence` | Five runs with substitutes and SQLite |
+| `release` | Confidence, then real agents with SQLite (three runs for creation, Messages, Tasks and restart or replacement scenes, one for other scenes), plus one substitute run with PostgreSQL 19 |
+
+Use `--runs N` with an explicit or default Ledger and agent mode to run that
+combination a fixed number of times. Use 20 consecutive runs after fixing an
+intermittent failure. Every scheduled run must pass. Four passes out of five
+is a failure. Each run starts a fresh scene and no run is retried.
+
+| Inside a scene | Count |
+| --- | --- |
+| Team | One coordinator and two Members, with one neighboring Team when separation is at risk |
+| Compose, close, and rebuild | Three rounds |
+| Restart or replacement | Three rounds |
+| Messages | Ten sequential, fourteen concurrent, thirteen overlapping replies |
+| Tasks | Three sequential, two concurrent to separate Members, one arriving during work |
+
 ## Run it
 
 ```sh
 cargo xtask e2e --list            # names every scene
-cargo xtask e2e                   # runs all of them
+cargo xtask e2e                   # runs all of them once
+cargo xtask e2e --stage confidence
+cargo xtask e2e --stage release
+cargo xtask e2e team/create --runs 20
 cargo xtask e2e member            # runs one noun
 cargo xtask e2e member/add        # runs one scene
 cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --agents real

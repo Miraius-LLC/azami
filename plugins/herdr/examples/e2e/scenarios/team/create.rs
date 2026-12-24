@@ -8,6 +8,7 @@ use std::{
 
 use azami_e2e::{
     Member, Result, World,
+    counts::{MEMBER_WINDOWS, NEIGHBOR_TEAMS, REBUILD_ROUNDS, TEAM_WINDOWS},
     providers::Provider,
     team::{Seat, TeamCheck, assert_team_alive},
     world::formation::starts_team,
@@ -15,6 +16,8 @@ use azami_e2e::{
 use serde_json::Value;
 
 use crate::real::Session;
+
+const MEMBER_ROLES: [&str; MEMBER_WINDOWS] = ["first", "second"];
 
 const OLD_MESSAGE: &str = "Message recorded before the Herdr panes were replaced.";
 
@@ -38,7 +41,7 @@ pub(super) async fn run(
             let other_team = neighbor.form("neighbor").await?;
             println!("Formed the neighboring Team");
             let mut closed_teams = Vec::new();
-            for round in 1..=3 {
+            for round in 1..=REBUILD_ROUNDS {
                 let team = main.form("reform").await?;
                 let previous: Vec<_> = closed_teams.iter().map(String::as_str).collect();
                 if round == 1 {
@@ -59,7 +62,7 @@ pub(super) async fn run(
                     neighbor.capture(&world, &host, &other_team).await;
                     return Err(error);
                 }
-                if round == 3 {
+                if round == REBUILD_ROUNDS {
                     let recipient = format!("id={}", team.members[0]);
                     main.lead.member.sends_to(&recipient, OLD_MESSAGE).await?;
                     main.members[0]
@@ -142,12 +145,12 @@ pub(super) async fn run(
 
 struct TeamPanes {
     lead: Window,
-    members: [Window; 2],
+    members: [Window; MEMBER_WINDOWS],
 }
 
 struct FormedTeam {
     id: String,
-    members: [String; 2],
+    members: [String; MEMBER_WINDOWS],
 }
 
 impl TeamPanes {
@@ -184,7 +187,7 @@ impl TeamPanes {
         eprintln!("Worker status at {timestamp}: {node:?}");
     }
 
-    fn labels(&self) -> [&str; 3] {
+    fn labels(&self) -> [&str; TEAM_WINDOWS] {
         [
             &self.lead.label,
             &self.members[0].label,
@@ -225,12 +228,7 @@ impl TeamPanes {
     async fn form(&mut self, name: &str) -> Result<FormedTeam> {
         let team = starts_team(&mut self.lead.member, name).await?;
         let mut members = [String::new(), String::new()];
-        for ((window, role), member_id) in self
-            .members
-            .iter()
-            .zip(["first", "second"])
-            .zip(&mut members)
-        {
+        for ((window, role), member_id) in self.members.iter().zip(MEMBER_ROLES).zip(&mut members) {
             let selection = format!("{role}@{}", window.label);
             let added = self
                 .lead
@@ -264,7 +262,7 @@ impl TeamPanes {
             &other.members[0].member,
             &other.members[1].member,
         ];
-        let other_teams = [other_team.id.as_str()];
+        let other_teams: [&str; NEIGHBOR_TEAMS] = [other_team.id.as_str()];
         let mut check = TeamCheck::new(&team.id);
         check.other_windows = &other_windows;
         check.other_teams = &other_teams;
@@ -273,9 +271,9 @@ impl TeamPanes {
         assert_team_alive(
             check,
             [
-                Seat::new("lead", &mut self.lead.member),
-                Seat::new(&team.members[0], &mut first.member),
-                Seat::new(&team.members[1], &mut second.member),
+                Seat::new("lead", "lead", &mut self.lead.member),
+                Seat::new(&team.members[0], MEMBER_ROLES[0], &mut first.member),
+                Seat::new(&team.members[1], MEMBER_ROLES[1], &mut second.member),
             ],
         )
         .await

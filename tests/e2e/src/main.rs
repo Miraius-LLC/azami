@@ -93,7 +93,6 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         } else {
                             let mut a = provider_a.start(&world, "a").await?;
                             let mut b = provider_b.start(&world, "b").await?;
-                            a.await_targets(2).await?;
                             task::run(selection, &world, provider_a, &mut a, &mut b).await?;
                             a.stop().await?;
                             b.stop().await?;

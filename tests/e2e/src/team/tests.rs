@@ -76,6 +76,13 @@ impl Conversation for Window {
                 json!({"team_id": TEAM, "ended": false, "seated_roles": 3,
                     "member_overview": {"members": members}}),
             ),
+            ["member", "show", "coordinator", "--team", TEAM] => {
+                let coordinators: Vec<_> = members
+                    .into_iter()
+                    .filter(|row| row["is_coordinator"] == true)
+                    .collect();
+                context(TEAM, json!({"member_overview": {"members": coordinators}}))
+            }
             ["message", "write", "member", recipient, "--team", TEAM] => {
                 let recipient = recipient.strip_prefix("id=").unwrap();
                 let to = IDS.iter().position(|id| *id == recipient).unwrap();
@@ -179,27 +186,45 @@ impl Conversation for Window {
         })
     }
 
+    async fn invoke_failure(&mut self, args: &[&str]) -> Result<Value> {
+        if self.fault == Fault::UnauthorizedRead {
+            let _ = self.invoke(args, None).await?;
+            return Ok(json!({}));
+        }
+        match args {
+            ["message", "read", id, "--team", TEAM] => {
+                let replay = self.replay.borrow();
+                let row = one(&replay.messages, "message_id", id)?;
+                check(
+                    row["recipient_member_id"] != IDS[self.index],
+                    "reader owns Message",
+                )?;
+                Ok(json!({"code": "message_not_found"}))
+            }
+            _ => Err(io::Error::other("unexpected refusal probe").into()),
+        }
+    }
+
     async fn shows_once(&self, marker: &str) -> Result<()> {
         check(
-            self.matches(|input| input.contains(marker))?,
+            self.matches(|input| usize::from(input.contains(marker)))?,
             "input did not reach the conversation",
         )
     }
 
     fn has_input_line(&self, body: &str) -> Result<bool> {
-        self.matches(|input| input.lines().any(|line| line == body))
+        self.matches(|input| input.lines().filter(|line| *line == body).count())
     }
 }
 
 impl Window {
-    fn matches(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
+    fn matches(&self, matches: impl Fn(&str) -> usize) -> Result<bool> {
         let replay = self.replay.borrow();
         let count = replay.input[self.index]
             .iter()
-            .filter(|input| matches(input))
-            .count();
-        check(count <= 1, "duplicate input")?;
-        Ok(count == 1)
+            .map(|input| matches(input))
+            .sum();
+        one_input(count)
     }
 }
 
@@ -255,6 +280,7 @@ async fn diagnoses_each_broken_property() {
         });
         let observers = [&outside];
         let config = || TeamCheck {
+            check_private_read: true,
             other_windows: &observers,
             previous_teams: &["run:old"],
             foreign_inputs: &[PREVIOUS_BODY],
@@ -263,9 +289,9 @@ async fn diagnoses_each_broken_property() {
         let result = assert_team_alive(
             config(),
             [
-                Seat::new(IDS[0], &mut a),
-                Seat::new(IDS[1], &mut b),
-                Seat::new(IDS[2], &mut c),
+                Seat::new(IDS[0], "lead", &mut a),
+                Seat::new(IDS[1], "one", &mut b),
+                Seat::new(IDS[2], "two", &mut c),
             ],
         )
         .await;
@@ -275,9 +301,9 @@ async fn diagnoses_each_broken_property() {
             assert_team_alive(
                 config(),
                 [
-                    Seat::new(IDS[0], &mut a),
-                    Seat::new(IDS[1], &mut b),
-                    Seat::new(IDS[2], &mut c),
+                    Seat::new(IDS[0], "lead", &mut a),
+                    Seat::new(IDS[1], "one", &mut b),
+                    Seat::new(IDS[2], "two", &mut c),
                 ],
             )
             .await

@@ -1,4 +1,5 @@
 use super::{Envelope, input_once, list, read, required_string, window_has_no_input};
+use crate::counts::{CONCURRENT_MESSAGES, OVERLAPPING_REPLIES, SEQUENTIAL_MESSAGES};
 use crate::{
     Member, Result,
     providers::{HeldTurn, release_receipt},
@@ -55,7 +56,11 @@ pub(super) async fn burst(
     recipient_id: &str,
     parallel: bool,
 ) -> Result<()> {
-    let (scene, count) = if parallel { ("C3", 14) } else { ("C2", 10) };
+    let (scene, count) = if parallel {
+        ("C3", CONCURRENT_MESSAGES)
+    } else {
+        ("C2", SEQUENTIAL_MESSAGES)
+    };
     let bodies: Vec<_> = (1..=count)
         .map(|index| format!("{scene}: delivery probe {index:02}."))
         .collect();
@@ -291,7 +296,7 @@ pub(super) async fn replies_before_receipts(
     recipient_id: &str,
 ) -> Result<()> {
     let mut sent = Vec::new();
-    for index in 1..=13 {
+    for index in 1..=OVERLAPPING_REPLIES {
         let body = format!("Held receipt: C10 Message {index:02}.");
         let envelope = Envelope {
             team: source.team,
@@ -334,7 +339,7 @@ pub(super) async fn replies_before_receipts(
         look_up_recorded(sender, &envelope, message).await?;
         input_once(body, recipient, &[sender, other])?;
     }
-    println!("PASS C10 thirteen replies preceded the original started receipts");
+    println!("PASS C10 {OVERLAPPING_REPLIES} replies preceded the original started receipts");
     Ok(())
 }
 

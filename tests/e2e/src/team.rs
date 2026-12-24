@@ -8,12 +8,14 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::Member;
-use crate::Result;
+use crate::{Result, counts::TEAM_WINDOWS};
 
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
     fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
     -> impl Future<Output = Result<Value>>;
+
+    fn invoke_failure(&mut self, args: &[&str]) -> impl Future<Output = Result<Value>>;
 
     fn shows_once(&self, marker: &str) -> impl Future<Output = Result<()>>;
 
@@ -28,6 +30,10 @@ pub trait Conversation {
 impl Conversation for Member {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.invoke(args, stdin).await
+    }
+
+    async fn invoke_failure(&mut self, args: &[&str]) -> Result<Value> {
+        self.invoke_failure(args, None).await
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
@@ -48,6 +54,7 @@ pub struct TeamCheck<'a, C> {
     pub team: &'a str,
     pub other_windows: &'a [&'a C],
     pub other_teams: &'a [&'a str],
+    pub check_private_read: bool,
     pub previous_teams: &'a [&'a str],
     /// Markers sent to a different Team that none of these Members should receive.
     pub foreign_inputs: &'a [&'a str],
@@ -59,6 +66,7 @@ impl<'a, C> TeamCheck<'a, C> {
             team,
             other_windows: &[],
             other_teams: &[],
+            check_private_read: false,
             previous_teams: &[],
             foreign_inputs: &[],
         }
@@ -67,12 +75,17 @@ impl<'a, C> TeamCheck<'a, C> {
 
 pub struct Seat<'a, C> {
     id: &'a str,
+    role: &'a str,
     conversation: &'a mut C,
 }
 
 impl<'a, C> Seat<'a, C> {
-    pub fn new(id: &'a str, conversation: &'a mut C) -> Self {
-        Self { id, conversation }
+    pub fn new(id: &'a str, role: &'a str, conversation: &'a mut C) -> Self {
+        Self {
+            id,
+            role,
+            conversation,
+        }
     }
 }
 
@@ -80,7 +93,7 @@ impl<'a, C> Seat<'a, C> {
 /// Scenes supply the coordinator first. Each invocation writes fresh probe text.
 pub async fn assert_team_alive<C: Conversation>(
     team: TeamCheck<'_, C>,
-    mut seats: [Seat<'_, C>; 3],
+    mut seats: [Seat<'_, C>; TEAM_WINDOWS],
 ) -> Result<()> {
     println!("CHECK team_alive BEGIN");
     step("membership", membership(&team, &mut seats).await)?;
@@ -136,7 +149,7 @@ pub async fn assert_team_alive<C: Conversation>(
 
 async fn membership<C: Conversation>(
     expected: &TeamCheck<'_, C>,
-    seats: &mut [Seat<'_, C>; 3],
+    seats: &mut [Seat<'_, C>; TEAM_WINDOWS],
 ) -> Result<()> {
     let team = expected.team;
     let directory = seats[0]
@@ -168,6 +181,15 @@ async fn membership<C: Conversation>(
                 .is_none_or(Vec::is_empty),
         "expected an open Team with exactly three occupied roles",
     )?;
+    let coordinator = seats[0]
+        .conversation
+        .invoke(&["member", "show", "coordinator", "--team", team], None)
+        .await?;
+    let named = &scoped_context(&coordinator, team)?["result"]["member_overview"]["members"];
+    check(
+        rows(named)?.len() == 1 && named[0]["member_id"] == seats[0].id,
+        "the expected coordinator was not selected",
+    )?;
     let rows = rows(&result["member_overview"]["members"])?;
     check(rows.len() == seats.len(), "unexpected Team membership")?;
     let mut placements = BTreeSet::new();
@@ -192,7 +214,8 @@ async fn membership<C: Conversation>(
         )?;
         check(
             context["actor"]["member_id"] == seat.id
-                && current["role_id"] == row["role_id"]
+                && row["role_id"] == seat.role
+                && current["role_id"] == seat.role
                 && current["seat"]["node_id"] == node
                 && current["seat"]["pane_id"] == pane,
             "the expected Member and Role were not verified in their conversation",
@@ -277,6 +300,21 @@ async fn task(
         .await?;
     let id = field(&create["result"], "task_id")?;
     assignee.conversation.shows_once(id).await?;
+    let read = assignee
+        .conversation
+        .invoke(&["task", "read", id, "--team", team], None)
+        .await?;
+    // Task read exposes Reports. Task list exposes the assignment itself.
+    rows(&read["result"]["reports"])?;
+    let assigned = assignee
+        .conversation
+        .invoke(&["task", "list", "--team", team], None)
+        .await?;
+    let row = one(rows(&scoped(&assigned, team)?["entries"])?, "task_id", id)?;
+    check(
+        row["summary"] == summary && row["assignee_member_id"] == assignee.id,
+        "the assignee could not read the expected assignment",
+    )?;
 
     let progress = format!("{marker}-progress");
     let result = format!("{marker}-result");
@@ -331,14 +369,14 @@ type Route = (usize, usize, Message);
 
 async fn outcome(
     team: &str,
-    seats: &mut [Seat<'_, impl Conversation>; 3],
+    seats: &mut [Seat<'_, impl Conversation>; TEAM_WINDOWS],
     messages: &[Route],
     task: &Work,
 ) -> Result<()> {
     // The conversation signal can precede publication of the provider's
     // receipt. Observe the public status within one deadline for all sends.
     let deadline = Instant::now() + Duration::from_secs(8);
-    for (from, _, message) in messages {
+    for (from, to, message) in messages {
         timeout_at(deadline, async {
             loop {
                 let sent = seats[*from]
@@ -346,6 +384,12 @@ async fn outcome(
                     .invoke(&["message", "list", "--team", team], None)
                     .await?;
                 let row = one(rows(&sent["messages"])?, "message_id", &message.id)?;
+                check(
+                    row["recipient_team_id"] == team
+                        && row["recipient_member_id"] == seats[*to].id
+                        && row["preview"] == message.body,
+                    "the sender could not see the expected Message and its recipient",
+                )?;
                 match field(row, "delivery_stage")? {
                     "handed_off" | "started" => return Result::Ok(()),
                     "waiting" | "awaiting_confirmation" => tokio::task::yield_now().await,
@@ -367,6 +411,7 @@ async fn outcome(
     )?;
     check(
         row["task_id"] == task.id
+            && row["status"] == "closed"
             && rows(&row["delivery_receipts"])?.iter().any(|receipt| {
                 matches!(
                     receipt["stage_code"].as_str(),
@@ -379,7 +424,7 @@ async fn outcome(
 
 async fn separation<C: Conversation>(
     team: TeamCheck<'_, C>,
-    seats: &mut [Seat<'_, C>; 3],
+    seats: &mut [Seat<'_, C>; TEAM_WINDOWS],
     messages: &[Route],
     task: &Work,
 ) -> Result<()> {
@@ -395,6 +440,17 @@ async fn separation<C: Conversation>(
         confined(seats, team.other_windows, 0, |window| {
             window.has_input_line(marker)
         })?;
+    }
+    if team.check_private_read {
+        let message = &messages[0].2;
+        let refusal = seats[2]
+            .conversation
+            .invoke_failure(&["message", "read", &message.id, "--team", team.team])
+            .await?;
+        check(
+            refusal["code"] == "message_not_found",
+            "an unrelated Member could read the Message",
+        )?;
     }
     for marker in team.foreign_inputs {
         for seat in &*seats {
@@ -419,7 +475,7 @@ async fn separation<C: Conversation>(
 }
 
 fn confined<C: Conversation>(
-    seats: &[Seat<'_, C>; 3],
+    seats: &[Seat<'_, C>; TEAM_WINDOWS],
     other_windows: &[&C],
     recipient: usize,
     contains: impl Fn(&C) -> Result<bool>,
@@ -488,6 +544,14 @@ fn check(condition: bool, detail: &str) -> Result<()> {
 
 fn step<T>(stage: &str, result: Result<T>) -> Result<T> {
     result.map_err(|error| io::Error::other(format!("Team liveness / {stage}: {error}")).into())
+}
+
+pub(crate) fn one_input(count: usize) -> Result<bool> {
+    match count {
+        0 => Ok(false),
+        1 => Ok(true),
+        count => Err(io::Error::other(format!("conversation received {count} copies")).into()),
+    }
 }
 
 #[cfg(test)]
