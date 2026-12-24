@@ -61,8 +61,12 @@ impl SeatedTeam {
                 None,
             )
             .await?;
-        let reviewer_id = addition(&response, "reviewer")?;
-        let verifier_id = addition(&response, "verifier")?;
+        Self::from_additions(id, &response)
+    }
+
+    pub(crate) fn from_additions(id: String, response: &Value) -> Result<Self> {
+        let reviewer_id = addition(response, "reviewer")?;
+        let verifier_id = addition(response, "verifier")?;
         Ok(Self {
             id,
             reviewer_id,

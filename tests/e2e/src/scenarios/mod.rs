@@ -9,6 +9,7 @@ pub use member::show::verify_reopened_member;
 pub mod message;
 pub mod task;
 pub mod team;
+pub mod worker;
 
 pub async fn departures(
     selection: &str,

@@ -46,6 +46,10 @@ mod team_create;
 #[path = "e2e/scenarios/worker/restart.rs"]
 mod worker_restart;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/worker/start.rs"]
+mod worker_start;
+
 const TEAM_CREATE: &str = "team/create";
 const MEMBER_ADD: &str = "member/add";
 const MEMBER_DELETE: &str = "member/delete";
@@ -54,6 +58,7 @@ const MEMBER_SHOW: &str = "member/show";
 const SERVER_RESTART: &str = "server/restart";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
+const WORKER_START: &str = "worker/start";
 const MESSAGE_ACTIONS: [&str; 3] = ["message/write", "message/read", "message/list"];
 const TASK_ACTIONS: [&str; 7] = [
     "task/cancel",
@@ -93,6 +98,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_SHOW
                     | SERVER_RESTART
                     | WORKER_RESTART
+                    | WORKER_START
             ) || MESSAGE_ACTIONS.contains(&scenario)
                 || TASK_ACTIONS.contains(&scenario) =>
         {
@@ -104,7 +110,9 @@ async fn main() -> azami_e2e::Result<()> {
             };
             let mode = AgentMode::selected()?;
             if mode != AgentMode::Substitute
-                && (MESSAGE_ACTIONS.contains(&scenario) || TASK_ACTIONS.contains(&scenario))
+                && (MESSAGE_ACTIONS.contains(&scenario)
+                    || TASK_ACTIONS.contains(&scenario)
+                    || scenario == WORKER_START)
             {
                 eprintln!("SKIP {scenario}: this host scenario uses substitute agents");
                 std::process::exit(77);
@@ -128,6 +136,9 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
                 SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
+                WORKER_START => {
+                    worker_start::run(binary, &peer, &herdr, providers[0], providers[1]).await
+                }
                 TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
                 _ if MESSAGE_ACTIONS.contains(&scenario) => {
                     message::run(binary, &peer, &herdr, scenario).await
@@ -166,6 +177,7 @@ fn list_scenarios() {
     println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
+    println!("{WORKER_START}");
     for scenario in TASK_ACTIONS {
         println!("{scenario}");
     }

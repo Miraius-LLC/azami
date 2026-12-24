@@ -103,6 +103,8 @@ fn window_has_no_input(member: &Member, body: &str) -> Result<()> {
 }
 
 pub async fn run(action: &str, world: &mut World) -> Result<()> {
+    // A hosted agent needs the Worker's active terminal endpoint at launch.
+    world.start_worker().await?;
     match action {
         "message/write" => write::run(world).await,
         "message/read" => read::run(world).await,
@@ -133,12 +135,11 @@ struct Seating {
 }
 
 async fn seat_team(
-    world: &mut World,
+    world: &World,
     lead: &mut Member,
     reviewer: &mut Member,
     author: &mut Member,
 ) -> Result<Seating> {
-    world.start_worker().await?;
     ready_seating_target(world, lead).await?;
     let team = starts_team(lead, "first-team").await?;
     let lead_id = current_seat(lead, &team).await?;
