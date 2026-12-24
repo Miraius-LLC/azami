@@ -39,6 +39,8 @@
 
 ### Improvements
 
+- **Start a Team by name from an ordinary terminal.** `azami team create NAME` now uses the window that the running Worker has verified instead of refusing with `member_observation_unavailable`.
+
 - **Deliver Messages to a coordinator running in an owned Codex window.** Messages sent to a coordinator opened with `azami agent create codex` now reach the conversation instead of staying in the waiting state.
 
 - **Use the same verified window in the CLI and Picker.** When the Worker confirms that native and adapter observations describe the same foreground conversation, both surfaces use the same seat target and keep the adapter’s window label. The Picker explains when it cannot verify its source window. After replacing the executable, use `azami worker restart` to restart both managed Worker processes. Claude Code keeps running during the restart. An existing `agent create claude` launcher needs a new launch before it can accept a later `member move --fresh` request.
