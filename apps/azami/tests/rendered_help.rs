@@ -78,6 +78,26 @@ fn setup_help_shows_node_enrollment_in_both_languages() {
 }
 
 #[test]
+fn worker_deployment_option_is_only_in_start_help() {
+    for language in ["en", "ja"] {
+        for (action, has_config) in [("start", true), ("stop", false), ("restart", false)] {
+            let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+                .env_clear()
+                .args(["--lang", language, "worker", action, "--help"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let usage = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                usage.contains("--config"),
+                has_config,
+                "{language}/{action}: {usage}"
+            );
+        }
+    }
+}
+
+#[test]
 fn task_create_command_id_help_explains_reconciliation_only() {
     for (language, explanation) in [
         (

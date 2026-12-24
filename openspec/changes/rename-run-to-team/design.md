@@ -2,6 +2,10 @@
 
 ## Stage 1: authoritative command table
 
+This table records the Stage 1 cutover. For the current changes to the
+command surface, use the
+[CLI consolidation contract](../consolidate-cli-command-surface/design.md).
+
 This table is the sole command/argument contract for this change and its help and
 contact dependencies. Stage 1 is the syntax/default/help cutover; Stage 2 is not
 advertised or implemented by it. Other designs must reference this table rather

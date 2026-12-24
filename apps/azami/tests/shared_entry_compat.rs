@@ -4273,7 +4273,7 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
     let node = pane.node_id.clone();
     operator
         .start_run(StartRunRequest {
-            team_name: "announcement-peer".into(),
+            team_name: "all-coordinators".into(),
             command_id: "announcement-peer".into(),
             formation_toml:
                 "version = 1\nid = 'peer'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
@@ -4308,7 +4308,7 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
         );
     }
     let trace = fixture.trace.as_ref().unwrap();
-    let args = ["message", "write", "announcement-peer", "--team", TEAM];
+    let args = ["message", "write", "all-coordinators", "--team", TEAM];
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();

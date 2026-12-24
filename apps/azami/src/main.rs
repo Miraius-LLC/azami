@@ -143,7 +143,7 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
     let managed_logs = if matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
-            action: WorkerCommand::Start,
+            action: WorkerCommand::Start { .. },
             ..
         }))
     ) {
@@ -1758,10 +1758,15 @@ async fn run_command(
         Command::Node { action } => {
             run_node(action, json, language, &mut *output, worker_output).await
         }
-        Command::Worker { config, action } => {
+        Command::Worker { action } => {
+            let (config, action) = match action {
+                WorkerCommand::Start { config } => (config, WorkerAction::Start),
+                WorkerCommand::Stop => (None, WorkerAction::Stop),
+                WorkerCommand::Restart => (None, WorkerAction::Restart),
+            };
             run_worker(
                 config.as_deref(),
-                action.into(),
+                action,
                 json,
                 language,
                 worker_output,
