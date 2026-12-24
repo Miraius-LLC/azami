@@ -265,9 +265,13 @@ async fn guard(
             }
             Ok(())
         })
-        .await??;
-        let mut arguments = arguments.peekable();
-        let fresh = arguments.peek().is_none();
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Codex App Server did not publish its listener",
+            )
+        })??;
         let display = tui.insert(
             Command::new("codex")
                 .args(["--remote", &address])
@@ -279,8 +283,8 @@ async fn guard(
         if azami_worker::claude::is_native_codex_launch(directory)
             && let (Some(server), Some(tui)) = (child.id(), display.id())
         {
-            azami_worker::claude::publish_native_codex(directory, server, tui, fresh, deadline)
-                .await?;
+            // A missing launch record prevents seating but does not end the TUI.
+            let _ = azami_worker::claude::publish_native_codex(directory, server, tui);
         }
         let display_pid = display
             .id()

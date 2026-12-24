@@ -6,7 +6,6 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use azami_plugin::{
@@ -20,8 +19,6 @@ use sha2::{Digest as _, Sha256};
 use super::terminal::TerminalWindow;
 
 const RECORD: &str = "launch.json";
-const STARTUP_THREAD_PROBE: (u32, Duration, Duration) =
-    (42, Duration::from_millis(15), Duration::from_millis(250));
 
 fn uid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -89,16 +86,9 @@ struct Launch {
     server: u32,
     tui_start: NonZeroU64,
     server_start: NonZeroU64,
-    thread: String,
 }
 
-pub(super) async fn publish(
-    directory: &Path,
-    server: u32,
-    tui: u32,
-    fresh: bool,
-    deadline: tokio::time::Instant,
-) -> io::Result<()> {
+pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()> {
     if !is_launch(directory) || !private_directory(directory) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -109,54 +99,12 @@ pub(super) async fn publish(
             .map(|(start, _)| start)
             .ok_or(io::ErrorKind::NotFound)
     };
-    let tui_start = stamp(tui)?;
-    let server_start = stamp(server)?;
-    let thread = if fresh {
-        let socket = NativeSocket {
-            path: directory.join("app.sock"),
-            process_id: server,
-            process_generation: server_start,
-            #[cfg(target_os = "macos")]
-            identity: NativeSessionIdentity {
-                target: TargetId(String::new()),
-                binding: SessionId(String::new()),
-                agent_label: "codex".into(),
-                id: String::new(),
-            },
-        };
-        tokio::time::timeout_at(deadline, async {
-            let (attempts, mut interval, maximum_interval) = STARTUP_THREAD_PROBE;
-            for attempt in 0..attempts {
-                if attempt != 0 {
-                    tokio::time::sleep(interval).await;
-                    interval = (interval * 2).min(maximum_interval);
-                }
-                if stamp(tui)? != tui_start || stamp(server)? != server_start {
-                    return Err(io::Error::from(io::ErrorKind::NotFound));
-                }
-                if let Some(thread) = crate::native_input::codex_loaded_conversation(&socket).await
-                {
-                    if stamp(tui)? == tui_start && stamp(server)? == server_start {
-                        return Ok(thread);
-                    }
-                    return Err(io::Error::from(io::ErrorKind::NotFound));
-                }
-            }
-            Err(io::Error::from(io::ErrorKind::TimedOut))
-        })
-        .await??
-    } else if let Some(thread) = resumed_thread(tui) {
-        thread
-    } else {
-        return Ok(());
-    };
     let launch = Launch {
         guardian,
         tui,
         server,
-        tui_start,
-        server_start,
-        thread,
+        tui_start: stamp(tui)?,
+        server_start: stamp(server)?,
     };
     let mut file = OpenOptions::new()
         .write(true)
@@ -166,19 +114,9 @@ pub(super) async fn publish(
     file.write_all(&serde_json::to_vec(&launch)?)
 }
 
-fn resumed_thread(tui: u32) -> Option<String> {
-    let args = process_arguments(tui)?;
-    args.windows(2).find_map(|pair| {
-        let thread = pair[1].to_str()?;
-        (pair[0] == "resume" && crate::native_input::codex_thread_id(thread))
-            .then(|| thread.to_owned())
-    })
-}
-
 pub(super) struct Route {
     pub identity: NativeSessionIdentity,
     pub socket: NativeSocket,
-    server: u32,
     tui: u32,
 }
 
@@ -206,9 +144,6 @@ fn read(directory: &Path) -> Option<Route> {
         || server_args.get(1).is_none_or(|arg| arg != "app-server")
         || server_args.get(2).is_none_or(|arg| arg != "--listen")
         || server_args.get(3).is_none_or(|arg| arg != address.as_str())
-        || (tui_args.len() != 3
-            && resumed_thread(launch.tui).as_deref() != Some(launch.thread.as_str()))
-        || !crate::native_input::codex_thread_id(&launch.thread)
         || process_stamp(launch.tui, uid()) != Some((launch.tui_start, launch.guardian))
         || process_stamp(launch.server, uid()) != Some((launch.server_start, launch.guardian))
     {
@@ -217,9 +152,9 @@ fn read(directory: &Path) -> Option<Route> {
     let target = TargetId(TerminalWindow::foreground(launch.tui, uid())?.id());
     let identity = NativeSessionIdentity {
         target: target.clone(),
-        binding: SessionId(launch.thread.clone()),
+        binding: SessionId(String::new()),
         agent_label: "codex".into(),
-        id: launch.thread,
+        id: String::new(),
     };
     Some(Route {
         identity: identity.clone(),
@@ -230,9 +165,29 @@ fn read(directory: &Path) -> Option<Route> {
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        server: launch.server,
         tui: launch.tui,
     })
+}
+
+pub(super) async fn current_conversation(
+    socket: &NativeSocket,
+    target: &TargetId,
+) -> Option<String> {
+    let thread = tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        crate::native_input::codex_loaded_conversation(socket),
+    )
+    .await
+    .ok()??;
+    let directory = socket.path.parent()?.to_owned();
+    let launch = tokio::task::spawn_blocking(move || at(&directory))
+        .await
+        .ok()??;
+    (&launch.identity.target == target
+        && launch.socket.path == socket.path
+        && launch.socket.process_id == socket.process_id
+        && launch.socket.process_generation == socket.process_generation)
+        .then_some(thread)
 }
 
 pub(super) fn routes(root: &Path) -> impl Iterator<Item = Route> {
@@ -263,7 +218,7 @@ pub(super) fn caller(root: Option<&Path>, mut pid: u32) -> Option<Option<Route>>
                 return Some(
                     root.filter(|root| directory.parent() == Some(*root))
                         .and_then(|_| read(directory))
-                        .filter(|route| route.server == pid || route.tui == pid),
+                        .filter(|route| route.socket.process_id == pid || route.tui == pid),
                 );
             }
         }

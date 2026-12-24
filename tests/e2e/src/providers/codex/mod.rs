@@ -376,7 +376,7 @@ pub(super) async fn start(
             loop {
                 match std::fs::read(&registration) {
                     Ok(record) if serde_json::from_slice::<Value>(&record)
-                        .is_ok_and(|launch| launch["thread"] == session) => return Ok(()),
+                        .is_ok_and(|launch| launch["server"].as_u64() == Some(u64::from(marker.0))) => return Ok(()),
                     Ok(_) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),

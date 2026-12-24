@@ -322,8 +322,21 @@ pub(in crate::scenarios) async fn codex_lifecycle(
         std::fs::write(&temp, serde_json::to_vec(&[fresh])?)?;
         std::fs::rename(temp, path)?;
         paused.resume()?;
-        assert_eq!(ready_target(&world, &mut reviewer).await?, target);
+        let label = format!("Codex ({})", reviewer.provider_pid()?);
+        lead.await_target_labels(&[&label]).await?;
+        let inventory = lead.invoke(&["pane", "list"], None).await?;
+        assert!(
+            target_rows(&inventory)?
+                .iter()
+                .any(|row| row["label"] == label && row["target_id"] == target),
+            "{inventory}"
+        );
         assert_unseated(&mut reviewer).await?;
+        let current = "Verifier still receives Messages after the conversation change";
+        send(&mut lead, &team.id, &team.verifier_id, current).await?;
+        verifier.conversation_shows_once(current).await?;
+        let row = message_receipt(&mut lead, &team.id, &team.reviewer_id, &pending).await?;
+        assert_ne!(row["delivery_stage"], "started", "{row}");
         assert!(!reviewer.has_input_line(old_body)?);
         println!(
             "PASS changed Codex conversation is visible without inheriting the old seat or Message"

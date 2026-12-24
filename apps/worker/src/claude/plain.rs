@@ -77,12 +77,6 @@ impl Route {
     }
 
     async fn verify_peer(&self) -> Result<(), NativeRouteRejection> {
-        if self.identity.agent_label == "codex" {
-            return crate::native_input::codex_only_loaded(&self.socket(), &self.identity.id)
-                .await
-                .then_some(())
-                .ok_or(NativeRouteRejection::CodexThreadMissing);
-        }
         let uid = worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
         connect_claude_peer(&self.path, self.pid, uid)
             .await?
@@ -90,7 +84,18 @@ impl Route {
             .ok_or(NativeRouteRejection::SocketMissing)
     }
 
-    async fn verify_observation(&self) -> bool {
+    async fn verify_observation(&mut self) -> bool {
+        if self.identity.agent_label == "codex" {
+            let Some(thread) =
+                super::native_codex::current_conversation(&self.socket(), &self.identity.target)
+                    .await
+            else {
+                return false;
+            };
+            self.identity.binding = SessionId(thread.clone());
+            self.identity.id = thread;
+            return true;
+        }
         if self.verify_peer().await.is_err() {
             return false;
         }
@@ -344,7 +349,7 @@ impl PlainClaude {
     ) -> Result<HashMap<TargetId, Route>, HostUnavailable> {
         let candidates = self.routes().await?;
         let mut verified = HashMap::with_capacity(candidates.len());
-        for (target, route) in candidates {
+        for (target, mut route) in candidates {
             if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
                 || route.verify_observation().await
             {
@@ -436,7 +441,7 @@ impl PlainClaude {
             .ok_or(Rejection::SocketMissing)?;
         let current = tokio::task::spawn_blocking(move || {
             let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let current = if known.identity.agent_label == "codex" {
+            let mut current = if known.identity.agent_label == "codex" {
                 super::native_codex::at(&known.config).and_then(codex_route)
             } else {
                 route(&known.config, known.pid, uid)
@@ -444,6 +449,12 @@ impl PlainClaude {
             .ok_or(Rejection::ForegroundChanged)?;
             if current.start != known.start || current.identity.target != known.identity.target {
                 return Err(Rejection::ForegroundChanged);
+            }
+            if current.identity.agent_label == "codex" {
+                if current.pid != known.pid || current.path != known.path {
+                    return Err(Rejection::ForegroundChanged);
+                }
+                current.identity = known.identity;
             }
             Ok(current)
         })

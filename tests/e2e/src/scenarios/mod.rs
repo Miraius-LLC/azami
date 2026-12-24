@@ -52,8 +52,7 @@ pub async fn departures(
                 .and(resumed_reverse)
         }
         "member/show" => {
-            if selection == "member/show" && std::env::var_os("AZAMI_E2E_CODEX_LIFECYCLE").is_some()
-            {
+            if std::env::var_os("AZAMI_E2E_CODEX_LIFECYCLE").is_some() {
                 return member::show::codex_lifecycle(binary, peer, receiver).await;
             }
             let mode = crate::world::AgentMode::selected()?;

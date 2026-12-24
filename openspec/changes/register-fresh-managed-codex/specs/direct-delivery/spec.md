@@ -15,7 +15,13 @@ dedicated listener peer and the unique selectable conversation.
 #### Scenario: The conversation cannot be verified
 
 - **WHEN** the dedicated listener does not establish a unique conversation for the verified launch
-- **THEN** Azami SHALL withhold the conversation and SHALL NOT select another destination
+- **THEN** Azami SHALL withhold the conversation without ending the running TUI
+
+#### Scenario: The same dedicated TUI changes its conversation
+
+- **WHEN** the dedicated listener establishes a different unique selectable conversation
+- **THEN** Azami SHALL publish that conversation at the same terminal target
+- **AND** Azami SHALL preserve the existing seat binding and SHALL NOT submit an offer for the previous conversation to the new conversation
 
 #### Scenario: The dedicated App Server writes diagnostics
 

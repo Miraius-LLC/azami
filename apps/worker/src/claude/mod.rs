@@ -74,14 +74,12 @@ pub fn is_native_codex_launch(directory: &Path) -> bool {
 }
 
 /// Publish the two children of this Codex launch after the listener is ready.
-pub async fn publish_native_codex(
+pub fn publish_native_codex(
     directory: &std::path::Path,
     server: u32,
     tui: u32,
-    fresh: bool,
-    deadline: tokio::time::Instant,
 ) -> std::io::Result<()> {
-    native_codex::publish(directory, server, tui, fresh, deadline).await
+    native_codex::publish(directory, server, tui)
 }
 
 /// Withdraw the local record owned by this launch.
@@ -104,9 +102,12 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         tokio::task::spawn_blocking(move || native_codex::caller(Some(&root), std::process::id()))
             .await
             .ok()???;
-    (&route.identity.target == target
-        && crate::native_input::codex_only_loaded(&route.socket, &route.identity.id).await)
-        .then_some(route.identity.binding)
+    if &route.identity.target != target {
+        return None;
+    }
+    native_codex::current_conversation(&route.socket, target)
+        .await
+        .map(SessionId)
 }
 
 /// Verify a process is the foreground owner of an ordinary terminal.
@@ -546,10 +547,7 @@ impl WorkerHost for ClaudeHost {
             let Some(route) = candidate else {
                 return Some(false);
             };
-            Some(
-                route.identity.id == session
-                    && crate::native_input::codex_only_loaded(&route.socket, session).await,
-            )
+            Some(crate::native_input::codex_only_loaded(&route.socket, session).await)
         })
     }
 
