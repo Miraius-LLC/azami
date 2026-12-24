@@ -22,7 +22,6 @@ enum Fault {
     OpenInHistory,
     WrongSentMessage,
     DoubleBody,
-    UnauthorizedRead,
     WrongAssignment,
 }
 
@@ -110,10 +109,7 @@ impl Conversation for Window {
             }
             ["message", "read", id, "--team", TEAM] => {
                 let row = one(&replay.messages, "message_id", id)?;
-                check(
-                    row["recipient_member_id"] == member || self.fault == Fault::UnauthorizedRead,
-                    "wrong reader",
-                )?;
+                check(row["recipient_member_id"] == member, "wrong reader")?;
                 json!({"result": {"messages": [row]}})
             }
             ["message", "list", "--team", TEAM] => {
@@ -186,25 +182,6 @@ impl Conversation for Window {
         })
     }
 
-    async fn invoke_failure(&mut self, args: &[&str]) -> Result<Value> {
-        if self.fault == Fault::UnauthorizedRead {
-            let _ = self.invoke(args, None).await?;
-            return Ok(json!({}));
-        }
-        match args {
-            ["message", "read", id, "--team", TEAM] => {
-                let replay = self.replay.borrow();
-                let row = one(&replay.messages, "message_id", id)?;
-                check(
-                    row["recipient_member_id"] != IDS[self.index],
-                    "reader owns Message",
-                )?;
-                Ok(json!({"code": "message_not_found"}))
-            }
-            _ => Err(io::Error::other("unexpected refusal probe").into()),
-        }
-    }
-
     async fn shows_once(&self, marker: &str) -> Result<()> {
         check(
             self.matches(|input| usize::from(input.contains(marker)))?,
@@ -259,11 +236,6 @@ async fn diagnoses_each_broken_property() {
         ),
         (Fault::DoubleBody, "separation", "two bodies in one input"),
         (
-            Fault::UnauthorizedRead,
-            "separation",
-            "unrelated Member read",
-        ),
-        (
             Fault::WrongAssignment,
             "tasks",
             "wrong assignment for the assignee",
@@ -280,7 +252,6 @@ async fn diagnoses_each_broken_property() {
         });
         let observers = [&outside];
         let config = || TeamCheck {
-            check_private_read: true,
             other_windows: &observers,
             previous_teams: &["run:old"],
             foreign_inputs: &[PREVIOUS_BODY],

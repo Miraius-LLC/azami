@@ -267,10 +267,7 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
             )
             .await?;
             assert_team_alive(
-                TeamCheck {
-                    check_private_read: true,
-                    ..TeamCheck::new(&team)
-                },
+                TeamCheck::new(&team),
                 [
                     Seat::new(&lead_id, "lead", &mut lead),
                     Seat::new(&reviewer_id, "reviewer", &mut reviewer),

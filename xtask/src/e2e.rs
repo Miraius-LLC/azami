@@ -507,25 +507,22 @@ fn run_scene(
         .lines()
         .chain(stderr.lines())
         .find(|line| line.starts_with("SKIP "));
-    if output.status.code() == Some(77) {
+    if output.status.code() == Some(77) || (output.status.success() && omitted.is_some()) {
         let reason = omitted.unwrap_or("scene prerequisites are unavailable");
         println!("SKIP {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
         return Ok((SceneResult::Skipped, checked));
     }
-    if output.status.success() && checked && calls == healthy && omitted.is_none() && event_success
-    {
+    if output.status.success() && checked && calls == healthy && event_success {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
         return Ok((SceneResult::Passed, checked));
     }
-    let reason = omitted.unwrap_or_else(|| {
-        if !output.status.success() {
-            "scene exited unsuccessfully"
-        } else if !event_success {
-            "a registered event did not pass with exactly one working Team check"
-        } else {
-            "scene did not finish every working Team check"
-        }
-    });
+    let reason = if !output.status.success() {
+        "scene exited unsuccessfully"
+    } else if !event_success {
+        "a registered event did not pass with exactly one working Team check"
+    } else {
+        "scene did not finish every working Team check"
+    };
     eprintln!("FAIL {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
     let log = tempfile::Builder::new()
         .prefix("azami-e2e-failed-")

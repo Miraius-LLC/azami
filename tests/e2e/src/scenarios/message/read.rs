@@ -62,6 +62,33 @@ pub(super) async fn scenario(
         "Read the deployment schedule.",
         "{history}"
     );
-    println!("PASS message/read by ID, latest and history");
+    let refusal = bystander
+        .invoke_failure(&["message", "read", &id, "--team", source.team], None)
+        .await?;
+    check_private_read_refused(&refusal)?;
+    println!("PASS message/read by ID, latest, history and unrelated Member refusal");
     Ok(())
+}
+
+fn check_private_read_refused(refusal: &serde_json::Value) -> Result<()> {
+    if refusal["code"] == "message_not_found" {
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!(
+        "expected a refusal for the unrelated Member's Message read: {refusal}"
+    ))
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unrelated_member_must_be_refused() {
+        assert!(check_private_read_refused(&json!({"code": "message_not_found"})).is_ok());
+        let leaked = json!({"result": {"messages": [{"body": "Private fixture Message."}]}});
+        assert!(check_private_read_refused(&leaked).is_err());
+    }
 }
