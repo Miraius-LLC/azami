@@ -335,8 +335,10 @@ fn write_created_team_result(
     )
     .unwrap_or_else(|| team_name.to_owned());
     writeln!(output, "{recorded}").map_err(Failure::OutputFailed)?;
-    let values = [("command", MessageValue::Text(&next))];
-    let message = render_run_message(language, "cli-team-created-next", &values).unwrap_or(next);
+    let next = "azami member add --new-role 'reviewer@WINDOW'";
+    let values = [("command", MessageValue::Text(next))];
+    let message = render_run_message(language, "cli-team-created-next", &values)
+        .unwrap_or_else(|| next.to_owned());
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
@@ -1274,13 +1276,8 @@ impl MemberArgs {
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select a recipient by Role or Member ID. Use id=MEMBER_ID for an exact Member ID.
-    #[arg(
-        value_name = "MEMBER",
-        default_value = "",
-        hide_default_value = true,
-        required_unless_present = "command_id"
-    )]
+    /// Select a recipient by Role or Member ID. Omit this when exactly one recipient is eligible.
+    #[arg(value_name = "MEMBER", default_value = "", hide_default_value = true)]
     member: String,
     /// Describe the work the receiving Member should do.
     #[arg(long, required_unless_present = "command_id")]
@@ -1332,7 +1329,7 @@ impl CreateTaskArgs {
         if self.reconcile_only() {
             return Ok(());
         }
-        let missing = if self.member.trim().is_empty() {
+        let missing = if self.command_id.is_some() && self.member.is_empty() {
             Some("MEMBER")
         } else if self.summary.is_none() {
             Some("--summary")
@@ -3131,9 +3128,12 @@ impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
         match self {
-            Self::End { run: None, .. } | Self::Rename { run: None, .. } => {
-                Err(Failure::InvalidArguments)
-            }
+            Self::End { run: None, .. }
+            | Self::Rename {
+                run: None,
+                command_id: Some(_),
+                ..
+            } => Err(Failure::InvalidArguments),
             Self::Status { as_member, .. }
             | Self::Start { as_member, .. }
             | Self::End { as_member, .. }
@@ -3748,6 +3748,54 @@ impl RunSubcommand {
 }
 
 impl MemberSeating {
+    /// Resolve an empty add plan against the verified seating preview.
+    pub fn infer_addition(
+        &mut self,
+        actor: &MemberArgs,
+        view: &ReadPickerViewResponse,
+    ) -> Result<bool, Failure> {
+        if !(self.add.is_empty()
+            && self.seats.is_empty()
+            && self.vacate.is_empty()
+            && self.reseat.is_empty())
+        {
+            return Ok(false);
+        }
+        if self.lookup {
+            return Err(Failure::MemberAddMissingTarget);
+        }
+        let seating = view
+            .seating
+            .as_option()
+            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        let vacant: Vec<_> = seating
+            .role_ids
+            .iter()
+            .filter(|role| !seating.seats.iter().any(|seat| &seat.role_id == *role))
+            .collect();
+        let [role] = vacant.as_slice() else {
+            return Err(if vacant.is_empty() {
+                Failure::MemberAddMissingTarget
+            } else {
+                Failure::MemberAddAmbiguousRole {
+                    candidates: vacant
+                        .into_iter()
+                        .map(|role| role.escape_debug().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                }
+            });
+        };
+        self.add.push(MemberAddition {
+            role: (*role).clone(),
+            label: String::new(),
+            target: None,
+            creates_role: false,
+        });
+        self.intent = member_add_intent(actor, &self.add);
+        Ok(true)
+    }
+
     /// Additions can look up a committed result after the response is lost.
     pub fn can_reconcile(&self) -> bool {
         !self.add.is_empty()

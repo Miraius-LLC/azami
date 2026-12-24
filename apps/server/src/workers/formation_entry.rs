@@ -83,7 +83,9 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
-            Route::MemberRebind | Route::MemberSeating => permits(RunIntent::Seat),
+            Route::MemberRebind | Route::MemberSeating | Route::TeamRename => {
+                permits(RunIntent::Seat)
+            }
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
@@ -95,7 +97,6 @@ impl RequestedEntry {
             | Route::MessageWrite
             | Route::TaskClose
             | Route::TaskCancel
-            | Route::TeamRename
             | Route::TeamClose
             | Route::TaskWaitOpen
             | Route::MemberRestart => true,
@@ -140,7 +141,9 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
-            || (route == Route::TeamRename && !request.team_id.starts_with("run:"))
+            || (route == Route::TeamRename
+                && (request.team_name.is_some()
+                    || (!request.team_id.is_empty() && !request.team_id.starts_with("run:"))))
                 | (route == Route::TeamClose
                     && !request.team_id.starts_with("run:")
                     && request.team_name.is_none())
@@ -666,7 +669,7 @@ fn operation_authorized(
         }),
         Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
         Route::TaskCancel => permits(RunIntent::CancelTask),
-        Route::MemberRebind | Route::MemberSeating => permits(RunIntent::Seat),
+        Route::MemberRebind | Route::MemberSeating | Route::TeamRename => permits(RunIntent::Seat),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -679,7 +682,6 @@ fn operation_authorized(
         Route::MessageRead
         | Route::MessageSent
         | Route::MessageWrite
-        | Route::TeamRename
         | Route::TeamClose
         | Route::MemberRestart => true,
     }

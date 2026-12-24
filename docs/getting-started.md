@@ -196,8 +196,8 @@ From the verified, unseated lead window, run:
 
 ```sh
 azami team create first-review
-azami member add --new-role 'reviewer@REVIEWER_WINDOW' --team first-review
-azami --json task create reviewer --team first-review \
+azami member add --new-role 'reviewer@REVIEWER_WINDOW'
+azami --json task create reviewer \
   --summary 'Calculate 2 + 2. Report the sum.'
 ```
 
@@ -206,12 +206,12 @@ one Role. To start with predefined Roles, see the
 [Formation file guide](formation-file.md).
 
 Keep the `result.task_id` from the final command. If the Task does not
-arrive automatically, have the reviewer run `azami task list --team first-review`
+arrive automatically, have the reviewer run `azami task list`
 or use the Task list tool in an owned Codex conversation. In the reviewer
 seat, write the Result, replacing `TASK_ID` with the returned ID:
 
 ```sh
-printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --team first-review --kind result
+printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --kind result
 ```
 
 In an owned Codex conversation, the reviewer can submit the same Result
@@ -219,8 +219,8 @@ with the Task Result tool. From the lead seat, read the Result and close
 the Task once you have checked the Result:
 
 ```sh
-azami task read TASK_ID --team first-review
-azami task close TASK_ID --team first-review
+azami task read TASK_ID
+azami task close TASK_ID
 ```
 
 For a local trial, exit the agent sessions, stop the foreground Worker

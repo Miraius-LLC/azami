@@ -47,7 +47,7 @@ From each new pane, verify with `azami member show` and `azami task list`.
 ## Create Roles and seat their first Members
 
 ```sh
-azami member add --team 'run:example' \
+azami member add \
   --new-role docs@docs-pane --new-role verify@verify-pane
 ```
 
@@ -96,7 +96,7 @@ can arrive and start work unexpectedly.
   While acceptance is uncertain, avoid resending input or repeating work.
 
 If a Result write overlapped the switch and its outcome is unclear, return
-to the intended seat and run `azami task read TASK --team TEAM --history` to
+to the intended seat and run `azami task read TASK --history` to
 check the recorded Reports. Keep the original Command ID and input for
 reconciliation. If the seat needs recovery, the coordinator can
 [restore the Member seat](#restore-a-members-seat) with `azami member move`.
@@ -134,7 +134,7 @@ If the command gives an uncertain result, use
 `azami member move MEMBER --command-id COMMAND-ID` to inspect the original
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
-ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
+ID. A successful reconnect suggests `azami task list` to
 read the Team's open Tasks.
 
 If Herdr restarts and the Worker cannot connect the old seat to the new
@@ -152,7 +152,7 @@ Node. From the current coordinator's seat, use its pane ID from
 `azami pane list` and move the Member in one invocation.
 
 ```sh
-azami member move member-2 replacement-pane --team 'run:example'
+azami member move member-2 replacement-pane
 ```
 
 The destination inherits the Member's Role, Tasks, and access to unexpired
@@ -168,6 +168,8 @@ If the rebind response is lost, append the original
 The current coordinator can inspect the recorded result without writing.
 
 ### Restore the coordinator’s seat
+
+On the Node where the Team is registered, start with `azami member move MEMBER`. Azami can infer the Team when its directory lists a single matching coordinator. For recovery on another Node, give the original Team ID.
 
 From the destination's registered window, run:
 
@@ -191,7 +193,7 @@ If the old machine was lost permanently:
    If the deletion response is lost, run `azami server node list` again to
    find the commands for any coordinator seats still on the revoked Node.
 3. As the restored coordinator, close reported Tasks with
-   `azami task close TASK --team TEAM-ID`. Finish or cancel other work and
+   `azami task close TASK`. Finish or cancel other work and
    resolve admitted inputs before running `azami team close TEAM-ID`.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to

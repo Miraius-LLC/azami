@@ -208,6 +208,7 @@ cli-option-reseat = 現在の Member とセッションを別の Role に移し�
 cli-option-run = Team を不変の ID で選びます。
 -cli-command-id-recovery = 結果が不明な場合は、まず記録済みの状態を確認してください。再試行できる場合は、同じ ID と入力で実行してください。
 cli-option-command-id = コマンド ID を指定します。例は --command-id review-1 です。{ -cli-command-id-recovery }
+cli-option-task-create-member = 宛先を Role または Member ID で選びます。宛先の候補が一つなら省略できます。完全一致には id=MEMBER_ID を使います。
 cli-option-task-create-command-id = { cli-option-command-id } 照合だけ行う場合は元の Command ID を指定し、作成用の入力は省いてください。 --team は Team の選択にだけ使います。
 cli-heading-usage = 使い方
 cli-heading-commands = コマンド
@@ -1409,6 +1410,7 @@ cli-error-task-close-candidates =
 cli-option-task-cancel-target = Task の名前、ID、または 8 桁の参照。
 cli-option-task-close-target = Task の名前、ID、または 8 桁の参照。現在の担当の Result がある未完了 Task が 1 件だけなら省略できます。Command ID を指定して省略すると、記録済みの完了だけを照会します。
 cli-error-member-add-no-window = 着席できる空き窓がありません。
+cli-error-member-add-role-candidates = 空いている Role を 1 つ選んでください。候補: { $candidates }。
 cli-error-member-add-window-candidates =
     着席できる窓が複数あります。下の Node と窓 ID で目的の窓を確認してください。同じラベルの窓があるときは目的の窓に固有のラベルを付け、ROLE@LABEL で指定してください。
     { $candidates }

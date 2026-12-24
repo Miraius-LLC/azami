@@ -269,7 +269,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("team") && name == "rename" && id == "name" => "team-rename-name",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
-            Some("MEMBER") if parent == Some("task") && name == "create" => "message-member",
+            Some("MEMBER") if parent == Some("task") && name == "create" => "task-create-member",
             Some("MEMBER") => "member",
             Some("TASK")
                 if parent == Some("task") && matches!(name.as_str(), "read" | "write" | "wait") =>
@@ -615,10 +615,7 @@ mod tests {
                         .collect();
                     assert_eq!(
                         example,
-                        [
-                            "azami task list --team TEAM",
-                            "azami task read TASK --team TEAM"
-                        ],
+                        ["azami task list", "azami task read TASK"],
                         "{help}"
                     );
                     for invocation in example {

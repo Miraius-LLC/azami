@@ -630,6 +630,19 @@ summary, acceptance criteria, or editable paths for a read-only lookup. Use
 Command ID and verified actor identify the same write whether the Team is
 selected explicitly or from the current seat.
 
+### Targets already established by a seat
+
+Omit `--team` in routine commands from a single verified seat. Add it when the
+window has more than one eligible Team. `task create --summary TEXT` uses the
+only eligible recipient. Without an explicit Role, `member add` requires one
+vacant Role and one eligible window. `team rename --name NAME` uses the current
+coordinator's Team. `message write -c ID` checks a recorded send in the current
+seat without writing a Message.
+
+Use the original full Team and Command IDs for an uncertain write. A cross-Team
+reply retains its explicit original destination. Keep explicit options for
+nondefault behavior, such as paging or replaying a wait.
+
 ### Short references
 
 Decided on 2026-12-24: do not add safeguards against two IDs sharing the same

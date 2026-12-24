@@ -221,7 +221,7 @@ async fn read_messages(
         &page,
         &actor,
         args.page_size,
-        exact,
+        (exact, args.team.is_some()),
         json,
         language,
     )?;
@@ -877,7 +877,7 @@ mod tests {
                 as_member: "reviewer".into(),
             },
             Some(1),
-            false,
+            (false, true),
             false,
             Language::English,
         )

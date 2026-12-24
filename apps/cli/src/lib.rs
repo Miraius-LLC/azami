@@ -1134,7 +1134,6 @@ mod tests {
     fn closure_targets_are_positional_and_team_closure_requires_a_selector() {
         for args in [
             vec!["azami", "team", "close"],
-            vec!["azami", "task", "create", "--summary", "work"],
             vec!["azami", "task", "close", "task:a", "--task", "task:b"],
             vec!["azami", "task", "close", "task:a", "--task", "task:a"],
             vec!["azami", "team", "close", "run:a", "--team", "run:b"],
@@ -1145,6 +1144,8 @@ mod tests {
             assert!(parsed.is_none(), "{args:?}");
         }
         for args in [
+            vec!["azami", "task", "create", "--summary", "work"],
+            vec!["azami", "team", "rename", "--name", "example"],
             vec!["azami", "team", "close", "run:a"],
             vec!["azami", "team", "close", "named-team"],
             vec!["azami", "task", "close"],
@@ -1213,6 +1214,7 @@ mod tests {
         );
         assert!(parse(&["--new-role", "a"]).is_ok());
         assert!(parse(&["a"]).is_ok());
+        assert!(parse(&[]).is_ok());
         for args in [
             &["--new-role", "a@"][..],
             &["a@old", "--new-role", "b@new"],

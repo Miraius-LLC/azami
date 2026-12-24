@@ -410,11 +410,10 @@ fn task_ids_without_a_prefix_get_command_specific_guidance() {
 }
 
 #[test]
-fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
+fn member_add_explains_conflicting_modes_before_credentials() {
     let fixture = ServerConfigFixture::new("member-add-modes");
     for args in [
-        &[][..],
-        &["review@test", "--new-role", "docs@other"],
+        &["review@test", "--new-role", "docs@other"][..],
         &["--new-role", "docs@other", "review@test"],
     ] {
         for language in ["en", "ja"] {
@@ -4965,9 +4964,7 @@ mod worker_connection {
                 text.lines().collect::<Vec<_>>(),
                 [
                     expected,
-                    &format!(
-                        "{guidance} azami member add --new-role 'reviewer@WINDOW' --team 'enrolled-team'"
-                    )
+                    &format!("{guidance} azami member add --new-role 'reviewer@WINDOW'")
                 ]
             );
         }

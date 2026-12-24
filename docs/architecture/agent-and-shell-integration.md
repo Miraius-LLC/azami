@@ -130,11 +130,11 @@ publishes Linux and macOS archives.
 
 6. The Windows pane uses manual Task pickup. In the owned conversation,
    use `azami task list` and submit the answer to
-   `azami task write TASK_ID --team TEAM_ID --kind result` on standard input.
+   `azami task write TASK_ID -k result` on standard input.
    The Task list and Result MCP tools are also available in the conversation.
    Back in the coordinator seat, run
-   `azami task read TASK_ID --team TEAM_ID --history` and
-   `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
+   `azami task read TASK_ID --history` and
+   `azami task close TASK_ID`. Use `/exit` to leave the
    Windows conversation.
 
 The seated Windows conversation also
@@ -584,7 +584,7 @@ automatically through the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
 Use `azami team show <team> --json` or the corresponding
-`azami task list --team <team> --all --json` to inspect `delivery_recovery`.
+`azami task list --all --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
 A recorded handoff does not imply a turn-start Receipt. The Task history preserves

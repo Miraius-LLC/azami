@@ -208,6 +208,7 @@ cli-option-reseat = Move the current Member and session to another Role. Repeat 
 cli-option-run = Select the Team by its immutable ID.
 -cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
 cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
+cli-option-task-create-member = Select a recipient by Role or Member ID. Omit it when there is one eligible recipient. Use id=MEMBER_ID for an exact Member ID.
 cli-option-task-create-command-id = { cli-option-command-id } Use only the original Command ID to look up a prior write without creating a Task. Use --team only to select the Team.
 cli-heading-usage = Usage
 cli-heading-commands = Commands
@@ -1409,6 +1410,7 @@ cli-error-task-close-candidates =
 cli-option-task-cancel-target = Task name, ID, or eight-digit reference.
 cli-option-task-close-target = Task name, ID, or eight-digit reference. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
 cli-error-member-add-no-window = No eligible unseated window was found.
+cli-error-member-add-role-candidates = Choose one vacant Role: { $candidates }.
 cli-error-member-add-window-candidates =
     More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.
     { $candidates }

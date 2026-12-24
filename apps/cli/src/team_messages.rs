@@ -80,9 +80,7 @@ impl MessageCommand {
                     Some("coordinator") => recipient.is_none(),
                     Some("member") => recipient.is_some_and(|(target, _)| identifier(target)),
                     Some(team) => recipient.is_none() && team_selector(team),
-                    None => {
-                        args.team.is_some() && args.command_id.as_deref().is_some_and(identifier)
-                    }
+                    None => args.command_id.as_deref().is_some_and(identifier),
                 };
                 if !valid {
                     let mut failure = MessageFailure::new(
@@ -400,6 +398,7 @@ mod tests {
             &["message", "write", "member", "id=test"][..],
             &["message", "write", "member", "test"][..],
             &["message", "read", "1a2b3c4d"][..],
+            &["message", "write", "-c", "1a2b3c4d"][..],
             &["message", "write", "run:target"][..],
             &["message", "write", "named-team", "--team", "source"][..],
             &[

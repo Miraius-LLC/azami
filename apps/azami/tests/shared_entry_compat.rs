@@ -1965,7 +1965,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             team_name: "entry-compat".into(),
             command_id: command.clone(),
             formation_toml:
-                "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n"
                     .into(),
             initial_seats: seats,
             worker_create: launch.into(),
@@ -2030,6 +2030,82 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             );
         }
     }
+    let task = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "create", "--summary", "Check the fixture"],
+        None,
+    )
+    .await;
+    assert!(task["result"]["task_id"].is_string());
+    let (status, refusal) = fixture
+        .invoke_from(binary, PANE, &["member", "add"], None, false)
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "window_selection_ambiguous");
+    std::fs::write(fixture.socket.with_file_name("fixture-review-hidden"), "").unwrap();
+    let observation = azami_cli::enrolled_create_source((PANE, SESSION), &()).unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let view = fixture_enrolled_view(&client, &observation).await.unwrap();
+            if view
+                .panes
+                .iter()
+                .all(|pane| pane.pane.pane_id != REVIEW_PANE)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let addition = successful_member(&fixture, binary, PANE, &["member", "add"], None).await;
+    assert_eq!(addition["result"]["added"][0]["role_id"], "review");
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "create", "--summary", "Ambiguous work"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "message_destination_unavailable");
+    let sent = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["message", "write", "coordinator"],
+        Some("Fixture message"),
+    )
+    .await;
+    let id = sent["result"]["command_id"]
+        .as_str()
+        .expect("recorded Message command");
+    let recorded = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["message", "write", "-c", id],
+        None,
+    )
+    .await;
+    assert_eq!(
+        recorded["result"]["message_id"],
+        sent["result"]["message_id"]
+    );
+    let renamed = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "rename", "--name", "renamed-from-seat"],
+        None,
+    )
+    .await;
+    assert_eq!(renamed["result"]["team_id"], team);
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
