@@ -82,7 +82,8 @@ impl WorkerHost for QualifiedHost {
         Box::pin(async move {
             let mut pane = self.terminal.pane_at(target).await?;
             if let Some(pane) = &mut pane {
-                observation::resolve_claude_pane(self.terminal.as_ref(), pane, expected).await;
+                observation::resolve_claude_pane(self.terminal.as_ref(), pane, expected, None)
+                    .await;
             }
             Ok(pane.and_then(|pane| pane.session.map(|session| session.id)))
         })
@@ -1174,11 +1175,20 @@ pub(crate) async fn resolve_claude(
     terminal: &dyn TerminalHost,
     target: &azami_plugin::TargetId,
 ) -> Result<ClaudeObservation, NativeRouteRejection> {
+    resolve_claude_for_observation(terminal, target, None).await
+}
+
+async fn resolve_claude_for_observation(
+    terminal: &dyn TerminalHost,
+    target: &TargetId,
+    pending: Option<&mut observation::PendingClaudeProbe>,
+) -> Result<ClaudeObservation, NativeRouteRejection> {
     resolve_claude_at(
         terminal,
         target,
         Path::new("/private/tmp/cc-socks"),
         claude_process_config,
+        pending,
     )
     .await
 }
@@ -1188,6 +1198,7 @@ async fn resolve_claude_at(
     target: &azami_plugin::TargetId,
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
+    pending: Option<&mut observation::PendingClaudeProbe>,
 ) -> Result<ClaudeObservation, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
     use tokio::net::UnixStream;
@@ -1215,6 +1226,13 @@ async fn resolve_claude_at(
             .clone()
             .filter(|path| std::fs::symlink_metadata(path).is_ok())
     });
+    if let Some(pending) = pending {
+        pending.record(
+            claude_identity(target, registration.session_id.clone()).binding,
+            (observed.pid, observed.generation),
+            observed.terminal_peer,
+        );
+    }
     let mut socket_file = None;
     let peer = if let Some(path) = &path {
         socket_file = Some(verify_registered_socket(
@@ -2086,9 +2104,10 @@ mod tests {
                     .unwrap();
 
                     let config = directory.path().to_path_buf();
-                    let seen = resolve_claude_at(&terminal, &target, &root, move |_| Some(config))
-                        .await?
-                        .socket()?;
+                    let seen =
+                        resolve_claude_at(&terminal, &target, &root, move |_| Some(config), None)
+                            .await?
+                            .socket()?;
                     assert_eq!(&seen.identity.id, registered_session);
                     if let Some(prior) = &selected {
                         let prior: &NativeSocket = prior;
@@ -2103,7 +2122,8 @@ mod tests {
                     sockets.clear();
                     let config = directory.path().to_path_buf();
                     let observed =
-                        resolve_claude_at(&terminal, &target, &root, move |_| Some(config)).await?;
+                        resolve_claude_at(&terminal, &target, &root, move |_| Some(config), None)
+                            .await?;
                     assert_eq!(observed.identity, selected.identity);
                     assert_eq!(observed.generation().1, selected.process_generation);
                     assert!(observed.continuity_only);
