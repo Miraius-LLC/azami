@@ -310,6 +310,11 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The reconnect trial needs native Codex and Herdr in the macOS sandbox, with either database.
+    (
+        "azami::owned_codex_terminal_round_trip",
+        "owned_codex_recovers_after_server_and_link_reconnect",
+    ),
     // The macOS Worker status trial requires two release binaries and a disposable LaunchAgent.
     (
         "azami::bin/azami",

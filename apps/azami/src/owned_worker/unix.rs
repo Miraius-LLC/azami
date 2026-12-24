@@ -67,6 +67,31 @@ struct RestartRecord {
 }
 
 impl RestartRecord {
+    fn capture(
+        node: &str,
+        origin: &str,
+        pane: &TargetId,
+        launch: &OwnedLaunch,
+        verifier: &OwnedLaunchVerifier,
+    ) -> Option<Self> {
+        if !verifier.peers.current() {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        verifier.peers.pinned?;
+        Some(Self {
+            node: node.to_owned(),
+            origin: origin.to_owned(),
+            pane: pane.0.clone(),
+            window: verifier.launch_window.clone()?,
+            launch: launch.id,
+            generation: launch.connection_generation.to_string(),
+            boot: sysinfo::System::boot_time().ok()?,
+            issued: azami_client::suspend_aware_now()?.as_secs(),
+            peers: verifier.peers,
+        })
+    }
+
     fn pending(&self) -> bool {
         sysinfo::System::boot_time().is_ok_and(|boot| {
             azami_client::suspend_aware_now()
@@ -112,40 +137,43 @@ impl Launches {
         if !crate::worker_service::take_owned_restart_request() {
             return;
         }
-        let Some(issued) = azami_client::suspend_aware_now() else {
-            return;
-        };
-        let Ok(boot) = sysinfo::System::boot_time() else {
-            return;
-        };
         let records = self
             .callers
             .lock()
             .expect("owned terminal callers")
             .iter()
             .filter_map(|(pane, (launch, verifier))| {
-                if launch.connection_generation.as_ref() != generation || !verifier.peers.current()
-                {
-                    return None;
-                }
-                #[cfg(target_os = "macos")]
-                verifier.peers.pinned?;
-                Some(RestartRecord {
-                    node: node.to_owned(),
-                    origin: origin.to_owned(),
-                    pane: pane.0.clone(),
-                    window: verifier.launch_window.clone()?,
-                    launch: launch.id,
-                    generation: generation.to_owned(),
-                    boot,
-                    issued: issued.as_secs(),
-                    peers: verifier.peers,
-                })
+                (launch.connection_generation.as_ref() == generation)
+                    .then(|| RestartRecord::capture(node, origin, pane, launch, verifier))
+                    .flatten()
             })
             .collect::<Vec<_>>();
         close_admission();
         if let Ok(bytes) = serde_json::to_vec(&records) {
             let _ = crate::worker_service::save_owned_restart_records(&bytes);
+        }
+    }
+
+    pub(super) fn remember_reconnect(
+        &self,
+        node: &str,
+        origin: &str,
+        pane: &TargetId,
+        id: [u8; 16],
+        generation: &str,
+    ) {
+        let callers = self.callers.lock().expect("owned terminal callers");
+        let Some((launch, verifier)) = callers.get(pane) else {
+            return;
+        };
+        if launch.id != id || launch.connection_generation.as_ref() != generation {
+            return;
+        }
+        if let Some(record) = RestartRecord::capture(node, origin, pane, launch, verifier) {
+            let mut records = self.restarts.lock().expect("owned restart records");
+            records.retain(RestartRecord::pending);
+
+            records.push(record);
         }
     }
 
@@ -218,17 +246,30 @@ impl Launches {
         })
     }
 
-    fn reserve_pid(&self, owner: Process, uid: u32) -> Result<PidReservation<'_>, HostUnavailable> {
+    fn reserve_pid(
+        &self,
+        owner: Process,
+        uid: u32,
+        reattaching: bool,
+    ) -> Result<PidReservation<'_>, HostUnavailable> {
         let mut used = self.used.lock().expect("owned launch registration");
         used.retain(|&pid, &mut birth| !process_ended(pid, birth, uid));
-        let std::collections::hash_map::Entry::Vacant(entry) = used.entry(owner.pid) else {
-            return Err(HostUnavailable);
+        let published = match used.entry(owner.pid) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(owner.birth);
+                false
+            }
+            std::collections::hash_map::Entry::Occupied(entry)
+                if reattaching && *entry.get() == owner.birth =>
+            {
+                true
+            }
+            _ => return Err(HostUnavailable),
         };
-        entry.insert(owner.birth);
         Ok(PidReservation {
             launches: self,
             owner,
-            published: false,
+            published,
         })
     }
 
@@ -241,7 +282,7 @@ impl Launches {
         mut restart: Option<RestartReservation<'a>>,
         recheck: impl AsyncFnOnce(&str) -> bool,
     ) -> Result<Registration<'a>, HostUnavailable> {
-        let mut pid = self.reserve_pid(peers.owner, peers.uid)?;
+        let mut pid = self.reserve_pid(peers.owner, peers.uid, restart.is_some())?;
         acknowledge_registration(owner, tool, restart.is_some()).await?;
         if let Some(reserved) = &restart {
             let record = reserved.record.as_ref().ok_or(HostUnavailable)?;
@@ -675,6 +716,7 @@ impl Launches {
             {
                 *records = serde_json::from_slice(&bytes).unwrap_or_default();
             }
+
             Some(
                 RestartReservation::take(&self.restarts, &mut records, matches)
                     .ok_or(HostUnavailable)?,
@@ -711,6 +753,7 @@ impl Launches {
             return Err(HostUnavailable);
         }
         verifier.launch_window.clone_from(&window);
+
         let registration = self
             .complete_registration(
                 pane,
@@ -935,7 +978,7 @@ mod tests {
                 );
                 drop(registration);
                 assert!(launches.panes.borrow().is_empty());
-                assert!(launches.reserve_pid(peers.owner, uid).is_err());
+                assert!(launches.reserve_pid(peers.owner, uid, false).is_err());
             }
         }
     }

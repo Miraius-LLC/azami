@@ -914,10 +914,16 @@ async fn attach(
                     dispatch
                 },
             );
+            // Keep the registration alive until its reattach proof has been saved.
+            tokio::pin!(track);
             tokio::select! {
                 biased;
-                () = revoke => Ok(()),
-                result = track => result.map_err(io::Error::other),
+                () = revoke => {
+                    #[cfg(unix)]
+                    host.remember_reconnect(&restart_node, &restart_origin, &pane, id, &epoch);
+                    Ok(())
+                }
+                result = &mut track => result.map_err(io::Error::other),
             }
         }
         Hello::Tool { key } => {

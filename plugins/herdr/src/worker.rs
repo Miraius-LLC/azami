@@ -1017,7 +1017,7 @@ pub(crate) async fn resolve_claude(
     Ok(claude_observation(target, probe(&foreground).await?))
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, target_os = "macos"))]
 async fn resolve_claude_at(
     herdr: &Path,
     target: &TargetId,

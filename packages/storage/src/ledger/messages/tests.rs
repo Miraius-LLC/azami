@@ -797,7 +797,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             node,
             window,
             &recipient.binding.session_id,
-            (member, &recipient.binding.pane_id),
+            member,
             "abcdef12",
         )
         .await
@@ -1001,12 +1001,15 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     );
     assert!(
         storage
-            .claim_direct_offer(
+            .claim_direct_offer_with_body(
                 &unverified_delivery,
                 node,
-                "late-window",
-                &unverified.binding.session_id,
-                (member, &unverified.binding.pane_id),
+                (
+                    Some(&unverified.binding.pane_id),
+                    "late-window",
+                    &unverified.binding.session_id
+                ),
+                (member, DirectWindowKind::Adapter),
                 "abcdef34",
             )
             .await
@@ -1034,12 +1037,11 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     ] {
         assert!(
             storage
-                .claim_direct_offer(
+                .claim_direct_offer_with_body(
                     delivery,
                     node,
-                    wrong_window,
-                    wrong_session,
-                    (lead_member, wrong_pane),
+                    (Some(wrong_pane), wrong_window, wrong_session),
+                    (lead_member, DirectWindowKind::Adapter),
                     "abcdef12"
                 )
                 .await
@@ -1049,12 +1051,11 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     }
     assert!(
         storage
-            .claim_direct_offer(
+            .claim_direct_offer_with_body(
                 delivery,
                 node,
-                "lead-window",
-                session,
-                (lead_member, pane),
+                (Some(pane), "lead-window", session),
+                (lead_member, DirectWindowKind::Adapter),
                 "abcdef12"
             )
             .await
@@ -1079,13 +1080,12 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         (true, true),
         "closure recovery after a claim without publication and after cleanup"
     );
-    let (reference, retransmission) = storage
-        .claim_direct_offer(
+    let (reference, retransmission, _, _) = storage
+        .claim_direct_offer_with_body(
             delivery,
             node,
-            "lead-window",
-            session,
-            (lead_member, pane),
+            (Some(pane), "lead-window", session),
+            (lead_member, DirectWindowKind::Adapter),
             "different-reference",
         )
         .await
@@ -1236,7 +1236,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
                 node,
                 window,
                 &recipient.binding.session_id,
-                (&recipient.placement.seat.member, &recipient.binding.pane_id),
+                &recipient.placement.seat.member,
                 "ff445566",
             )
             .await
@@ -5242,7 +5242,7 @@ async fn continuation_contract(storage: Storage) {
                 "node",
                 original_window,
                 &a.session_id,
-                (&lead.placement.seat.member, &a.pane_id),
+                &lead.placement.seat.member,
                 "aabbccdd"
             )
             .await
@@ -7147,7 +7147,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             node,
             lead_window,
             "later-session",
-            (&successor, "later-pane"),
+            &successor,
             "abcdef23",
         )
         .await
@@ -7246,7 +7246,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             node,
             lead_window,
             "later-session",
-            (&successor, "later-pane"),
+            &successor,
             "abcdef27",
         )
         .await
@@ -7331,7 +7331,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 lead_window,
                 "later-session",
-                (&successor, "later-pane"),
+                &successor,
                 "abcdef25",
             )
             .await
@@ -7417,7 +7417,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 "next-window",
                 "next-session",
-                (&MemberId("window-loss-next".into()), "next-pane"),
+                &MemberId("window-loss-next".into()),
                 "abcdef28",
             )
             .await
@@ -7454,7 +7454,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 "next-window",
                 "next-session",
-                (&MemberId("window-loss-next".into()), "next-pane"),
+                &MemberId("window-loss-next".into()),
                 "abcdef26",
             )
             .await
@@ -7481,7 +7481,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 node,
                 "next-window",
                 "next-session",
-                (&MemberId("window-loss-next".into()), "next-pane"),
+                &MemberId("window-loss-next".into()),
                 "abcdef24",
             )
             .await

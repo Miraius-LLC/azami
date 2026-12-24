@@ -981,14 +981,8 @@ impl DirectDispatcher {
                         .claim_direct_offer_with_body(
                             &message.delivery_id,
                             node,
-                            window,
-                            session,
-                            (
-                                &message.recipient.member,
-                                pane,
-                                observation.native_claude || owned.is_some(),
-                                window_kind,
-                            ),
+                            (Some(pane), window, session),
+                            (&message.recipient.member, window_kind),
                             &reference,
                         )
                         .await

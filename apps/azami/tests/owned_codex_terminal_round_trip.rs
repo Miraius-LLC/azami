@@ -751,6 +751,7 @@ async fn owned_codex_terminal_round_trip() {
     terminal_round_trip(
         None,
         false,
+        false,
         database.as_ref().map(azami_storage::PostgresDatabase::url),
     )
     .await;
@@ -759,7 +760,7 @@ async fn owned_codex_terminal_round_trip() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn message_reaches_busy_owned_codex_terminal() {
-    terminal_round_trip(None, true, None).await;
+    terminal_round_trip(None, true, false, None).await;
 }
 
 #[cfg(feature = "bundled-herdr")]
@@ -776,6 +777,27 @@ async fn dedicated_codex_terminal_receives_the_first_task() {
             std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
         )),
         false,
+        false,
+        database.as_ref().map(azami_storage::PostgresDatabase::url),
+    )
+    .await;
+}
+
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires macOS and native Codex and Herdr binaries"]
+async fn owned_codex_recovers_after_server_and_link_reconnect() {
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_some() {
+        Some(azami_storage::PostgresDatabase::create().await.unwrap())
+    } else {
+        None
+    };
+    terminal_round_trip(
+        Some(PathBuf::from(
+            std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
+        )),
+        false,
+        true,
         database.as_ref().map(azami_storage::PostgresDatabase::url),
     )
     .await;
@@ -784,6 +806,7 @@ async fn dedicated_codex_terminal_receives_the_first_task() {
 async fn terminal_round_trip(
     herdr_binary: Option<PathBuf>,
     check_busy: bool,
+    reconnect: bool,
     postgres_url: Option<&str>,
 ) {
     let codex =
@@ -815,6 +838,35 @@ async fn terminal_round_trip(
     let port = api.local_addr().unwrap().port();
     let health_port = health.local_addr().unwrap().port();
     let origin = format!("http://127.0.0.1:{port}");
+    #[cfg(not(feature = "bundled-herdr"))]
+    assert!(!reconnect, "the reconnect scenario uses the Herdr fixture");
+    #[cfg(feature = "bundled-herdr")]
+    let (cut, origin) = if reconnect {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", proxy.local_addr().unwrap());
+        let (cut, links) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = proxy.accept().await {
+                let mut link = links.clone();
+                if *link.borrow_and_update() {
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let Ok(mut backend) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await
+                    else {
+                        return;
+                    };
+                    tokio::select! {
+                        _ = link.changed() => {}
+                        _ = tokio::io::copy_bidirectional(&mut client, &mut backend) => {}
+                    }
+                });
+            }
+        });
+        (Some(cut), origin)
+    } else {
+        (None, origin)
+    };
     let database_url = postgres_url.map_or_else(
         || format!("sqlite://{}/ledger.db?mode=rwc", root.path().display()),
         str::to_owned,
@@ -867,7 +919,7 @@ async fn terminal_round_trip(
     .unwrap();
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring)
-        .save_enrollment(&target, Ok(worker.credential))
+        .save_enrollment(&target, Ok(worker.credential.clone()))
         .unwrap();
     azami_config::save_worker_origin(&home.join("config/azami/worker-origin"), &origin).unwrap();
     fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
@@ -1719,6 +1771,155 @@ async fn terminal_round_trip(
             (1, 1),
             "a waiting Task follows the verified seat"
         );
+        if let Some(cut) = cut {
+            use azami_formation::{
+                DeliveryDeferralReason, DeliveryId, MemberId, RoleId, Task, TaskId,
+                message::MessageRoute,
+            };
+            use azami_storage::messages::MessageScope;
+            use secrecy::ExposeSecret as _;
+            use sha2::{Digest as _, Sha256};
+
+            let log_path = root.path().join("replacement-worker.log");
+            let pid = _replacement_worker.0.id();
+            let placement = current_placement().await;
+            let lifecycle = azami_application::RunLifecycle::new(Arc::clone(&storage));
+            let run = lifecycle.load_run(&team_id).await.unwrap().unwrap();
+            let sender = MemberId("lead".into());
+            let recipient = MemberId("reviewer".into());
+            let binding = run.seat_binding(&sender).unwrap();
+            let principal = azami_application::RunPrincipal::Member {
+                run: team_id.clone(),
+                member: sender.clone(),
+                role: RoleId("lead".into()),
+                binding: binding.clone(),
+                placement_event: None,
+            };
+            let credential = Sha256::digest(worker.credential.expose_secret().as_bytes()).into();
+            let scope = MessageScope {
+                team: &team_id,
+                member: &sender,
+                binding,
+                credential: (&origin, &credential),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+
+            for (phase, restart) in [("link-cut", false), ("server-restart", true)] {
+                let occurrences = |event| {
+                    fs::read_to_string(&log_path)
+                        .unwrap()
+                        .matches(event)
+                        .count()
+                };
+                let prior_lost = occurrences("worker_connection_lost");
+                let prior_resumed = occurrences("worker_reconnected");
+                let server_pid = server.0.id();
+                cut.send_replace(true);
+                until("Worker disconnected", async || {
+                    (occurrences("worker_connection_lost") > prior_lost).then_some(())
+                })
+                .await;
+                if restart {
+                    drop(server);
+                    server = fixture.start(
+                        "restarted-server.log",
+                        fixture
+                            .command(&fixture.azami)
+                            .args(["server", "start", "--config", settings]),
+                    );
+                    until("replacement Server ready", async || {
+                        fixture
+                            .cli(&["server", "show", "--config", settings], None)
+                            .await
+                            .status
+                            .success()
+                            .then_some(())
+                    })
+                    .await;
+                }
+
+                let summary = format!("Task queued during {phase}");
+                let body = format!("Message queued during {phase}");
+                let task = TaskId(format!("task:owned-{phase}"));
+                let command = format!("owned-{phase}");
+                let occurred_at = i64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis(),
+                )
+                .unwrap();
+                lifecycle
+                    .create_task_with_fenced_delivery(
+                        &azami_application::RunCommand {
+                            run: &team_id,
+                            command_id: &command,
+                            occurred_at,
+                        },
+                        &principal,
+                        Task {
+                            id: task.clone(),
+                            member: recipient.clone(),
+                            summary,
+                            touching: vec![],
+                            acceptance: vec!["Receive exactly once".into()],
+                        },
+                        |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+                    )
+                    .await
+                    .unwrap();
+                let prepared = storage
+                    .prepare_message(
+                        scope,
+                        MessageRoute::OwnMember(recipient.clone()),
+                        Sha256::digest(body.as_bytes()).into(),
+                    )
+                    .await
+                    .unwrap();
+                let message = storage
+                    .submit_direct_message(
+                        scope,
+                        &prepared.command_id,
+                        body.as_bytes(),
+                        || Ok(()),
+                        &|_| false,
+                    )
+                    .await
+                    .unwrap();
+                let message_delivery = format!("delivery:{}", message.receipt.id);
+                assert!(user_input_turns(&sessions, &task.0).is_empty());
+                assert!(user_input_turns(&sessions, &body).is_empty());
+
+                cut.send_replace(false);
+                until("same Worker reconnected", async || {
+                    (occurrences("worker_reconnected") > prior_resumed).then_some(())
+                })
+                .await;
+                assert_eq!(_replacement_worker.0.id(), pid);
+                assert_eq!(server.0.id() == server_pid, !restart);
+                until("original owned windows Ready", async || {
+                    let view = closure_inventory().await?;
+                    [lead_target.as_str(), replacement.as_str()]
+                        .into_iter()
+                        .all(|target| {
+                            view.panes.iter().any(|pane| {
+                                pane.pane.pane_id == target && pane.pane.session.is_set()
+                            })
+                        })
+                        .then_some(())
+                })
+                .await;
+                for needle in [&task.0, &body] {
+                    let turns = user_input_turns(&sessions, needle);
+                    assert_eq!(turns.len(), 1, "{phase}: {needle}");
+                    assert_eq!(turns[0].0, reopened_thread[0].0, "{phase}: {needle}");
+                }
+                eprintln!(
+                    "RECONNECT {phase}: same Worker, original windows Ready, Task and Message each delivered once"
+                );
+            }
+        }
         verify_herdr_coordinator(&fixture, herdr, &replacement, &mut lead, &storage, &team_id)
             .await;
     }
