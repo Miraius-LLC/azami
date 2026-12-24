@@ -8,8 +8,8 @@ use std::{
 };
 
 use azami_client::{
-    Client, ConnectedWorker, DeliverySubscription, ListActiveTeamsRequest, ObservationSnapshot,
-    ObservedPane, ObservedSession, ReadRunStatusRequest, WorkerObservationReport,
+    ConnectedWorker, DeliverySubscription, ObservationSnapshot, ObservedPane, ObservedSession,
+    ReadRunStatusRequest, WorkerObservationReport,
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -328,12 +328,60 @@ async fn picker_creates_a_team_by_name_in_japanese() {
     .await;
 }
 
-pub(super) async fn exercise_name_only(
+async fn active_teams(fixture: &ServerFixture) -> Vec<azami_formation::Run> {
+    azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap()
+        .read_team_directory_snapshot()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|team| !team.is_ended())
+        .collect()
+}
+
+async fn coordinator_status(
     fixture: &ServerFixture,
-    socket: &Path,
-    operator: &Client,
-    language: &str,
-) {
+    team_id: &str,
+) -> azami_client::ReadRunStatusResponse {
+    use azami_client::formation_entry::{
+        Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
+    };
+
+    let intent = Intent::TeamShow;
+    let prepared = fixture
+        .worker_client_for_origin(&fixture.origin)
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: team_id.into(),
+            pane_id: "lead-pane".into(),
+            session_id: r#"["fixture","codex","lead-session"]"#.into(),
+            payload_digest: intent.payload_digest().to_vec(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let response = prepared
+        .execute(
+            ReadRunStatusRequest {
+                run_id: team_id.into(),
+                ..Default::default()
+            }
+            .into(),
+        )
+        .await
+        .unwrap();
+    let Result::Statuses(statuses) = response else {
+        panic!("expected Team status for {team_id}: {response:?}");
+    };
+    let [status] = statuses.contexts.try_into().unwrap();
+    assert_eq!(status.run_id, team_id);
+    status
+}
+
+pub(super) async fn exercise_name_only(fixture: &ServerFixture, socket: &Path, language: &str) {
     let (ready, optional, review, created) = if language == "ja" {
         (
             "この窓",
@@ -349,13 +397,7 @@ pub(super) async fn exercise_name_only(
             "Team created",
         )
     };
-    let teams = async || {
-        operator
-            .list_active_teams(ListActiveTeamsRequest::default())
-            .await
-            .unwrap()
-            .teams
-    };
+    let teams = async || active_teams(fixture).await;
     let mut popup = Popup::open(fixture, socket, language);
     let initial = tokio::task::block_in_place(|| popup.settled_frame(ready));
     popup.press(b"ndemo\r\r");
@@ -369,14 +411,8 @@ pub(super) async fn exercise_name_only(
     tokio::task::block_in_place(|| popup.frame(created));
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
-    let status = operator
-        .read_run_status(ReadRunStatusRequest {
-            run_id: listed[0].team_id.clone(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    assert_eq!(listed[0].name().map(|name| name.as_str()), Some("demo"));
+    let status = coordinator_status(fixture, &listed[0].id().0).await;
     assert!(status.vacant_role_ids.is_empty());
     let members = &status.member_overview.as_option().unwrap().members;
     assert_eq!(members.len(), 1);
@@ -467,7 +503,6 @@ async fn verify_notice_capacity(
 pub(super) async fn exercise(
     fixture: &ServerFixture,
     socket: &Path,
-    operator: &Client,
     language: &str,
     worker: &ConnectedWorker,
     proxy: Option<&super::response_loss::Proxy>,
@@ -486,13 +521,7 @@ pub(super) async fn exercise(
     } else {
         "Team created"
     };
-    let teams = async || {
-        operator
-            .list_active_teams(ListActiveTeamsRequest::default())
-            .await
-            .unwrap()
-            .teams
-    };
+    let teams = async || active_teams(fixture).await;
     let initial = tokio::task::block_in_place(|| popup.settled_frame(ready));
     assert!(
         initial.contains("formation.toml")
@@ -573,15 +602,9 @@ pub(super) async fn exercise(
     );
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
-    assert!(success.contains(&listed[0].team_id), "{success}");
-    let status = operator
-        .read_run_status(ReadRunStatusRequest {
-            run_id: listed[0].team_id.clone(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    assert_eq!(listed[0].name().map(|name| name.as_str()), Some("demo"));
+    assert!(success.contains(&listed[0].id().0), "{success}");
+    let status = coordinator_status(fixture, &listed[0].id().0).await;
     assert_eq!(status.seated_roles, 2);
     for key in [b"\r", b"c"] {
         popup.press(key);
@@ -595,7 +618,7 @@ pub(super) async fn exercise(
         assert_welcome(fixture, socket, &welcome, "verify", true).await;
     }
     assert_eq!(offer.pane_id, pane);
-    assert_eq!(offer.run_id, listed[0].team_id);
+    assert_eq!(offer.run_id, listed[0].id().0);
     assert_eq!(offer.member_id, "member-1");
     assert_eq!(
         offer.expected_session_id,
@@ -632,7 +655,7 @@ pub(super) async fn exercise(
     let result: serde_json::Value = serde_json::from_slice(&own.stdout).unwrap();
     let contexts = result["result"]["contexts"].as_array().unwrap();
     assert_eq!(contexts.len(), 1);
-    assert_eq!(contexts[0]["result"]["team_id"], listed[0].team_id);
+    assert_eq!(contexts[0]["result"]["team_id"], listed[0].id().0);
     assert_eq!(contexts[0]["actor"]["member_id"], "member-1");
     let seat = &contexts[0]["result"]["member_overview"]["members"][0];
     assert_eq!(seat["role_id"], "lead");
@@ -653,7 +676,7 @@ pub(super) async fn exercise(
         "read",
         &offer.message.message_id,
         "--team",
-        &listed[0].team_id,
+        &listed[0].id().0,
     ])
     .await
     .unwrap();
@@ -691,13 +714,7 @@ pub(super) async fn exercise(
         assert!(member_frame.contains("verify desk"));
         assert!(!member_frame.contains("space select"), "{member_frame}");
         member.press(b"\x1b[B nignored\r\rc");
-        let status = operator
-            .read_run_status(ReadRunStatusRequest {
-                run_id: listed[0].team_id.clone(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let status = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(status.seated_roles, 2);
 
         assert!(!frame.contains("space select"), "{frame}");
@@ -723,13 +740,7 @@ pub(super) async fn exercise(
         tokio::task::block_in_place(|| {
             seated.frame("A selected window or the seating plan changed.")
         });
-        let after_refusal = operator
-            .read_run_status(ReadRunStatusRequest {
-                run_id: listed[0].team_id.clone(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let after_refusal = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(after_refusal.seated_roles, 2);
         assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
         change_addition_window(false);
@@ -766,13 +777,7 @@ pub(super) async fn exercise(
         // Capture them before taking the Ledger sequence used to check replay.
         let mut added_seats =
             collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
-        let committed = operator
-            .read_run_status(ReadRunStatusRequest {
-                run_id: listed[0].team_id.clone(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let committed = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(committed.seated_roles, 4);
         change_addition_window(true);
         let lookup = proxy
@@ -791,13 +796,7 @@ pub(super) async fn exercise(
         assert!(read.contains(" 200 "), "{read}");
         lookup.return_response.send(()).unwrap();
         tokio::task::block_in_place(|| seated.frame("Seats added."));
-        let reconciled = operator
-            .read_run_status(ReadRunStatusRequest {
-                run_id: listed[0].team_id.clone(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let reconciled = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(reconciled.seated_roles, committed.seated_roles);
         assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
         change_addition_window(false);
@@ -824,7 +823,7 @@ pub(super) async fn exercise(
             "read",
             &delta.message.message_id,
             "--team",
-            &listed[0].team_id,
+            &listed[0].id().0,
         ])
         .await
         .unwrap();
@@ -848,44 +847,27 @@ pub(super) async fn exercise(
                 .await
                 .is_err()
         );
-        let status = operator
-            .read_run_status(ReadRunStatusRequest {
-                run_id: listed[0].team_id.clone(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let status = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(status.seated_roles, 4);
 
-        let team = &listed[0].team_id;
-        let operator_args = [
-            "--lang",
-            "en",
+        let team = &listed[0].id().0;
+        let add_args = [
+            "--json",
             "member",
             "add",
-            "--operator",
             "--team",
             team,
             "--command-id",
-            "operator-cli-add",
+            "coordinator-package-add",
             "--new-role",
             "package@operator desk",
         ];
-        let run_operator = async || {
-            let mut command = fixture.directory.azami();
-            command
-                .env("AZAMI_SERVER_URL", &fixture.origin)
-                .args(operator_args);
-            tokio::process::Command::from(command)
-                .output()
-                .await
-                .unwrap()
-        };
-        let added = run_operator().await;
+        let added = from_coordinator(&add_args).await.unwrap();
         assert!(added.status.success(), "{added:?}");
-        let mut added_seats =
-            collect_notices(&mut deliveries, &["lead-pane", "operator-pane"]).await;
-        let offer = added_seats.remove("lead-pane").unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
+        assert_eq!(result["result"]["added"][0]["role_id"], "package");
+        assert!(from_coordinator(&add_args).await.unwrap().status.success());
+        let mut added_seats = collect_notices(&mut deliveries, &["operator-pane"]).await;
         assert_welcome(
             fixture,
             socket,
@@ -894,52 +876,6 @@ pub(super) async fn exercise(
             true,
         )
         .await;
-        assert_eq!(offer.pane_id, "lead-pane");
-        assert_eq!(offer.member_id, "member-1");
-        assert!(
-            offer
-                .message
-                .message_id
-                .starts_with("message:formation-notice:")
-        );
-        use sha2::{Digest as _, Sha256};
-        let binding = worker
-            .bind_delivery_session(azami_client::BindDeliverySessionRequest {
-                command_id: format!(
-                    "worker-bind:{}:{}:{}",
-                    offer.delivery_id,
-                    worker.generation(),
-                    offer.notice_attempt
-                ),
-                delivery_id: offer.delivery_id.clone(),
-                session_id: offer.expected_session_id.clone(),
-                native_session_id: Some("lead-session".into()),
-                token_digest: Sha256::digest(b"fixture-cli-add").to_vec(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        let (_, body) = worker
-            .begin_delivery_input_with_body(
-                &offer.delivery_id,
-                &offer.expected_session_id,
-                &binding,
-                true,
-            )
-            .await
-            .unwrap();
-        let body = body.expect("the native route carries the recorded formation Message");
-        assert!(
-            body.contains("チーム「demo」に席を追加しました")
-                && body.contains("package")
-                && body.contains("operator desk"),
-            "{body}"
-        );
-        assert!(
-            !body.contains("verify desk") && !body.contains("test desk"),
-            "{body}"
-        );
-        assert!(run_operator().await.status.success());
 
         let self_args = [
             "--json",
@@ -971,13 +907,7 @@ pub(super) async fn exercise(
                 .await
                 .is_err()
         );
-        let status = operator
-            .read_run_status(ReadRunStatusRequest {
-                run_id: team.clone(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let status = coordinator_status(fixture, team).await;
         assert_eq!(status.seated_roles, 6);
         verify_notice_capacity(fixture, socket, worker, team, &mut deliveries).await;
     }
@@ -1050,7 +980,7 @@ async fn enrolled_popup_blocks_creation_until_the_complete_review_fits() {
     .await;
 }
 
-pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, operator: &Client) {
+pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path) {
     for (language, height, guidance, ready, confirm) in [
         (
             "en",
@@ -1097,14 +1027,7 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
             resize(&popup.terminal, 92, 29);
             popup.press(b"?");
             tokio::task::block_in_place(|| popup.frame(confirm));
-            assert!(
-                operator
-                    .list_active_teams(ListActiveTeamsRequest::default())
-                    .await
-                    .unwrap()
-                    .teams
-                    .is_empty()
-            );
+            assert!(active_teams(fixture).await.is_empty());
         }
 
         resize(&popup.terminal, 92, height);
@@ -1118,14 +1041,7 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
         // Escape proves the application consumed the preceding C and stayed in the review.
         popup.press(b"c\x1b");
         tokio::task::block_in_place(|| popup.frame("formation.toml"));
-        assert!(
-            operator
-                .list_active_teams(ListActiveTeamsRequest::default())
-                .await
-                .unwrap()
-                .teams
-                .is_empty()
-        );
+        assert!(active_teams(fixture).await.is_empty());
 
         if language == "ja" {
             resize(&popup.terminal, 92, 29);
@@ -1135,29 +1051,9 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path, opera
             assert!(review.contains("verify — 空席"));
             popup.press(b"c");
             tokio::task::block_in_place(|| popup.frame("チームを作成しました"));
-            assert_eq!(
-                operator
-                    .list_active_teams(ListActiveTeamsRequest::default())
-                    .await
-                    .unwrap()
-                    .teams
-                    .len(),
-                1
-            );
-            let team = operator
-                .list_active_teams(ListActiveTeamsRequest::default())
-                .await
-                .unwrap()
-                .teams
-                .pop()
-                .unwrap();
-            let status = operator
-                .read_run_status(ReadRunStatusRequest {
-                    run_id: team.team_id,
-                    ..Default::default()
-                })
-                .await
-                .unwrap();
+            assert_eq!(active_teams(fixture).await.len(), 1);
+            let team = active_teams(fixture).await.pop().unwrap();
+            let status = coordinator_status(fixture, &team.id().0).await;
             assert_eq!(status.seated_roles, 1);
             assert_eq!(status.vacant_role_ids, ["verify"]);
         }
@@ -1176,7 +1072,6 @@ async fn picker_refuses_mixed_observations_and_can_close_while_git_waits() {
 pub(super) async fn exercise_read_guards(
     fixture: &ServerFixture,
     socket: &Path,
-    operator: &Client,
     change_local_session: impl Fn(bool),
 ) {
     let foreign = socket.with_extension("foreign");
@@ -1221,14 +1116,7 @@ pub(super) async fn exercise_read_guards(
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
     assert!(review.contains("verify — Unseated"), "{review}");
     assert!(!review.contains("verify  →  verify desk"), "{review}");
-    assert!(
-        operator
-            .list_active_teams(ListActiveTeamsRequest::default())
-            .await
-            .unwrap()
-            .teams
-            .is_empty()
-    );
+    assert!(active_teams(fixture).await.is_empty());
     change_local_session(false);
     changing.press(b"\x1b");
     tokio::task::block_in_place(|| changing.settled_frame("Session changed"));
@@ -1241,14 +1129,7 @@ pub(super) async fn exercise_read_guards(
     change_local_session(true);
     changing.press(b"c");
     tokio::task::block_in_place(|| changing.frame("A selected window changed or is occupied."));
-    assert!(
-        operator
-            .list_active_teams(ListActiveTeamsRequest::default())
-            .await
-            .unwrap()
-            .teams
-            .is_empty()
-    );
+    assert!(active_teams(fixture).await.is_empty());
     drop(changing);
 
     let stub = fixture.directory.0.join("slow-git");
@@ -1378,7 +1259,6 @@ async fn picker_fixture_cli_closure_uses_the_same_notice() {
 pub(super) async fn exercise_disband(
     fixture: &ServerFixture,
     socket: &Path,
-    operator: &Client,
     worker: &ConnectedWorker,
     case: Disband,
 ) {
@@ -1435,17 +1315,9 @@ pub(super) async fn exercise_disband(
     popup.press(b"c");
     tokio::task::block_in_place(|| popup.frame("Team created"));
     drop(popup);
-    let visible = operator
-        .list_active_teams(ListActiveTeamsRequest::default())
-        .await
-        .unwrap();
-    let team = &visible.teams[0].team_id;
-    let read = || {
-        operator.read_run_status(ReadRunStatusRequest {
-            run_id: team.clone(),
-            ..Default::default()
-        })
-    };
+    let visible = active_teams(fixture).await;
+    let team = &visible[0].id().0;
+    let read = || coordinator_status(fixture, team);
 
     let invoke = |args: &[&str]| {
         let mut command = fixture.directory.azami();
@@ -1458,7 +1330,7 @@ pub(super) async fn exercise_disband(
             .args(args);
         tokio::task::spawn_blocking(move || command.output().unwrap())
     };
-    let status = read().await.unwrap();
+    let status = read().await;
     let member = status
         .member_overview
         .as_option()
@@ -1502,8 +1374,8 @@ pub(super) async fn exercise_disband(
             );
             assert!(!blocked.contains("c confirm closure"), "{blocked}");
             popup.press(b"c");
-            assert_eq!(read().await.unwrap().open_assignments, 1);
-            assert!(!read().await.unwrap().ended);
+            assert_eq!(read().await.open_assignments, 1);
+            assert!(!read().await.ended);
             let canceled = invoke(&[
                 "task",
                 "cancel",
@@ -1527,7 +1399,7 @@ pub(super) async fn exercise_disband(
         });
         assert!(confirmation.contains("demo"), "{confirmation}");
     }
-    assert!(!read().await.unwrap().ended);
+    assert!(!read().await.ended);
     if case == Disband::SeatChangeBeforeConfirmation {
         let removed = invoke(&[
             "member",
@@ -1559,7 +1431,7 @@ pub(super) async fn exercise_disband(
             popup.frame_for("Review the closure again.", Duration::from_secs(8))
         });
         assert!(!frame.contains("c confirm closure"), "{frame}");
-        let status = read().await.unwrap();
+        let status = read().await;
         assert!(!status.ended);
         assert_eq!(status.seated_roles, 2);
         let replacement = status
@@ -1614,7 +1486,7 @@ pub(super) async fn exercise_disband(
             .body
             .starts_with("azami: チーム「demo」を解散します。");
         if is_closure {
-            assert!(!read().await.unwrap().ended, "notice must precede closure");
+            assert!(!read().await.ended, "notice must precede closure");
             assert!(
                 announced.insert(offer.pane_id.clone()),
                 "a second notice for the same window"
@@ -1713,7 +1585,7 @@ pub(super) async fn exercise_disband(
             });
             assert!(!frame.contains("c confirm closure"), "{frame}");
             popup.press(b"c");
-            assert_eq!(read().await.unwrap().seated_roles, 3);
+            assert_eq!(read().await.seated_roles, 3);
         } else {
             let frame = tokio::task::block_in_place(|| {
                 popup.frame_for(
@@ -1726,7 +1598,7 @@ pub(super) async fn exercise_disband(
                 "{frame}"
             );
         }
-        let status = read().await.unwrap();
+        let status = read().await;
         assert!(!status.ended);
         assert_eq!(status.open_assignments, u64::from(case == Disband::NewTask));
         return;
@@ -1755,7 +1627,7 @@ pub(super) async fn exercise_disband(
             );
         }
     }
-    assert!(read().await.unwrap().ended);
+    assert!(read().await.ended);
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -1775,7 +1647,6 @@ pub(super) async fn exercise_disband(
 pub(super) async fn exercise_pending_language(
     fixture: &ServerFixture,
     socket: &Path,
-    operator: &Client,
     worker: &ConnectedWorker,
 ) {
     use azami_formation::{Run, RunId, RunTransition};
@@ -1844,13 +1715,7 @@ pub(super) async fn exercise_pending_language(
     );
 
     let run_id = RunId(notice.run_id);
-    let status = operator
-        .read_run_status(ReadRunStatusRequest {
-            run_id: run_id.0.clone(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let status = coordinator_status(fixture, &run_id.0).await;
     assert_eq!(status.communication_tag.as_deref(), Some("ja"));
     assert_eq!(status.seated_roles, 2);
     let storage = azami_storage::Storage::connect(&fixture.database_url)

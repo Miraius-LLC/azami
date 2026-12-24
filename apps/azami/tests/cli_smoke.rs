@@ -3737,15 +3737,20 @@ mod worker_connection {
         fn worker_client(&self, origin_path: &std::path::Path) -> Client {
             let origin = azami_config::load_worker_origin(origin_path).unwrap();
             assert_eq!(origin, self.origin);
+            self.worker_client_for_origin(&origin)
+        }
+
+        #[cfg(unix)]
+        fn worker_client_for_origin(&self, origin: &str) -> Client {
             let store = azami_config::CredentialStore::new(
                 Some(self.directory.0.join("data/azami/credentials")),
                 azami_config::OsKeyring,
             );
             let target =
-                azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                azami_config::CredentialTarget::new(origin, azami_config::CredentialScope::Worker)
                     .unwrap();
             let credential = store.resolve(&target).unwrap().unwrap();
-            Client::new(&origin, 1_000, Credential::Worker(credential.secret)).unwrap()
+            Client::new(origin, 1_000, Credential::Worker(credential.secret)).unwrap()
         }
 
         async fn start(&self) -> JoinHandle<std::io::Result<()>> {
@@ -4653,7 +4658,6 @@ mod worker_connection {
                     picker::exercise(
                         &fixture,
                         &socket,
-                        &operator,
                         language,
                         &worker,
                         proxy.as_ref(),
@@ -4671,22 +4675,22 @@ mod worker_connection {
                     .await;
                 }
                 picker::Scenario::NameOnly(language) => {
-                    picker::exercise_name_only(&fixture, &socket, &operator, language).await;
+                    picker::exercise_name_only(&fixture, &socket, language).await;
                 }
                 picker::Scenario::ShortReview => {
-                    picker::exercise_short(&fixture, &socket, &operator).await;
+                    picker::exercise_short(&fixture, &socket).await;
                 }
                 picker::Scenario::LegacyLanguage => {
                     picker::exercise_legacy_language(&fixture, &socket, &worker).await;
                 }
                 picker::Scenario::PendingLanguage => {
-                    picker::exercise_pending_language(&fixture, &socket, &operator, &worker).await;
+                    picker::exercise_pending_language(&fixture, &socket, &worker).await;
                 }
                 picker::Scenario::Disband(missing) => {
-                    picker::exercise_disband(&fixture, &socket, &operator, &worker, missing).await;
+                    picker::exercise_disband(&fixture, &socket, &worker, missing).await;
                 }
                 picker::Scenario::ReadGuards => {
-                    picker::exercise_read_guards(&fixture, &socket, &operator, |changed| {
+                    picker::exercise_read_guards(&fixture, &socket, |changed| {
                         verify_changed.store(changed, std::sync::atomic::Ordering::Relaxed);
                     })
                     .await;
