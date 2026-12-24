@@ -31,4 +31,5 @@ dedicated listener peer and the unique selectable conversation.
 #### Scenario: The dedicated App Server fails
 
 - **WHEN** the dedicated App Server fails during startup or while the Codex interface is running
-- **THEN** Azami SHALL restore the terminal before reporting the failure, a short diagnostic when available, and a next step
+- **THEN** Azami SHALL restore the terminal before reporting the failed stage, exit status, next step, and private diagnostic path
+- **AND** Azami SHALL keep the diagnostic file with owner-only read and write access on failure and remove the temporary file on normal exit

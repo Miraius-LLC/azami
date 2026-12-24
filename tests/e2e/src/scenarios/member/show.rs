@@ -313,15 +313,40 @@ pub(in crate::scenarios) async fn codex_lifecycle(
     let switched = async {
         let target = own_pane(&mut reviewer, &team.id, &team.reviewer_id).await?;
         let paused = reviewer.pause_delivery()?;
-        let old_body = "Message addressed to the previous Codex conversation";
-        let pending = send(&mut lead, &team.id, &team.reviewer_id, old_body).await?;
-        waiting(&mut lead, &team.id, &team.reviewer_id, &pending).await?;
+        let old = reviewer.session_id().ok_or("reviewer's Codex session missing")?.to_owned();
         let fresh = uuid::Uuid::new_v4().to_string();
         let path = world.root().join("reviewer/loaded-threads.json");
-        let temp = path.with_extension("tmp");
-        std::fs::write(&temp, serde_json::to_vec(&[fresh])?)?;
-        std::fs::rename(temp, path)?;
+        let publish = |threads: &[&str]| -> Result<()> {
+            let temp = path.with_extension("tmp");
+            std::fs::write(&temp, serde_json::to_vec(threads)?)?;
+            std::fs::rename(temp, &path)?;
+            Ok(())
+        };
+        publish(&[&old, &fresh])?;
+        let old_body = "Message addressed to the previous Codex conversation";
+        let task_body = "Task addressed to the previous Codex conversation";
+        let pending = send(&mut lead, &team.id, &team.reviewer_id, old_body).await?;
+        waiting(&mut lead, &team.id, &team.reviewer_id, &pending).await?;
+        let task = crate::scenarios::task::create::issue(
+            &mut lead,
+            &format!("id={}", team.reviewer_id),
+            task_body,
+        )
+        .await?;
         paused.resume()?;
+        wait_for_departure(&mut lead, world.deadline, &target).await?;
+        let assert_no_old_input = |reviewer: &Member| -> Result<()> {
+            // The dedicated substitute records inputs to every loaded thread.
+            assert!(!reviewer.has_input_line(old_body)?);
+            assert!(!crate::providers::has_task_input(reviewer, &task, task_body)?);
+            Ok(())
+        };
+        let overlap_control = "Verifier receives Messages while old and new Codex conversations overlap";
+        send(&mut lead, &team.id, &team.verifier_id, overlap_control).await?;
+        verifier.conversation_shows_once(overlap_control).await?;
+        assert_no_old_input(&reviewer)?;
+
+        publish(&[&fresh])?;
         let label = format!("Codex ({})", reviewer.provider_pid()?);
         lead.await_target_labels(&[&label]).await?;
         let inventory = lead.invoke(&["pane", "list"], None).await?;
@@ -337,9 +362,9 @@ pub(in crate::scenarios) async fn codex_lifecycle(
         verifier.conversation_shows_once(current).await?;
         let row = message_receipt(&mut lead, &team.id, &team.reviewer_id, &pending).await?;
         assert_ne!(row["delivery_stage"], "started", "{row}");
-        assert!(!reviewer.has_input_line(old_body)?);
+        assert_no_old_input(&reviewer)?;
         println!(
-            "PASS changed Codex conversation is visible without inheriting the old seat or Message"
+            "PASS old Message and Task entered neither Codex conversation during or after the overlap"
         );
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     }
