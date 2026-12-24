@@ -40,7 +40,7 @@ pub use config::{
 };
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    CoordinatorRecoveryFailure, Failure, FailureReport, OperatorRead, ServiceFailure,
+    CoordinatorRecoveryFailure, Failure, FailureReport, ServiceFailure, WindowRead,
     WorkerRetirementReason,
 };
 pub use formation::{

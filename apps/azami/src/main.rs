@@ -43,7 +43,7 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    NodeCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand,
+    NodeCommand, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand, WindowRead,
     WorkerAction, WorkerCommand, explain_config, operator_client, quote_shell_word, write_json,
     write_member_status, write_run_status,
 };
@@ -1871,13 +1871,13 @@ async fn run_scoped_read(
             }
         }
         (None, Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
-            no_read_seat(OperatorRead::TeamShow)
+            no_read_seat(WindowRead::TeamShow)
         }
         (
             None,
             error @ Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
         ) if team.is_some() => error,
-        (None, error) => error.for_operator_read(OperatorRead::TeamShow),
+        (None, error) => error.for_window_read(WindowRead::TeamShow),
         (_, error) => error,
     })? {
         return formation_entry::write_prepared_scoped_read(
@@ -1891,13 +1891,13 @@ async fn run_scoped_read(
         .await
         .map_err(|error| {
             if inbox.is_none() {
-                error.for_operator_read(OperatorRead::TeamShow)
+                error.for_window_read(WindowRead::TeamShow)
             } else {
                 error
             }
         })?;
     if seats.is_empty() && inbox.is_none() {
-        return Err(no_read_seat(OperatorRead::TeamShow));
+        return Err(no_read_seat(WindowRead::TeamShow));
     }
     select_team_seats(&mut seats, team)?;
     if team.is_none() && inbox.is_none() && seats.len() > 1 {
@@ -1990,12 +1990,12 @@ async fn write_member_contexts(
 ) -> Result<(), Failure> {
     let mut binding = None;
     let message_recipients_only = !operator && team.is_some() && target.is_none();
-    let operator_read = match target {
+    let window_read = match target {
         Some("self") => None,
-        Some(_) => Some(OperatorRead::MemberShow),
-        None => Some(OperatorRead::MemberList),
+        Some(_) => Some(WindowRead::MemberShow),
+        None => Some(WindowRead::MemberList),
     };
-    let classify_read = |error: Failure| match (operator_read, error) {
+    let classify_read = |error: Failure| match (window_read, error) {
         (read, Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
             let no_match =
                 Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch);
@@ -2005,7 +2005,7 @@ async fn write_member_contexts(
             _,
             error @ Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
         ) if team.is_some() => error,
-        (Some(read), error) => error.for_operator_read(read),
+        (Some(read), error) => error.for_window_read(read),
         (None, error) => error,
     };
     #[cfg(unix)]
@@ -2105,7 +2105,7 @@ async fn write_member_contexts(
             .await
             .map_err(classify_read)?;
         if seats.is_empty()
-            && let Some(read) = operator_read
+            && let Some(read) = window_read
         {
             return Err(no_read_seat(read));
         }
@@ -2524,7 +2524,7 @@ async fn write_pane_contexts(
         #[cfg(not(windows))]
         let classify = |error| Failure::SelectedActor {
             mode: "member",
-            error: Box::new(seated_list_failure(error, OperatorRead::PaneList)),
+            error: Box::new(seated_list_failure(error, WindowRead::PaneList)),
         };
         #[cfg(unix)]
         {
@@ -2927,7 +2927,7 @@ fn team_directory_failure(error: Failure, args: &azami_cli::team_directory::List
                 restart: args.first_page_command(),
             }
         }
-        error => seated_list_failure(error, OperatorRead::TeamList),
+        error => seated_list_failure(error, WindowRead::TeamList),
     }
 }
 
@@ -2968,7 +2968,7 @@ async fn write_seated_team_list(
 ) -> Result<(), Failure> {
     Err(seated_list_failure(
         unsupported_seated_list(),
-        OperatorRead::TeamList,
+        WindowRead::TeamList,
     ))
 }
 
@@ -2977,7 +2977,7 @@ fn unsupported_seated_list() -> Failure {
     Failure::MemberConnection(ClientError::MemberCredentialRejected)
 }
 
-fn seated_list_failure(error: Failure, read: OperatorRead) -> Failure {
+fn seated_list_failure(error: Failure, read: WindowRead) -> Failure {
     match error {
         Failure::MemberConnection(ref client) if client.code() == "member_pane_unseated" => {
             no_read_seat(read)
@@ -2985,13 +2985,13 @@ fn seated_list_failure(error: Failure, read: OperatorRead) -> Failure {
         Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch) => {
             no_read_seat(read)
         }
-        error => error.for_operator_read(read),
+        error => error.for_window_read(read),
     }
 }
 
-fn no_read_seat(operator_read: OperatorRead) -> Failure {
+fn no_read_seat(window_read: WindowRead) -> Failure {
     Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
-        .for_operator_read(operator_read)
+        .for_window_read(window_read)
 }
 
 fn write_hook_settings_result(

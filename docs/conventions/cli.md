@@ -124,13 +124,8 @@ share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami node show`. For reads that support
-`--operator`, a missing pane context or verified empty seat list instead
-offers the explicit Operator form to a terminal configured for that authority.
-For `team show` and `member list`, give the Team as a positional argument
-when using Operator authority or when several verified Member seats match.
-For `member show` as Operator, also name a Member other than `self`.
-Use a seated pane to inspect your own seat.
+`azami member show` or `azami node show`. A missing verified window context for a read
+points to that command's help. Use a seated pane to inspect your own seat.
 Check a manually started Worker's
 output directly. A response deadline indicates that the client could not
 confirm a reply. When a Report can be retried with its original Command ID,
@@ -173,7 +168,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
 | `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
-| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Team directory with `azami team list`. |
 | `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server start --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |

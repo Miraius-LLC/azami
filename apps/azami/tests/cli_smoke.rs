@@ -2526,41 +2526,20 @@ fn config_explain_shortens_home_in_repository_inspection_failures() {
 
 #[test]
 #[cfg(unix)]
-fn unseated_reads_offer_only_supported_operator_forms() {
+fn unseated_reads_explain_the_verified_window_requirement() {
     let fixture = ServerConfigFixture::new("unseated-reads");
-    for (args, next, operator_guidance) in [
-        (
-            &["team", "list"][..],
-            "azami team list --operator",
-            Some("specify --operator"),
-        ),
-        (
-            &["pane", "list"][..],
-            "azami pane list --operator",
-            Some("specify --operator"),
-        ),
-        (
-            &["team", "show"][..],
-            "azami team show --help",
-            Some("--operator and an explicit Team"),
-        ),
-        (&["member", "show"][..], "azami member show --help", None),
-        (
-            &["member", "show", "self"][..],
-            "azami member show --help",
-            None,
-        ),
+    for (args, next) in [
+        (&["team", "list"][..], "azami team list --help"),
+        (&["pane", "list"][..], "azami pane list --help"),
+        (&["team", "show"][..], "azami team show --help"),
+        (&["member", "show"][..], "azami member show --help"),
+        (&["member", "show", "self"][..], "azami member show --help"),
         (
             &["member", "show", "coordinator"][..],
             "azami member show --help",
-            Some("a Member other than self"),
         ),
-        (
-            &["member", "list"][..],
-            "azami member list --help",
-            Some("--operator and an explicit Team"),
-        ),
-        (&["task", "list"][..], "azami member show --help", None),
+        (&["member", "list"][..], "azami member list --help"),
+        (&["task", "list"][..], "azami member show --help"),
     ] {
         let output = fixture.azami().arg("--json").args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
@@ -2574,12 +2553,8 @@ fn unseated_reads_offer_only_supported_operator_forms() {
         );
         assert_eq!(diagnostic["next_commands"][0], next);
         let message = diagnostic["message"].as_str().unwrap();
-        if let Some(expected) = operator_guidance {
-            assert!(message.contains(expected), "{args:?}: {message}");
-        } else {
-            assert!(message.contains("seated agent pane"), "{args:?}: {message}");
-            assert!(!message.contains("--operator"), "{args:?}: {message}");
-        }
+        assert!(message.contains("seated agent pane"), "{args:?}: {message}");
+        assert!(!message.contains("--operator"), "{args:?}: {message}");
     }
     let output = fixture
         .azami()
@@ -2588,10 +2563,7 @@ fn unseated_reads_offer_only_supported_operator_forms() {
         .unwrap();
     let guidance = String::from_utf8(output.stderr).unwrap();
     assert!(guidance.contains("Member の席がありません"), "{guidance}");
-    assert!(
-        guidance.contains("azami team list --operator"),
-        "{guidance}"
-    );
+    assert!(guidance.contains("azami team list --help"), "{guidance}");
     for args in [
         &["team", "list"][..],
         &["pane", "list"][..],

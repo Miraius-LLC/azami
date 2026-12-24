@@ -17,9 +17,9 @@ use thiserror::Error;
 use crate::catalog::cached_product_catalog;
 use crate::output::product_message;
 
-/// The Operator form that a seat-dependent read can offer.
+/// Help for a read that needs a verified window.
 #[derive(Clone, Copy, Debug)]
-pub enum OperatorRead {
+pub enum WindowRead {
     TeamList,
     PaneList,
     TeamShow,
@@ -27,22 +27,14 @@ pub enum OperatorRead {
     MemberShow,
 }
 
-impl OperatorRead {
+impl WindowRead {
     const fn next_command(self) -> &'static str {
         match self {
-            Self::TeamList => "azami team list --operator",
-            Self::PaneList => "azami pane list --operator",
+            Self::TeamList => "azami team list --help",
+            Self::PaneList => "azami pane list --help",
             Self::TeamShow => "azami team show --help",
             Self::MemberList => "azami member list --help",
             Self::MemberShow => "azami member show --help",
-        }
-    }
-
-    const fn message_key(self) -> &'static str {
-        match self {
-            Self::TeamList | Self::PaneList => "cli-read-unseated-operator",
-            Self::TeamShow | Self::MemberList => "cli-read-unseated-operator-team",
-            Self::MemberShow => "cli-read-unseated-operator-member",
         }
     }
 }
@@ -137,7 +129,7 @@ pub enum Failure {
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
-        operator_read: OperatorRead,
+        window_read: WindowRead,
     },
     SelectedMember {
         run: String,
@@ -659,7 +651,7 @@ impl Failure {
 
     /// Offer explicit Operator guidance for an absent seat on a supported read.
     #[must_use]
-    pub fn for_operator_read(self, operator_read: OperatorRead) -> Self {
+    pub fn for_window_read(self, window_read: WindowRead) -> Self {
         let missing_pane = match self {
             Self::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
@@ -669,7 +661,7 @@ impl Failure {
         };
         Self::UnseatedRead {
             missing_pane,
-            operator_read,
+            window_read,
         }
     }
 
@@ -995,7 +987,7 @@ impl Failure {
             } if code == "delivery_input_lease_active" => {
                 "cli-error-task-close-input-active".to_owned()
             }
-            Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
+            Self::UnseatedRead { .. } => "cli-read-unseated-window".into(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()
             }

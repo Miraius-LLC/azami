@@ -44,7 +44,7 @@ impl Failure {
                 "team_name_not_found",
                 false,
                 if *operator {
-                    "azami team list --operator"
+                    "azami team list"
                 } else {
                     "azami member show"
                 },
@@ -87,20 +87,20 @@ impl Failure {
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {
                 missing_pane: true,
-                operator_read,
+                window_read,
             } => (
                 "client_member_credential_rejected",
                 false,
-                operator_read.next_command(),
+                window_read.next_command(),
                 15,
             ),
             Self::UnseatedRead {
                 missing_pane: false,
-                operator_read,
+                window_read,
             } => (
                 "member_selection_no_match",
                 false,
-                operator_read.next_command(),
+                window_read.next_command(),
                 2,
             ),
             Self::ExplicitTeamSeatUnavailable { inspect } => {
