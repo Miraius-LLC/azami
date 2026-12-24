@@ -1846,6 +1846,36 @@ async fn describe_registration(
     describe_observed_registration(paths, manager, view, (manifest, job), update.as_ref()).await
 }
 
+async fn describe_started_registration(
+    paths: &Paths,
+    manager: &impl Manager,
+    manifest: Manifest,
+    job: Job,
+) -> Result<Status, Error> {
+    let is_current = |status: &Status| {
+        status
+            .pid
+            .is_none_or(|pid| azami_plugin::unix_process::process_stamp(pid, paths.uid).is_some())
+    };
+    let status = describe_observed_registration(
+        paths,
+        manager,
+        RegistrationView::Action,
+        (Some(manifest), Some(job)),
+        None,
+    )
+    .await?;
+    if is_current(&status) {
+        return Ok(status);
+    }
+    let status = describe_registration(paths, manager, RegistrationView::Action).await?;
+    if is_current(&status) {
+        Ok(status)
+    } else {
+        Err(Error::ManagerUnavailable)
+    }
+}
+
 async fn describe_observed_registration(
     paths: &Paths,
     manager: &impl Manager,
@@ -2604,16 +2634,9 @@ async fn apply_action(
                 if let Some((manifest, job)) =
                     start(paths, manager).await.map_err(Failure::Service)?
                 {
-                    // Use the owned job already checked after bootstrap.
-                    return describe_observed_registration(
-                        paths,
-                        manager,
-                        RegistrationView::Action,
-                        (Some(manifest), Some(job)),
-                        None,
-                    )
-                    .await
-                    .map_err(Failure::Service);
+                    return describe_started_registration(paths, manager, manifest, job)
+                        .await
+                        .map_err(Failure::Service);
                 }
             } else {
                 let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {

@@ -1259,6 +1259,40 @@ async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence(
 }
 
 #[tokio::test]
+async fn installation_refreshes_only_a_job_whose_process_disappeared() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    let (manifest, job) = owned(&paths, &manager).unwrap();
+    let manifest = manifest.unwrap();
+    let mut job = job.unwrap();
+    let inspected = manager.inspections.get();
+
+    job.pid = Some(std::process::id());
+    let live = describe_started_registration(&paths, &manager, manifest.clone(), job.clone())
+        .await
+        .unwrap();
+    assert_eq!(live.pid, Some(std::process::id()));
+    assert_eq!(manager.inspections.get(), inspected);
+
+    job.pid = Some(u32::MAX);
+    {
+        let mut current = manager.job.borrow_mut();
+        let current = current.as_mut().unwrap();
+        current.pid = None;
+        current.state = "stopped".into();
+    }
+    let stopped = describe_started_registration(&paths, &manager, manifest, job)
+        .await
+        .unwrap();
+    assert_eq!(stopped.pid, None);
+    assert_eq!(stopped.state, "stopped");
+    assert_eq!(manager.inspections.get(), inspected + 1);
+}
+
+#[tokio::test]
 async fn worker_install_renders_the_outcome_in_each_language() {
     let (_temp, paths, plan) = fixture();
     let manager = FakeManager::default();
