@@ -502,12 +502,14 @@ mod tests {
                 assert!(help.contains("Member ID の完全一致で指定するには id=MEMBER_ID"));
                 assert!(help.contains("新規送信では --command-id を外してください"));
                 assert!(read_help.contains("完全な Message ID"));
+                assert!(read_help.contains("別 Team に返信できるのはコーディネーターだけ"));
             } else {
                 assert!(help.contains("Look up an earlier write using its original Command ID"));
                 assert!(help.contains("Choose a recipient Team name or ID"));
                 assert!(help.contains("Choose a recipient by Role or Member ID"));
                 assert!(help.contains("Use id=MEMBER_ID to require an exact Member ID"));
                 assert!(read_help.contains("Read one full Message ID or eight hex digits"));
+                assert!(read_help.contains("Only coordinators can reply across Teams"));
             }
             let team_help = command
                 .find_subcommand_mut("team")

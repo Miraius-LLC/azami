@@ -6828,6 +6828,24 @@ async fn check_open_task_wait(database: Option<&str>) {
     replay.push("--after=0");
     let first_again = successful_member(&fixture, binary, PANE, &replay, None).await;
     assert_eq!(first_again["result"]["report_id"], "report:matrix-report");
+    let explicit = [
+        "task",
+        "wait",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--timeout",
+        "1",
+        "--progress",
+        "--after",
+        "0",
+    ];
+    let replayed = successful_member(&fixture, binary, PANE, &explicit, None).await;
+    assert_eq!(replayed["result"]["report_id"], "report:matrix-progress");
+    let mut resume_explicit = explicit;
+    *resume_explicit.last_mut().unwrap() = replayed["result"]["next_cursor"].as_str().unwrap();
+    let resumed = successful_member(&fixture, binary, PANE, &resume_explicit, None).await;
+    assert_eq!(resumed["result"]["report_id"], "report:matrix-report");
     let (status, exhausted) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
     assert_eq!(status.code(), Some(7), "{exhausted}");
 

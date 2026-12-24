@@ -20,7 +20,7 @@ pub struct TaskWaitArgs {
     /// Also return on unseen progress; this does not mean the Task is complete.
     #[arg(short = 'p', long)]
     pub progress: bool,
-    /// Resume from next_cursor. Use 0 to replay an all-open wait without saving its position.
+    /// Resume from next_cursor, or use 0 to start from the beginning.
     #[arg(long)]
     pub after: Option<String>,
 }
@@ -323,7 +323,11 @@ impl TaskWaitState {
         if args.timeout == 0 {
             return Err(Failure::InvalidArguments);
         }
-        let cursor = match args.after.as_ref().filter(|_| !args.tasks.is_empty()) {
+        let cursor = match args
+            .after
+            .as_deref()
+            .filter(|raw| *raw != "0" && !args.tasks.is_empty())
+        {
             Some(raw) if raw.len() <= 65536 => {
                 let cursor: Cursor =
                     serde_json::from_str(raw).map_err(|_| Failure::OpenTaskWaitCursor)?;
