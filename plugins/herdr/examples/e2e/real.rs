@@ -242,7 +242,7 @@ impl Session {
         Self::start_server(executable, root, deadline).await
     }
 
-    async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
+    pub(super) async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
         timeout_at(
             self.deadline,
             command_at(&self.root, &self.executable).args(args).output(),
