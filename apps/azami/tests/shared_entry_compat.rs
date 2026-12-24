@@ -11566,6 +11566,47 @@ async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn generated_team_reference_resolves_only_in_the_verified_window() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start_with_reader_lifetime(binary, false, None, true, None).await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    register_worker(&fixture, &operator).await;
+    let (mut worker, seats) = start_worker(&fixture, binary, &operator).await;
+    let command_id = format!("start-4567abcd{}", "a".repeat(24));
+    operator
+        .start_run(StartRunRequest {
+            team_name: "short-reference".into(),
+            command_id: command_id.clone(),
+            formation_toml: "version = 1\nid = 'review'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+            initial_seats: seats,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let team = format!("run:{command_id}");
+    let full = successful_member(&fixture, binary, PANE, &["team", "show", &team], None).await;
+    let short =
+        successful_member(&fixture, binary, PANE, &["team", "show", "4567ABCD"], None).await;
+    assert_eq!(full["result"]["contexts"][0]["result"]["team_id"], team);
+    assert_eq!(short["result"]["contexts"][0]["result"]["team_id"], team);
+    let (status, diagnostic) = fixture
+        .invoke_from(binary, PANE, &["team", "show", "aaaaaaaa"], None, false)
+        .await;
+    assert!(!status.success(), "{diagnostic}");
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn short_task_completion_pins_the_target() {
     exercise_short_task_completion(None).await;
 }
