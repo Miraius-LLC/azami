@@ -510,7 +510,13 @@ mod tests {
                     "{text}"
                 );
                 if object == "team" {
-                    assert_eq!(text.matches("azami team show team-id").count(), 1, "{text}");
+                    assert_eq!(
+                        text.lines()
+                            .filter(|line| line.ends_with("azami team show"))
+                            .count(),
+                        1,
+                        "{text}"
+                    );
                 }
             }
             for &(object, verbs) in OBJECTS {

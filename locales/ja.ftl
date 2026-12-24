@@ -648,7 +648,7 @@ cli-example-team-create =
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
-cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
+cli-command-team-rename = 確認済みの席にある Team、または不変の Team ID で指定した Team の名前を変更します。
 cli-command-team-close = 名前か ID で指定した Team が終了条件を満たしていれば閉じます。
  成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 

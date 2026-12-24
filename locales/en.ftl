@@ -648,7 +648,7 @@ cli-example-team-create =
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
-cli-command-team-rename = Rename a Team using its immutable Team ID.
+cli-command-team-rename = Rename the Team from your verified seat, or select it by immutable Team ID.
 cli-command-team-close = Close a Team by name or ID when it satisfies the closure conditions.
  Success confirms closure while withdrawal of old deliveries continues.
 

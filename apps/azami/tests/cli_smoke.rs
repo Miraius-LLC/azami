@@ -874,7 +874,10 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
                 assert!(text.contains(item), "{text}");
             }
             if command == "team show" {
-                assert!(text.contains("azami team show team-id"), "{text}");
+                assert!(
+                    text.lines().any(|line| line.ends_with("azami team show")),
+                    "{text}"
+                );
             }
             if command == "task list" {
                 let history = if lang == "ja" {
