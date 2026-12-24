@@ -659,6 +659,7 @@ fn activity(value: Activity) -> notice::Activity {
         Activity::Idle => notice::Activity::Idle,
         Activity::Working => notice::Activity::Working,
         Activity::Blocked => notice::Activity::Blocked,
+        Activity::Done => notice::Activity::Done,
         Activity::Unknown => notice::Activity::Unknown,
     }
 }
