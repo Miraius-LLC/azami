@@ -1205,6 +1205,14 @@ mod tests {
             let pane = TargetId("verified".into());
             let id = [11; 16];
             let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
+            let launch = |generation: &str| OwnedLaunch {
+                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+                id,
+                connection_generation: generation.into(),
+                task_delivery_supported: false,
+                message_delivery_supported: true,
+                ended_launch_id: None,
+            };
             for (generation, resume) in [("old-generation", false), ("new-generation", true)] {
                 let (tool, _) = listener.accept().await.unwrap();
                 let (mut owner, peer) = UnixStream::pair().unwrap();
@@ -1218,14 +1226,7 @@ mod tests {
                     tracking
                         .track_owned_codex(
                             &target,
-                            OwnedLaunch {
-                                provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
-                                id,
-                                connection_generation: generation.into(),
-                                task_delivery_supported: false,
-                                message_delivery_supported: true,
-                                ended_launch_id: None,
-                            },
+                            launch(generation),
                             (provider_pid, image),
                             (peer, tool),
                             ("node", "origin", resume),
@@ -1257,6 +1258,11 @@ mod tests {
                     assert_eq!(current[&pane.0].connection_generation.as_ref(), generation);
                 }
                 if resume {
+                    assert!(
+                        owner
+                            .try_read(&mut [0])
+                            .is_err_and(|error| { error.kind() == ErrorKind::WouldBlock })
+                    );
                     drop(owner);
                 } else {
                     // Direct dispatch loses its Server connection after the owner
@@ -1299,14 +1305,25 @@ mod tests {
                 assert!(views.borrow_and_update().is_empty());
             }
             assert!(provider.wait().await.unwrap().success());
+            let mut replacement = self::provider(tool_path, false, false);
+            let (tool, _) = listener.accept().await.unwrap();
+            let (mut owner, peer) = UnixStream::pair().unwrap();
             assert!(
                 launches
-                    .restarts
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(RestartRecord::ended)
+                    .track_owned_codex(
+                        &pane,
+                        launch("another-generation"),
+                        (replacement.id().unwrap(), image),
+                        (peer, tool),
+                        ("node", "origin", true),
+                        async |_, _, _, _| panic!("a replaced process cannot reattach"),
+                    )
+                    .await
+                    .is_err()
             );
+            assert_eq!(owner.read(&mut [0]).await.unwrap(), 0);
+            assert!(views.borrow().is_empty());
+            assert!(replacement.wait().await.unwrap().success());
         })
         .await
         .expect("the live launch reattaches after the interrupted input");
