@@ -15,6 +15,8 @@ Use only Azami Messages and Tasks to reach agents.
 
 ## Confirm before working
 
+The default Codex launch on macOS and Linux uses the standard Codex interface without the `task_list` or `task_result` MCP tool. The Windows owned launcher still provides those tools. Use the seated CLI for the steps below.
+
 Use `azami task list --json` in the delivered Team to check scope, paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs.
 
 Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended conversation. Respect scope, approvals and others' files. No manual receipt is needed.

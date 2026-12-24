@@ -7,6 +7,18 @@ without an explicit placement on an ordinary macOS or Linux terminal. Before
 publishing a conversation, it SHALL verify the local launch processes, the
 dedicated listener peer and the unique selectable conversation.
 
+#### Scenario: Use the standard Codex interface in an ordinary terminal
+
+- **WHEN** a user runs an interactive `azami agent create codex` without arguments on macOS or Linux
+- **THEN** Azami SHALL open the standard Codex interface connected to the dedicated App Server
+- **AND** Azami SHALL leave interactive input and approval handling to Codex
+- **AND** Azami SHALL provide Task listing and Result submission through the seated CLI without injecting the `task_list` or `task_result` MCP tools
+
+#### Scenario: Open Codex on Windows before its launcher migration
+
+- **WHEN** a user runs `azami agent create codex` on Windows before the launcher migration
+- **THEN** Azami SHALL keep the owned launcher and its scoped `task_list` and `task_result` MCP tools for manual Task handling
+
 #### Scenario: The first Task reaches a fresh ordinary-terminal Codex window
 
 - **WHEN** a fresh ordinary-terminal Codex conversation is verified and seated without a human prompt

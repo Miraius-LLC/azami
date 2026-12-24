@@ -26,6 +26,70 @@ mod pairing_terminal;
 
 const FIXTURE_SECRET: &str = "fixture-only credential = pretend-app-server-secret";
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_codex_uses_the_path_wrapper_beside_a_capable_owned_relay() {
+    use tokio::{
+        io::{AsyncReadExt as _, AsyncWriteExt as _},
+        net::UnixListener,
+    };
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let runtime = directory.path().join("azami-hooks");
+    fs::create_dir(&runtime).unwrap();
+    let listener = UnixListener::bind(runtime.join("owned.sock")).unwrap();
+    let (contacted, mut relay_contact) = tokio::sync::oneshot::channel();
+    let relay = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        contacted.send(()).unwrap();
+        let mut probe = vec![0; usize::from(stream.read_u16().await.unwrap())];
+        stream.read_exact(&mut probe).await.unwrap();
+        assert_eq!(probe, br#"{"kind":"probe"}"#);
+        stream.write_all(b"\x01\x00\x05epoch").await.unwrap();
+    });
+
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut supervisor = start_fixture(
+        directory.path(),
+        &terminal,
+        "FIXTURE_DEFAULT",
+        "relay",
+        "en",
+    );
+    terminal.wait_output(&mut supervisor, "Fixture Codex TUI ready");
+    assert!(
+        matches!(
+            relay_contact.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ),
+        "the default launch contacted the owned relay"
+    );
+    relay.abort();
+    assert!(relay.await.unwrap_err().is_cancelled());
+
+    terminal.send(b"x");
+    terminal.wait_output(&mut supervisor, "Fixture launcher exited");
+    assert!(finish_fixture(supervisor, &mut terminal).status.success());
+}
+
+const CODEX_INPUT: &[u8] = b"draft\x03\x1b[200~first line\nsecond line\x1b[201~\x04\r";
+
+#[test]
+fn default_codex_passes_terminal_input_to_the_tui_and_restores_termios() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut supervisor = start_fixture(
+        directory.path(),
+        &terminal,
+        "FIXTURE_DEFAULT",
+        "input",
+        "en",
+    );
+    terminal.wait_output(&mut supervisor, "Fixture Codex TUI ready");
+    terminal.send(CODEX_INPUT);
+    terminal.wait_output(&mut supervisor, "Fixture launcher exited");
+    assert!(finish_fixture(supervisor, &mut terminal).status.success());
+}
+
 #[test]
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for stop in ["group", "cooperative", "tui"] {
@@ -37,13 +101,7 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
         let listener = fs::read_to_string(directory.path().join("listener")).unwrap();
         assert!(!Path::new(listener.trim()).parent().unwrap().exists());
-        assert!(
-            pairing_terminal::finish_with(supervisor, |until| {
-                terminal.read_output(&mut Vec::new(), until);
-            })
-            .status
-            .success()
-        );
+        assert!(finish_fixture(supervisor, &mut terminal).status.success());
     }
 }
 
@@ -116,7 +174,7 @@ fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic
             fs::read_to_string(diagnostic).unwrap(),
             format!("{FIXTURE_SECRET} ({failure})\n")
         );
-        assert!(pairing_terminal::finish(supervisor).status.success());
+        assert!(finish_fixture(supervisor, &mut terminal).status.success());
     }
 }
 
@@ -168,13 +226,22 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     terminal.wait_output(&mut next, "Fixture launcher resumed");
     terminal.send(b"x");
     terminal.wait_output(&mut next, "Fixture launcher exited");
-    assert!(pairing_terminal::finish(next).status.success());
+    assert!(finish_fixture(next, &mut terminal).status.success());
     assert!(!launch.exists());
     assert!(!leftover_diagnostic);
     assert!(output.contains("while Codex was running"), "{output}");
     assert!(output.contains("exit status: 43"), "{output}");
     assert!(output.contains("Check the Codex configuration"), "{output}");
     assert!(!output.contains("Diagnostic:"), "{output}");
+}
+
+fn finish_fixture(
+    supervisor: Child,
+    terminal: &mut pairing_terminal::Terminal,
+) -> std::process::Output {
+    pairing_terminal::finish_with(supervisor, |until| {
+        terminal.read_output(&mut Vec::new(), until);
+    })
 }
 
 fn start_fixture(
@@ -187,8 +254,16 @@ fn start_fixture(
     executable_fixture::write_executable(
         directory.join("codex"),
         r#"#!/bin/sh
+if [ -n "${FIXTURE_DEFAULT-}" ]; then
+  [ -z "${AZAMI_OWNED_MCP_REFERENCE+x}${AZAMI_OWNED_MCP_ENDPOINT+x}" ] || exit 2
+  case "$1" in
+    app-server) [ "$#" -eq 3 ] && [ "$2" = --listen ] || exit 2 ;;
+    --remote) [ "$#" -eq 2 ] || exit 2 ;;
+    *) exit 2 ;;
+  esac
+fi
 export FIXTURE_MODE="$1"
-export FIXTURE_ADDRESS="${3-}"
+export FIXTURE_ADDRESS="${3-${2-}}"
 exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
 "#,
         0o700,
@@ -203,6 +278,7 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
         .env("FIXTURE_LANG", language)
         .env("HOME", directory)
         .env("TMPDIR", directory)
+        .env("XDG_RUNTIME_DIR", directory)
         .env("PATH", directory)
         .current_dir(directory)
         .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
@@ -219,14 +295,15 @@ async fn codex_fixture_supervisor() {
     }
     let failure = std::env::var("FIXTURE_FAILURE").ok();
     let same_launch = fs::read_to_string("same-launch").ok();
-    let invocation = match (same_launch.is_some(), failure.as_deref()) {
-        (true, _) => {
+    let default_launch = std::env::var_os("FIXTURE_DEFAULT").is_some();
+    let invocation = match (same_launch.is_some(), default_launch, failure.as_deref()) {
+        (true, _, _) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" "$FIXTURE_LANG" fixture"#
         }
-        (false, Some("fresh")) => {
+        (false, true, _) | (false, false, Some("fresh")) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex"#
         }
-        (false, Some("resume")) => {
+        (false, false, Some("resume")) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
         }
         _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
@@ -276,8 +353,6 @@ async fn codex_fixture_supervisor() {
         println!("Fixture launcher failed and restored");
         return;
     }
-    let stop = std::env::var("FIXTURE_STOP").unwrap();
-    println!("Codex PTY fixture stop: {stop}");
     let tui = wait_for("Codex TUI readiness", || {
         let pid = fs::read_to_string("ready").ok()?.parse().ok()?;
         Pid::from_raw(pid)
@@ -288,6 +363,16 @@ async fn codex_fixture_supervisor() {
     job.codex = Some(codex);
     let raw = modes();
     assert!(!raw.0.contains(LocalModes::ICANON));
+    if default_launch {
+        println!("Fixture Codex TUI ready");
+        job.wait_exit();
+        assert_eq!(tcgetpgrp(&tty).unwrap(), job.launcher);
+        assert_eq!(modes(), original);
+        println!("Fixture launcher exited");
+        return;
+    }
+    let stop = std::env::var("FIXTURE_STOP").unwrap();
+    println!("Codex PTY fixture stop: {stop}");
     match stop.as_str() {
         "group" => kill_process_group(codex, Signal::STOP).unwrap(),
         "cooperative" => fs::write("stop", b"").unwrap(),
@@ -341,6 +426,13 @@ fn codex_fixture_process() {
             }
         }
         Ok("--remote") => {
+            let default_launch = std::env::var("FIXTURE_DEFAULT").ok();
+            if default_launch.is_some() {
+                let address = std::env::var("FIXTURE_ADDRESS").unwrap();
+                let path = address.strip_prefix("unix://").unwrap();
+                assert_eq!(path, fs::read_to_string("listener").unwrap());
+                std::os::unix::net::UnixStream::connect(path).unwrap();
+            }
             let mut tty = io::stdin().lock();
             let original = tcgetattr(&tty).unwrap();
             let mut raw = original.clone();
@@ -370,9 +462,14 @@ fn codex_fixture_process() {
                 kill_process_group(getpgrp(), Signal::TSTP).unwrap();
                 tcsetattr(&tty, OptionalActions::Now, &raw).unwrap();
             }
-            let mut key = [0];
-            tty.read_exact(&mut key).unwrap();
-            assert_eq!(key, *b"x");
+            let expected = if default_launch.as_deref() == Some("input") {
+                CODEX_INPUT
+            } else {
+                b"x"
+            };
+            let mut input = vec![0; expected.len()];
+            tty.read_exact(&mut input).unwrap();
+            assert_eq!(input, expected);
             tcsetattr(&tty, OptionalActions::Now, &original).unwrap();
             if let Some(mut child) = descendant {
                 child.wait().unwrap();

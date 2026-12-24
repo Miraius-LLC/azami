@@ -1,7 +1,9 @@
 ## Purpose
 
 Let a user complete a Task in a verified foreground conversation that Azami
-owns for its entire running lifetime.
+owns for its entire running lifetime. These requirements apply to the owned
+launcher. The default interactive Codex launcher on macOS and Linux uses the
+standard Codex interface and seated CLI instead.
 
 ## ADDED Requirements
 

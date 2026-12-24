@@ -58,9 +58,10 @@ for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks
 for installation and removal.
 
 [First-run setup](#first-run-setup) installs agent skills and hooks.
-Owned Codex conversations have the task tools described below. General-purpose
-MCP tools and registration are deferred. See the
-[MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
+Owned Codex conversations have the task tools described below. The
+[standard Codex launch](#start-codex-with-a-dedicated-app-server) uses the CLI
+for those operations. General-purpose MCP tools and registration are deferred.
+See the [MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
 and the [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
 ### Manual Tasks in an owned Codex conversation
@@ -74,7 +75,8 @@ its two tools. The coordinator reads the Result and closes the Task from
 their seat. Ask for the tools from within the conversation. This walkthrough
 uses manual Task handling. A matching Linux or macOS
 Worker and an eligible owned launch can also receive Tasks automatically and
-record a turn-start Receipt. Windows continues to use the manual tools. See
+record a turn-start Receipt. Windows uses the owned launcher and the manual
+tools until the Windows launcher migration (stage 3). See
 the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 
 If the window has more than one Member placement, launch it with
@@ -368,6 +370,11 @@ foreground attachment before using a prompt.
 [Open Codex for seating](../getting-started.md#open-codex-for-seating).
 On macOS and Linux, `azami agent create codex` opens the standard Codex
 interface with a private App Server and closes the listener with the session.
+Codex handles input, paste, cancellation, and approvals in its own interface.
+Azami does not inject the `azami_member` MCP server or its `task_list` and
+`task_result` tools. From the seated conversation, use `azami task list`
+and `azami task write TASK_ID --kind result`.
+
 Append `-- resume THREAD_ID` to reopen a saved conversation. The enrolled
 Worker verifies the unique current conversation on the listener before
 offering it for seating. The same listener receives the first Task even

@@ -70,6 +70,9 @@ A Claude Code session started with `azami agent create claude` can also
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
+On macOS and Linux, the default `azami agent create codex` opens the standard
+Codex interface. Use the seated CLI to list Tasks and submit Results.
+
 On Windows 11 x64, an enrolled Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).

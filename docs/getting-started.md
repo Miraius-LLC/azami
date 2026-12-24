@@ -199,15 +199,18 @@ azami agent create codex
 On macOS and Linux, this opens the standard Codex interface with a dedicated
 App Server. An enrolled Worker can publish the fresh conversation before its
 first prompt. Use the current window in `azami pane list` to confirm that
-it is ready for seating.
+it is ready for seating. This launch does not add the `task_list` or
+`task_result` MCP tools. Use `azami task list` and `azami task write` from
+the seated conversation.
 
 On macOS and Linux, when you start a fresh conversation with `/new` in a
 seated Codex window, the seat stays with the previous conversation.
 The window can be absent from `azami pane list` for about a minute after the switch.
 
 A plain `codex` launch alone does not register a seating candidate. On
-Windows, a seated conversation receives Messages and can list Tasks and
-submit Results. Pick up Tasks manually there.
+Windows, the owned Codex launcher and its `task_list` and `task_result`
+MCP tools remain available until the Windows launcher migration. The
+seated conversation receives Messages and picks up Tasks manually.
 
 ## Create a Team and finish a Task
 
@@ -233,17 +236,15 @@ one Role. To start with predefined Roles, see the
 [Formation file guide](formation-file.md).
 
 Keep the `result.task_id` from the final command. If the Task does not
-arrive automatically, have the reviewer run `azami task list`
-or use the Task list tool in an owned Codex conversation. In the reviewer
+arrive automatically, have the reviewer run `azami task list`. In the reviewer
 seat, write the Result, replacing `TASK_ID` with the returned ID:
 
 ```sh
 printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --kind result
 ```
 
-In an owned Codex conversation, the reviewer can submit the same Result
-with the Task Result tool. From the lead seat, read the Result and close
-the Task once you have checked the Result:
+From the lead seat, read the Result and close the Task once you have
+checked the Result:
 
 ```sh
 azami task read TASK_ID
