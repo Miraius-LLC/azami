@@ -20,6 +20,7 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment| Box::pin(start(world, name, environment)),
     real: None,
     peer,
+    task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {

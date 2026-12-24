@@ -15,9 +15,11 @@ pub trait Conversation {
 
     fn shows_once(&self, marker: &str) -> impl Future<Output = Result<()>>;
 
-    fn contains(&self, marker: &str) -> Result<bool>;
-
     fn has_input_line(&self, body: &str) -> Result<bool>;
+
+    fn has_task_input(&self, _task: &str, summary: &str) -> Result<bool> {
+        self.has_input_line(summary)
+    }
 }
 
 impl Conversation for Member {
@@ -29,12 +31,12 @@ impl Conversation for Member {
         self.conversation_shows_once(marker).await
     }
 
-    fn contains(&self, marker: &str) -> Result<bool> {
-        self.check_input_count(marker)
-    }
-
     fn has_input_line(&self, body: &str) -> Result<bool> {
         self.has_input_line(body)
+    }
+
+    fn has_task_input(&self, task: &str, summary: &str) -> Result<bool> {
+        crate::providers::has_task_input(self, task, summary)
     }
 }
 
@@ -380,17 +382,8 @@ async fn separation<C: Conversation>(
             window.has_input_line(&message.body)
         })?;
     }
-    // A Report can legitimately repeat the Task ID in its heading. The
-    // delivered assignment includes either its summary or a prompt to read it.
-    let read_assignment = format!("Read your assigned Task {} with ", task.id);
     confined(seats, team.other_windows, 1, |window| {
-        let summary = window.has_input_line(&task.summary)?;
-        let prompt = window.contains(&read_assignment)?;
-        check(
-            !(summary && prompt),
-            "a conversation received two Task inputs",
-        )?;
-        Ok(summary || prompt)
+        window.has_task_input(&task.id, &task.summary)
     })?;
     for marker in [&task.progress, &task.result] {
         confined(seats, team.other_windows, 0, |window| {

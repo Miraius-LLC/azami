@@ -18,6 +18,7 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment| Box::pin(start(world, name, environment)),
     real: None,
     peer,
+    task_prompt: None,
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {

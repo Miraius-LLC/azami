@@ -1,5 +1,5 @@
 use std::{
-    io,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
 };
@@ -238,22 +238,51 @@ fn check(options: &Options) -> io::Result<bool> {
     );
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     for (suite, name) in selected {
-        println!(
-            "RUN {name} ({}) | Ledger: {ledger} | Agents: {}",
+        let context = format!(
+            "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
+            version.trim(),
+            options.agents,
             suite.label(),
-            options.agents
+            std::env::consts::OS,
+            std::env::consts::ARCH,
         );
-        match suite.command(&azami, &name, options).status() {
-            Ok(status) if status.success() => {
-                println!("PASS {name} ({})", suite.label());
+        println!("RUN {context}");
+        let output = suite.command(&azami, &name, options).output();
+        if let Ok(output) = &output {
+            io::stdout().write_all(&output.stdout)?;
+            io::stderr().write_all(&output.stderr)?;
+        }
+        match output {
+            Ok(output) if output.status.success() => {
+                println!("PASS {context}");
                 passed += 1;
             }
-            Ok(status) if status.code() == Some(77) => {
-                println!("SKIP {name} ({})", suite.label());
+            Ok(output) if output.status.code() == Some(77) => {
+                println!("SKIP {context}");
                 skipped += 1;
             }
             outcome => {
-                eprintln!("FAIL {name} ({}): {outcome:?}", suite.label());
+                eprintln!("FAIL {context}");
+                if let Ok(output) = outcome {
+                    let log = tempfile::Builder::new()
+                        .prefix("azami-e2e-failed-")
+                        .suffix(".log")
+                        .tempfile();
+                    let saved = log.and_then(|mut log| {
+                        writeln!(log, "{context}\nExit status: {}", output.status)?;
+                        log.write_all(&output.stdout)?;
+                        log.write_all(&output.stderr)?;
+                        log.keep()
+                            .map(|(_, path)| path)
+                            .map_err(|error| error.error)
+                    });
+                    match saved {
+                        Ok(path) => eprintln!("  Log: {}", path.display()),
+                        Err(error) => eprintln!("  Could not preserve the scene log: {error}"),
+                    }
+                } else if let Err(error) = outcome {
+                    eprintln!("  Could not start the scene: {error}");
+                }
                 let path = options.azami.as_ref().map_or_else(String::new, |_| {
                     format!(
                         " --azami '{}'",

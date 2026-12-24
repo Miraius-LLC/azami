@@ -141,13 +141,9 @@ impl Conversation for Window {
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
         check(
-            self.contains(marker)?,
+            self.matches(|input| input.contains(marker))?,
             "input did not reach the conversation",
         )
-    }
-
-    fn contains(&self, marker: &str) -> Result<bool> {
-        self.matches(|input| input.contains(marker))
     }
 
     fn has_input_line(&self, body: &str) -> Result<bool> {

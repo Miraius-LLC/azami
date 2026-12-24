@@ -137,7 +137,12 @@ cargo xtask e2e --list            # names every scene
 cargo xtask e2e                   # runs all of them
 cargo xtask e2e member            # runs one noun
 cargo xtask e2e member/add        # runs one scene
+cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --agents real
 ```
+
+A supplied executable runs the Server, Worker and CLI. PostgreSQL 19 uses a
+temporary, socket-only cluster. Set `AZAMI_E2E_POSTGRES_BIN` to its
+`bin` directory if `pg_config --bindir` points elsewhere.
 
 A run continues past a failed scene and prints the command that repeats it.
 The suite runs on request. GitHub Actions and `mise run check` do not run

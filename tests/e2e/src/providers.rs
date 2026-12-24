@@ -16,6 +16,7 @@ pub struct Provider {
     launch: Launch,
     real: Option<Launch>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
+    task_prompt: Option<fn(&str) -> String>,
 }
 
 impl Provider {
@@ -84,4 +85,20 @@ pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
         Some(run) => run.await,
         None => Err(io::ErrorKind::InvalidData.into()),
     }
+}
+
+pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
+    let saw_summary = member.has_input_line(summary)?;
+    let Some(prompt) = PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .and_then(|provider| provider.task_prompt)
+    else {
+        return Ok(saw_summary);
+    };
+    let saw_prompt = member.check_input_count(&prompt(task))?;
+    if saw_summary && saw_prompt {
+        return Err(io::Error::other("a conversation received two Task inputs").into());
+    }
+    Ok(saw_summary || saw_prompt)
 }
