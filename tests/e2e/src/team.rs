@@ -400,11 +400,12 @@ pub async fn await_task_delivery(
         team,
         task,
         summary,
-        TaskReceipt::Received,
+        TaskReceipt::RECEIVED,
     )
     .await
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn await_task_start(
     sender: &mut impl Conversation,
     recipient: &impl Conversation,
@@ -419,16 +420,31 @@ pub(crate) async fn await_task_start(
         team,
         task,
         summary,
-        TaskReceipt::OriginalStart(delivery),
+        TaskReceipt {
+            original_delivery: Some(delivery),
+            ..TaskReceipt::STARTED
+        },
     )
     .await
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum TaskReceipt<'a> {
-    Received,
-    Started,
-    OriginalStart(&'a str),
+pub(crate) struct TaskReceipt<'a> {
+    require_started: bool,
+    original_delivery: Option<&'a str>,
+}
+
+impl TaskReceipt<'_> {
+    const RECEIVED: Self = Self {
+        require_started: false,
+        original_delivery: None,
+    };
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) const STARTED: Self = Self {
+        require_started: true,
+        original_delivery: None,
+    };
 }
 
 async fn await_task_receipt(
@@ -515,13 +531,14 @@ async fn task_delivery_status(
 fn task_has_receipt(row: &Value, expected: TaskReceipt<'_>) -> Result<bool> {
     Ok(rows(&row["delivery_receipts"])?.iter().any(|receipt| {
         let stage = receipt["stage_code"].as_str();
-        match expected {
-            TaskReceipt::Received => matches!(stage, Some("received" | "turn_started")),
-            TaskReceipt::Started => stage == Some("turn_started"),
-            TaskReceipt::OriginalStart(delivery) => {
-                receipt["delivery_id"] == delivery && stage == Some("turn_started")
+        expected
+            .original_delivery
+            .is_none_or(|delivery| receipt["delivery_id"] == delivery)
+            && match stage {
+                Some("turn_started") => true,
+                Some("received") => !expected.require_started,
+                _ => false,
             }
-        }
     }))
 }
 
@@ -612,7 +629,7 @@ async fn outcome(
     check(
         row["task_id"] == task.id
             && row["status"] == "closed"
-            && task_has_receipt(row, TaskReceipt::Received)?,
+            && task_has_receipt(row, TaskReceipt::RECEIVED)?,
         "sender cannot see the closed Task and its confirmed delivery",
     )?;
     Ok(())

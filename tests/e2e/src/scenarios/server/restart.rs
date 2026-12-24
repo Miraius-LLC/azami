@@ -226,7 +226,7 @@ async fn exercise(
         let message_ids = [pending_message_id];
         tokio::try_join!(
             wait_for_message_receipts(verifier, &team.id, &message_ids, delivery_deadline, true, |_| Ok(())),
-            wait_for_task_receipt(lead, &team.id, &pending_task, delivery_deadline, TaskReceipt::Started),
+            wait_for_task_receipt(lead, &team.id, &pending_task, delivery_deadline, TaskReceipt::STARTED),
         )?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     }).await.map_err(|_| io::Error::other(format!(
