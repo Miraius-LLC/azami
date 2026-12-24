@@ -17,20 +17,20 @@ when it cannot run the selected scenario.
 ## First scenario
 
 ```rust,ignore
-let team = world.starts_team(&claude, "example").await;
-team.adds(&codex, "reviewer").await;
-team.shows_both_members().await;
-let message = claude.sends_to(&codex, BODY).await;
-codex.conversation_shows_once(&message).await;
-codex.reads(&message).await;
+let team = starts_team(a, "example").await?;
+let recipient = adds(a, b, &team).await?;
+let message = a.sends_to(&recipient, BODY).await?;
+b.conversation_shows_once(BODY).await?;
+reads(b, &message, BODY).await?;
 ```
 
-Run the same steps with Claude and Codex as the recipient. Keep setup and
+The scenario sends distinct bodies in both directions between the registered
+Claude and Codex peers. Keep setup and
 transport in the harness. Put the expected outcomes next to the user actions.
 Wait for readiness, a provider event, or command completion against an
 absolute deadline. The delivery assertion reads the receiving conversation
-and checks the input count. A receiver that drops an input must fail that
-assertion even when the send is recorded.
+and checks the input count. Set `AZAMI_E2E_DROP_INPUT=b` to exercise a receiver that drops an input.
+The conversation assertion must fail even when the send is recorded.
 
 ## Provider substitutes
 
