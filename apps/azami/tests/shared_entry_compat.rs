@@ -1102,10 +1102,17 @@ impl RpcTrace {
                                                     request.extend_from_slice(&buffer[..size]);
                                                 }
                                                 let prefix = b"message-write-";
-                                                let id = request.windows(prefix.len() + 64)
-                                                    .find(|part| part.starts_with(prefix)
-                                                        && part[prefix.len()..].iter().all(u8::is_ascii_hexdigit))
-                                                    .expect("original announcement Command ID on Submit");
+                                                let id = request
+                                                    .windows(prefix.len() + 64)
+                                                    .find(|part| {
+                                                        part.starts_with(prefix)
+                                                            && part[prefix.len()..]
+                                                                .iter()
+                                                                .all(u8::is_ascii_hexdigit)
+                                                    })
+                                                    .expect(
+                                                        "original Message Command ID on Submit",
+                                                    );
                                                 *command.lock().unwrap() =
                                                     Some(String::from_utf8(id.to_vec()).unwrap());
                                             }
@@ -6127,6 +6134,7 @@ async fn retired_announcement_keeps_message_history(database: Option<&str>) {
         history.push((team.0, command));
     }
     let [(root_team, root_command), (child_team, child_command)] = history.try_into().unwrap();
+    let (operator_message, operator_command) = seed_message(&fixture, binary).await;
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     let storage = azami_storage::Storage::connect(&fixture.database_url)
@@ -6136,6 +6144,7 @@ async fn retired_announcement_keeps_message_history(database: Option<&str>) {
         &storage,
         &root_command,
         &child_command,
+        &operator_command,
     )
     .await
     .unwrap();
@@ -6198,6 +6207,38 @@ async fn retired_announcement_keeps_message_history(database: Option<&str>) {
         format!("message:{child_command}")
     );
     assert_eq!(messages[1]["message_id"], format!("message:{root_command}"));
+
+    let read = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["message", "read", &operator_message, "--team", TEAM],
+        None,
+    )
+    .await;
+    let message = &read["result"]["messages"][0];
+    assert_eq!(message["message_id"], operator_message);
+    assert_eq!(message["body"], MESSAGE_BODY);
+    assert_eq!(message["source_mode"], "operator");
+    assert!(message.get("source_member_id").is_none(), "{read}");
+    let mut command = fixture.member_command(binary, REVIEW_PANE);
+    let output = timeout(
+        Duration::from_secs(10),
+        command
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .args(["--lang", "en", "message", "read", "--team", TEAM])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let reference = azami_formation::ShortReference::from_message_id(&operator_message).unwrap();
+    let attribution = format!("{reference}  Operator");
+    assert!(text.lines().any(|line| line == attribution), "{text}");
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;

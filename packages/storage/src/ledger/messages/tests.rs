@@ -2448,7 +2448,6 @@ async fn lookup_waits_for_a_staged_commit(storage: &Storage) {
             recipient: &intent.recipient.endpoint,
             encoded: &saved.intent,
             body: BODY.as_bytes(),
-            announcement: 0,
         },
     )
     .await
@@ -3385,7 +3384,6 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
                 recipient: &intent.recipient.endpoint,
                 encoded: &encode(&intent).unwrap(),
                 body,
-                announcement: 0,
             },
         )
         .await

@@ -109,11 +109,15 @@ SHALL remain available under their existing authorization.
 - **WHEN** a caller uses `--all`, `--all-coordinators`, or the former broadcast destination on the wire
 - **THEN** the request records no Message
 
-#### Scenario: An earlier announcement was recorded
+#### Scenario: Read a Message from an earlier announcement
 
-- **WHEN** an authorized caller reads a recorded announcement through the Message read or list operations
+- **WHEN** an authorized caller reads or lists Messages recorded by an earlier announcement
 - **THEN** the individual Messages remain readable under the existing authorization and retention rules
-- **AND** looking up the retired announcement's Command ID returns Message not found
+
+#### Scenario: Look up a retired announcement's Command ID
+
+- **WHEN** a caller uses `message write -c` with a recorded announcement's full Command ID or a short reference that resolves to it
+- **THEN** the lookup returns `message_not_found` without recording a Message
 
 ### Requirement: Remove privileged Operator coordinator rebind
 

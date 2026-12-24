@@ -1034,7 +1034,6 @@ impl Storage {
                         recipient: &intent.recipient.endpoint,
                         encoded: &prepared.intent,
                         body,
-                        announcement: 0,
                     },
                 )
                 .await?;
@@ -1433,7 +1432,6 @@ struct MessageRecord<'a> {
     recipient: &'a MessageEndpoint,
     encoded: &'a str,
     body: &'a [u8],
-    announcement: i32,
 }
 
 async fn insert_message(
@@ -1448,14 +1446,13 @@ async fn insert_message(
         recipient,
         encoded,
         body,
-        announcement,
     } = record;
     execute!(tx, |conn| {
-        sqlx::query("INSERT INTO azami_messages (sequence, command_id, source_team, source_member, recipient_team, recipient_member, accepted_ms, expires_ms, schema_version, intent, announcement, source_operator)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11)")
+        sqlx::query("INSERT INTO azami_messages (sequence, command_id, source_team, source_member, recipient_team, recipient_member, accepted_ms, expires_ms, schema_version, intent, source_operator)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10)")
             .bind(sequence).bind(command).bind(sender.team).bind(sender.member)
             .bind(&recipient.team.0).bind(&recipient.member.0).bind(now).bind(now + BODY_MS)
-            .bind(encoded).bind(announcement).bind(sender.operator).execute(conn)
+            .bind(encoded).bind(sender.operator).execute(conn)
     })?;
     execute!(tx, |conn| {
         sqlx::query("INSERT INTO azami_message_bodies (sequence, body) VALUES ($1, $2)")
@@ -1963,7 +1960,6 @@ async fn write_formation_notice(
             recipient: endpoint,
             encoded: intent,
             body: body.as_bytes(),
-            announcement: 0,
         },
     )
     .await?;

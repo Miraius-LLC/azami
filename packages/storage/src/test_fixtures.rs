@@ -419,14 +419,15 @@ pub async fn fixture_message_body_count(storage: &Storage, body: &str) -> Result
     tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
-/// Restore the envelope shape of a historical Member announcement in a disposable Ledger.
+/// Restore historical Member and Operator announcements in a disposable Ledger.
 ///
 /// # Errors
-/// Returns a Ledger error if either Message is missing or the envelopes cannot be written.
+/// Returns a Ledger error if a Message is missing or the historical records cannot be written.
 pub async fn restore_fixture_announcement(
     storage: &Storage,
     root: &str,
     child: &str,
+    operator_message: &str,
 ) -> Result<(), LedgerError> {
     let mut tx = storage
         .begin_named_ledger_write("restore_fixture_announcement")
@@ -435,7 +436,7 @@ pub async fn restore_fixture_announcement(
         ($conn:expr) => {{
             let conn = $conn;
             let mut intents = Vec::new();
-            for command in [root, child] {
+            for command in [root, child, operator_message] {
                 let intent = sqlx::query_scalar::<_, String>(
                     "SELECT intent FROM azami_messages WHERE command_id = $1",
                 )
@@ -466,6 +467,33 @@ pub async fn restore_fixture_announcement(
             sqlx::query("UPDATE azami_ledger_events SET causation_id = $2 WHERE command_id = $1")
                 .bind(child)
                 .bind(format!("message:{root}"))
+                .execute(&mut *conn)
+                .await
+                .map_err(|_| LedgerError::Write)?;
+            // The Operator fixture is a single-recipient root in its recipient's Team.
+            let operator_intent = serde_json::json!({
+                "sender": {"Operator": "operator"},
+                "digest": intents[2]["digest"],
+                "recipients": [intents[2]["recipient"]],
+            });
+            sqlx::query(
+                "UPDATE azami_messages SET announcement = 1, intent = $2,
+                     source_operator = 'operator', source_team = '', source_member = ''
+                 WHERE command_id = $1",
+            )
+            .bind(operator_message)
+            .bind(operator_intent.to_string())
+            .execute(&mut *conn)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+            sqlx::query(
+                "UPDATE azami_ledger_events
+                 SET event_type = 'operator_message_recorded', transition = '{}',
+                     actor_kind = 'operator', actor_operator_id = 'operator',
+                     actor_member_id = NULL, actor_role_id = NULL, actor_session_id = NULL, node_id = NULL
+                 WHERE command_id = $1",
+            )
+                .bind(operator_message)
                 .execute(conn)
                 .await
                 .map_err(|_| LedgerError::Write)
