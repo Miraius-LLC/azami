@@ -704,7 +704,7 @@ impl WorkerTransport {
                               member: &azami_formation::MemberId,
                               role: &azami_formation::RoleId| {
             (actor.member_id.is_empty() || member.0 == actor.member_id)
-                && role != &run.start_facts().definition.coordinator
+                && (placement_only || role != &run.start_facts().definition.coordinator)
                 && task.as_ref().is_none_or(|task| {
                     run.task(task)
                         .is_some_and(|task| &task.task().member == member)

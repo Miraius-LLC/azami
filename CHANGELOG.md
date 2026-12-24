@@ -38,6 +38,8 @@
 
 ### Improvements
 
+- **Deliver Messages to a coordinator running in an owned Codex window.** Messages sent to a coordinator opened with `azami agent create codex` now reach the conversation instead of staying in the waiting state.
+
 - **Use the same window in the CLI and Picker.** When the Worker verifies that both terminal observations refer to the same foreground Claude conversation, the adopted target stays the same and uses the terminal adapter’s display name. The Picker reports an unverified source window when its identity cannot be confirmed.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
