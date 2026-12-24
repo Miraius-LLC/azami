@@ -665,7 +665,7 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         if flag == "--team"
             && supplied.iter().flatten().any(|value| {
                 value.to_str().is_none_or(|value| {
-                    TeamName::parse(value).is_err()
+                    TeamName::parse_selector(value).is_err()
                         && !(value.strip_prefix("run:").is_some_and(|id| !id.is_empty())
                             && !value.chars().any(char::is_control))
                 })
@@ -718,6 +718,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
     match &mut command {
         Command::Message(args) => args.validate()?,
         Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
+        Command::Task(TaskCommand::Write(args)) => args.validate()?,
         _ => {}
     }
     if let Command::Task(TaskCommand::Create(create)) = &command {

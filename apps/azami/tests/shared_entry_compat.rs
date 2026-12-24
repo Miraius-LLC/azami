@@ -2918,6 +2918,7 @@ async fn check_recipient_roles(database: Option<&str>) {
         &[
             "task",
             "write",
+            "task:role-recipient-task",
             "-k",
             "result",
             "--command-id",
@@ -4469,6 +4470,162 @@ async fn check_shorter_write_targets(database: Option<&str>) {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn message_destination_guidance_and_short_team_address() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let created = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &[
+            "team",
+            "create",
+            "short-address",
+            "--command-id",
+            "start-abcdabcd0123456789abcdef01234567",
+        ],
+        None,
+    )
+    .await;
+    let target = created["result"]["team_id"].as_str().unwrap();
+    let short = azami_formation::ShortReference::from_team_id(target)
+        .unwrap()
+        .to_string();
+    let uppercase = short.to_uppercase();
+    for destination in [&short, &uppercase] {
+        let sent = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["message", "write", destination, "--team", TEAM],
+            Some("Fixture Message"),
+        )
+        .await;
+        assert_eq!(sent["result"]["recipient_team_id"], target);
+    }
+
+    let outbox = async || {
+        successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["message", "list", "--team", TEAM],
+            None,
+        )
+        .await["messages"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let before = outbox().await;
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "missing-team", "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{refusal}");
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!(["azami team list"])
+    );
+    let next = refusal["next_commands"][0].as_str().unwrap();
+    let args = next.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
+    successful_member(&fixture, binary, PANE, &args, Some("Fixture Message")).await;
+    assert_eq!(outbox().await, before);
+
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "invalid team", "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{refusal}");
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!(["azami message write --help"])
+    );
+    let next = refusal["next_commands"][0].as_str().unwrap();
+    let help = seated_json_command(
+        &fixture,
+        REVIEW_PANE,
+        &next.split_ascii_whitespace().skip(1).collect::<Vec<_>>(),
+    )
+    .output()
+    .await
+    .unwrap();
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: azami message write"));
+    let (status, relay) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", &short, "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{relay}");
+    assert_eq!(relay["code"], "message_cross_team_coordinator_required");
+    assert_eq!(
+        relay["next_commands"],
+        serde_json::json!([format!("azami message write coordinator --team='{TEAM}'")])
+    );
+    let (status, missing) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "missing-team", "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{missing}");
+    assert_eq!(missing, relay);
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("Ask your own Team's coordinator to relay your Message.")
+    );
+
+    successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "show", &uppercase],
+        None,
+    )
+    .await;
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            SUCCESSOR_PANE,
+            &["team", "close", &uppercase],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{refusal}");
+    assert_eq!(refusal["code"], "team_target_id_required");
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!([format!("azami team show '{target}'")])
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn task_create_uses_input_not_team_selection_to_choose_lookup() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -4508,8 +4665,33 @@ async fn task_create_uses_input_not_team_selection_to_choose_lookup() {
     assert_eq!(error["code"], "message_destination_unavailable", "{error}");
     assert_eq!(history(&storage).await.len(), before.len());
 
-    let created = successful_member(&fixture, binary, PANE, &exact, None).await;
+    let inferred = [
+        "task",
+        "create",
+        "--summary",
+        "Read the fixture",
+        "--acceptance",
+        "Give the fixture result",
+        "--command-id",
+        "matrix-task",
+    ];
+    let created = successful_member(&fixture, binary, PANE, &inferred, None).await;
     assert_eq!(created["result"]["task_id"], "task:matrix-task");
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["task", "write", "-k", "progress", "-c", "new-report"],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{refusal}");
+    assert_eq!(refusal["code"], "missing_target");
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!(["azami task write --help"])
+    );
     for args in [&exact, &no_team] {
         let replay = successful_member(&fixture, binary, PANE, args, None).await;
         assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);

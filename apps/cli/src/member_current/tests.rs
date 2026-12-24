@@ -180,15 +180,11 @@ fn member_targets_never_expand_authorized_rows_or_guess_coordinator_roles() {
     overview.members.truncate(1);
     assert!(matches!(
         super::select_overview(&status, Some("member-2"), Some("coordinator")),
-        Err(crate::Failure::MemberConnection(
-            ClientError::MemberCredentialRejected
-        ))
+        Err(crate::Failure::MemberDisplayTargetNotFound { .. })
     ));
     assert!(matches!(
         super::select_overview(&status, Some("member-2"), Some("member-1")),
-        Err(crate::Failure::MemberConnection(
-            ClientError::MemberCredentialRejected
-        ))
+        Err(crate::Failure::MemberDisplayTargetNotFound { .. })
     ));
     status.member_overview.as_option_mut().unwrap().members[0].is_coordinator = None;
     assert!(matches!(

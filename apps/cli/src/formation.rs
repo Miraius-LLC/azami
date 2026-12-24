@@ -931,7 +931,7 @@ async fn write_status(
 ) -> Result<(), Failure> {
     let team_name = member
         .is_none()
-        .then(|| azami_formation::TeamName::parse(&run).ok())
+        .then(|| azami_formation::TeamName::parse_selector(&run).ok())
         .flatten()
         .map(Into::into);
     let result = client
@@ -1336,20 +1336,13 @@ impl CreateTaskArgs {
         if self.reconcile_only() {
             return Ok(());
         }
-        let missing = if self.command_id.is_some() && self.member.is_empty() {
-            Some("MEMBER")
-        } else if self.summary.is_none() {
-            Some("--summary")
-        } else {
-            None
-        };
-        match missing {
-            Some(flag) => Err(Failure::MissingTarget {
-                flag,
+        if self.summary.is_none() {
+            return Err(Failure::MissingTarget {
+                flag: "--summary",
                 help: "azami task create --help".into(),
-            }),
-            None => Ok(()),
+            });
         }
+        Ok(())
     }
 
     /// Render the original Task input with its immutable Team and Command IDs.
@@ -1492,9 +1485,15 @@ pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -
 }
 
 impl ReportArgs {
-    /// Normalize Report input while retaining whether the caller chose the ID.
-    pub fn prepare_request(&mut self, body: String) -> (SubmitReportRequest, bool) {
-        let supplied = self.command_id.is_some();
+    pub(crate) fn validate(&self) -> Result<(), Failure> {
+        if self.command_id.is_some() && self.task.is_empty() {
+            return Err(Failure::ReportTaskRequired);
+        }
+        Ok(())
+    }
+
+    /// Normalize Report input and pin its Command ID.
+    pub fn prepare_request(&mut self, body: String) -> SubmitReportRequest {
         let id = self
             .command_id
             .get_or_insert_with(|| new_command_id("report"));
@@ -1502,16 +1501,13 @@ impl ReportArgs {
             ReportType::Progress => ReportKind::Progress,
             ReportType::Result => ReportKind::Result,
         };
-        (
-            SubmitReportRequest {
-                command_id: id.clone(),
-                assignment_id: self.task.clone(),
-                kind: kind.into(),
-                body,
-                ..Default::default()
-            },
-            supplied,
-        )
+        SubmitReportRequest {
+            command_id: id.clone(),
+            assignment_id: self.task.clone(),
+            kind: kind.into(),
+            body,
+            ..Default::default()
+        }
     }
     /// Preserve an explicitly replayable report when seat discovery fails before stdin is read.
     pub fn selection_failure(&self, failure: Failure) -> Failure {
@@ -3041,7 +3037,7 @@ pub enum RunSubcommand {
     #[command(name = "close")]
     End {
         /// Select a Team by name or immutable ID.
-        #[arg(value_name = "NAME-OR-ID")]
+        #[arg(value_name = "NAME-OR-ID", required = true)]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -3128,8 +3124,7 @@ impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
         match self {
-            Self::End { run: None, .. }
-            | Self::Rename {
+            Self::Rename {
                 run: None,
                 command_id: Some(_),
                 ..
@@ -3952,7 +3947,7 @@ async fn picker_view(
 ) -> Result<ReadPickerViewResponse, Failure> {
     let team_name = run_id
         .as_deref()
-        .and_then(|run| azami_formation::TeamName::parse(run).ok())
+        .and_then(|run| azami_formation::TeamName::parse_selector(run).ok())
         .map(Into::into);
     client
         .read_picker_view(ReadPickerViewRequest {

@@ -649,7 +649,7 @@ cli-example-team-create =
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
 cli-command-team-rename = Rename the Team from your verified seat, or select it by immutable Team ID.
-cli-command-team-close = Close a Team by name or ID when it satisfies the closure conditions.
+cli-command-team-close = Close a Team by full ID. A name or short reference opens inspection guidance.
  Success confirms closure while withdrawal of old deliveries continues.
 
 cli-command-team-list = List active same-owner Teams across machines.
@@ -673,7 +673,7 @@ cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-ma
 
 cli-command-task-create = Give a Member a bounded Task. Omit the recipient when exactly one other Member is seated. Put request details in --summary and leave standard input empty.
 
-cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
+cli-command-task-write = Write progress or a Result from standard input. Omit the Task when you have exactly one open Task. With --command-id, specify the Task.
 
 cli-command-task-read = Read the latest Report for a Task. With one open Task assigned to you, omit its ID. Use --history to page through all Reports.
 
@@ -775,10 +775,12 @@ cli-option-node = Filter by immutable Node ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: reads use your verified seat or the current Node’s scope. Rename and close use the Team from your verified seat when it is unique. Team list can filter by Node ID.
+cli-details-team = Reads use your verified seat or Node. Rename can use your unique seat. Close requires a full Team ID. Team list can filter by Node ID.
 cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add can omit the Role when one vacant Role and one eligible window remain.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit the recipient when exactly one other Member is seated. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.
+
+    With task write --command-id, specify the Task.
 
     To read a Report that has already arrived, find its Task ID in the list, then use it as TASK:
       azami task list
@@ -868,6 +870,7 @@ cli-example-message-write =
     Reply to the sender shown by azami message read: azami message write member id=MEMBER_ID < reply.txt
     Use azami member list to find other recipient Roles and Member IDs.
     Check a previous write: azami message write -c COMMAND </dev/null
+    PowerShell: @() | azami message write -c COMMAND
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     Only coordinators can reply across Teams. Use the source Team ID shown on the left as the destination:
@@ -1405,10 +1408,17 @@ cli-error-no-task-ready-to-close = No open Task in the selected Team has a Resul
 cli-error-task-close-candidates =
     More than one open Task has a current Result. Specify its Task ID.
     { $candidates }
-cli-option-task-cancel-target = Task name, ID, or eight-digit reference.
-cli-option-task-close-target = Task name, ID, or eight-digit reference. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
+cli-option-task-cancel-target = Task ID or eight-digit reference.
+cli-option-task-close-target = Task ID or eight-digit reference. Omit it when one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
 cli-error-member-add-no-window = No eligible unseated window was found.
 cli-error-member-add-role-candidates = Choose one vacant Role: { $candidates }.
 cli-error-member-add-window-candidates =
     More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.
     { $candidates }
+
+cli-option-team-close-target = Supply the full Team ID to close. A name or eight digits only identifies the Team for inspection.
+cli-option-executable = Use this Worker executable for the login service.
+cli-option-working-directory = Set the Worker login service's starting directory.
+cli-option-member-show-target = Select a visible Member by ID, Role, or eight digits.
+cli-error-member-display-target-not-found = No visible Member matches that target. Check the Member list.
+cli-error-report-task-required = The Report was not submitted. Specify its Task ID or eight-digit reference when using --command-id.

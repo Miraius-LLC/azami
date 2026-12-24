@@ -1003,23 +1003,6 @@ fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     }
 }
 
-fn report_outcome_unknown(command_id: &str, team: &str) -> Failure {
-    let inspect = if team.is_empty() {
-        "azami task list".to_owned()
-    } else {
-        format!(
-            "azami task list --team={}",
-            azami_cli::quote_shell_word(team)
-        )
-    };
-    Failure::RunWrite {
-        error: ClientError::OutcomeUnknown,
-        subcommand: "report",
-        command_id: Some(command_id.to_owned()),
-        inspect_command: Some(inspect),
-    }
-}
-
 async fn complete_task(
     selector: &MemberArgs,
     intent: Intent<'_>,
@@ -1627,9 +1610,8 @@ pub(super) async fn dispatch_single_task(
                 };
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
-            let (mut request, supplied) = args.prepare_request(body);
+            let mut request = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
-            let reconcile_only = supplied && request.assignment_id.is_empty();
             let deadline = azami_client::formation_entry::deadline_within_invocation(
                 std::time::Duration::from_millis(budget_ms),
             )
@@ -1642,26 +1624,13 @@ pub(super) async fn dispatch_single_task(
                     body: request.body.as_bytes(),
                 },
                 Some(&request.command_id),
-                reconcile_only,
+                false,
                 binding,
                 deadline,
             )
             .await
             .map_err(|failure| {
-                let unresolved = match &failure {
-                    Failure::MemberPreparationTimedOut { .. } => true,
-                    Failure::MemberConnection(error) => {
-                        matches!(
-                            error,
-                            ClientError::OutcomeUnknown | ClientError::ProtocolIncompatible
-                        ) || error.retry_safe()
-                    }
-                    _ => false,
-                };
-                if reconcile_only && unresolved {
-                    report_outcome_unknown(&request.command_id, &args.actor.run)
-                } else if !reconcile_only
-                    && kind == azami_client::ReportKind::Result
+                if kind == azami_client::ReportKind::Result
                     && let Some(error) = rejected_report_selection(&failure)
                 {
                     let retry = azami_cli::report_retry_command(
@@ -1676,9 +1645,6 @@ pub(super) async fn dispatch_single_task(
                 }
             })?
             else {
-                if reconcile_only {
-                    return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
-                }
                 return Err(incompatible());
             };
             let selected = actor(&prepared)?;
@@ -1707,7 +1673,7 @@ pub(super) async fn dispatch_single_task(
                     body: request.body.as_bytes(),
                 },
                 &id,
-                reconcile_only,
+                false,
                 binding,
                 deadline,
             )
@@ -1715,8 +1681,7 @@ pub(super) async fn dispatch_single_task(
             .map_err(|error| {
                 let failure = match error {
                     error
-                        if !reconcile_only
-                            && kind == azami_client::ReportKind::Result
+                        if kind == azami_client::ReportKind::Result
                             && report_seat_rejection(error) =>
                     {
                         preserve_result(error, binding, &selected.run, &request, retry)
@@ -1744,11 +1709,7 @@ pub(super) async fn dispatch_single_task(
                             )),
                         }
                         .for_member(&selected);
-                        return if reconcile_only {
-                            failure
-                        } else {
-                            failure.with_same_command_retry(retry, true)
-                        };
+                        return failure.with_same_command_retry(retry, true);
                     }
                 };
                 failure.for_member(&selected)

@@ -215,16 +215,10 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         let suffix = match target {
             _ if parent == Some("node") && name == "add" && id == "server" => "node-add-server",
             _ if parent == Some("node") && name == "add" && id == "replace" => "node-add-replace",
-            Some("MEMBER")
-                if matches!(
-                    (parent, name.as_str()),
-                    (Some("message"), "write")
-                        | (Some("task"), "create")
-                        | (Some("member"), "show")
-                ) =>
-            {
-                "message-member"
-            }
+            _ if parent == Some("node") && name == "add" && id == "config" => "worker-config",
+            _ if parent == Some("team") && name == "close" && id == "run" => "team-close-target",
+            Some("MEMBER") if parent == Some("message") && name == "write" => "message-member",
+            Some("MEMBER") if parent == Some("member") && name == "show" => "member-show-target",
             _ if parent == Some("agent") && name == "create" && id == "team" => "agent-create-team",
             _ if parent == Some("agent") && name == "create" && id == "member" => {
                 "agent-create-member"

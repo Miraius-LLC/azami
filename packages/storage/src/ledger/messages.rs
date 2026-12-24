@@ -604,7 +604,7 @@ async fn named_message_team(
     tx: &mut LedgerTransaction,
     actor: &MessagePlacement,
     name: &TeamName,
-) -> Result<(RunId, String), MessageError> {
+) -> Result<(RunId, Option<String>), MessageError> {
     let source = &actor.endpoint.team;
     let (coordinator, owner) = message_team_start(tx, source).await?;
     let can_send_across_teams = actor.role == coordinator;
@@ -621,14 +621,32 @@ async fn named_message_team(
             "SELECT run_id, allocation_event_id FROM azami_active_team_names
              WHERE operator_id = $1 AND name = $2 AND ($3 OR run_id = $4)",
         )
-        .bind(owner)
+        .bind(&owner)
         .bind(name.as_str())
         .bind(can_send_across_teams)
         .bind(&source.0)
         .fetch_optional(conn)
     })?;
-    allocation
-        .map(|(run_id, id)| (RunId(run_id), id))
+    if let Some((run, event)) = allocation {
+        return Ok((RunId(run), Some(event)));
+    }
+    let reference =
+        azami_formation::ShortReference::parse(name.as_str()).ok_or_else(unavailable)?;
+    let candidates = query!(tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT run_id FROM azami_active_team_names
+             WHERE operator_id = $1 AND run_id LIKE $2 AND ($3 OR run_id = $4)",
+        )
+        .bind(owner)
+        .bind(format!("run:start-{reference}%"))
+        .bind(can_send_across_teams)
+        .bind(&source.0)
+        .fetch_all(conn)
+    })?;
+    candidates
+        .into_iter()
+        .find(|run| azami_formation::ShortReference::from_team_id(run) == Some(reference))
+        .map(|run| (RunId(run), None))
         .ok_or_else(unavailable)
 }
 
@@ -786,7 +804,7 @@ async fn reserve_message(
             let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
             (
                 route,
-                Some(PinnedName {
+                allocation_event_id.map(|allocation_event_id| PinnedName {
                     name,
                     allocation_event_id,
                 }),
@@ -1084,7 +1102,7 @@ impl Storage {
                             }
                             error => error,
                         })?;
-                    if allocation != pinned.allocation_event_id
+                    if allocation.as_deref() != Some(pinned.allocation_event_id.as_str())
                         || target != intent.recipient.endpoint.team
                     {
                         return Err(MessageError::DestinationChanged);

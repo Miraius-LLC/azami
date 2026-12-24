@@ -438,11 +438,7 @@ async fn run_invocation(
     });
     match result {
         Ok(()) => 0,
-        Err(failure) => {
-            #[cfg(any(unix, windows))]
-            let failure = team_messages::complete_invalid_destination(failure).await;
-            report_failure(failure, invocation.json, invocation.language)
-        }
+        Err(failure) => report_failure(failure, invocation.json, invocation.language),
     }
 }
 
@@ -506,7 +502,7 @@ fn resolve_member_selection_from_seats(
 }
 
 fn team_selector_is_name(value: &str) -> bool {
-    azami_cli::TeamName::parse(value).is_ok()
+    azami_cli::TeamName::parse_selector(value).is_ok()
 }
 
 fn ambiguous_team_ids(mut ids: Vec<String>) -> Failure {
@@ -532,11 +528,17 @@ fn select_team_seats(
     let Some(team) = team else {
         return Ok(());
     };
-    if !team_selector_is_name(team) {
+    let Ok(selector) = azami_cli::TeamName::parse_selector(team) else {
         seats.retain(|seat| seat.run_id == team);
         return Ok(());
-    }
-    seats.retain(|seat| seat.team_name.as_deref() == Some(team));
+    };
+    let reference = azami_formation::ShortReference::parse(selector.as_str());
+    seats.retain(|seat| {
+        seat.team_name.as_deref() == Some(selector.as_str())
+            || reference.is_some_and(|short| {
+                azami_formation::ShortReference::from_team_id(&seat.run_id) == Some(short)
+            })
+    });
     let mut ids: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
     ids.sort();
     ids.dedup();
@@ -1933,9 +1935,9 @@ async fn write_member_contexts(
             }
         };
         if let Some(target) = target {
-            let member = select(target).ok_or(Failure::MemberSelection(
-                azami_cli::member_selection::SelectionError::NoMatch,
-            ))?;
+            let member = select(target).ok_or_else(|| Failure::MemberDisplayTargetNotFound {
+                inspect: format!("azami member list {}", azami_cli::quote_shell_word(team)),
+            })?;
             let member = member.to_owned();
             summary
                 .roles

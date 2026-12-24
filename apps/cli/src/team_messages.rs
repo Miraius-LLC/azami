@@ -90,13 +90,7 @@ impl MessageCommand {
                         && identifier(destination)
                         && !team_selector(destination)
                     {
-                        failure.invalid_destination = Some((
-                            destination.clone(),
-                            args.team
-                                .as_ref()
-                                .filter(|team| team_selector(team))
-                                .cloned(),
-                        ));
+                        failure.invalid_destination = true;
                     }
                     return Err(Failure::Message(Box::new(failure)));
                 }
@@ -127,7 +121,8 @@ fn identifier(value: &str) -> bool {
 }
 
 fn team_selector(value: &str) -> bool {
-    crate::TeamName::parse(value).is_ok() || value.strip_prefix("run:").is_some_and(identifier)
+    crate::TeamName::parse_selector(value).is_ok()
+        || value.strip_prefix("run:").is_some_and(identifier)
 }
 
 /// A failure and its operation-specific recovery target.
@@ -139,8 +134,8 @@ pub struct MessageFailure {
     pub next: String,
     pub lookup: bool,
     pub team_address: bool,
-    /// The rejected selector and its explicit, valid sender Team, if any.
-    pub invalid_destination: Option<(String, Option<String>)>,
+    /// Whether the command rejected the destination spelling.
+    pub invalid_destination: bool,
     pub candidates: Vec<(String, String)>,
     pub skipped_unseated_teams: Box<[String]>,
 }
@@ -158,7 +153,7 @@ impl MessageFailure {
             next: next.into(),
             lookup: false,
             team_address: false,
-            invalid_destination: None,
+            invalid_destination: false,
             candidates: Vec::new(),
             skipped_unseated_teams: Box::default(),
         }
@@ -216,9 +211,7 @@ impl MessageFailure {
         .map(|seconds| seconds.to_string())
         .unwrap_or_default();
         let key = match self.error {
-            Error::InvalidInput if self.invalid_destination.is_some() => {
-                "cli-message-invalid-destination"
-            }
+            Error::InvalidInput if self.invalid_destination => "cli-message-invalid-destination",
             Error::InvalidInput => "cli-message-invalid-input",
             Error::Blank => "cli-message-body-blank",
             Error::TooLarge => "cli-message-body-too-large",
