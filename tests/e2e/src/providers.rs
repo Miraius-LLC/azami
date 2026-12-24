@@ -14,6 +14,7 @@ type Launch = for<'a> fn(
     &'a str,
     &'a [(&'a str, &'a str)],
     Option<LaunchTerminal<'a>>,
+    Option<&'a str>,
 ) -> LaunchResult<'a>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
@@ -92,7 +93,7 @@ impl Provider {
         let launch = self
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
-        launch(world, name, environment, None).await
+        launch(world, name, environment, None, None).await
     }
 
     pub async fn start_in<'a>(
@@ -101,10 +102,39 @@ impl Provider {
         name: &'a str,
         launcher: &'a TerminalLauncher<'a>,
     ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, None)
+            .await
+    }
+
+    pub async fn start_in_session<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        session: &'a str,
+    ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, Some(session))
+            .await
+    }
+
+    async fn start_in_with_session<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        session: Option<&'a str>,
+    ) -> Result<Member> {
         let launch = self
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
-        launch(world, name, &[], Some(LaunchTerminal::External(launcher))).await
+        launch(
+            world,
+            name,
+            &[],
+            Some(LaunchTerminal::External(launcher)),
+            session,
+        )
+        .await
     }
 
     pub fn terminal_agent(&self) -> &'static str {
@@ -125,6 +155,7 @@ impl Provider {
             name,
             &[],
             Some(LaunchTerminal::Reuse(Box::new(terminal))),
+            None,
         )
         .await
     }

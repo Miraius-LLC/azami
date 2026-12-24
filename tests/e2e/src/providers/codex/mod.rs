@@ -23,8 +23,8 @@ pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
     name: "Codex",
     substitute: "codex",
-    launch: |world, name, environment, terminal| {
-        Box::pin(start(world, name, environment, terminal))
+    launch: |world, name, environment, terminal, session| {
+        Box::pin(start(world, name, environment, terminal, session))
     },
     real: None,
     peer,
@@ -228,8 +228,11 @@ pub(super) async fn start(
     name: &str,
     environment: &[(&str, &str)],
     terminal: Option<LaunchTerminal<'_>>,
+    requested_session: Option<&str>,
 ) -> Result<Member> {
-    let session = uuid::Uuid::new_v4().to_string();
+    let session = requested_session
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
     world
