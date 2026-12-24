@@ -203,13 +203,13 @@ async fn execute() {
         .try_get_matches_from(["azami".to_owned()].into_iter().chain(args))
         .unwrap();
     let command = azami_cli::Command::from_arg_matches(&matches).unwrap();
-    crate::run(
+    Box::pin(crate::run(
         command,
         true,
         azami_cli::Language::English,
         None,
         &mut Default::default(),
-    )
+    ))
     .await
     .unwrap_or_else(|error| panic!("{:?}", error.report()));
 }
@@ -394,9 +394,9 @@ async fn exercise() {
         .unwrap()
         .unwrap();
     assert!(run.is_ended());
-    assert!(
-        run.task(&azami_formation::TaskId(TASK.into()))
-            .unwrap()
-            .is_closed()
-    );
+    let task = run.task(&azami_formation::TaskId(TASK.into())).unwrap();
+    assert!(task.is_closed());
+    assert_eq!(task.reports().len(), 1);
+    assert_eq!(task.reports()[0].kind, azami_formation::ReportKind::Result);
+    assert_eq!(task.reports()[0].by.0, "lead");
 }
