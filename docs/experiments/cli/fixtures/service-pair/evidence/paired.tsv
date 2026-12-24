@@ -1,0 +1,6 @@
+case	aa_n	aa_min_ms	aa_max_ms	ab_n	ab_median_ms	ab_min_ms	ab_max_ms
+node-add-registered	3	3.14	10.27	10	-240.18	-257.23	-216.86
+node-add-current	3	-1.85	7.91	10	-114.26	-121.57	-85.67
+worker-restart	3	-49.91	-4.75	10	-162.15	-181.30	-129.15
+server-restart	3	0.13	0.75	10	-0.07	-2.21	1.46
+server-stop	3	-1.15	0.68	10	-0.02	-0.77	1.17

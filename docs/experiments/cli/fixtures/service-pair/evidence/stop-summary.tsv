@@ -1,0 +1,11 @@
+case	arm	warm_n	failures	p50_ms	p95_ms	manager_calls_min	manager_calls_max	manager_p50_ms	manager_p95_ms	rest_p50_ms	rest_p95_ms	complete_p50_ms	complete_p95_ms	load_1min_min	load_1min_max
+node-add-registered	base	10	0	40.75	80.41	8	8	16.53	42.91	24.31	37.50	-	-	1.01	3.77
+node-add-registered	candidate	10	0	40.75	56.61	8	8	16.44	26.68	24.26	29.93	-	-	1.23	3.50
+node-add-current	base	10	0	44.49	63.64	3	3	6.52	12.10	37.99	51.54	-	-	1.01	3.77
+node-add-current	candidate	10	0	43.53	55.54	3	3	6.37	9.81	37.17	45.74	-	-	1.23	3.50
+worker-restart	base	10	0	192.18	202.83	10	10	56.77	62.24	133.54	142.83	-	-	1.01	3.77
+worker-restart	candidate	10	0	85.50	92.04	10	10	45.33	49.19	39.71	42.85	-	-	1.19	3.10
+node-delete	base	10	0	138.39	146.06	11	11	29.96	36.31	108.20	109.75	-	-	1.01	3.77
+node-delete	candidate	10	0	30.79	45.53	11	11	23.82	36.95	6.98	8.57	-	-	1.19	3.10
+worker-stop	base	10	0	130.15	134.06	6	6	15.21	16.37	114.81	117.82	-	-	1.01	3.77
+worker-stop	candidate	10	0	23.74	43.03	6	6	12.05	23.06	11.60	19.97	-	-	1.19	3.10

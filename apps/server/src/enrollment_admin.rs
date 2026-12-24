@@ -23,7 +23,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{ApiAdmission, ProcessAction, ServerPhase, config::EnrollmentAdmin};
+use crate::{
+    ApiAdmission, ProcessAction, ProcessControl, ProcessExit, ServerPhase, config::EnrollmentAdmin,
+};
 
 const SOCKET: &str = "enrollment.sock";
 const IDENTITY: &str = "enrollment.instance";
@@ -64,6 +66,7 @@ pub enum Response {
     Attempt(enrollment::Attempt),
     Nodes(NodeInventoryPage),
     Changed,
+    RestartUnavailable,
     Refused(enrollment::Refusal),
     OutcomeUnknown,
 }
@@ -195,8 +198,8 @@ impl Endpoint {
         storage: &Arc<Storage>,
         workers: &crate::workers::WorkerTransport,
         admission: &ApiAdmission,
-        allow_process_control: bool,
-    ) -> io::Result<ProcessAction> {
+        process_control: &ProcessControl,
+    ) -> io::Result<ProcessExit> {
         loop {
             let (mut stream, _) = self.listener.accept().await?;
             if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) {
@@ -225,9 +228,23 @@ impl Endpoint {
                     )
                 } else {
                     match frame.request {
-                        Request::Process(action) if allow_process_control => {
-                            (Response::Changed, Some(action))
-                        }
+                        Request::Process(action) => match (action, process_control) {
+                            (_, ProcessControl::Disabled) => (
+                                Response::Refused(enrollment::Refusal::AuthorityRejected),
+                                None,
+                            ),
+                            (ProcessAction::Stop, ProcessControl::Foreground(_)) => {
+                                (Response::Changed, Some(ProcessExit::Stop))
+                            }
+                            (ProcessAction::Restart, ProcessControl::Foreground(installed)) => {
+                                match restart_executable(installed.as_deref()).await {
+                                    Some(executable) => {
+                                        (Response::Changed, Some(ProcessExit::Restart(executable)))
+                                    }
+                                    None => (Response::RestartUnavailable, None),
+                                }
+                            }
+                        },
                         request => (
                             execute(config, code_key.as_ref(), storage, workers, request).await,
                             None,
@@ -243,6 +260,25 @@ impl Endpoint {
             }
         }
     }
+}
+
+async fn restart_executable(installed: Option<&Path>) -> Option<PathBuf> {
+    let executable = installed?.canonicalize().ok()?;
+    // Check that the installed image can run before acknowledging a drain.
+    let status = timeout(
+        Duration::from_secs(3),
+        tokio::process::Command::new(&executable)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    status.success().then_some(executable)
 }
 
 impl Drop for Endpoint {
@@ -713,7 +749,14 @@ mod tests {
         else {
             panic!("expected a pending Node")
         };
-        let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &admission, false);
+        let serve = endpoint.serve(
+            admin,
+            Some(code_key),
+            &storage,
+            &workers,
+            &admission,
+            &ProcessControl::Disabled,
+        );
         let lookup = || Request::ListNodes {
             after: String::new(),
         };

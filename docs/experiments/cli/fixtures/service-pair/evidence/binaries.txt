@@ -1,0 +1,4 @@
+base	azami 0.0.3-dev (commit b091196c3a818f92375ad8375e78644d582eca1b; source dirty)
+base SHA-256	aea6375590722b9518d82350e27f71da168598e0fa362f81db0ba0a08e1c158a
+candidate	azami 0.0.3-dev (commit b091196c3a818f92375ad8375e78644d582eca1b; source dirty)
+candidate SHA-256	b0d98491dd9a1d7a0d960fdca02bb7df0fc23f52f958b6e386781274830c5386

@@ -49,6 +49,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Diagnosis | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
 | 2026-12-21 | Wall | Run the CLI tests without the bundled terminal plugin | On hold | The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit. | [Record](../check/herdr-off-test-execution.md) |
 | 2026-12-21 | CI time | SQLx facade and migration macros | On hold | The derive-only variant could not expand embedded migrations. The direct macro variant compiled both backends without clearing the timing threshold. | [Record](../check/historical-build-and-release-cost.md#sqlx-facade-and-migration-macros) |
 | 2026-12-20 | Diagnosis | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
@@ -75,6 +76,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 ## Revisit conditions
 
+- **Count loopback connections in the Message read fixture** — If a fixture or product change proposes eliminating connections, repeat the exact serial case with route counts and verify the original authority and replacement assertions. ([Record](../check/message-read-fixture-connections.md))
 - **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **SQLx facade and migration macros** — Recheck if the upstream feature gates change. For a generic code trial, isolate one emitted family and compare matched builds. ([Record](../check/historical-build-and-release-cost.md#sqlx-facade-and-migration-macros))
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))

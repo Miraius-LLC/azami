@@ -27,7 +27,9 @@ in protected configuration.
 
 On Linux and macOS, run these commands on the Server host as its service
 user. Use the same deployment file and Ledger environment as the running
-Server. The commands use its configured private enrollment socket.
+Server. These commands require a Ready Server with local enrollment
+administration configured. Use the service manager, container runtime,
+or send SIGTERM to the foreground process when those commands are unavailable.
 
 ```sh
 azami server stop --config server.toml
@@ -35,8 +37,10 @@ azami server restart --config server.toml
 ```
 
 For a foreground Server, stop drains requests and exits. Restart drains
-requests and starts the executable again with the same arguments,
-environment and working directory. The response acknowledges the request.
+requests and starts the executable installed at the original launch path,
+with the same arguments, environment and working directory. A replacement at
+that path is used. If the executable cannot start during the check before
+draining, the running Server keeps serving. The response acknowledges the request.
 Check the process or logs for shutdown and use `azami server show` for readiness.
 
 Under a service manager, its restart policy still applies when the Server

@@ -254,8 +254,8 @@ pub fn write_run_end_notice_result(
     let missing = &result.unconfirmed_notice_roles;
     let notice_message = match result.closure_notices_reported {
         Some(true) => None,
-        Some(false) => Some(("replayed", "herdr-picker-close-notice-replayed")),
-        None => Some(("unsupported", "herdr-picker-close-notice-unsupported")),
+        Some(false) => Some(("replayed", "cli-team-close-notice-replayed")),
+        None => Some(("unsupported", "cli-team-close-notice-unsupported")),
     };
     if missing.is_empty() && notice_message.is_none() {
         return write_run_end_result(output, &result.run_id, command_id, json, language);
@@ -276,7 +276,7 @@ pub fn write_run_end_notice_result(
     {
         return writeln!(output, "{message}").map_err(Failure::OutputFailed);
     }
-    let label = render_run_message(language, "herdr-picker-close-unconfirmed", &[])
+    let label = render_run_message(language, "cli-team-close-unconfirmed", &[])
         .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
     for role in missing {
         writeln!(output, "{label} {}", role.escape_debug()).map_err(Failure::OutputFailed)?;
@@ -354,6 +354,34 @@ fn write_named_team_result(
     ];
     let message = render_run_message(language, "cli-named-team-recorded", &values)
         .unwrap_or_else(|| format!("{team_name} ({team_id}) [{command}]"));
+    writeln!(output, "{message}").map_err(Failure::OutputFailed)
+}
+
+fn write_created_team_result(
+    mut output: impl Write,
+    team_id: &str,
+    team_name: &str,
+    command: &str,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let next = format!(
+        "azami member add --new-role 'reviewer@WINDOW' --team {}",
+        quote_shell_word(team_id)
+    );
+    if json {
+        return write_json(
+            output,
+            &serde_json::json!({
+                "result": {"team_id": team_id, "team_name": team_name, "command_id": command},
+                "next_commands": [next]
+            }),
+        )
+        .map_err(Failure::OutputFailed);
+    }
+    write_named_team_result(&mut output, team_id, team_name, command, false, language)?;
+    let values = [("command", MessageValue::Text(&next))];
+    let message = render_run_message(language, "cli-team-created-next", &values).unwrap_or(next);
     writeln!(output, "{message}").map_err(Failure::OutputFailed)
 }
 
@@ -2904,9 +2932,9 @@ pub enum RunSubcommand {
         operator: bool,
         /// Read the Formation definition from this TOML file.
         #[arg(long, value_name = "FILE")]
-        formation: PathBuf,
+        formation: Option<PathBuf>,
         /// Seat a Member in a Role at a unique current pane label. Repeat for each initial seat.
-        #[arg(long = "seat", value_name = "ROLE=MEMBER@LABEL", required = true)]
+        #[arg(long = "seat", value_name = "ROLE=MEMBER@LABEL")]
         seats: Vec<SeatSelection>,
         /// Use a caller-chosen command ID.
         #[arg(long)]
@@ -3147,7 +3175,21 @@ impl RunSubcommand {
     /// Validate a proposed Team name before opening a connection.
     pub fn validate_proposed_name(&self) -> Result<(), Failure> {
         let (name, subcommand) = match self {
-            Self::Start { name, .. } => (name, "start"),
+            Self::Start {
+                name,
+                formation,
+                seats,
+                operator,
+                ..
+            } => {
+                if formation.is_none() && !seats.is_empty() {
+                    return Err(Failure::TeamCreateSeatsWithoutFormation);
+                }
+                if *operator && (formation.is_none() || seats.is_empty()) {
+                    return Err(Failure::InvalidArguments);
+                }
+                (name, "start")
+            }
             Self::Rename { name, .. } => (name, "rename"),
             _ => return Ok(()),
         };
@@ -3185,8 +3227,8 @@ impl RunSubcommand {
             return Ok(None);
         }
         self.validate_proposed_name()?;
-        let formation_toml = std::fs::read_to_string(formation).map_err(Failure::FormationFile)?;
-        azami_formation::FormationDefinition::from_toml(&formation_toml)
+        let formation_toml = initial_formation(name, formation.as_deref())?;
+        let definition = azami_formation::FormationDefinition::from_toml(&formation_toml)
             .map_err(Failure::InvalidFormation)?;
         let canonical_seats = seats
             .iter()
@@ -3213,7 +3255,12 @@ impl RunSubcommand {
                     ) => Failure::MemberConnection(error),
                     _ => failure(error),
                 })?;
-            let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
+            let initial_seats = resolve_initial_seats(
+                seats.clone(),
+                &definition,
+                &view,
+                Some((None, binding.0, binding.1)),
+            )?;
             let communication = crate::formation_communication_tag(None, language)?;
             submit_enrolled_create(
                 client,
@@ -3233,7 +3280,7 @@ impl RunSubcommand {
             command_id: id,
             inspect: status_command(&run),
         };
-        write_named_team_result(
+        write_created_team_result(
             output,
             &recorded.recorded_id,
             &result.team_name,
@@ -3263,7 +3310,7 @@ impl RunSubcommand {
             "AZAMI_SERVER_URL={} azami team create --operator {} --formation={}",
             quote_shell_word(origin),
             quote_shell_word(name),
-            quote_shell_word(formation.to_str()?),
+            quote_shell_word(formation.as_ref()?.to_str()?),
         );
         for seat in seats {
             command.push_str(" --seat=");
@@ -3326,19 +3373,25 @@ impl RunSubcommand {
             Self::Start {
                 run,
                 name,
-
+                as_member,
                 formation,
                 seats,
                 command_id,
                 ..
             } => {
                 let id = command_id.unwrap_or_else(|| new_command_id("start"));
-                let toml = std::fs::read_to_string(&formation).map_err(Failure::FormationFile)?;
-                azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
-                    subcommand: "start",
-                })?;
+                let toml = initial_formation(&name, formation.as_deref())?;
                 let communication = crate::formation_communication_tag(None, language)?;
-                let result = start_run(client, &id, toml, seats, run, name, &communication).await?;
+                let result = start_run(
+                    client,
+                    &id,
+                    toml,
+                    seats,
+                    (run, as_member),
+                    name,
+                    &communication,
+                )
+                .await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
                     inspect: format!(
@@ -3348,7 +3401,7 @@ impl RunSubcommand {
                     recorded_id: result.run_id,
                     command_id: id,
                 };
-                write_named_team_result(
+                write_created_team_result(
                     output,
                     &recorded.recorded_id,
                     &result.team_name,
@@ -3603,20 +3656,100 @@ pub async fn submit_enrolled_create(
     Ok(result)
 }
 
+fn initial_formation(name: &str, file: Option<&std::path::Path>) -> Result<String, Failure> {
+    let name = azami_formation::TeamName::parse(name).map_err(|_| Failure::TeamNameInvalid {
+        subcommand: "start",
+    })?;
+    match file {
+        Some(file) => std::fs::read_to_string(file).map_err(Failure::FormationFile),
+        None => Ok(format!(
+            "version = 1\nid = '{}'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+            name.as_str()
+        )),
+    }
+}
+
+fn resolve_initial_seats(
+    seats: Vec<SeatSelection>,
+    definition: &azami_formation::FormationDefinition,
+    view: &ReadPickerViewResponse,
+    caller: Option<(Option<&str>, &str, &str)>,
+) -> Result<Vec<SeatAdd>, Failure> {
+    let mut seats = resolve_seat_batch(seats.into_iter().map(Ok), view, "start")?;
+    if let Some((node, pane, session)) = caller
+        && !seats
+            .iter()
+            .any(|seat| seat.role_id == definition.coordinator.0)
+    {
+        let invalid = || Failure::InvalidSeatingSelection {
+            subcommand: "start",
+        };
+        let mut targets = view
+            .panes
+            .iter()
+            .filter_map(observed_target)
+            .filter(|target| {
+                node.is_none_or(|node| target.node_id == node)
+                    && target.pane_id == pane
+                    && target.session_id.as_deref() == Some(session)
+                    && target.binding_revision.is_some()
+            });
+        let target = targets.next().ok_or_else(invalid)?;
+        if targets.next().is_some()
+            || seats.iter().any(|seat| {
+                seat.target.node_id == target.node_id && seat.target.pane_id == target.pane_id
+            })
+        {
+            return Err(invalid());
+        }
+        seats.push(SeatAdd {
+            role_id: definition.coordinator.0.clone(),
+            member_id: "lead".into(),
+            target: SeatTarget {
+                node_id: target.node_id,
+                pane_id: target.pane_id,
+                session_id: session.into(),
+                window_id: target.window_id,
+                binding_revision: target.binding_revision.ok_or_else(invalid)?,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        });
+    }
+    Ok(seats)
+}
+
 async fn start_run(
     client: &Client,
     command_id: &str,
     formation_toml: String,
     seats: Vec<SeatSelection>,
-    source_run_id: Option<String>,
+    (source_run_id, member): (Option<String>, Option<String>),
     team_name: String,
     communication: &str,
 ) -> Result<azami_client::StartRunResponse, Failure> {
-    azami_formation::FormationDefinition::from_toml(&formation_toml)
+    let definition = azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
     let view = picker_view(client, subcommand, source_run_id.clone()).await?;
-    let initial_seats = resolve_seat_batch(seats.into_iter().map(Ok), &view, subcommand)?;
+    let caller = member
+        .as_ref()
+        .and_then(|member| {
+            view.seating
+                .as_option()?
+                .seats
+                .iter()
+                .find(|seat| &seat.member_id == member)
+        })
+        .map(|seat| {
+            (
+                Some(seat.node_id.as_str()),
+                seat.pane_id.as_str(),
+                seat.session_id.as_str(),
+            )
+        });
+    let initial_seats = resolve_initial_seats(seats, &definition, &view, caller)?;
     client
         .start_run(StartRunRequest {
             command_id: command_id.into(),
@@ -4068,7 +4201,7 @@ mod tests {
             run: None,
             as_member: None,
             operator: true,
-            formation: "path with spaces/formation.toml".into(),
+            formation: Some("path with spaces/formation.toml".into()),
             seats: vec!["lead=lead-member@Lead pane".parse().unwrap()],
             command_id: Some("sample-id".into()),
         };

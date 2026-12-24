@@ -60,11 +60,13 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Diagnosis | Locate Message write timeouts at the shared deadline | On hold | Controlled delays reproduced slow success and an unknown outcome. The original call had no Command ID to correlate with a request phase. | [Record](../cli/message/message-write-outcome-boundaries.md#results) |
 | 2026-12-24 | Latency | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending. | [Record](../cli/message/write-placement-events.md#results) |
 | 2026-12-24 | Latency | Count PostgreSQL and Server exchanges by CLI command | On hold | The baseline identifies repeated ledger reads and closure polling. Candidate changes have not been measured. | [Record](../cli/postgres-command-round-trips.md#results) |
 | 2026-12-24 | Latency | Measure previously unmeasured CLI cutover commands | On hold | On the merged release, 31 isolated command paths had no red timings and six yellow timings. Agent launch and fresh Node registration remain unmeasured. | [Record](../cli/startup/cli-cutover-coverage.md) |
 | 2026-12-24 | Latency | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
 | 2026-12-24 | Latency | Write and setup latency after the Herdr transport change | On hold | Nine command forms have complete samples. Service timings are provisional pending a quiet host window. | [Record](../cli/startup/writes-latency.md) |
+| 2026-12-24 | Latency | Worker service inspection and process exit latency | On hold | After exit notification, Worker restart reaches 92 ms at p95, Worker stop reaches 43 ms, and Node delete reaches 46 ms. Both Node add forms stay below 100 ms. | [Record](../cli/worker/service-command-latency.md) |
 | 2026-12-21 | Latency | Read latency before and after NODELAY | On hold | The isolated comparisons identified a transport interval and a separate history-size-dependent Member show cost. | [Record](../cli/historical-command-latency.md#read-latency-before-and-after-nodelay) |
 | 2026-12-21 | Latency | Routine CLI history reuse | On hold | Five of six loaded commands cleared the recorded improvement threshold. Task list stayed inconclusive against A/A and a different loaded census could not finish. | [Record](../cli/historical-command-latency.md#routine-cli-history-reuse) |
 | 2026-12-21 | Latency | Release boundary diagnostics | On hold | Native pickup and restart were measurable. An unconfirmed close, an omitted Report wake and an injected queue drop dominated distinct slow cases. | [Record](../cli/historical-command-latency.md#release-boundary-diagnostics) |
@@ -98,12 +100,14 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
 - **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
 - **Measure previously unmeasured CLI cutover commands** — Repeat with a disposable provider login profile or isolated native trust for first-time Node registration. ([Record](../cli/startup/cli-cutover-coverage.md))
 - **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
 - **Seated reads through the managed Worker** — Reopen when serial Herdr requests are again a material component of measured live command latency. ([Record](../cli/startup/managed-caller-read-latency.md))
 - **Write and setup latency after the Herdr transport change** — Finish at least ten warm samples per service form in a quiet host window, then use the same fixture for any change to a measured wait. ([Record](../cli/startup/writes-latency.md))
+- **Worker service inspection and process exit latency** — Repeat with the same alternating sequence after changing the macOS service path. ([Record](../cli/worker/service-command-latency.md))
 - **Read latency before and after NODELAY** — Measure the installed transport and the explicit and implicit forms on matched Team sizes. ([Record](../cli/historical-command-latency.md#read-latency-before-and-after-nodelay))
 - **Routine CLI history reuse** — Repeat the six-command crossover under isolated load and preserve SQL and Event counts alongside latency. ([Record](../cli/historical-command-latency.md#routine-cli-history-reuse))
 - **Writer release measurement stop** — Measure the release candidate again under the original quiet-host gate, and keep an A/A arm before comparing. ([Record](../cli/historical-command-latency.md#writer-release-measurement-stop))

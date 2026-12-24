@@ -663,6 +663,8 @@ pub enum DirectMessageOutcome<'a> {
     CodexNotLoaded,
     CodexStillNotLoaded,
     HandedOff,
+    /// A positive outcome with the exact reference of the authenticated live offer.
+    HandedOffWithOfferReference,
     OwnedMessageReceived,
     CodexQueued,
     CodexAwaitingPickup,
@@ -1666,9 +1668,9 @@ impl Storage {
             DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::CodexStillNotLoaded => {
                 (Some(CODEX_THREAD_MISSING), None, false)
             }
-            DirectMessageOutcome::HandedOff | DirectMessageOutcome::OwnedMessageReceived => {
-                (None, None, false)
-            }
+            DirectMessageOutcome::HandedOff
+            | DirectMessageOutcome::HandedOffWithOfferReference
+            | DirectMessageOutcome::OwnedMessageReceived => (None, None, false),
             DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
                 (None, Some(CODEX_QUEUED), false)
             }
@@ -1717,8 +1719,15 @@ impl Storage {
                            AND (d.input_unknown = 1 OR d.reason IS DISTINCT FROM $4)))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
-                           AND s.node_id = $5 AND s.window_id = $6
-                           AND s.placement_event_id = COALESCE($12, s.placement_event_id))
+                           AND s.node_id = $5
+                           AND s.placement_event_id = COALESCE($12, s.placement_event_id)
+                           AND (s.window_id = $6 OR ($16 AND d.kind = 'message'
+                               AND d.offer_route = 'direct' AND d.input_unknown = 1
+                               AND s.window_id IS NOT NULL AND $12 IS NOT NULL
+                               AND EXISTS (SELECT 1 FROM azami_delivery_references r
+                                   WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
+                                     AND r.direct_window = $6 AND r.direct_session = s.session_id
+                                     AND r.direct_reference IS NOT NULL))))
                      RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
@@ -1744,6 +1753,10 @@ impl Storage {
                 .bind(matches!(
                     outcome,
                     DirectMessageOutcome::OwnedMessageReceived
+                ))
+                .bind(matches!(
+                    outcome,
+                    DirectMessageOutcome::HandedOffWithOfferReference
                 ))
                 .fetch_optional(conn)
             })?;
@@ -1791,6 +1804,7 @@ impl Storage {
         node: &str,
         window: &str,
         placement: &str,
+        original_handoff: bool,
     ) -> Result<Option<bool>, MessageError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = query!(&mut tx.0, |conn| {
@@ -1804,13 +1818,19 @@ impl Storage {
                  WHERE original.delivery_id = $1 AND original.kind = 'message'
                    AND original.offer_route = 'direct'
                    AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
-                   AND s.node_id = $3 AND s.window_id = $4 AND s.placement_event_id = $5",
+                   AND s.node_id = $3 AND s.placement_event_id = $5
+                   AND (s.window_id = $4 OR ($6 AND s.window_id IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM azami_delivery_references r
+                           WHERE r.delivery_id = original.delivery_id AND r.direct_node = s.node_id
+                             AND r.direct_window = $4 AND r.direct_session = s.session_id
+                             AND r.direct_reference IS NOT NULL)))",
             )
             .bind(delivery)
             .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
             .bind(node)
             .bind(window)
             .bind(placement)
+            .bind(original_handoff)
             .fetch_optional(conn)
         });
         tx.finish(Ok(())).await?;

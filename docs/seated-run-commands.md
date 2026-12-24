@@ -107,6 +107,12 @@ Azami restores its seat automatically once the Worker reports a current
 layout and confirms the old window is gone. Waiting Messages, Reports, and
 notices can then reach the seat, including a coordinator's seat.
 
+If a Message was already offered, Azami submits it to the restored window
+only when it can confirm that the previous offer sent no input. Otherwise,
+the sender gets a notice that the outcome is unknown. Check the original
+Message in `azami message list` before sending it again. Late confirmation
+can still settle the original offer.
+
 ## Reconnect after Claude exits in the same pane
 
 From the new foreground Claude Code conversation on macOS or Linux, run:

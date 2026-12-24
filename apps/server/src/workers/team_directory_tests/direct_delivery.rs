@@ -1155,9 +1155,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             )
             .send()
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
+        assert!(
+            prepared.status().is_success(),
+            "lookup Prepare returned {}: {}",
+            prepared.status(),
+            prepared.text().await.unwrap()
+        );
         let response = fixture
             .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
             .header(
@@ -4809,6 +4813,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
 enum ReturningWindow {
     Unique,
     MixedKeepingWindow,
+    VerifiedReplacement,
     Different,
     ReconnectAfterMissing,
     ReconnectBeforeSend,
@@ -4817,6 +4822,11 @@ enum ReturningWindow {
 #[tokio::test]
 async fn waiting_message_wakes_when_the_same_window_returns() {
     waiting_message_after_window_return(ReturningWindow::Unique).await;
+}
+
+#[tokio::test]
+async fn a_verified_window_replacement_keeps_the_stored_claude_binding_for_pending_work() {
+    waiting_message_after_window_return(ReturningWindow::VerifiedReplacement).await;
 }
 
 #[tokio::test]
@@ -4840,7 +4850,7 @@ async fn coordinator_message_uses_only_the_seated_window_in_a_mixed_snapshot() {
 }
 
 async fn waiting_message_after_window_return(returning: ReturningWindow) {
-    use azami_formation::message::MessageRoute;
+    use azami_formation::{DeliveryId, RunEvent, Task, TaskId, message::MessageRoute};
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
     use futures_util::FutureExt as _;
 
@@ -4848,8 +4858,12 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         let transport = &fixture.transport;
         let storage = &transport.storage;
         let target = "run:recipient";
+        let stored_session = r#"["herdr:claude","claude","recipient"]"#;
+        let original_window = "recipient-window";
         fixture.seed("a", "owner").await;
-        fixture.seed(target, "owner").await;
+        fixture
+            .seed_at_session(target, "owner", stored_session)
+            .await;
         let connect = |generation| {
             transport.connections.connect(
                 "node",
@@ -4901,8 +4915,57 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                 ..Default::default()
             }))
         };
-        let original = || pane(target, target, "recipient-window");
+        let original = || pane(target, stored_session, original_window);
         report(generation, 1, snapshot(vec![original()])).await;
+        let recipient_team = RunId(target.into());
+        let recipient = MemberId("leader".into());
+        let recipient_binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: target.into(),
+            session_id: stored_session.into(),
+            window_id: None,
+        };
+        let check_task = matches!(
+            returning,
+            ReturningWindow::Unique | ReturningWindow::VerifiedReplacement
+        );
+        let task = TaskId("task:waiting-task".into());
+        if check_task {
+            storage
+                .append_task_fenced_delivery(
+                    &azami_storage::NewLedgerEvent {
+                        event_id: "waiting-task".into(),
+                        occurred_at: super::now_ms().unwrap(),
+                        command_id: Some("waiting-task".into()),
+                        source_at: None,
+                        actor: azami_storage::LedgerActor {
+                            member: Some(recipient.clone()),
+                            role: Some(RoleId("lead".into())),
+                            session_id: Some(stored_session.into()),
+                            ..Default::default()
+                        },
+                        node_id: Some("node".into()),
+                        causation_id: None,
+                        event: RunEvent {
+                            run: recipient_team.clone(),
+                            transition: RunTransition::IssueTask {
+                                by: recipient.clone(),
+                                task: Task {
+                                    id: task.clone(),
+                                    member: recipient.clone(),
+                                    summary: "Resume pending work".into(),
+                                    touching: vec![],
+                                    acceptance: vec!["Keep the original assignee".into()],
+                                },
+                            },
+                        },
+                    },
+                    &recipient_binding,
+                    |_, _| Ok((generation.into(), true)),
+                )
+                .await
+                .unwrap();
+        }
         match returning {
             ReturningWindow::ReconnectBeforeSend => {
                 generation = "replacement";
@@ -4914,7 +4977,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                     2,
                     snapshot(vec![
                         original(),
-                        pane("tty:recipient", target, "tty:recipient"),
+                        pane("tty:recipient", stored_session, "tty:recipient"),
                     ]),
                 )
                 .await;
@@ -4978,9 +5041,62 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
             assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
         }
 
+        let mut expected_window = original_window;
         match returning {
             ReturningWindow::MixedKeepingWindow => {}
             ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
+            ReturningWindow::VerifiedReplacement => {
+                use azami_storage::{MemberRebind, RebindAuthority, RebindDelivery};
+
+                expected_window = "replacement-window";
+                let authority = RebindAuthority::Owner("owner");
+                let (_, placement) = storage
+                    .read_rebind_placement(&recipient_team, &authority, &recipient)
+                    .await
+                    .unwrap();
+                // Supply the window proof at the writer's existing confirmation
+                // seam. A different unverified window still follows the case below.
+                let destination = SeatBinding {
+                    window_id: Some(expected_window.into()),
+                    ..recipient_binding.clone()
+                };
+                let rebound = storage
+                    .rebind_member_with_delivery(
+                        MemberRebind {
+                            run: &recipient_team,
+                            member: &recipient,
+                            previous_placement: &placement,
+                            destination: &destination,
+                            binding_revision: "verified-window-revision",
+                            command_id: "replace-window",
+                            occurred_at: super::now_ms().unwrap(),
+                        },
+                        authority,
+                        RebindDelivery::Native,
+                        async |_| Ok(((), Ok(Some(expected_window.into())))),
+                    )
+                    .await
+                    .unwrap();
+                let [(continued_task, continued_delivery)] = rebound.continued.as_slice() else {
+                    panic!("expected one pending Task to continue");
+                };
+                assert_eq!(continued_task, &task);
+                assert_eq!(
+                    rebound
+                        .projection
+                        .delivery_binding(continued_delivery)
+                        .unwrap()
+                        .1
+                        .session_id,
+                    stored_session
+                );
+                report(
+                    generation,
+                    3,
+                    snapshot(vec![pane(target, stored_session, expected_window)]),
+                )
+                .await;
+            }
             ReturningWindow::ReconnectAfterMissing => {
                 generation = "replacement";
                 deliveries = connect(generation);
@@ -5017,8 +5133,34 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
 
         let offered = next_for(&mut deliveries, &delivery).await;
         assert_eq!(offered.pane_id, target);
-        assert_eq!(offered.expected_session_id, target);
-        assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+        assert_eq!(offered.window_id.as_deref(), Some(expected_window));
+        assert_eq!(offered.expected_session_id, stored_session);
+        if check_task {
+            let (run, _) = storage
+                .read_rebind_placement(
+                    &recipient_team,
+                    &azami_storage::RebindAuthority::Owner("owner"),
+                    &recipient,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                run.seat_binding(&recipient).unwrap().session_id,
+                stored_session
+            );
+            assert_eq!(run.open_tasks_for(&recipient), [&task]);
+            if returning == ReturningWindow::Unique {
+                let task_delivery = DeliveryId("delivery:waiting-task".into());
+                assert_eq!(
+                    run.fenced_delivery_generation(&task_delivery),
+                    Some(generation)
+                );
+                assert_eq!(
+                    run.delivery_binding(&task_delivery).unwrap().1.session_id,
+                    stored_session
+                );
+            }
+        }
         assert_eq!(
             offered.action.as_known(),
             Some(DeliveryAction::DirectHandOff)

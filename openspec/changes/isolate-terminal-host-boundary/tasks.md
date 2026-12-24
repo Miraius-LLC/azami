@@ -332,6 +332,8 @@ without waiting for A2 or changing what existing installations do.
 
 ## 5. Cut over public surfaces and qualify the release boundary
 
+- [ ] Change the serialized Claude binding only at a fresh-Ledger cutover with matching Worker and Server builds. Until then, keep the persisted and wire bytes identical.
+
 - [ ] **5.1 Cut over public surfaces on a fresh Ledger.**
   Ship `azami pane list` with neutral JSON. Remove `azami target list`
   and the previous JSON, use neutral target and terminal identity on the Rust

@@ -12,14 +12,13 @@ use azami_client::{
 use super::Intent;
 use crate::enrolled_worker_client;
 use azami_config::ResolvedSettings;
-use azami_plugin::TargetId;
-use azami_plugin_herdr::HerdrWorkerHost;
+use azami_plugin::{TargetId, WorkerHost};
 
 #[derive(Clone)]
 pub(super) struct Enrolled {
     client: Client,
     node: String,
-    host: Arc<HerdrWorkerHost>,
+    host: Arc<dyn WorkerHost>,
     budget: std::time::Duration,
     pane: String,
     session: String,
@@ -42,7 +41,7 @@ impl Enrolled {
     pub(super) fn new(
         pane: String,
         session: &azami_plugin::SessionId,
-        host: HerdrWorkerHost,
+        host: impl WorkerHost + 'static,
         settings: &ResolvedSettings<'_>,
     ) -> Result<Self, Failure> {
         let origin = settings

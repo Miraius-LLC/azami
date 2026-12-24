@@ -10,10 +10,18 @@ struct FakeManager {
     stubborn: Cell<bool>,
     unknown_after_kill: Cell<bool>,
     replace_on_bootout: RefCell<Option<(PathBuf, Vec<u8>)>>,
+    inspections: Cell<usize>,
+    replace_on_inspection: RefCell<Option<(usize, Job)>>,
 }
 
 impl Manager for FakeManager {
     fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+        let count = self.inspections.get() + 1;
+        self.inspections.set(count);
+        let mut replacement = self.replace_on_inspection.borrow_mut();
+        if replacement.as_ref().is_some_and(|(at, _)| *at == count) {
+            *self.job.borrow_mut() = replacement.take().map(|(_, job)| job);
+        }
         Ok(self.job.borrow().clone())
     }
     fn action(&self, args: &[String]) -> Result<(), Error> {
@@ -608,8 +616,7 @@ fn register_fixture_adapter(paths: &Paths, plan: &Plan) {
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test]
-#[cfg(feature = "bundled-herdr")]
-async fn implicit_install_verifies_current_pane_before_registration() {
+async fn implicit_install_verifies_current_pane_before_saving_the_service() {
     use serde_json::json;
     use tokio::net::UnixListener;
 
@@ -761,6 +768,41 @@ async fn restart_rejects_a_symlinked_log_before_stopping_the_process() {
     ));
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(fs::read_to_string(foreign).unwrap(), "unchanged");
+}
+
+#[tokio::test]
+async fn restart_cannot_signal_a_label_replaced_after_the_initial_lookup() {
+    check_restart_rejects_replaced_label("running", Some(12345), 2).await;
+}
+
+#[tokio::test]
+async fn restart_cannot_kickstart_a_label_replaced_after_stop_confirmation() {
+    check_restart_rejects_replaced_label("stopped", None, 3).await;
+}
+
+async fn check_restart_rejects_replaced_label(state: &str, pid: Option<u32>, inspection: usize) {
+    let (_temp, paths, mut plan) = fixture();
+    plan.executable = "/bin/sh".into();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    {
+        let mut job = manager.job.borrow_mut();
+        let job = job.as_mut().unwrap();
+        job.pid = pid;
+        job.state = state.into();
+        let mut foreign = job.clone();
+        foreign.arguments = vec!["/usr/bin/true".into()];
+        manager
+            .replace_on_inspection
+            .replace(Some((inspection, foreign)));
+    }
+    assert!(matches!(
+        restart(&paths, &manager).await,
+        Err(Error::DefinitionConflict)
+    ));
+    assert!(manager.actions.borrow().is_empty());
 }
 
 /// Uses explicitly supplied builds and an unreachable disposable server endpoint.
@@ -1216,6 +1258,40 @@ async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence(
 }
 
 #[tokio::test]
+async fn installation_refreshes_only_a_job_whose_process_disappeared() {
+    let (_temp, paths, plan) = fixture();
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    let (manifest, job) = owned(&paths, &manager).unwrap();
+    let manifest = manifest.unwrap();
+    let mut job = job.unwrap();
+    let inspected = manager.inspections.get();
+
+    job.pid = Some(std::process::id());
+    let live = describe_started_registration(&paths, &manager, manifest.clone(), job.clone())
+        .await
+        .unwrap();
+    assert_eq!(live.pid, Some(std::process::id()));
+    assert_eq!(manager.inspections.get(), inspected);
+
+    job.pid = Some(u32::MAX);
+    {
+        let mut current = manager.job.borrow_mut();
+        let current = current.as_mut().unwrap();
+        current.pid = None;
+        current.state = "stopped".into();
+    }
+    let stopped = describe_started_registration(&paths, &manager, manifest, job)
+        .await
+        .unwrap();
+    assert_eq!(stopped.pid, None);
+    assert_eq!(stopped.state, "stopped");
+    assert_eq!(manager.inspections.get(), inspected + 1);
+}
+
+#[tokio::test]
 async fn worker_install_renders_the_outcome_in_each_language() {
     let (_temp, paths, plan) = fixture();
     let manager = FakeManager::default();
@@ -1290,7 +1366,7 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
     prepare_files(&paths, &plan).unwrap();
     let manager = FakeManager::default();
 
-    let start_error = Failure::Service(start(&paths, &manager).await.unwrap_err());
+    let start_error = Failure::Service(start(&paths, &manager).await.map(|_| ()).unwrap_err());
     register(&paths, &plan, &manager);
     let restart_error = Failure::Service(restart(&paths, &manager).await.unwrap_err());
     for failure in [start_error, restart_error] {

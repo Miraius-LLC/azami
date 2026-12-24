@@ -292,7 +292,7 @@ pub(super) async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), E
     manager
         .action(&["start".into(), paths.label.clone()])
         .map_err(|_| Error::StartFailed)?;
-    wait_started(paths, manager).await
+    wait_started(paths, manager).await.map(|_| ())
 }
 pub(super) async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     owned(paths, manager)?;
@@ -324,7 +324,7 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
-    super::stop_for_restart(paths, manager, job.as_ref(), super::RestartDefinition::Keep).await?;
+    super::stop_for_restart(paths, manager, job.as_ref()).await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
@@ -347,7 +347,7 @@ pub(super) async fn start_updated(paths: &Paths, manager: &impl Manager) -> Resu
     manager
         .action(&["start".into(), paths.label.clone()])
         .map_err(|_| Error::StartFailed)?;
-    wait_started(paths, manager).await
+    wait_started(paths, manager).await.map(|_| ())
 }
 pub(super) async fn uninstall(
     paths: &Paths,

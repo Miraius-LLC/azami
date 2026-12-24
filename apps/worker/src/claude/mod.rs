@@ -26,6 +26,30 @@ pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
 };
 
+/// Encode the expected binding from a Claude conversation reported by the caller.
+pub fn member_binding(session: &str) -> SessionId {
+    crate::claude_binding::encode(session)
+}
+
+/// Qualify a registered conversation using foreground facts from the adapter.
+pub fn qualify_adapter_foreground<'a>(
+    foreground: &'a (
+            dyn Fn() -> HostFuture<
+        'a,
+        Result<Vec<azami_plugin::claude_process::ForegroundProcess>, NativeRouteRejection>,
+    > + Sync
+        ),
+) -> HostFuture<'a, Result<azami_plugin::claude_process::ObservedConversation, NativeRouteRejection>>
+{
+    use azami_plugin::claude_process::{claude_process_config, qualify_foreground};
+
+    Box::pin(qualify_foreground(
+        foreground,
+        Path::new("/private/tmp/cc-socks"),
+        claude_process_config,
+    ))
+}
+
 /// A foreground process captured while its local SessionStart hook was connected.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct LocalClaudeStart {

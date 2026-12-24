@@ -6,10 +6,10 @@ const [stock, service, sandbox, cohort] = Bun.argv.slice(2);
 if (![stock, service, sandbox].every((path) => path && isAbsolute(path))) {
   throw new Error("Supply three absolute paths");
 }
-if (cohort !== "agent" && cohort !== "setup" && cohort !== "plugin") {
-  throw new Error("Choose agent, setup, or plugin");
+if (cohort !== "agent" && cohort !== "claude" && cohort !== "setup" && cohort !== "plugin") {
+  throw new Error("Choose agent, claude, setup, or plugin");
 }
-if (cohort !== "agent" && !(await Bun.file(service).text()).includes("org.azami.test.writes-latency")) {
+if ((cohort === "setup" || cohort === "plugin") && !(await Bun.file(service).text()).includes("org.azami.test.writes-latency")) {
   throw new Error("A dedicated launchd label is required");
 }
 
@@ -48,7 +48,7 @@ for (let round = 0; round <= rounds; round += 1) {
     continue;
   }
 
-  const provider = join(bin, "codex");
+  const provider = join(bin, cohort === "claude" ? "claude" : "codex");
   if (cohort === "setup") mkdirSync(env.CODEX_HOME, { mode: 0o700 });
   await Bun.write(provider, cohort === "agent" ? `#!/bin/sh
 set -eu
@@ -61,9 +61,22 @@ while IFS= read -r line; do
         *) exit 1 ;;
     esac
 done
+` : cohort === "claude" ? `#!/bin/sh
+set -eu
+test "$1" = --session-id
+test "$3" = --settings
+case "$4" in *SessionStart*startup*) ;; *) exit 2 ;; esac
+printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"%s"}' "$2" |
+    "$FIXTURE_AZAMI" --azami-managed-claude-start
+/bin/stty -echo
+printf 'Fixture Claude child ready\\n'
+IFS= read -r line
+test "$line" = /exit
+printf 'Fixture Claude input accepted\\n'
 ` : "#!/bin/sh\nexit 1\n");
   chmodSync(provider, 0o700);
   if (cohort === "agent") env.HERDR_PANE_ID = "fixture-pane";
+  if (cohort === "claude") env.FIXTURE_AZAMI = stock;
   let output = "";
   let firstReady = 0;
   let actionAt = 0;
@@ -72,7 +85,7 @@ done
   const start = Bun.nanoseconds();
   const child = Bun.spawn(cohort === "agent"
     ? [stock, "--lang", "en", "agent", "create", "codex"]
-    : [service, "setup"], {
+    : cohort === "claude" ? [stock, "--lang", "en", "agent", "create", "claude"] : [service, "setup"], {
     cwd: home, env,
     terminal: {
       cols: 92, rows: 28,
@@ -83,6 +96,15 @@ done
           stage = 2;
           firstReady = actionAt = Bun.nanoseconds();
           terminal.write("/exit\n");
+        } else if (cohort === "claude" && stage === 0 && plain.includes("Fixture Claude child ready")) {
+          stage = 1;
+          firstReady = actionAt = Bun.nanoseconds();
+          terminal.write("/exit\n");
+        } else if (cohort === "claude" && stage === 1 && plain.includes("Press Ctrl+C to leave.")) {
+          if (plain.includes("Fixture Claude input accepted") && plain.includes("Claude Code startup verified.")) {
+            stage = 2;
+          }
+          terminal.write("\x03");
         } else if (cohort === "setup" && stage === 0 && plain.includes("Esc")) {
           stage = 1;
           firstReady = Bun.nanoseconds();
@@ -101,7 +123,8 @@ done
   child.terminal?.close();
   const stop = Bun.nanoseconds();
   const exit = code !== 0 ? code : stage === 2 ? 0 : 98;
-  console.log([cohort === "agent" ? "agent-create-codex" : "setup", round, exit,
+  const name = cohort === "agent" ? "agent-create-codex" : cohort === "claude" ? "agent-create-claude" : "setup";
+  console.log([name, round, exit,
     stop - start, ...load, firstReady && firstReady - start, actionAt && stop - actionAt].join("\t"));
   if (exit !== 0) {
     await Bun.write(join(home, "capture.private"), output);

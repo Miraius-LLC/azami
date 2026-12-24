@@ -51,10 +51,6 @@ impl Fixture {
         stream
     }
 
-    async fn empty_foreground(&self) {
-        self.request("pane.process_info", json!({"type": "pane_process_info", "process_info": {"pane_id": "pane", "foreground_processes": []}})).await;
-    }
-
     async fn snapshot(&self, panes: Vec<Value>) {
         self.request(
             "session.snapshot",
@@ -90,8 +86,9 @@ async fn worker_start_with_raw_herdr_observations_never_publishes_unverified_cla
                 let subscription = fixture
                     .request("events.subscribe", json!({"type": "subscription_started"}))
                     .await;
+                // Without a Worker qualifier the provider must withhold raw
+                // Claude identities without waiting for a foreground reply.
                 fixture.snapshot(vec![claude_pane("pane", "raw")]).await;
-                fixture.empty_foreground().await;
                 subscription
             }
         );
@@ -107,7 +104,6 @@ async fn worker_start_with_raw_herdr_observations_never_publishes_unverified_cla
                 let mut updated = claude_pane("pane", "raw-replacement");
                 updated["label"] = json!("Updated pane");
                 fixture.snapshot(vec![updated]).await;
-                fixture.empty_foreground().await;
             }
         );
         assert!(matches!(change.unwrap(), ObservationChange::PaneUpdated(pane) if pane.session.is_none()));

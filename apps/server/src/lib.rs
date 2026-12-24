@@ -24,6 +24,7 @@ pub use run_commands::{FormationNoticeCopy, FormationNoticeRenderer, FormationNo
 
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -772,10 +773,12 @@ async fn startup_configuration(
 
 /// Serve the API and loopback health probes until SIGTERM or Ctrl-C.
 pub async fn serve(config: Config, hooks: &Hooks) -> io::Result<()> {
-    serve_inner(config, hooks, None, false).await.map(|_| ())
+    serve_inner(config, hooks, None, ProcessControl::Disabled)
+        .await
+        .map(|_| ())
 }
 
-/// The action selected after the running Server drains.
+/// A process control request sent over the local administration socket.
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessAction {
@@ -783,13 +786,27 @@ pub enum ProcessAction {
     Restart,
 }
 
-/// Serve the foreground CLI, which can apply a local restart after draining.
+/// The action the foreground CLI applies after the running Server drains.
+#[derive(Debug)]
+pub enum ProcessExit {
+    Stop,
+    Restart(PathBuf),
+}
+
+enum ProcessControl {
+    Disabled,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Foreground(Option<PathBuf>),
+}
+
+/// Serve the foreground CLI with the executable path captured at startup.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub async fn serve_with_process_control(
     config: Config,
     hooks: &Hooks,
-) -> io::Result<ProcessAction> {
-    serve_inner(config, hooks, None, true).await
+    executable: Option<PathBuf>,
+) -> io::Result<ProcessExit> {
+    serve_inner(config, hooks, None, ProcessControl::Foreground(executable)).await
 }
 
 /// Serve using already bound API and health listeners.
@@ -801,19 +818,24 @@ pub async fn serve_with_listeners(
     api_listener: TcpListener,
     health_listener: TcpListener,
 ) -> io::Result<()> {
-    serve_inner(config, hooks, Some((api_listener, health_listener)), false)
-        .await
-        .map(|_| ())
+    serve_inner(
+        config,
+        hooks,
+        Some((api_listener, health_listener)),
+        ProcessControl::Disabled,
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn serve_inner(
     mut config: Config,
     hooks: &Hooks,
     listeners: Option<(TcpListener, TcpListener)>,
-    allow_process_control: bool,
-) -> io::Result<ProcessAction> {
+    process_control: ProcessControl,
+) -> io::Result<ProcessExit> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let _ = allow_process_control;
+    let _ = process_control;
     let (addresses, tls) = startup_configuration(&mut config).await?;
     let health_address = config.health_address();
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
@@ -861,8 +883,8 @@ async fn serve_inner(
     tracing::info!(%health_address, "Waiting for ledger migrations");
     tokio::pin!(probe_server, signal);
     let storage = tokio::select! {
-        result = &mut probe_server => return result.map(|_| ProcessAction::Stop),
-        result = &mut signal => return result.map(|_| ProcessAction::Stop),
+        result = &mut probe_server => return result.map(|_| ProcessExit::Stop),
+        result = &mut signal => return result.map(|_| ProcessExit::Stop),
         result = migrate_at_startup(database_url) => result?,
     };
     storage.configure_enrollment_registry(
@@ -962,11 +984,11 @@ async fn serve_inner(
                     &storage,
                     &workers,
                     &admission,
-                    allow_process_control,
+                    &process_control,
                 )
                 .await;
         }
-        std::future::pending::<io::Result<ProcessAction>>().await
+        std::future::pending::<io::Result<ProcessExit>>().await
     };
     tokio::pin!(admin_server);
     phase.send_replace(ServerPhase::Ready);
@@ -983,9 +1005,9 @@ async fn serve_inner(
             let sweep_messages = sweep_expired_messages(&storage, &workers);
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
-                result = &mut api_server => return result.map(|_| ProcessAction::Stop),
+                result = &mut api_server => return result.map(|_| ProcessExit::Stop),
                 result = &mut admin_server => (Ok(()), false, Some(result?)),
-                result = &mut probe_server => return result.map(|_| ProcessAction::Stop),
+                result = &mut probe_server => return result.map(|_| ProcessExit::Stop),
                 result = &mut signal => (result, false, None),
                 result = &mut renew_reader => (result, true, None),
                 never = &mut purge_reports => match never {},
@@ -1035,7 +1057,7 @@ async fn serve_inner(
         let drained = tokio::select! {
             result = drain => result,
             result = &mut admin_server, if process_action.is_none() => return result,
-            result = &mut renew_reader, if !renewal_stopped => return result.map(|_| ProcessAction::Stop),
+            result = &mut renew_reader, if !renewal_stopped => return result.map(|_| ProcessExit::Stop),
         };
         (signal_result, drained, drain_started, process_action)
     }; // Drop any in-flight renewal before retiring the reader.
@@ -1060,7 +1082,7 @@ async fn serve_inner(
         Ok(())
     }
     .await;
-    shutdown_result(signal_result, cleanup).map(|_| process_action.unwrap_or(ProcessAction::Stop))
+    shutdown_result(signal_result, cleanup).map(|_| process_action.unwrap_or(ProcessExit::Stop))
 }
 
 fn shutdown_result(initiating: io::Result<()>, cleanup: io::Result<()>) -> io::Result<()> {

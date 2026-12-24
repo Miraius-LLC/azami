@@ -122,12 +122,17 @@ impl Fixture {
             hashes,
             false,
             crate::ApiAdmission {
-                reader,
+                reader: Arc::clone(&reader),
                 phase: view,
                 active: Arc::clone(&active),
             },
         );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let server = tokio::spawn(async move {
+            tokio::select! {
+                result = axum::serve(listener, router) => result.unwrap(),
+                result = crate::renew_ledger_reader(&reader) => result.expect("renew the fixture's Ledger reader"),
+            }
+        });
         Self {
             transport,
             origin,

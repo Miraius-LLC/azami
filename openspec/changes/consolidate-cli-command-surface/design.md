@@ -10,7 +10,7 @@ command without moving that path would break first seating.
 
 ## Goals / Non-Goals
 
-- Use the smaller parser, guide, generated command, and completion surface
+- Use the smaller parser, guide, and generated command surface
   in the same commit. Matching builds are the only deployment combination.
 - Preserve canonical Ledger IDs, seat and audience authority, the Command
   ID reconciliation path, and matching-version non-Unix behavior.
@@ -39,7 +39,7 @@ review settles them.
 | Add, delete, move, or show Members | `member add ROLE@LABEL ...`, `member delete MEMBER ...`, `member move MEMBER [PANE]`, `member show [MEMBER]`. Keep distinct creation of a role through `--new-role`. |
 | Select the Team being listed, shown, or changed | `member list [TEAM]`, `team show [TEAM]`, `team rename TEAM-ID`, `team close TEAM-ID`. The rename destination still uses `--name`. |
 | Select a source Team while creating a Team | `team create NAME --team SOURCE`. The source differs from the positional name. |
-| Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
+| Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator` and `message write TEAM`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
 | Read sent Messages | `message list [--undelivered]`. |
 | Discover panes and seating targets | `pane list`; use the Node selector and preserve the existing scope. |
 | Register a Node or replace its credential | `node add SERVER` or `node add SERVER --replace`. |
@@ -59,9 +59,10 @@ exact-Member spelling is `member id=MEMBER-ID`. It maps to the existing
 exact-Member destination and never consults a Role when the ID is absent.
 All other selectors retain the current Member-first, unique-Role
 fallback. Use the exact spelling in generated instructions when using a
-bare identifier could redirect the Message. Retire both announcement flags
-and the cross-Team broadcast destination. Preserve explicit single-Team
-and Member destinations and their existing authority and lookup rules.
+bare identifier could redirect the Message. Coordinator broadcasts and
+their flags were retired. A Team name that resembles an announcement
+continues to select only that Team's coordinator. The selected Team,
+body, and read-only lookup rules still apply.
 
 ### Naming review for service, enrollment, and seat operations
 
@@ -81,7 +82,7 @@ to disambiguate intents. Approval is recorded in the relevant rows.
 | --- | --- | --- |
 | `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment and applies the required Ledger schema changes during startup. |
 | No Server CLI stop | `server stop` (approved 2026-12-23) | Stop the running Server process. |
-| No Server CLI restart | `server restart` (approved 2026-12-23) | Restart the running Server process. |
+| No Server CLI restart | `server restart` (approved 2026-12-23) | Check that the executable installed at the original launch path can start before acknowledging the request and draining. Use the replacement at that path if installed. If the check fails, keep serving and explain how to recover. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` (approved) | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
 | `server trust-export ORIGIN` (also proposed as `server show trust ORIGIN`) | Remove without replacement (decision 22) | Clients use the operating system trust store for HTTPS. |
@@ -94,7 +95,6 @@ to disambiguate intents. Approval is recorded in the relevant rows.
 | `server admin revoke-worker NODE` | `server node delete NODE` (approved) | Remove that Node's active registration at the Server. Keep the revocation and audit record. |
 | `server admin cancel ATTEMPT` | `server node cancel ATTEMPT` (approved) | End one pending or approved attempt without completing enrollment. |
 | `server admin reset` | `server node delete --all` (approved) | Revoke restored registrations and close pending approvals in backup recovery mode only. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
-| `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
 
 Server administration uses the protected local authority.
 
@@ -126,7 +126,7 @@ enrollment. A Worker can restart using the same Node identity.
 | `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); hidden alias `node update`; `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
 | `worker status` | `node show` (approved) | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
 | `worker recover SERVER` | `node add SERVER` (approved) | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
-| `worker forget SERVER` | `node delete` | Remove login startup and the protected credential for the selected origin. Server revocation remains a separate privileged operation. |
+| `worker forget SERVER` | `node delete SERVER` (verb approved; origin operand proposed) | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
 | `worker trust-import FILE` | Remove without replacement (decision 22) | Install any required private CA in the operating system trust store before Node enrollment. |
 | `worker revoke SERVER NODE` | Remove; use `server node delete NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
 | `pane list --machine MACHINE-ID` and the same filter on the retired target listing | `pane list --node NODE-ID` | Select the same immutable identity with the common Node name. Preserve the filter input format and the existing authority and scope. |
@@ -144,7 +144,7 @@ Use `Node` in English and `Node` in Japanese help and guidance when
 referring to the enrolled machine, its ID, status, credential, or
 removal. Use `Worker` for process startup, shutdown, restarts, service
 management, and process logs. Apply these terms to parser diagnostics,
-localized text, completion, documentation, skills, and generated next
+localized text, documentation, skills, and generated next
 commands together. Keep the existing wire and Ledger identities.
 
 For the default `node add SERVER`, look up the credential for the exact
@@ -304,7 +304,7 @@ renewal, and replay protections.
 
 ## Risks / Trade-offs
 
-Scripts, examples, help, and completion material need to move with these
+Scripts, examples, and help need to move with these
 breaking changes. Update guidance and tests in the same implementation
 commit, with no transitional alias. Reconcile the conflicting alias,
 duplicate-target, and accepted-long-form text in the existing

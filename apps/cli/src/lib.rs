@@ -182,9 +182,6 @@ pub enum Command {
     /// Run the enrolled Node Worker.
     #[command(display_order = 101)]
     Worker {
-        /// Read Worker deployment settings from this TOML file.
-        #[arg(long = "config", id = "worker_config", global = true)]
-        config: Option<PathBuf>,
         #[command(subcommand)]
         action: WorkerCommand,
     },
@@ -376,7 +373,11 @@ pub enum NodeCommand {
 #[derive(Subcommand)]
 pub enum WorkerCommand {
     /// Run the enrolled Worker in the foreground.
-    Start,
+    Start {
+        /// Read Worker deployment settings from this TOML file.
+        #[arg(long = "config", id = "worker_config")]
+        config: Option<PathBuf>,
+    },
     /// Stop the managed Worker and retain its service and enrollment.
     Stop,
     /// Restart the managed Worker.
@@ -394,16 +395,6 @@ pub enum WorkerAction {
     },
     Status,
     Uninstall,
-}
-
-impl From<WorkerCommand> for WorkerAction {
-    fn from(command: WorkerCommand) -> Self {
-        match command {
-            WorkerCommand::Start => Self::Start,
-            WorkerCommand::Stop => Self::Stop,
-            WorkerCommand::Restart => Self::Restart,
-        }
-    }
 }
 
 /// The presentation language and command selected for one invocation.
@@ -1175,7 +1166,8 @@ mod tests {
             assert!(validate_command(Cli::try_parse_from(args).unwrap().command).is_ok());
         }
         assert!(Cli::try_parse_from(["azami", "task", "write", "--task", "task:a"]).is_err());
-        assert!(Cli::try_parse_from(["azami", "team", "create", "unexpected-name"]).is_err());
+        assert!(Cli::try_parse_from(["azami", "team", "create"]).is_err());
+        assert!(Cli::try_parse_from(["azami", "team", "create", "named-team"]).is_ok());
     }
 
     #[test]
@@ -2044,6 +2036,219 @@ mod noun_command_tests {
                 .expect("old/invalid path rejected");
             assert_ne!(error.kind(), ErrorKind::DisplayHelp, "{args:?}");
         }
+    }
+
+    #[test]
+    fn retired_cli_forms_refuse_before_dispatch_and_offer_current_help() {
+        let cases = [
+            ("report", "task write task:a --kind result"),
+            ("inbox", "message read"),
+            (
+                "run start",
+                "team create example --formation formation.toml --seat lead=lead@pane",
+            ),
+            ("run status", "team show run:a"),
+            ("run seat", "member add reviewer@pane"),
+            ("run end", "team close run:a"),
+            ("run panes", "pane list"),
+            ("target list", "pane list"),
+            ("team seat", "member add reviewer@pane"),
+            ("team abandon-input", "team show run:a"),
+            ("member current", "member show"),
+            ("member self", "member show"),
+            ("member coordinator", "member show"),
+            ("member reconnect reviewer", "member move reviewer"),
+            ("member restart reviewer --fresh", "member move reviewer"),
+            (
+                "member add --add reviewer=reviewer@pane",
+                "member add reviewer@pane",
+            ),
+            ("member delete --member reviewer", "member delete reviewer"),
+            (
+                "member move --move review=reviewer",
+                "member move reviewer --role review",
+            ),
+            ("member move --here reviewer", "member move reviewer"),
+            (
+                "member move reviewer --member second",
+                "member move reviewer",
+            ),
+            ("member move reviewer --pane p2", "member move reviewer p2"),
+            (
+                "member move reviewer --reconcile",
+                "member move reviewer --command-id move",
+            ),
+            (
+                "team create --team example --formation formation.toml",
+                "team create example --formation formation.toml --seat lead=lead@pane",
+            ),
+            ("team show --team run:a", "team show run:a"),
+            (
+                "team rename --team run:a --name example",
+                "team rename run:a --name example",
+            ),
+            ("team close --team run:a", "team close run:a"),
+            ("team show run:a --as-member reviewer", "team show run:a"),
+            ("task report", "task read task:a"),
+            ("task reports", "task list"),
+            (
+                "task create --member reviewer --summary work",
+                "task create reviewer --summary work --acceptance done",
+            ),
+            ("task read --task task:a", "task read task:a"),
+            (
+                "task write --task task:a --kind result",
+                "task write task:a --kind result",
+            ),
+            ("task wait --task task:a", "task wait task:a"),
+            (
+                "task cancel --task task:a --reason withdrawn",
+                "task cancel task:a --reason withdrawn",
+            ),
+            ("task close --task task:a", "task close task:a"),
+            ("task list --run run:a", "task list --team run:a"),
+            ("pane list --machine node:fixture", "pane list"),
+            ("message list --sent", "message list"),
+            (
+                "message write member --member reviewer",
+                "message write member reviewer",
+            ),
+            (
+                "message write member --member-id reviewer",
+                "message write member id=reviewer",
+            ),
+            ("message write --all", "message write coordinator"),
+            (
+                "message write --all-coordinators",
+                "message write coordinator",
+            ),
+            (
+                "worker join https://example.test --code code",
+                "node add https://example.test",
+            ),
+            (
+                "worker pairing https://example.test",
+                "node add https://example.test",
+            ),
+            (
+                "worker recover https://example.test",
+                "node add https://example.test",
+            ),
+            (
+                "worker trust-import cert.pem --config worker.toml",
+                "node add https://example.test",
+            ),
+            (
+                "worker forget https://example.test --config worker.toml",
+                "node delete",
+            ),
+            ("worker stop --config worker.toml", "worker stop"),
+            ("worker restart --config worker.toml", "worker restart"),
+            ("worker --config worker.toml stop", "worker stop"),
+            ("worker --config worker.toml restart", "worker restart"),
+            (
+                "worker --config worker.toml start",
+                "worker start --config worker.toml",
+            ),
+            ("server --check-ready", "server show"),
+            ("worker status", "node show"),
+            ("worker install", "node add https://example.test"),
+            ("worker uninstall", "node delete"),
+            (
+                "worker join https://example.test --replace",
+                "node add https://example.test --replace",
+            ),
+            ("team show run:a --as-team run:b", "team show run:a"),
+            ("member delete --vacate reviewer", "member delete reviewer"),
+            (
+                "member move --reseat review=reviewer",
+                "member move reviewer --role review",
+            ),
+            (
+                "message write @all-coordinators",
+                "message write all-coordinators",
+            ),
+            ("server check-config", "server show config"),
+            ("server check-ready", "server show"),
+            ("server migrate", "server start"),
+            ("server trust-export https://example.test", "server show"),
+            ("server show trust https://example.test", "server show"),
+            ("config explain", "config show"),
+            ("config plugin enable herdr", "plugin install herdr"),
+            ("config plugin disable herdr", "plugin uninstall herdr"),
+            ("config plugin remove herdr", "plugin uninstall herdr"),
+            ("hooks show", "config show"),
+            ("hooks delete", "hooks uninstall"),
+            ("skills delete", "skills uninstall"),
+            ("plugin delete herdr", "plugin uninstall herdr"),
+            ("skills show member", "skills read member"),
+            ("skills status", "skills show"),
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            ("agent run codex", "agent create codex"),
+        ];
+        let parse = |lang, command: &str| {
+            parse_invocation(
+                ["azami", "--lang", lang, "--json"]
+                    .into_iter()
+                    .chain(command.split_whitespace())
+                    .map(OsString::from)
+                    .collect(),
+            )
+        };
+        let mut failures = Vec::new();
+        let mut check_refusal = |lang, retired: &str| {
+            let invocation = parse(lang, retired);
+            let Err(failure) = invocation.command else {
+                failures.push(format!("{lang}: retired spelling is accepted: {retired}"));
+                return;
+            };
+            let report = failure.report();
+            if !invocation.json || report.exit_code != 2 || report.next_commands.is_empty() {
+                failures.push(format!("{lang}: {retired}: {failure:?}"));
+            }
+            for help in &report.next_commands {
+                let parsed = help::command(invocation.language)
+                    .try_get_matches_from(help.split_whitespace());
+                if !help.starts_with("azami ")
+                    || !matches!(parsed, Err(error) if error.kind() == ErrorKind::DisplayHelp)
+                {
+                    failures.push(format!(
+                        "{lang}: {retired} suggests unavailable help: {help}"
+                    ));
+                }
+            }
+        };
+        let mut replacements = Vec::new();
+        for lang in ["en", "ja"] {
+            for (retired, current) in cases {
+                check_refusal(lang, retired);
+                let parsed = parse(lang, current);
+                if !matches!(parsed.command, Ok(Some(_))) {
+                    replacements.push(format!(
+                        "{lang}: {retired} -> {current}: {:?}",
+                        parsed.command.err()
+                    ));
+                }
+            }
+            for (object, plural) in [
+                ("team", "teams"),
+                ("member", "members"),
+                ("task", "tasks"),
+                ("pane", "panes"),
+                ("message", "messages"),
+            ] {
+                for retired in [
+                    format!("{plural} list"),
+                    format!("{plural} ls"),
+                    format!("{object} ls"),
+                    format!("help {plural}"),
+                ] {
+                    check_refusal(lang, &retired);
+                }
+            }
+        }
+        failures.extend(replacements);
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

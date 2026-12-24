@@ -470,7 +470,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
         .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
         .unwrap();
     let bearer = "fixture-saved-worker-bearer-value";
-    activate_enrollment(
+    let registration = activate_enrollment(
         &client,
         &server,
         "login-saved-worker",
@@ -522,6 +522,69 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
             *origin
         );
     }
+    let saved_origin = home.join("config/azami/worker-origin");
+    let different = "https://127.0.0.1:1";
+    azami_config::save_worker_origin(&saved_origin, different).unwrap();
+    let wrong_ca = FixtureCa::new();
+    import(
+        &home,
+        &serde_json::json!({"result":{"origin":origin,"ca_pem":wrong_ca.pem}}),
+        origin,
+    );
+    let request_home = home.clone();
+    let request_origin = origin.clone();
+    let (status, diagnostics) =
+        tokio::task::spawn_blocking(move || run(&request_home, &["node", "add", &request_origin]))
+            .await
+            .unwrap();
+    assert_eq!(status, 11, "{diagnostics}");
+    assert!(diagnostics.contains("client_tls_failed"), "{diagnostics}");
+    assert!(!diagnostics.contains("Type yes"), "{diagnostics}");
+    assert!(
+        !diagnostics.contains("Waiting for approval"),
+        "{diagnostics}"
+    );
+    assert!(store.pending_enrollment(origin).unwrap().is_none());
+    assert_eq!(
+        azami_config::load_worker_origin(&saved_origin).unwrap(),
+        different
+    );
+    assert_eq!(
+        store
+            .resolve(&worker)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        bearer
+    );
+
+    import(&home, &bundle, origin);
+    success(
+        azami(&home)
+            .args(["node", "add", origin])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(store.pending_enrollment(origin).unwrap().is_none());
+    assert_eq!(
+        azami_config::load_worker_origin(&saved_origin).unwrap(),
+        *origin
+    );
+    let saved = store.resolve(&worker).unwrap().unwrap().secret;
+    assert_eq!(saved.expose_secret(), bearer);
+    let verified = Client::new(origin, 4_000, Credential::Worker(saved))
+        .unwrap()
+        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .unwrap()
+        .inspect_worker_enrollment()
+        .await
+        .unwrap();
+    assert_eq!(
+        Some(verified.node_id.as_str()),
+        registration.effects[0].node_id.as_deref()
+    );
 }
 
 #[tokio::test]

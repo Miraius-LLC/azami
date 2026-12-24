@@ -50,6 +50,10 @@ const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
+#[cfg(feature = "bundled-herdr")]
+const CLOSED_TASK: &str = "task:closed-window-fixture-task";
+const REOPEN_TASK: &str = "task:reopened-owned-fixture-task";
+const REOPEN_TASK_LIST_CALL: &str = "fixture-reopened-task-list";
 const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
 const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
@@ -70,6 +74,8 @@ struct BusyTurn {
     released: AtomicBool,
     received: Notify,
     idle_received: Notify,
+    reopened_task_list: Mutex<Option<Value>>,
+    reopened_task_list_requested: AtomicBool,
 }
 
 impl BusyTurn {
@@ -93,6 +99,21 @@ async fn response(
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
+    if let Some(output) = body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|item| {
+            (item["type"] == "function_call_output" && item["call_id"] == REOPEN_TASK_LIST_CALL)
+                .then(|| item["output"].clone())
+        })
+    {
+        *busy.reopened_task_list.lock().unwrap() = Some(output);
+    }
+    let list_reopened_task = user_text.iter().any(|text| text.contains(REOPEN_TASK))
+        && !busy
+            .reopened_task_list_requested
+            .swap(true, Ordering::SeqCst);
     let holding = user_text.contains(&BUSY_PROMPT);
     if user_text.iter().any(|text| {
         text.contains(IDLE_MESSAGE)
@@ -133,6 +154,15 @@ async fn response(
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut response = json!({"id": id, "object": "response", "model": "gpt-6-sol", "output": []});
     let item = match command {
+        _ if list_reopened_task => {
+            json!({
+                "type":"function_call",
+                "namespace":format!("mcp__{}", azami_mcp::MEMBER_SERVER_NAME),
+                "name":azami_mcp::TASK_LIST,
+                "call_id":REOPEN_TASK_LIST_CALL,
+                "arguments":"{}"
+            })
+        }
         Some(cmd) => json!({"type":"function_call", "name":"exec_command", "call_id":id,
             "arguments":json!({"cmd":cmd, "login":false, "yield_time_ms":1000}).to_string()}),
         None => json!({"type":"message", "role":"assistant", "id":id,
@@ -668,29 +698,49 @@ async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerE
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn owned_codex_terminal_round_trip() {
-    terminal_round_trip(None, false).await;
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_some() {
+        Some(azami_storage::PostgresDatabase::create().await.unwrap())
+    } else {
+        None
+    };
+    terminal_round_trip(
+        None,
+        false,
+        database.as_ref().map(azami_storage::PostgresDatabase::url),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn message_reaches_busy_owned_codex_terminal() {
-    terminal_round_trip(None, true).await;
+    terminal_round_trip(None, true, None).await;
 }
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and native binaries in AZAMI_TEST_CODEX and AZAMI_TEST_HERDR"]
 async fn dedicated_codex_terminal_receives_the_first_task() {
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_some() {
+        Some(azami_storage::PostgresDatabase::create().await.unwrap())
+    } else {
+        None
+    };
     terminal_round_trip(
         Some(PathBuf::from(
             std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
         )),
         false,
+        database.as_ref().map(azami_storage::PostgresDatabase::url),
     )
     .await;
 }
 
-async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
+async fn terminal_round_trip(
+    herdr_binary: Option<PathBuf>,
+    check_busy: bool,
+    postgres_url: Option<&str>,
+) {
     let codex =
         fs::canonicalize(std::env::var_os("AZAMI_TEST_CODEX").expect("native Codex binary"))
             .unwrap();
@@ -720,7 +770,10 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     let port = api.local_addr().unwrap().port();
     let health_port = health.local_addr().unwrap().port();
     let origin = format!("http://127.0.0.1:{port}");
-    let database_url = format!("sqlite://{}/ledger.db?mode=rwc", root.path().display());
+    let database_url = postgres_url.map_or_else(
+        || format!("sqlite://{}/ledger.db?mode=rwc", root.path().display()),
+        str::to_owned,
+    );
     let settings = root.path().join("server.toml");
     fs::write(&settings, format!("listen = '127.0.0.1:{port}'\nhealth_port = {health_port}\ndatabase_url = '{database_url}'\n")).unwrap();
     let settings = settings.to_str().unwrap();
@@ -953,14 +1006,49 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         .unwrap();
     let before = fixture_ledger_write_counts(&storage).await.unwrap();
     // Exercise local CLI discovery outside the owned launch.
+    let outside = fixture.cli(&["pane", "list"], None).await;
+    assert!(!outside.status.success(), "{outside:?}");
+    assert!(outside.stdout.is_empty(), "{outside:?}");
     assert!(
         !fixture.cli(&create, None).await.status.success(),
         "the CLI shell outside the owned launch created a Team"
     );
     assert_eq!(fixture_ledger_write_counts(&storage).await.unwrap(), before);
-    let team = fixture.step(&mut lead, "TEAM", &create, None).await;
+    let (team, reviewer_member) = if herdr_binary.is_some() {
+        (
+            fixture.step(&mut lead, "TEAM", &create, None).await,
+            "reviewer".to_owned(),
+        )
+    } else {
+        let team = fixture
+            .step(&mut lead, "TEAM", &["team", "create", TEAM], None)
+            .await;
+        assert!(
+            team["next_commands"][0]
+                .as_str()
+                .unwrap()
+                .contains("member add --new-role")
+        );
+        let added = fixture
+            .step(
+                &mut lead,
+                "ADD-REVIEWER",
+                &[
+                    "member",
+                    "add",
+                    "--new-role",
+                    &format!("reviewer@{reviewer_target}"),
+                    "--team",
+                    TEAM,
+                ],
+                None,
+            )
+            .await;
+        let member = added["result"]["added"][0]["member_id"].as_str().unwrap();
+        (team, member.to_owned())
+    };
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
-    check_seat(&fixture, &mut lead, "lead", &lead_target).await;
+    check_seat(&fixture, &mut lead, "lead", "lead", &lead_target).await;
     let target_inventory = fixture
         .step(&mut lead, "SEATED-TARGETS", &["pane", "list"], None)
         .await;
@@ -1058,7 +1146,14 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     eprintln!("FIRST-TASK-NATIVE");
 
     if let Some(reviewer) = &mut reviewer {
-        check_seat(&fixture, reviewer, "reviewer", &reviewer_target).await;
+        check_seat(
+            &fixture,
+            reviewer,
+            "reviewer",
+            &reviewer_member,
+            &reviewer_target,
+        )
+        .await;
         fixture
             .step(reviewer, "REPORT", &report_args, Some(result_body))
             .await;
@@ -1181,6 +1276,17 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .then_some(())
         })
         .await;
+
+        let current = fixture
+            .step(&mut lead, "CURRENT-TARGETS", &["pane", "list"], None)
+            .await;
+        let targets = current["result"]["targets"].as_array().unwrap();
+        assert!(
+            targets
+                .iter()
+                .all(|pane| pane["target_id"] != reviewer_target),
+            "{current}"
+        );
 
         fixture
             .step(
@@ -1339,6 +1445,31 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .then_some(())
         })
         .await;
+        let pending = fixture
+            .step(
+                &mut lead,
+                "TASK-WHILE-CLOSED",
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    TEAM,
+                    "reviewer",
+                    "--summary",
+                    "Task created before the window reopens",
+                    "--acceptance",
+                    "Deliver on the next verified launch",
+                    "--command-id",
+                    "closed-window-fixture-task",
+                ],
+                None,
+            )
+            .await;
+        assert_eq!(pending["result"]["task_id"], CLOSED_TASK);
+        eprintln!(
+            "TASK-WHILE-CLOSED status {}",
+            pending["result"]["delivery"]["status"]
+        );
         herdr
             .run_codex(
                 &fixture,
@@ -1389,7 +1520,160 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             },
         )
         .await;
-        assert_eq!(user_input_turns(&sessions, REOPEN_MESSAGE).len(), 1);
+        let reopened_thread = user_input_turns(&sessions, REOPEN_MESSAGE);
+        assert_eq!(reopened_thread.len(), 1);
+
+        let next = fixture
+            .step(
+                &mut lead,
+                "REOPEN-TASK",
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    TEAM,
+                    "reviewer",
+                    "--summary",
+                    "Read the next Task after reopening",
+                    "--acceptance",
+                    "Find the Task in the reopened conversation",
+                    "--command-id",
+                    "reopened-owned-fixture-task",
+                ],
+                None,
+            )
+            .await;
+        assert_eq!(next["result"]["task_id"], REOPEN_TASK);
+        let next_inbox = until("MCP Task list in the reopened conversation", async || {
+            busy.reopened_task_list.lock().unwrap().clone()
+        })
+        .await;
+        let tasks = next_inbox
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| serde_json::from_str::<Value>(part["text"].as_str()?).ok())
+            .find_map(|reply| reply["tasks"].as_array().cloned())
+            .expect("MCP returns a Task list");
+        assert_eq!(
+            tasks
+                .iter()
+                .filter(|task| task["task_id"] == CLOSED_TASK)
+                .count(),
+            1
+        );
+        let task = tasks
+            .iter()
+            .find(|task| task["task_id"] == REOPEN_TASK)
+            .unwrap();
+        assert_eq!(task["task_id"], REOPEN_TASK);
+        assert_eq!(task["summary"], "Read the next Task after reopening");
+        let next_receipts = until("start Receipt for the reopened Task", async || {
+            let matching = receipts(&storage, &team_id)
+                .await
+                .into_iter()
+                .filter(|row| {
+                    matches!(
+                        &row.entry.event.transition,
+                        RunTransition::RecordDeliveryReceipt { delivery, .. }
+                            if delivery.0 == "delivery:reopened-owned-fixture-task"
+                    )
+                })
+                .collect::<Vec<_>>();
+            (!matching.is_empty()).then_some(matching)
+        })
+        .await;
+        let [receipt] = next_receipts.as_slice() else {
+            panic!("expected one Receipt for the reopened Task: {next_receipts:?}");
+        };
+        assert!(matches!(
+            &receipt.entry.event.transition,
+            RunTransition::RecordDeliveryReceipt { receipt, .. }
+                if receipt.stage == DeliveryReceiptStage::TurnStarted
+                    && receipt.source == DeliveryReceiptSource::OwnedProvider
+        ));
+        let next_turns = user_input_turns(&sessions, REOPEN_TASK);
+        assert_eq!(next_turns.len(), 1);
+        assert_eq!(next_turns[0].0, reopened_thread[0].0);
+        assert!(next_turns[0].1.is_some());
+        eprintln!("REOPEN-TASK: one input, one owned start Receipt, one Task in MCP");
+        let original_delivery = "delivery:closed-window-fixture-task";
+        let all = until(
+            "start Receipt for the Task created while closed",
+            async || {
+                let rows = storage.read_run_events(&team_id).await.unwrap();
+                let successor = rows
+                    .iter()
+                    .find_map(|row| match &row.entry.event.transition {
+                        RunTransition::RegisterReboundDelivery {
+                            delivery,
+                            predecessor,
+                            ..
+                        } if predecessor.0 == original_delivery => Some(delivery),
+                        _ => None,
+                    })?;
+                rows.iter().any(|row| matches!(
+                &row.entry.event.transition,
+                RunTransition::RecordDeliveryReceipt { delivery, receipt, .. }
+                    if delivery == successor && receipt.stage == DeliveryReceiptStage::TurnStarted
+            )).then_some(rows)
+            },
+        )
+        .await;
+        let successors: Vec<_> = all
+            .iter()
+            .filter_map(|row| match &row.entry.event.transition {
+                RunTransition::RegisterReboundDelivery {
+                    delivery,
+                    predecessor,
+                    ..
+                } if predecessor.0 == original_delivery => Some(delivery),
+                _ => None,
+            })
+            .collect();
+        let [successor] = successors.as_slice() else {
+            panic!("expected one successor for the waiting Task: {successors:?}");
+        };
+        let admissions = |id: &str| {
+            all.iter()
+                .filter(|row| {
+                    matches!(
+                        &row.entry.event.transition,
+                        RunTransition::AdmitDeliveryInput { delivery, .. } if delivery.0 == id
+                    )
+                })
+                .count()
+        };
+        let original_admits = admissions(original_delivery);
+        let successor_admits = admissions(&successor.0);
+        assert_eq!(original_admits, 0, "the old Delivery must stay unadmitted");
+        assert_eq!(successor_admits, 1, "the successor must be admitted once");
+        let starts = all
+            .iter()
+            .filter(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    RunTransition::RecordDeliveryReceipt { delivery, receipt, .. }
+                        if (delivery.0 == original_delivery || delivery == *successor)
+                            && receipt.stage == DeliveryReceiptStage::TurnStarted
+                )
+            })
+            .count();
+        let inputs = until("Task input in the replacement conversation", async || {
+            let turns = user_input_turns(&sessions, CLOSED_TASK);
+            (!turns.is_empty()).then_some(turns)
+        })
+        .await;
+        assert_eq!(inputs[0].0, reopened_thread[0].0);
+        let inputs = inputs.len();
+        eprintln!(
+            "TASK-WHILE-CLOSED: one successor, original admissions {original_admits}, successor admissions {successor_admits}, inputs {inputs}, start Receipts {starts}"
+        );
+        assert_eq!(
+            (inputs, starts),
+            (1, 1),
+            "a waiting Task follows the verified seat"
+        );
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
@@ -1471,7 +1755,13 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     );
 }
 
-async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: &str) {
+async fn check_seat(
+    fixture: &Fixture,
+    launch: &mut Launch,
+    role: &str,
+    member_id: &str,
+    target: &str,
+) {
     let seat = fixture
         .step(
             launch,
@@ -1483,13 +1773,14 @@ async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: 
     let [context] = seat["result"]["contexts"].as_array().unwrap().as_slice() else {
         panic!("Expected one current seat: {seat}")
     };
-    assert_eq!(context["actor"]["member_id"], role);
+    assert_eq!(context["actor"]["member_id"], member_id);
     let member = context["result"]["member_overview"]["members"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["member_id"] == role)
+        .find(|row| row["member_id"] == member_id)
         .unwrap();
+    assert_eq!(member["role_id"], role);
     assert_eq!(member["seat"]["pane_id"], target);
     assert_eq!(
         member["observation"]["availability"], "available",

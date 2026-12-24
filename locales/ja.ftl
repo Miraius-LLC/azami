@@ -273,6 +273,7 @@ cli-service-server-configuration-valid = サーバー設定は有効です。
 cli-error-server-configuration-invalid = サーバーを起動する前に設定を修正してください。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
+cli-error-server-restart-unavailable = 元の場所の実行ファイルを起動できなかったため、稼働中のサーバーを維持しました。元の場所に実行ファイルを戻すか、サービスマネージャーまたはコンテナの管理ツールを使ってください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
 cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
 cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete の後、{ -node-registration-command } SERVER で登録をやり直してください。
@@ -330,6 +331,7 @@ cli-run-status = Team { $run }（{ $formation }）は { $ended ->
 cli-run-started = Team { $run } を開始しました（コマンド { $command }）。
 cli-run-seated = Team { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
+cli-error-team-create-seats-without-formation = --seat には --formation を指定してください。名前だけで Team を作り、後から member add --new-role で席を追加することもできます。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。登録済みの Node で azami pane list を実行するとラベルを確認できます。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
@@ -382,7 +384,7 @@ cli-error-service-activation-replacement-unsupported = サーバーが Worker �
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
 cli-error-service-provider-unavailable = 設定した端末アダプターが socket で応答しません。設定を確認し、アダプターを起動して再試行するか、任意の連携を無効にしてください。
-cli-error-service-provider-pane-unverified = 設定した端末アダプターで現在の実行先を確認できなかったため、Worker の登録前に停止しました。端末セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami node add SERVER を実行してください。
+cli-error-service-provider-pane-unverified = 選ばれたアダプターの socket で、この端末を確認できませんでした。承認済みのアダプター設定で socket を確認し、azami node add SERVER をやり直してください。導入済みのサービスで接続先を変えるには、その設定に新しい socket を指定して azami worker restart を実行してください。
 
 
 
@@ -407,7 +409,7 @@ cli-service-absent = ログイン用サービスは未登録です。登録情�
 
 cli-service-unknown = 不明
 
-cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami node delete を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami node add SERVER を実行してください。受領記録は残ります。Node の登録には再承認が必要です。
+cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。その socket で端末アダプターを起動してください。接続先を変えるには、承認済みのアダプター設定に新しい socket を指定し、azami worker restart を実行してください。連携が不要なら、その設定で無効にして Worker を再起動できます。
 
 cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
 
@@ -631,10 +633,9 @@ cli-command-team = Team を管理します。
 
 cli-command-team-create = 名前付きの Team を初期配席とともに作ります。
 cli-example-team-create =
-    Team を作るには、登録済み Worker が確認できる、まだ席のないエージェントの窓で実行します。登録済みの資格情報が使われます。
-    例: azami team create example --formation formation.toml --seat lead=lead@lead
-    Formation のコーディネーター（チームの調整役）を、コマンドを打つ窓の一意なラベルで割り当てます。他の席には --seat を繰り返します。
-    Team 名には 1〜63 文字の小文字 ASCII 英数字を使い、区切りにはハイフン 1 個を使えます。同じ Operator の稼働中の Team と名前が重複しないようにしてください。
+    登録済み Worker の確認済み・未着席の窓で azami team create example を実行すると、この窓が lead の席になります。
+    先に役割を定義するには --formation FILE を指定します。司令塔の --seat を省くと今の窓を使います。--seat には --formation が必要です。
+    着席済みの司令塔から後続の Team を作るには、元の Team の Formation を使います。名前は英小文字・数字を使い、単一のハイフンで区切った 1〜63 文字です。
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
@@ -963,6 +964,7 @@ cli-team-name = Team 名: { $name }
 cli-error-operator-create-origin-required = 接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。
 cli-run-renamed = Team { $run } の名前を変更しました（Command ID { $command }）。
 cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。
+cli-team-created-next = 役割と席の追加（WINDOW は azami pane list の対象に置換）: { $command }
 worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。
 worker-delivery-admission-unconfirmed = 再送せず、{ $command } で確認してください。{ $stage }（{ $reason }）で入力の許可を確認できませんでした。
 worker-delivery-outcome-recorded = 再送せず、{ $command } で確認してください。この配送の結果は記録済みです。
@@ -984,76 +986,6 @@ worker-delivery-input-reason = { $reason ->
    *[other] { $reason }
 }
 
-herdr-picker-tab-picker = 席の選択
-herdr-picker-tab-teams = チーム
-herdr-picker-tab-settings = 設定
-herdr-picker-tab-controls = ←→ タブ
-herdr-picker-tabs-help = q 閉じる
-herdr-picker-draft-help = ↑↓ 窓  e 役割  ↵ 編成  l 場所  r 更新  f 定義  n 名前  q 閉じる
-herdr-picker-seated-help = ↑↓ 窓  l 場所  r 更新  q 閉じる
-herdr-picker-place-nearby = このワークスペースとリポジトリ
-herdr-picker-place-elsewhere = この機械のほかの場所
-herdr-picker-place-remote = ほかの機械
-herdr-picker-seat-team = チーム
-herdr-picker-untitled-tab = 名前のないタブ
-herdr-picker-activity-idle = 空き
-herdr-picker-activity-done = 応答完了
-herdr-picker-activity-working = 作業中
-herdr-picker-activity-blocked = 人の確認待ち
-herdr-picker-activity-unknown = 不明
-herdr-picker-source-unavailable = この窓からはチームを作成できません。R で席の情報を更新できます。
-herdr-picker-edit-help = ↵ 適用
-herdr-picker-review-help = q 戻る
-herdr-picker-review-resize = すべての席を確認できるよう、窓を広げてください。
-herdr-picker-teams-help = ↑↓ 選択  ↵ 詳細  r 更新  m 続き  q 閉じる
-herdr-picker-file = チームの定義ファイル
-herdr-picker-name = チーム名
-herdr-picker-team-id = チーム ID
-herdr-picker-roles = 役割
-herdr-picker-coordinator = コーディネーター
-herdr-picker-ready = 準備完了
-herdr-picker-identity-pending = 識別待ち
-herdr-picker-stale = 観測が古い
-herdr-picker-unavailable = 観測なし
-herdr-picker-observed = 観測あり
-herdr-picker-vacant = 空席
-herdr-picker-no-panes = 窓の観測がありません。Worker の接続を確かめて R を押してください。
-herdr-picker-pending-help = この窓のエージェントを一度操作し、R を押してください。
-herdr-picker-stale-help = この窓の Worker の接続を確かめて R を押してください。
-herdr-picker-unavailable-help = この窓の Worker とエージェントを確かめて R を押してください。
-herdr-picker-incompatible = サーバーがこの読み取りに対応していません。Azami の版を揃えて R を押してください。
-herdr-picker-denied = この Operator に読み取り権限がありません。再試行の前に設定したアカウントを確かめてください。
-herdr-picker-read-error = サーバーから一覧を読み取れませんでした。接続を確かめて R を押してください。
-herdr-picker-read-timeout = ピッカーの情報を時間内に読み切れませんでした。R を押して読み直してください。
-herdr-picker-roles-loading = 読み込み中
-herdr-picker-roles-unread = 読めていません
-herdr-picker-changed = 選んだ席の観測が変わりました。変わっていない選択は残っています。席を確認してください。
-herdr-picker-file-error = 有効なチームの定義ファイルを読み込めません。F を押し、ファイルと役割の定義を確認してください。
-herdr-picker-required = チームの定義ファイルと名前が必要です。F と N を使ってください。
-herdr-picker-conflict = 同じ役割か窓が複数選ばれています。重複する選択を直してください。
-herdr-picker-coordinator-required = コーディネーターが空席です。準備済みの窓を割り当ててください。
-herdr-picker-review = 最初の着席を確認
-herdr-picker-review-unseated = 空席
-herdr-picker-secret = チーム名か Formation に含まれる資格情報を取り除き、下書きを確認し直してください。
-herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
-herdr-picker-teams-unavailable = チーム一覧を取得できません。
-herdr-picker-settings-readonly = 実効設定 · 読み取り専用
-herdr-picker-settings-error = Azami の設定を読めません。azami config show で確認してください。
-herdr-picker-endpoint = サーバー
-herdr-picker-endpoint-help = サーバーが未設定です。server_url を設定し、開き直してください。
-herdr-picker-source = サーバー設定元
-herdr-picker-language = 表示言語
-herdr-picker-language-en = 英語
-herdr-picker-language-ja = 日本語
-herdr-picker-shortcut = 開くキー（Herdr の設定）
-herdr-picker-shortcut-unknown = Herdr のキー設定を読み取れません。
-herdr-picker-authority = 接続に使う資格
-herdr-picker-node = 登録済みの Node
-herdr-picker-node-missing = 端末で { -node-registration-command } SERVER を実行し、開き直してください。
-herdr-picker-node-unreadable = この Node の資格を読めません。キーリングか資格ファイルを確認してください。
-herdr-picker-node-endpoint = Azami のサーバー URL を確認し、開き直してください。
-herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.open
-herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
     入力の予約期限と猶予期間が終わっても結果が不明なら、Server が結果を不明として記録します。
@@ -1066,25 +998,9 @@ cli-service-install-left-stopped = Worker は停止したままです。
 
 formation-recovery-waiting = Azami サーバーの応答を待っています。
 
-herdr-picker-review-create-help = ↑↓ メッセージ  c チームを作成  q 戻る
-herdr-picker-source-pane = この窓
-herdr-picker-name-invalid = チーム名が無効です。N を押し、1〜63 字の小文字英数字を使い、区切りはハイフン 1 個にしてください。
-herdr-picker-create-connect = この窓の Worker に接続できません。azami node show を確認し、R を押してください。
-herdr-picker-create-window = 開いた窓を使えません。空いている準備済みの窓で開いてください。
-herdr-picker-coordinator-local = 「この窓」にコーディネーターを割り当て、もう一度確認してください。
-herdr-picker-create-name-conflict = チームを作成できません。名前が使われています。N を押して別の名前にしてください。
-herdr-picker-create-changed = 窓が変わったか使用中のため作成できません。R を押し、席を確認し直してください。
-herdr-picker-create-denied = Worker または窓の権限が無効です。azami node show を確認し、開き直してください。
-herdr-picker-create-connection = サーバーに接続できず作成できません。azami node show を確認し、R を押してください。
-herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
-herdr-picker-created = チームを作成しました
-herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills read coordinator を読むよう頼んでください。
 worker-picker-coordinator-guide =
     登録済み Worker がチーム { $run } を作成しました。あなたはコーディネーターです。
     まず `azami skills read coordinator` を読んでください。
-herdr-picker-unknown = チームの作成結果を確認できません
-herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
-herdr-picker-unknown-help = ↵ 元の結果を確認  q 閉じる
 
 cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みのコーディネーターが32人を超えています。{ $advice }
 cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
@@ -1279,58 +1195,14 @@ cli-setup-service-status = Worker サービスの状態
 cli-setup-not-running = インストール済み・未稼働
 cli-setup-running = 稼働中・準備状態は未確認
 
-herdr-picker-loading = 窓の一覧を取得中…
-herdr-picker-herdr-unavailable = Herdr の窓の一覧を取得できませんでした。R で更新してください。
-herdr-picker-herdr-mismatch = この窓と Worker の Herdr セッションが異なります。Worker が使うセッションでピッカーを開いてください。
-herdr-picker-session-changed = 会話が変わりました（R で更新）
-herdr-picker-session-changed-help = 窓と Server で確認できる会話が一致しません。R で更新してください。
-herdr-picker-repo-unverified = リポジトリを確認できません
-herdr-picker-repo-unverified-help = リポジトリを確認できない窓があります。L で表示、R で更新できます。
 
-herdr-picker-add-help = ↑↓ 窓  space 選ぶ  e 役割  ↵ 編成  d 解散  l 場所  r 更新  n 役割名  t チーム  q 閉じる
-herdr-picker-close-only-help = d 解散  r 更新  t チーム  q 閉じる
-herdr-picker-close-review = チーム解散の確認
-herdr-picker-close-seats = 外す席の数
-herdr-picker-close-keeps-windows = 会話と窓はそのまま残り、席だけが外れます。
-herdr-picker-close-announce = 解散する前にメンバーへお知らせを送ります。
-herdr-picker-close-open-members = 終わっていない仕事があるメンバー
-herdr-picker-close-open-tasks = 終わっていない仕事
-herdr-picker-close-result-open = 報告あり・まだ閉じていない
-herdr-picker-close-task-open = 進行中
-herdr-picker-close-cancel-task = 報告済みの仕事を閉じてください。不要な仕事は、理由をつけて取り消すこともできます。
-herdr-picker-close-input = 入力結果が確定していない仕事があります。解散する前にチームの状態を確認してください。
-herdr-picker-close-new-tasks = 終わっていない仕事があります。仕事を閉じるか、不要な仕事を理由つきで取り消してください。
-herdr-picker-close-unavailable = 終わっていない仕事の一覧を確認できませんでした。ここからは解散できません。
-herdr-picker-close-finished = チームを解散しました
-herdr-picker-close-unconfirmed = 窓へ渡ったことを確認できなかった席
-herdr-picker-close-refused = チームは解散しませんでした。
-herdr-picker-close-seats-changed = 席が変わりました。もう一度確かめてください。
-herdr-picker-close-correction-unconfirmed = 取りやめの知らせが窓に届いたか確認できなかった席
-herdr-picker-close-notice-replayed = 解散は済みました。席ごとの知らせの結果は分かりません。
-herdr-picker-close-notice-unsupported = この Server は席への知らせに対応していないため、知らせていません。
+cli-team-close-unconfirmed = 窓へ渡ったことを確認できなかった席
+cli-team-close-correction-unconfirmed = 取りやめの知らせが窓に届いたか確認できなかった席
+cli-team-close-notice-replayed = 解散は済みました。席ごとの知らせの結果は分かりません。
+cli-team-close-notice-unsupported = この Server は席への知らせに対応していないため、知らせていません。
 cli-error-closure-seats-changed = 席が変わりました。もう一度確かめてください。
-herdr-picker-close-unknown = 解散できたか確認できませんでした。同じコマンド ID で結果を確認してください。
-herdr-picker-close-confirm-help = c 解散する  q 戻る
-herdr-picker-close-refresh-help = ↑↓ スクロール  r 更新  q 戻る
-herdr-picker-close-back-help = ↑↓ スクロール  q 戻る
-herdr-picker-seated-teams-help = ↑↓ 窓  l 場所  r 更新  t チーム  q 閉じる
-herdr-picker-add-planned = 追加予定
-herdr-picker-add-review = 追加する席を確認
-herdr-picker-add-changed = 選んだ窓か配席が変わりました。R を押し、席を確認し直してください。
-herdr-picker-add-review-help = ↑↓ メッセージ  c 追加を確定  q 戻る
-herdr-picker-add-retry-help = c 同じコマンドを照合  q 閉じる
-herdr-picker-add-committed = 席を追加しました。
-herdr-picker-add-unknown = 追加の結果を確認できません。C で同じコマンドを照合します。
-herdr-picker-notice-preview = 司令塔にこの形式のメッセージが届きます
-herdr-picker-notice-received = 司令塔に編成のメッセージが届きました。
-herdr-picker-notice-pending = 編成のメッセージが届いたか確認できていません。
-herdr-picker-notice-unavailable = 司令塔に編成のメッセージが届きませんでした。
-herdr-picker-notice-result-help = r 配送を確認  q 閉じる
-herdr-picker-add-role = 新しい役割
-herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。
 
 formation-notice-created = チーム「{ $team }」を編成しました。あなたの役割は司令塔（{ $coordinator }）です。
-herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config show を確認し、もう一度配席を確認してください。
 formation-notice-added = チーム「{ $team }」に席を追加しました。あなたの役割は司令塔（{ $coordinator }）です。
 formation-notice-idle = 待機中
 formation-notice-done = 応答完了
@@ -1387,37 +1259,6 @@ formation-delivery-action-resolved = その後、元の配送は窓に渡りま�
 formation-notice-member-window-missing = Azami: { $member } の席の窓が見つかりません。残っている Task { $count } 件: { $tasks }{ $more }。続けるには: { $command }
 formation-notice-member-window-missing-more = 、ほか { $remaining } 件
 
-herdr-picker-connected = Worker 接続済み
-herdr-picker-window = 窓の名前
-herdr-picker-agent = エージェント
-herdr-picker-state = 状態
-herdr-picker-window-count = { $n }窓
-herdr-picker-window-position = { $n }窓中{ $shown }窓
-herdr-picker-seat-count = { $n }席
-herdr-picker-seats-more = ほか { $n } 席
-herdr-picker-planned-count = 追加予定{ $n }席
-herdr-picker-count = { $n }件
-herdr-picker-current-team = 現在のチーム
-herdr-picker-active-teams = 稼働中のチーム
-herdr-picker-self = 自分
-herdr-picker-settings-connection = 接続と表示
-herdr-picker-readonly = 読み取り専用
-herdr-picker-setting = 項目名
-herdr-picker-value = 現在値
-herdr-picker-setting-source = 取得元
-herdr-picker-shortcuts = 起動ショートカット
-herdr-picker-blocked-badge = 人の確認待ち
-herdr-picker-open = 開く
-herdr-picker-session-badge = 会話が変化
-herdr-picker-repo-badge = リポジトリ未確認
-herdr-picker-close-ready = 解散できます
-herdr-picker-close-blocked = まだ解散できません
-herdr-picker-own-team = 自分のチーム
-herdr-picker-current-seat = 現在の席
-herdr-picker-reading-teams = 稼働中のチームを取得中…
-herdr-picker-settings-context = 適用中の設定と起動キー
-herdr-picker-shortcut-set = 設定済み
-herdr-picker-explain-settings = 設定の確認
 
 cli-service-adapter-no-endpoint = なし
 cli-service-adapter-last-observed = アダプターの最終観測時刻

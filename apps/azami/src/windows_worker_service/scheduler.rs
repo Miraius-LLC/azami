@@ -128,6 +128,15 @@ fn fixture_request(operation: Operation, root: &std::path::Path) -> Result<State
         Operation::Register | Operation::Start => {
             std::fs::write(&state, "azami-worker-fixture")
                 .map_err(|_| ServiceFailure::OperationFailed)?;
+            if matches!(operation, Operation::Start) {
+                use std::io::Write as _;
+                let mut starts = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(root.join("scheduler-fixture-starts"))
+                    .map_err(|_| ServiceFailure::OperationFailed)?;
+                writeln!(starts, "start").map_err(|_| ServiceFailure::OperationFailed)?;
+            }
         }
         Operation::Remove if state.exists() => {
             std::fs::remove_file(&state).map_err(|_| ServiceFailure::OperationFailed)?;

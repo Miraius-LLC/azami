@@ -206,9 +206,8 @@ The CLI SHALL accept Message recipients through a positional destination.
 Within the existing Team scope, a bare Member selector SHALL retain
 Member-ID-first resolution and the unambiguous Role fallback. A
 positional exact-ID selector SHALL resolve only to an occupied Member ID.
-Neither selector SHALL grant authority to enter a different seat. The
-announcement audience SHALL have one explicit positional spelling that
-cannot also be a Team name or Team ID.
+Neither selector SHALL grant authority to enter a different seat. A Team
+destination SHALL address that Team's coordinator.
 
 #### Scenario: An ID and a Role share a spelling
 
@@ -217,12 +216,11 @@ cannot also be a Team name or Team ID.
 - **AND** if that Member is absent, a Role of the same spelling receives no Message
 - **AND** a bare selector still uses the established Member-first selection and unique Role fallback
 
-#### Scenario: Announce to coordinators or address a similarly named Team
+#### Scenario: Address a Team whose name resembles an announcement
 
-- **WHEN** the caller names the explicit announcement destination
-- **THEN** the existing audience authorization and recorded recipients apply
-- **AND** the Team name `all-coordinators` still addresses only that Team's coordinator
-- **AND** both `--all-coordinators` and `--all` are rejected for Message writes
+- **WHEN** the caller supplies the Team name `all-coordinators`
+- **THEN** the CLI treats it as a Team destination for that Team's coordinator
+- **AND** the CLI refuses retired broadcast modes before submitting a Message
 
 #### Scenario: Inspect the outcome of an earlier write
 
@@ -231,7 +229,7 @@ cannot also be a Team name or Team ID.
 
 ### Requirement: Keep current operation guidance and wait routes
 
-Help, completions, agent skills, diagnostics, and generated next commands
+Help, agent skills, diagnostics, and generated next commands
 SHALL use the same current syntax. Configuration and enrollment failures
 SHALL point to a reachable correction. Unix seated Task wait SHALL use
 shared Prepare and Execute without probing for a preceding peer or falling

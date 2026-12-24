@@ -1608,7 +1608,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     herdr.abort();
 }
 
-async fn register_worker(fixture: &Fixture, _operator: &Client) {
+async fn register_worker(fixture: &Fixture, _operator: &Client) -> enrolled_worker::EnrolledWorker {
     let enrollment = enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
@@ -1618,10 +1618,11 @@ async fn register_worker(fixture: &Fixture, _operator: &Client) {
         Some(path.join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .save_enrollment(&target, Ok(enrollment.credential))
+    .save_enrollment(&target, Ok(enrollment.credential.clone()))
     .unwrap();
     azami_config::save_worker_origin(&path.join("config/azami/worker-origin"), &fixture.origin)
         .unwrap();
+    enrollment
 }
 
 async fn start_worker(
@@ -4400,7 +4401,7 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
     let node = pane.node_id.clone();
     operator
         .start_run(StartRunRequest {
-            team_name: "announcement-peer".into(),
+            team_name: "all-coordinators".into(),
             command_id: "announcement-peer".into(),
             formation_toml:
                 "version = 1\nid = 'peer'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
@@ -4435,7 +4436,7 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
         );
     }
     let trace = fixture.trace.as_ref().unwrap();
-    let args = ["message", "write", "announcement-peer", "--team", TEAM];
+    let args = ["message", "write", "all-coordinators", "--team", TEAM];
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -5185,6 +5186,29 @@ fn seated_json_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command 
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     command
+}
+
+#[test]
+#[cfg(feature = "bundled-herdr")]
+fn herdr_registration_replacement_leaves_open_readers_intact() {
+    use std::fs;
+
+    let config = tempfile::tempdir().unwrap();
+    let registry = config.path().join("herdr/plugins.json");
+    fs::create_dir(registry.parent().unwrap()).unwrap();
+    fs::write(&registry, "[]").unwrap();
+    let prior = fs::File::open(&registry).unwrap();
+
+    herdr_registration::register(config.path());
+
+    assert_eq!(
+        serde_json::from_reader::<_, serde_json::Value>(prior).unwrap(),
+        serde_json::json!([])
+    );
+    let published: serde_json::Value =
+        serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+    assert_eq!(published[0]["plugin_id"], "azami");
+    assert_eq!(published[0]["enabled"], true);
 }
 
 async fn check_message_reads(database: Option<&str>) {

@@ -225,6 +225,244 @@ async fn started_from(
 
 #[tokio::test]
 #[ignore = "requires a disposable controlling terminal"]
+async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
+    use azami_application::{InitialSeating, SeatingCommand};
+    use azami_config::ExposeSecret as _;
+    use azami_formation::{
+        FormationDefinition, RoleId, RunEvent, RunStart, RunTransition, SeatBinding, SeatingActor,
+        SeatingChange, Task, TaskId, message::MessageRoute,
+    };
+    use azami_plugin::{TargetId, WorkerHost as _};
+    use azami_plugin_herdr::HerdrWorkerProvider;
+    use azami_storage::{LedgerActor, NewLedgerEvent, messages::MessageScope};
+    use sha2::{Digest as _, Sha256};
+
+    const MESSAGE: &str = "Message saved for the original Claude conversation";
+    const TASK: &str = "Task saved for the original Claude conversation";
+    const TASK_COMMAND: &str = "saved-claude-task";
+
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start(binary, false).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let (mut peer, process) = start_peer(&fixture, true).await;
+    std::fs::write(
+        fixture.socket.with_file_name("native-delivery-windows"),
+        b"",
+    )
+    .unwrap();
+    let (_foreground, observations) = tokio::sync::watch::channel(process);
+    let herdr = start_fake_herdr_with_reviewer_and_process(
+        &fixture.socket,
+        "fixture",
+        REVIEW_SESSION,
+        Some(observations),
+    );
+    let config = fixture.directory.path().join("config");
+    herdr_registration::register(&config);
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap();
+    let enrollment = register_worker(&fixture, &operator).await;
+
+    // Resolve only the window. Seed the prior Ledger with the established
+    // binding spelling independently of the new Worker's observation codec.
+    let adapter = HerdrWorkerProvider::new(fixture.socket.clone())
+        .host(None)
+        .unwrap();
+    let window = adapter
+        .window_id_at(&TargetId(REVIEW_PANE.into()))
+        .await
+        .unwrap()
+        .expect("the Claude peer has a Herdr window");
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let run = RunId("run:saved-claude-binding".into());
+    let member = MemberId("reviewer".into());
+    let role = RoleId("lead".into());
+    let binding = SeatBinding {
+        node_id: enrollment.node_id,
+        pane_id: REVIEW_PANE.into(),
+        session_id: serde_json::json!(["herdr:claude", "claude", A]).to_string(),
+        window_id: None,
+    };
+    let actor = SeatingActor::Operator {
+        operator_id: "fixture-owner".into(),
+    };
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let definition = FormationDefinition::from_toml(
+        "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+    )
+    .unwrap();
+    lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "saved-claude-seat",
+                occurred_at: now,
+                actor: &actor,
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition,
+                    definition_digest: "fixture".into(),
+                    azami_version: "test".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                },
+                operator_id: "fixture-owner".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: role.clone(),
+                    member: member.clone(),
+                    binding: binding.clone(),
+                }],
+            },
+            |_| true,
+        )
+        .await
+        .unwrap();
+    storage
+        .remember_direct_window(
+            &binding.node_id,
+            &binding.pane_id,
+            &binding.session_id,
+            &window,
+        )
+        .await
+        .unwrap();
+
+    let digest = Sha256::digest(enrollment.credential.expose_secret()).into();
+    let scope = MessageScope {
+        team: &run,
+        member: &member,
+        binding: &binding,
+        credential: (&fixture.origin, &digest),
+        confirm_live: &|_| Ok(()),
+        commit_gate: None,
+    };
+    let prepared = storage
+        .prepare_message(
+            scope,
+            MessageRoute::OwnCoordinator,
+            Sha256::digest(MESSAGE).into(),
+        )
+        .await
+        .unwrap();
+    let sent = storage
+        .submit_direct_message(
+            scope,
+            &prepared.command_id,
+            MESSAGE.as_bytes(),
+            || Ok(()),
+            &|_| false,
+        )
+        .await
+        .unwrap();
+    let message_delivery = format!("delivery:{}", sent.receipt.id);
+
+    storage
+        .append_task_fenced_delivery(
+            &NewLedgerEvent {
+                event_id: TASK_COMMAND.into(),
+                occurred_at: now,
+                source_at: None,
+                actor: LedgerActor {
+                    member: Some(member.clone()),
+                    role: Some(role),
+                    session_id: Some(binding.session_id.clone()),
+                    ..Default::default()
+                },
+                node_id: Some(binding.node_id.clone()),
+                command_id: Some(TASK_COMMAND.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::IssueTask {
+                        by: member.clone(),
+                        task: Task {
+                            id: TaskId("task:saved-claude".into()),
+                            member: member.clone(),
+                            summary: TASK.into(),
+                            touching: vec![],
+                            acceptance: vec!["Receive the original Task".into()],
+                        },
+                    },
+                },
+            },
+            &binding,
+            |_, _| Ok(("previous-worker".into(), true)),
+        )
+        .await
+        .unwrap();
+    let task_delivery = DeliveryId(format!("delivery:{TASK_COMMAND}"));
+    let placement = storage.direct_seats_for_team(&run).await.unwrap();
+    assert_eq!(placement["reviewer"].2.as_deref(), Some(window.as_str()));
+    let saved = lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert_eq!(
+        saved.fenced_delivery_generation(&task_delivery),
+        Some("previous-worker")
+    );
+    assert!(saved.delivery_receipts(&task_delivery).is_empty());
+
+    let mut replacement = worker(&fixture, binary, true);
+    input(&fixture, MESSAGE).await;
+    input(&fixture, TASK).await;
+    timeout(Duration::from_secs(8), async {
+        loop {
+            let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+            let task_started = projection
+                .delivery_receipts(&task_delivery)
+                .iter()
+                .any(|receipt| receipt.stage == DeliveryReceiptStage::TurnStarted);
+            let message_started =
+                azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                    &storage,
+                    &message_delivery,
+                )
+                .await
+                .unwrap()
+                    == 1;
+            if task_started && message_started {
+                assert_eq!(projection.seat_binding(&member), Some(&binding));
+                let destination = projection.delivery_destination(&task_delivery).unwrap();
+                assert_eq!(destination.pane_id, binding.pane_id);
+                assert_eq!(destination.session_id, binding.session_id);
+                break;
+            }
+            sleep(Duration::from_millis(35)).await;
+        }
+    })
+    .await
+    .expect("receipts for the original Message and Task");
+    assert_eq!(
+        storage.direct_seats_for_team(&run).await.unwrap(),
+        placement
+    );
+    for body in [MESSAGE, TASK] {
+        let received = captured(&fixture, body);
+        assert_eq!(received.len(), 1, "{received:?}");
+        assert_eq!(received[0]["session_id"], A);
+    }
+
+    stop(&mut replacement).await;
+    stop(&mut peer.process).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable controlling terminal"]
 async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_replacement() {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;

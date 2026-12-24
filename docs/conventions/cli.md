@@ -35,10 +35,13 @@ Provide a JSON output mode. Keep secrets out of argv. Register a Node with
 through the local Worker. See
 [Setup and remote access](#setup-and-remote-access) for Worker enrollment.
 
-A verified unseated agent pane on an enrolled machine can run
-`azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
-without an Operator token. Seat the coordinator Role from the Formation file in
-the invoking pane. The CLI can use the Worker origin recorded at enrollment.
+Run `azami team create NAME` from a verified, unseated agent window on an
+enrolled Node. Azami seats that window as `lead`. Use `--formation FILE`
+to supply a custom definition. If its coordinator has no explicit
+`--seat`, use the invoking window. Reserve `--seat ROLE=MEMBER@LABEL` for
+creation with a Formation file. Add Roles and seats later using
+`azami member add --new-role`. To recover an unknown creation outcome,
+repeat the original intent with the reported `--command-id`.
 
 ### Human-readable output
 
@@ -538,13 +541,19 @@ older development builds may still report `0.0.3-dev` but accept different synta
 
 | Object | Operations |
 | --- | --- |
-| `team` | create, show, close, list; coordinator or Operator abandon-input |
+| `team` | create, show, rename, close, list |
 | `member` | show, list, add, delete, move |
 | `task` | list, create, write, read, wait, close, cancel |
 | `pane` | list |
 | `skills` | show; install, status, uninstall for human maintenance |
 
 `azami help OBJECT` and `azami OBJECT --help` show the same local help.
+
+When the Server cannot confirm input after the delivery lease and grace
+period, it records the outcome as unknown and notifies the original sender.
+Use `azami team show` to inspect Task delivery and `azami message list` to
+inspect sent Messages. A late Receipt can supply evidence without repeating
+the input.
 `azami help setup` lists server, Worker, hooks, configuration and skill
 maintenance. Bare objects perform no action and return usage errors. Removed
 commands have no compatibility redirect or special migration hint.
