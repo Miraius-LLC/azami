@@ -962,7 +962,7 @@ impl Member {
     pub(crate) fn agent_mode(&self) -> AgentMode {
         match self.window {
             MemberWindow::Substitute(_) => AgentMode::Substitute,
-            MemberWindow::Real(_) => AgentMode::Real,
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => AgentMode::Real,
         }
     }
 
