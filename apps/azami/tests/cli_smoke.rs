@@ -11,6 +11,8 @@ mod isolated_service;
 #[cfg(all(unix, feature = "bundled-herdr"))]
 #[path = "support/receipt_socket.rs"]
 mod receipt_socket;
+#[path = "support/skill_discovery.rs"]
+mod skill_discovery;
 #[cfg(all(unix, feature = "bundled-herdr"))]
 #[path = "support/socket.rs"]
 mod socket_fixture;
@@ -24,6 +26,7 @@ fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
     use std::{fs, os::unix::fs::symlink};
 
     let temp = tempfile::tempdir().unwrap();
+    skill_discovery::isolate_skill_discovery(temp.path());
     let home = temp.path().join("home");
     let codex_home = temp.path().join("codex");
     let dotfiles = temp.path().join("dotfiles");
@@ -109,6 +112,7 @@ fn assert_install_skips_disabled_legacy_role_in_workspace(
     use std::fs;
 
     let temp = tempfile::tempdir().unwrap();
+    skill_discovery::isolate_skill_discovery(temp.path());
     let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
     fs::create_dir(&workspace).unwrap();
@@ -174,6 +178,7 @@ fn skills_install_rejects_linked_workspace_duplicates_for_disabled_codex_role() 
     use std::{fs, os::unix::fs::symlink};
 
     let temp = tempfile::tempdir().unwrap();
+    skill_discovery::isolate_skill_discovery(temp.path());
     let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
     let codex_home = temp.path().join("codex");
