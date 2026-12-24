@@ -44,6 +44,18 @@ async fn exercise_closure_handoffs(url: &str) {
     Fixture::with_renderers(url, None, Some(|_, _| Some("Team closed".into())))
         .await
         .run(async |fixture| {
+            let connections = &fixture.transport.connections;
+            connections.connect(
+                "unrelated-node",
+                "unrelated-generation",
+                WorkerResources::default(),
+                vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+            );
+            let _subscription = connections
+                .subscribe("unrelated-node", "unrelated-generation")
+                .unwrap();
+            let (_, gate) = connections.direct_gate("unrelated-node").unwrap();
+            let _held = gate.lock().await;
             for handoff in [
                 ClosureHandoff::Receipt,
                 ClosureHandoff::LostStartAcknowledgement,
@@ -150,6 +162,10 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .unwrap()
             .unwrap();
         assert_eq!(offer.message.body, "Team closed");
+        assert_eq!(offer.run_id, run.0);
+        assert_eq!(offer.pane_id, run.0);
+        assert_eq!(offer.expected_session_id, run.0);
+        assert_eq!(offer.window_id.as_deref(), Some("closure-window"));
         match handoff {
             ClosureHandoff::Receipt | ClosureHandoff::Reconnect => {
                 fixture
@@ -244,6 +260,15 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .await,
         if received { "received" } else { "pending" },
     );
+    if matches!(handoff, ClosureHandoff::Receipt | ClosureHandoff::Reconnect) {
+        transport.push_direct_node("node", None).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), deliveries.next())
+                .await
+                .is_err(),
+            "the confirmed closure notice must not be offered again"
+        );
+    }
     let events = transport.storage.read_run_events(&run).await.unwrap();
     assert_eq!(
         events
