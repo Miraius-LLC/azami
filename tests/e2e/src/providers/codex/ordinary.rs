@@ -21,9 +21,14 @@ pub fn stage_codex(world: &World, executable: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversation> {
+async fn start_codex(world: &World, name: &str, session: Option<&str>) -> Result<TerminalConversation> {
     let directory = world.root().join(name);
-    fs::create_dir(&directory)?;
+    let runtime = if session.is_some() {
+        tempfile::Builder::new().prefix("reopen-").tempdir_in(&directory)?.keep()
+    } else {
+        fs::create_dir(&directory)?;
+        directory.clone()
+    };
     let profile = directory.join("profile");
     let model = LocalModel::start(codex::router).await?;
     let service = format!(
@@ -35,8 +40,8 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
             .1
     )
     .parse()?;
-    let policy = sandbox(&directory, world.root(), model.address, service, None)?;
-    let control = Control::new(&directory.join("tool.sock"), &world.peer, world.binary())?;
+    let policy = sandbox(&runtime, world.root(), model.address, service, None)?;
+    let control = Control::new(&runtime.join("tool.sock"), &world.peer, world.binary())?;
     let (mut command, terminal) = world.terminal_with_profile(world.binary(), &policy)?;
     codex::configure(&mut command, &profile, &directory, model.address)?;
     let root = world.root();
@@ -75,11 +80,20 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
     )?;
     install_hooks(world, &directory, &profile, &policy, &command, None).await?;
     command.args(["--lang", "en", "agent", "create", "codex"]);
+    let seed = session.is_none() && std::env::var_os("AZAMI_E2E_SEED_CODEX_RESUME").is_some();
+    let seeded = if seed {
+        Some(seed_session(world, &policy, &directory, &command).await?)
+    } else {
+        None
+    };
+    if let Some(session) = session.or(seeded.as_deref()) {
+        command.args(["--", "resume", session]);
+    }
     let mut window = TerminalConversation::start(Launch {
         command,
         terminal,
         ready: "Ask Codex to do anything",
-        directory: &directory,
+        directory: &runtime,
         profile,
         inputs: codex::inputs,
         model,
@@ -126,6 +140,7 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
     .map_err(|_| io::Error::other("managed Codex did not publish its App Server"))??;
     window.provider_pid = Some(pid);
     window.delivery_socket = Some(delivery_socket);
+    window.conversation.set_session_identity(control_session_id);
     Ok(window)
 }
 
@@ -137,17 +152,57 @@ pub(super) fn launch<'a>(
     session: Option<&'a str>,
 ) -> crate::providers::LaunchResult<'a> {
     Box::pin(async move {
-        if terminal.is_some() || session.is_some() || !environment.is_empty() {
+        if terminal.is_some() || !environment.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "real Codex needs an ordinary, fresh terminal",
+                "real Codex needs an ordinary terminal",
             )
             .into());
         }
-        let window = start_codex(world, name).await?;
+        let window = start_codex(world, name, session).await?;
         crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
+fn control_session_id(profile: &Path, marker: &str) -> Result<uuid::Uuid> {
+    let inputs = codex::inputs(profile)?;
+    let input = inputs.iter().find(|input| input.text.lines().any(|line| line == marker))
+        .ok_or_else(|| io::Error::other("no conversation recorded the fixture prompt"))?;
+    let stem = input.conversation.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+    let suffix = stem.get(stem.len().saturating_sub(36)..).unwrap_or_default();
+    Ok(uuid::Uuid::parse_str(suffix)?)
+}
+
+async fn seed_session(
+    world: &World,
+    policy: &Path,
+    directory: &Path,
+    launch: &tokio::process::Command,
+) -> Result<String> {
+    let mut command = world.command_in_sandbox(&world.root().join("bin/codex"), policy)?;
+    command
+        .envs(launch.as_std().get_envs().filter_map(|(key, value)| value.map(|value| (key, value))))
+        .current_dir(directory)
+        .kill_on_drop(true)
+        .args(["exec", "--skip-git-repo-check", "--json", "Prepare an isolated conversation."]);
+    let output = tokio::time::timeout_at(world.deadline, command.output()).await??;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "Codex could not seed a resumable conversation: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )).into());
+    }
+    let stdout = String::from_utf8(output.stdout)?;
+    for line in stdout.lines() {
+        let event: serde_json::Value = serde_json::from_str(line)?;
+        if event["type"] == "thread.started"
+            && let Some(id) = event["thread_id"].as_str()
+        {
+            return Ok(uuid::Uuid::parse_str(id)?.to_string());
+        }
+    }
+    Err(io::Error::other("Codex seed produced no thread ID").into())
+}
+
 async fn install_hooks(
     world: &World,
     directory: &Path,

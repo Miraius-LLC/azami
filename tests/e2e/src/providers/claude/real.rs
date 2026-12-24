@@ -72,7 +72,7 @@ pub fn configure(
     tool_command: &str,
     stop_command: &str,
 ) -> io::Result<()> {
-    fs::DirBuilder::new().mode(0o700).create(profile)?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(profile)?;
     fs::write(
         profile.join(".claude.json"),
         json!({

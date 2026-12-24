@@ -1074,6 +1074,13 @@ impl Member {
         self.session_id.as_deref()
     }
 
+    pub(crate) fn control_session_id(&self) -> Result<uuid::Uuid> {
+        let MemberWindow::Real(window) = &self.window else {
+            return Err(io::Error::other("the scenario requires a real terminal").into());
+        };
+        window.conversation.control_session_id()
+    }
+
     pub(crate) fn agent_mode(&self) -> AgentMode {
         match self.window {
             MemberWindow::Substitute(_) => AgentMode::Substitute,

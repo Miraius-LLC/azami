@@ -9,6 +9,7 @@ const SCENARIOS: &[&str] = &[
     "task/read",
     "task/wait",
     "task/write",
+    "task/write-while-closed",
     "member/add",
     "member/delete",
     "member/move",
@@ -91,6 +92,24 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
+                if selection == "task/write-while-closed" {
+                    if mode != AgentMode::Real {
+                        println!("SKIP {selection}: requires real agents that can resume their conversation");
+                        return Ok(ExitCode::from(77));
+                    }
+                    let mut world = World::start_real(binary, &peer).await?;
+                    let worker_log = world.root().join("closed-coordinator-worker.log");
+                    world.start_worker_recording(&worker_log).await?;
+                    let outcome = task::write::while_coordinator_closed(
+                        &world,
+                        available[0],
+                        available[1],
+                        &worker_log,
+                    ).await;
+                    let cleanup = world.finish().await;
+                    outcome.and(cleanup)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if matches!(
                     selection,
                     "worker/start" | "worker/restart" | "server/restart"

@@ -21,6 +21,8 @@ use crate::{
 pub(crate) type Submit<'a> = dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
 pub type TurnFinished = fn(&Path, &str) -> io::Result<bool>;
 
+type SessionIdentity = fn(&Path, &str) -> Result<uuid::Uuid>;
+
 type Inputs = fn(&Path) -> io::Result<Vec<ConversationInput>>;
 
 pub struct RealConversation<'a> {
@@ -32,6 +34,7 @@ pub struct RealConversation<'a> {
     deadline: Instant,
     turn_finished: Option<TurnFinished>,
     last_prompt: Option<String>,
+    session_identity: Option<SessionIdentity>,
 }
 
 impl<'a> RealConversation<'a> {
@@ -52,6 +55,7 @@ impl<'a> RealConversation<'a> {
             deadline,
             turn_finished: None,
             last_prompt: None,
+            session_identity: None,
         }
     }
 
@@ -71,6 +75,21 @@ impl<'a> RealConversation<'a> {
                 .map(|input| matches(&input.text))
                 .sum(),
         )
+    }
+
+    pub(crate) fn set_session_identity(&mut self, read: SessionIdentity) {
+        self.session_identity = Some(read);
+    }
+
+    pub(crate) fn control_session_id(&self) -> Result<uuid::Uuid> {
+        let marker = self
+            .last_prompt
+            .as_deref()
+            .ok_or_else(|| io::Error::other("no fixture prompt was sent"))?;
+        let read = self
+            .session_identity
+            .ok_or_else(|| io::Error::other("the provider did not expose a session identity"))?;
+        read(&self.profile, marker)
     }
 
     pub(crate) async fn await_turn_after(&self, text: &str) -> Result<()> {

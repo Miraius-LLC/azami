@@ -17,12 +17,24 @@ async fn start_claude(
     name: &str,
     executable: &Path,
     seed: bool,
+    session: Option<&str>,
 ) -> Result<TerminalConversation> {
     let executable = executable.canonicalize()?;
     let root = world.root().canonicalize()?;
     let directory = root.join(name);
-    fs::create_dir(&directory)?;
     let profile = root.join("home").join(name);
+    let socket = profile.join("message.sock");
+    let runtime = if session.is_some() {
+        match fs::remove_file(&socket) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        tempfile::Builder::new().prefix("reopen-").tempdir_in(&directory)?.keep()
+    } else {
+        fs::create_dir(&directory)?;
+        directory.clone()
+    };
     let model = LocalModel::start(claude::router).await?;
     let service = format!(
         "127.0.0.1:{}",
@@ -34,13 +46,13 @@ async fn start_claude(
     )
     .parse()?;
     let policy = sandbox(
-        &directory,
+        &runtime,
         world.root(),
         model.address,
         service,
         Some(&executable),
     )?;
-    let control = Control::new(&directory.join("tool.sock"), &world.peer, world.binary())?;
+    let control = Control::new(&runtime.join("tool.sock"), &world.peer, world.binary())?;
     let (mut command, terminal) = world.terminal_with_profile(&executable, &policy)?;
     let hook = format!("'{}' hook-receipt", world.binary().display());
     command
@@ -55,11 +67,12 @@ async fn start_claude(
         control.tool(),
         &format!("'{}' claude-stop", world.peer.display()),
     )?;
-    if seed {
+    if let Some(session) = session {
+        command.args(["--resume", session]);
+    } else if seed {
         command.arg("Prepare the disposable conversation.");
     }
     let registration = profile.join("sessions");
-    let socket = profile.join("message.sock");
     let delivery_socket = socket.clone();
     let submit = Box::new(move |prompt| {
         let registration = registration.clone();
@@ -71,7 +84,7 @@ async fn start_claude(
         command,
         terminal,
         ready: "❯",
-        directory: &directory,
+        directory: &runtime,
         profile,
         inputs: claude::inputs,
         model,
@@ -82,10 +95,16 @@ async fn start_claude(
     })
     .await?;
     window.delivery_socket = Some(delivery_socket);
+    window.conversation.set_session_identity(control_session_id);
     Ok(window)
 }
 
-async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<()> {
+fn control_session_id(profile: &Path, _: &str) -> Result<uuid::Uuid> {
+    let session = socket_session(&profile.join("sessions"), &profile.join("message.sock"))?;
+    Ok(uuid::Uuid::parse_str(&session)?)
+}
+
+fn socket_session(directory: &Path, socket: &Path) -> Result<String> {
     let mut registrations = Vec::new();
     for entry in fs::read_dir(directory)? {
         let path = entry?.path();
@@ -98,11 +117,17 @@ async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<
             }
         }
     }
+    registrations.sort_unstable();
+    registrations.dedup();
     let [session] = registrations.as_slice() else {
         return Err(io::Error::other("fixture messaging socket has no unique session").into());
     };
-    let frame = serde_json::json!({
-        "type": "user", "session_id": session,
+    Ok(session.clone())
+}
+
+async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<()> {
+    let session = socket_session(directory, socket)?;
+    let frame = serde_json::json!({        "type": "user", "session_id": session,
         "message": {"role": "user", "content": prompt},
     });
     let mut connection = UnixStream::connect(socket).await?;
@@ -120,15 +145,15 @@ pub(super) fn launch<'a>(
     session: Option<&'a str>,
 ) -> crate::providers::LaunchResult<'a> {
     Box::pin(async move {
-        if terminal.is_some() || session.is_some() || !environment.is_empty() {
+        if terminal.is_some() || !environment.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "real Claude needs an ordinary, fresh terminal",
+                "real Claude needs an ordinary terminal",
             )
             .into());
         }
         let executable = super::PROVIDER.real_executable()?;
-        let window = start_claude(world, name, &executable, true).await?;
+        let window = start_claude(world, name, &executable, true, session).await?;
         crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
@@ -142,7 +167,7 @@ pub(super) fn launch_unprompted<'a>(
 ) -> crate::providers::LaunchResult<'a> {
     Box::pin(async move {
         let executable = super::PROVIDER.real_executable()?;
-        let window = start_claude(world, name, &executable, false).await?;
+        let window = start_claude(world, name, &executable, false, None).await?;
         crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
