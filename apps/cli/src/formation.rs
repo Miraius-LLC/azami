@@ -254,8 +254,8 @@ pub fn write_run_end_notice_result(
     let missing = &result.unconfirmed_notice_roles;
     let notice_message = match result.closure_notices_reported {
         Some(true) => None,
-        Some(false) => Some(("replayed", "herdr-picker-close-notice-replayed")),
-        None => Some(("unsupported", "herdr-picker-close-notice-unsupported")),
+        Some(false) => Some(("replayed", "cli-team-close-notice-replayed")),
+        None => Some(("unsupported", "cli-team-close-notice-unsupported")),
     };
     if missing.is_empty() && notice_message.is_none() {
         return write_run_end_result(output, &result.run_id, command_id, json, language);
@@ -276,7 +276,7 @@ pub fn write_run_end_notice_result(
     {
         return writeln!(output, "{message}").map_err(Failure::OutputFailed);
     }
-    let label = render_run_message(language, "herdr-picker-close-unconfirmed", &[])
+    let label = render_run_message(language, "cli-team-close-unconfirmed", &[])
         .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
     for role in missing {
         writeln!(output, "{label} {}", role.escape_debug()).map_err(Failure::OutputFailed)?;

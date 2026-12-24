@@ -1,6 +1,15 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod terminal;
 
+/// Localized messages owned by the popup.
+pub fn catalog_source(language: &str) -> &'static str {
+    if language == "ja" {
+        include_str!("../../locales/ja.ftl")
+    } else {
+        include_str!("../../locales/en.ftl")
+    }
+}
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,

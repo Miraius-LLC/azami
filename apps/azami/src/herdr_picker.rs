@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use azami_cli::{Failure, Language, product_catalog};
+use azami_cli::{Failure, Language};
 use azami_client::{
     ActiveTeam, Client, ListActiveTeamsRequest, ListActiveTeamsResponse, ObservationFreshness,
     ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
@@ -25,7 +25,7 @@ use azami_client::{
 };
 use azami_config::PublicValue;
 use azami_formation::FormationDefinition;
-use azami_i18n::Catalog;
+use azami_i18n::{Catalog, CatalogError, MessageValue};
 use azami_plugin_herdr::picker::terminal::{PaneState, Tab};
 use azami_plugin_herdr::picker::{
     Activity, PickerAgent, PickerOrigin, PickerSnapshotError, PickerWindow, SelectedSeat,
@@ -1662,6 +1662,34 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         .map_err(Failure::OutputFailed)
 }
 
-fn label(catalog: &Catalog, key: &str) -> String {
+fn label(catalog: &PopupCatalog, key: &str) -> String {
     catalog.render(key, &[]).unwrap_or_else(|_| key.to_owned())
+}
+
+struct PopupCatalog {
+    picker: Catalog,
+    product: Catalog,
+}
+
+impl PopupCatalog {
+    fn render(
+        &self,
+        key: &str,
+        values: &[(&str, MessageValue<'_>)],
+    ) -> Result<String, CatalogError> {
+        match self.picker.render(key, values) {
+            Err(CatalogError::MissingMessage(_)) => self.product.render(key, values),
+            result => result,
+        }
+    }
+}
+
+fn product_catalog(language: Language) -> Result<PopupCatalog, CatalogError> {
+    Ok(PopupCatalog {
+        picker: Catalog::new(
+            language,
+            azami_plugin_herdr::picker::catalog_source(language.tag()),
+        )?,
+        product: azami_cli::product_catalog(language)?,
+    })
 }

@@ -1,12 +1,12 @@
 use std::io::{self, IsTerminal as _, Write};
 
 use azami_cli::Language;
-use azami_i18n::{Catalog, MessageValue};
+use azami_i18n::MessageValue;
 use azami_message::formation as notice;
 use azami_plugin_herdr::picker::{Activity, terminal as view};
 use crossterm::event::KeyCode;
 
-use super::{Closure, Edit, Outcome, Popup, Tab, label};
+use super::{Closure, Edit, Outcome, Popup, PopupCatalog, Tab, label};
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
     terminal_screen::{Screen, clip, plain, wrap},
@@ -16,7 +16,7 @@ const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);
 
 pub(super) async fn run(
     popup: &mut Popup,
-    catalog: &Catalog,
+    catalog: &PopupCatalog,
     language: Language,
 ) -> io::Result<()> {
     let mut screen = Screen::open(io::stdout())?;
@@ -89,7 +89,7 @@ fn body_height(height: u16) -> usize {
     usize::from(height.saturating_sub(10))
 }
 
-fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> bool {
+fn review_fits(popup: &Popup, catalog: &PopupCatalog, width: u16, height: u16) -> bool {
     const MIN_REVIEW_WIDTH: u16 = 40;
     popup.tab != Tab::Picker
         || (popup.addition.as_ref().is_none_or(|addition| {
@@ -113,7 +113,7 @@ fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> boo
 pub(super) fn draw(
     output: &mut impl Write,
     popup: &Popup,
-    catalog: &Catalog,
+    catalog: &PopupCatalog,
     language: Language,
     width: u16,
     height: u16,
@@ -437,7 +437,7 @@ fn review(
                 if let Some(roles) = &review.previous_correction {
                     lines.push(t("herdr-picker-close-seats-changed"));
                     if !roles.is_empty() {
-                        lines.push(t("herdr-picker-close-correction-unconfirmed"));
+                        lines.push(t("cli-team-close-correction-unconfirmed"));
                         lines.extend(roles.iter().cloned());
                     }
                 }
@@ -451,11 +451,11 @@ fn review(
                 lines.push(t("herdr-picker-close-finished"));
                 lines.push(t("herdr-picker-close-keeps-windows"));
                 if reported == &Some(false) {
-                    lines.push(t("herdr-picker-close-notice-replayed"));
+                    lines.push(t("cli-team-close-notice-replayed"));
                 } else if reported.is_none() {
-                    lines.push(t("herdr-picker-close-notice-unsupported"));
+                    lines.push(t("cli-team-close-notice-unsupported"));
                 } else if !roles.is_empty() {
-                    lines.push(t("herdr-picker-close-unconfirmed"));
+                    lines.push(t("cli-team-close-unconfirmed"));
                     lines.extend(roles.iter().cloned());
                 }
                 "herdr-picker-close-back-help"
@@ -466,7 +466,7 @@ fn review(
                     lines.push(t(reason));
                 }
                 if !roles.is_empty() {
-                    lines.push(t("herdr-picker-close-correction-unconfirmed"));
+                    lines.push(t("cli-team-close-correction-unconfirmed"));
                     lines.extend(roles.iter().cloned());
                 }
                 "herdr-picker-close-refresh-help"
