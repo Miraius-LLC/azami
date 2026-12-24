@@ -1317,17 +1317,18 @@ async fn exercise_observed_rebind(url: &str) {
         assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
         assert_eq!(notices(&waiting_delivery).await.unwrap(), 0);
     }
+    let cleared_late = "claude:tty:42:123:cleared-after-settlement";
     let replaced_observation = next_panes.iter_mut().find(|pane| pane.pane_id == "unverified").unwrap();
-    *replaced_observation = observation("unverified", cleared, "unverified");
+    *replaced_observation = observation("unverified", cleared_late, "unverified");
     snapshot(4, next_panes).await;
     let (rebound, _) = store.read_rebind_placement(
         &RunId("unverified".into()), &azami_storage::RebindAuthority::Owner("owner"), &native_member,
     ).await.unwrap();
     let rebound = rebound.seat_binding(&native_member).unwrap();
-    assert_eq!(rebound.session_id, cleared);
+    assert_eq!(rebound.session_id, cleared_late);
     assert_eq!(rebound.window_id.as_deref(), Some("unverified"));
     assert_eq!(
-        store.claim_direct_offer(&stalled_delivery, "node", "unverified", cleared, &native_member, "10000015")
+        store.claim_direct_offer(&stalled_delivery, "node", "unverified", cleared_late, &native_member, "10000015")
             .await.unwrap(),
         None,
         "a settled unknown outcome must prevent another input offer after rebind",
