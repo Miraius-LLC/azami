@@ -253,21 +253,30 @@ fn check(options: &Options) -> io::Result<bool> {
         let scene = Instant::now();
         let output = suite.command(&azami, &name, options).output();
         let seconds = scene.elapsed().as_secs_f64();
+        let (mut calls, mut healthy) = (0, 0);
         if let Ok(output) = &output {
             io::stdout().write_all(&output.stdout)?;
             io::stderr().write_all(&output.stderr)?;
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                match line {
+                    "CHECK team_alive BEGIN" => calls += 1,
+                    "CHECK team_alive PASS" => healthy += 1,
+                    _ => {}
+                }
+            }
         }
+        let checks = format!("team_alive {healthy}/{calls}");
         match output {
-            Ok(output) if output.status.success() => {
-                println!("PASS {context} | {seconds:.3} s");
+            Ok(output) if output.status.success() && calls > 0 && calls == healthy => {
+                println!("PASS {context} | {seconds:.3} s | {checks}");
                 passed += 1;
             }
             Ok(output) if output.status.code() == Some(77) => {
-                println!("SKIP {context} | {seconds:.3} s");
+                println!("SKIP {context} | {seconds:.3} s | {checks}");
                 skipped += 1;
             }
             outcome => {
-                eprintln!("FAIL {context} | {seconds:.3} s");
+                eprintln!("FAIL {context} | {seconds:.3} s | {checks}");
                 if let Ok(output) = outcome {
                     let log = tempfile::Builder::new()
                         .prefix("azami-e2e-failed-")

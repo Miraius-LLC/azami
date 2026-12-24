@@ -12,11 +12,15 @@ enum Fault {
     None,
     Membership,
     Messages,
+    DuplicateMessage,
     Tasks,
+    MissingResult,
     Outcome,
     Separation,
+    PreviousTeam,
 }
 
+const PREVIOUS_BODY: &str = "Message from the earlier Team.";
 #[derive(Default)]
 struct Replay {
     input: [Vec<String>; 4],
@@ -72,6 +76,9 @@ impl Conversation for Window {
                 if self.fault != Fault::Messages {
                     replay.input[to].push(body.into());
                 }
+                if self.fault == Fault::DuplicateMessage {
+                    replay.input[to].push(body.into());
+                }
                 if self.fault == Fault::Separation {
                     replay.input[3].push(body.into());
                 }
@@ -111,7 +118,9 @@ impl Conversation for Window {
                 let body = stdin.unwrap();
                 let report = format!("report:{kind}");
                 // The legitimate Report header repeats the Task ID.
-                replay.input[0].push(format!("Task {id} | {kind}\n{body}"));
+                if self.fault != Fault::MissingResult || *kind != "result" {
+                    replay.input[0].push(format!("Task {id} | {kind}\n{body}"));
+                }
                 // An outcome notice can quote the body to its sender.
                 replay.input[1].push(format!("Unconfirmed · {body}"));
                 replay
@@ -170,11 +179,17 @@ async fn diagnoses_each_broken_property() {
         (Fault::None, ""),
         (Fault::Membership, "membership"),
         (Fault::Messages, "messages"),
+        (Fault::DuplicateMessage, "messages"),
         (Fault::Tasks, "tasks"),
+        (Fault::MissingResult, "tasks"),
         (Fault::Outcome, "clear outcome"),
         (Fault::Separation, "separation"),
+        (Fault::PreviousTeam, "separation"),
     ] {
         let replay = Rc::new(RefCell::new(Replay::default()));
+        if fault == Fault::PreviousTeam {
+            replay.borrow_mut().input[0].push(PREVIOUS_BODY.into());
+        }
         let [mut a, mut b, mut c, outside] = [0, 1, 2, 3].map(|index| Window {
             index,
             fault,
@@ -184,6 +199,7 @@ async fn diagnoses_each_broken_property() {
         let config = || TeamCheck {
             other_windows: &observers,
             previous_teams: &["run:old"],
+            foreign_inputs: &[PREVIOUS_BODY],
             ..TeamCheck::new(TEAM)
         };
         let result = assert_team_alive(

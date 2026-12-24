@@ -82,6 +82,7 @@ pub async fn assert_team_alive<C: Conversation>(
     team: TeamCheck<'_, C>,
     mut seats: [Seat<'_, C>; 3],
 ) -> Result<()> {
+    println!("CHECK team_alive BEGIN");
     step("membership", membership(&team, &mut seats).await)?;
 
     let probe = Uuid::new_v4().simple().to_string();
@@ -128,7 +129,9 @@ pub async fn assert_team_alive<C: Conversation>(
     step(
         "separation",
         separation(team, &mut seats, &messages, &work).await,
-    )
+    )?;
+    println!("CHECK team_alive PASS");
+    Ok(())
 }
 
 async fn membership<C: Conversation>(
