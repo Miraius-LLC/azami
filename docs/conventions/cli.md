@@ -51,11 +51,11 @@ and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
 To read Task reports before accepting a result, run
-`azami task read TASK --team TEAM --history`.
+`azami task read TASK --history`.
 The command uses the Member identity verified by the local Worker.
 Reports appear in ledger order. In JSON, a missing report body is
 `null`. Use the returned `next_page_token` as `--page-token` to read
-the next page. Omit `--page-size` to use the server default.
+the next page at the server's default size.
 
 ### CLI presentation language
 
@@ -342,12 +342,13 @@ See [Claude Code native Delivery approval](../architecture/agent-and-shell-integ
 
 ### Expand an active Team
 
-Use `azami member add --team TEAM --new-role helper@work-pane` to add a
+Use `azami member add --new-role helper@work-pane` to add a
 Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
 in the same batch. Check ready pane labels with `azami pane list`. Use the
 positional `ROLE@LABEL` form for existing vacant Roles in a separate batch.
 A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
-only one eligible window is free in that Team. If several windows qualify,
+only one eligible window is free in that Team. Use `azami member add` when
+the Team also has exactly one vacant Role. If several windows qualify,
 the CLI lists Node, pane, and label. If windows share a label, use the Node
 and pane to identify the intended window, give it a unique label, then use
 `ROLE@LABEL`.
@@ -401,8 +402,8 @@ for the time available for recovery.
 `azami task read` returns the latest Progress or Result by Ledger sequence
 within one Task. Omit the Task ID if the verified Member holds exactly one
 open Task. If the seat or Task is ambiguous, choose from the listed candidates
-with `--team` or `--task`. Use `--history` for ascending Report history.
-`--page-size` and `--page-token` also select history.
+with `--team` or a positional Task ID. Use `--history` for ascending
+Report history. A page token also selects history.
 
 The Task assignee and Team coordinator can read its Reports from their
 verified seats. The same rule applies to reviewer Roles. If `task read`
@@ -565,12 +566,13 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors include `--team`, `--member`, `--task` and `--node`. Team names are available on the v0.0.3 Team surface. Machine names,
+Use positional Member and Task targets. The `--team` and `--node`
+options select Team scope and filter Node lists. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
 Member authority is the default. The Worker verifies the acting pane;
-`--member` is the target, never an actor override. Writes require exactly one
+A positional Member is the target. The verified caller supplies the authority. Writes require exactly one
 verified seat; use `--team` to disambiguate. Read-only own-context operations
 can return multiple explicitly scoped results; `member show` with no selectors
 returns all verified own seats, including an empty list. The Node’s
@@ -629,6 +631,19 @@ summary, acceptance criteria, or editable paths for a read-only lookup. Use
 `--team` only to select the Team. With the full creation inputs, the same
 Command ID and verified actor identify the same write whether the Team is
 selected explicitly or from the current seat.
+
+### Targets already established by a seat
+
+Omit `--team` in routine commands from a single verified seat. Add it when the
+window has more than one eligible Team. `task create --summary TEXT` uses the
+only eligible recipient. Without an explicit Role, `member add` requires one
+vacant Role and one eligible window. `team rename --name NAME` uses the current
+coordinator's Team. `message write -c ID` checks a recorded send in the current
+seat without writing a Message.
+
+Use the original full Team and Command IDs for an uncertain write. A cross-Team
+reply retains its explicit original destination. Keep explicit options for
+nondefault behavior, such as paging or replaying a wait.
 
 ### Short references
 

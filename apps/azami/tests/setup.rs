@@ -1004,7 +1004,7 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
     let original_role = fs::read(&role).unwrap();
     let original_hooks = fs::read(&hooks).unwrap();
 
-    assert_eq!(result(&run("update"))["outcome"], "ready");
+    assert_eq!(result(&run("install"))["outcome"], "ready");
     assert_eq!(
         fs::read_to_string(home.join("manifest")).unwrap(),
         registration
@@ -1044,7 +1044,7 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
     );
 
     drop(busy);
-    let retry = failed_setup(&run("remove"));
+    let retry = failed_setup(&run("uninstall"));
     let copies = retry["steps"][0]["plugin_skills"].as_array().unwrap();
     assert!(
         copies
@@ -1069,98 +1069,96 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
 #[test]
 #[cfg(all(unix, feature = "bundled-herdr"))]
 fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
-    for action in ["uninstall", "remove"] {
-        let root = setup_root();
-        stub_managed_herdr(root.path());
-        let home = root.path().join("home");
-        let worker_config = home.join(".config/azami/config.toml");
-        let elsewhere = home.join("other config");
-        let other_config = elsewhere.join("azami/config.toml");
-        let skill = home.join(".claude/skills/azami-herdr/SKILL.md");
-        let operations = home.join("herdr-operations");
-        result(
-            &env(root.path(), &["claude"])
-                .args(["plugin", "install", "herdr", "--json"])
-                .output()
-                .unwrap(),
-        );
-        let approval = fs::read(&worker_config).unwrap();
-        let installed_skill = fs::read(&skill).unwrap();
-        let initial_operations = fs::read(&operations).unwrap();
-
-        #[cfg(target_os = "linux")]
-        let (state, label) = (
-            home.join(".local/state/azami/worker"),
-            "azami-worker-fixture.service",
-        );
-        #[cfg(target_os = "macos")]
-        let (state, label) = (
-            home.join("Library/Application Support/azami/org.azami.test.worker"),
-            "org.azami.test.worker",
-        );
-        fs::create_dir_all(&state).unwrap();
-        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        let manifest = state.join("ownership.json");
-        let ownership = serde_json::json!({
-            "schema": 1,
-            "label": label,
-            "plist_sha256": "",
-            "plan": {
-                "executable": "/bin/sh",
-                "config": null,
-                "working_directory": home,
-                "provider_socket": null,
-                "provider_source": "",
-                "environment": {"XDG_CONFIG_HOME": home.join(".config")},
-            },
-        });
-        fs::write(&manifest, ownership.to_string()).unwrap();
-        fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let output = env(root.path(), &["claude"])
-            .env("XDG_CONFIG_HOME", &elsewhere)
-            .args(["plugin", action, "herdr", "--json"])
+    let root = setup_root();
+    stub_managed_herdr(root.path());
+    let home = root.path().join("home");
+    let worker_config = home.join(".config/azami/config.toml");
+    let elsewhere = home.join("other config");
+    let other_config = elsewhere.join("azami/config.toml");
+    let skill = home.join(".claude/skills/azami-herdr/SKILL.md");
+    let operations = home.join("herdr-operations");
+    result(
+        &env(root.path(), &["claude"])
+            .args(["plugin", "install", "herdr", "--json"])
             .output()
-            .unwrap();
-        let failure = failed_setup(&output);
-        let step = &failure["steps"][0];
-        assert_eq!(step["diagnostic"]["code"], "plugin_worker_config_mismatch");
-        let message = step["diagnostic"]["message"].as_str().unwrap();
-        assert!(
-            message.contains(worker_config.to_str().unwrap()),
-            "{message}"
-        );
-        assert!(!other_config.exists());
-        assert_eq!(fs::read(&worker_config).unwrap(), approval);
-        assert_eq!(fs::read(&skill).unwrap(), installed_skill);
-        assert_eq!(fs::read(&operations).unwrap(), initial_operations);
+            .unwrap(),
+    );
+    let approval = fs::read(&worker_config).unwrap();
+    let installed_skill = fs::read(&skill).unwrap();
+    let initial_operations = fs::read(&operations).unwrap();
 
-        let retry = format!(
-            "XDG_CONFIG_HOME='{}' azami plugin uninstall herdr",
-            home.join(".config").display()
-        );
-        assert_eq!(step["next_command"], retry);
-        let unconfirmed = env(root.path(), &["claude"])
-            .args(["plugin", action, "herdr", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(unconfirmed.status.code(), Some(5), "{unconfirmed:?}");
-        let error: Value = serde_json::from_slice(&unconfirmed.stderr).unwrap();
-        assert_eq!(error["code"], "plugin_worker_stop_unconfirmed");
-        assert_eq!(fs::read(&worker_config).unwrap(), approval);
-        assert_eq!(fs::read(&skill).unwrap(), installed_skill);
-        assert_eq!(fs::read(&operations).unwrap(), initial_operations);
+    #[cfg(target_os = "linux")]
+    let (state, label) = (
+        home.join(".local/state/azami/worker"),
+        "azami-worker-fixture.service",
+    );
+    #[cfg(target_os = "macos")]
+    let (state, label) = (
+        home.join("Library/Application Support/azami/org.azami.test.worker"),
+        "org.azami.test.worker",
+    );
+    fs::create_dir_all(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let manifest = state.join("ownership.json");
+    let ownership = serde_json::json!({
+        "schema": 1,
+        "label": label,
+        "plist_sha256": "",
+        "plan": {
+            "executable": "/bin/sh",
+            "config": null,
+            "working_directory": home,
+            "provider_socket": null,
+            "provider_source": "",
+            "environment": {"XDG_CONFIG_HOME": home.join(".config")},
+        },
+    });
+    fs::write(&manifest, ownership.to_string()).unwrap();
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
 
-        // The malformed fixture definition is only needed for the refusals.
-        fs::remove_file(manifest).unwrap();
-        let retried = env(root.path(), &["claude"])
-            .args(["plugin", action, "herdr", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(result(&retried)["outcome"], "removed");
-        assert!(!skill.exists());
-        assert!(!other_config.exists());
-    }
+    let output = env(root.path(), &["claude"])
+        .env("XDG_CONFIG_HOME", &elsewhere)
+        .args(["plugin", "uninstall", "herdr", "--json"])
+        .output()
+        .unwrap();
+    let failure = failed_setup(&output);
+    let step = &failure["steps"][0];
+    assert_eq!(step["diagnostic"]["code"], "plugin_worker_config_mismatch");
+    let message = step["diagnostic"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(worker_config.to_str().unwrap()),
+        "{message}"
+    );
+    assert!(!other_config.exists());
+    assert_eq!(fs::read(&worker_config).unwrap(), approval);
+    assert_eq!(fs::read(&skill).unwrap(), installed_skill);
+    assert_eq!(fs::read(&operations).unwrap(), initial_operations);
+
+    let retry = format!(
+        "XDG_CONFIG_HOME='{}' azami plugin uninstall herdr",
+        home.join(".config").display()
+    );
+    assert_eq!(step["next_command"], retry);
+    let unconfirmed = env(root.path(), &["claude"])
+        .args(["plugin", "uninstall", "herdr", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(unconfirmed.status.code(), Some(5), "{unconfirmed:?}");
+    let error: Value = serde_json::from_slice(&unconfirmed.stderr).unwrap();
+    assert_eq!(error["code"], "plugin_worker_stop_unconfirmed");
+    assert_eq!(fs::read(&worker_config).unwrap(), approval);
+    assert_eq!(fs::read(&skill).unwrap(), installed_skill);
+    assert_eq!(fs::read(&operations).unwrap(), initial_operations);
+
+    // The malformed fixture definition is only needed for the refusals.
+    fs::remove_file(manifest).unwrap();
+    let retried = env(root.path(), &["claude"])
+        .args(["plugin", "uninstall", "herdr", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(result(&retried)["outcome"], "removed");
+    assert!(!skill.exists());
+    assert!(!other_config.exists());
 }
 
 #[tokio::test]
@@ -1245,8 +1243,8 @@ fn named_plugin_reports_exact_id_and_available_operations() {
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    for action in ["install (add, update)", "uninstall (remove)"] {
-        assert!(help.contains(action), "{help}");
+    for action in ["install", "uninstall"] {
+        assert!(help.lines().any(|line| line.trim() == action), "{help}");
     }
 }
 

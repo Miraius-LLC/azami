@@ -574,6 +574,7 @@ fn rendered_body(offer: &Delivery, raw: &str, retransmission: bool) -> String {
             &message.source_member_id,
             &offer.run_id,
             &offer.member_id,
+            true,
         )
     {
         body = format!("{reply}\n\n{body}");

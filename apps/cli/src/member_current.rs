@@ -16,7 +16,6 @@ pub enum MemberCommand {
     /// Remove explicitly selected Members without deleting history.
     Delete(crate::member_commands::Delete),
     /// Move Members to destination Roles or restore a seat in a current pane.
-    #[command(visible_aliases = ["bind", "rebind"])]
     Move(crate::member_commands::Move),
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
@@ -92,30 +91,7 @@ pub struct ShowArgs {
     #[arg(long = "team", value_name = "NAME-OR-ID")]
     pub team: Option<String>,
     #[arg(value_name = "MEMBER")]
-    pub positional: Option<String>,
-    #[arg(long)]
     pub member: Option<String>,
-    #[arg(skip)]
-    pub equivalent: Option<String>,
-}
-
-impl ShowArgs {
-    pub(crate) fn normalize(&mut self) -> Result<(), crate::Failure> {
-        if let (Some(a), Some(b)) = (&self.positional, &self.member)
-            && a != b
-        {
-            if [a.as_str(), b.as_str()]
-                .iter()
-                .any(|value| matches!(*value, "self" | "coordinator"))
-            {
-                self.equivalent = Some(a.clone());
-            } else {
-                return Err(crate::Failure::InvalidArguments);
-            }
-        }
-        self.member = self.member.take().or(self.positional.take());
-        Ok(())
-    }
 }
 
 #[derive(Serialize)]

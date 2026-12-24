@@ -10,15 +10,15 @@ failure is a typed failure, not an empty successful result.
 azami member show
 azami --json member show
 azami team show 'run:example'
-azami task list --team 'run:example'
+azami task list
 ```
 
 Copy the `team_id` returned by the CLI, including its `run:` prefix if
 present. Discovery shows active Teams and omits raw session identifiers.
 
-Member authority is the default. `--team` narrows verified own seats; `--member`
-selects a target person, never the caller's authority. For example,
-`azami member show coordinator --team 'run:example'` reads the own-Team
+Member authority is the default. `--team` narrows verified own seats. A
+positional Member selects a target person and leaves the verified caller unchanged. For example,
+`azami member show coordinator` reads the own-Team
 coordinator's metadata. It does not send a message. Ordinary Members cannot
 inspect another Member's private work or another Team's roster.
 

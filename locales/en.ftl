@@ -44,8 +44,6 @@ cli-command-close = Accept the result and close a Task.
 cli-command-cancel = Cancel an open Task and schedule a notice. This does not stop tools or guarantee immediate attention.
 cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
-cli-option-page-size = Set the maximum reports per page. Zero uses the server default.
-cli-option-team-page-size = Entries per page (1–100, default 50).
 cli-task-reports-empty = No reports recorded.
 cli-task-report-kind-progress = progress
 cli-task-report-kind-result = result
@@ -208,6 +206,7 @@ cli-option-reseat = Move the current Member and session to another Role. Repeat 
 cli-option-run = Select the Team by its immutable ID.
 -cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
 cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
+cli-option-task-create-member = Select a recipient by Role or Member ID. Omit it when there is one eligible recipient. Use id=MEMBER_ID for an exact Member ID.
 cli-option-task-create-command-id = { cli-option-command-id } Use only the original Command ID to look up a prior write without creating a Task. Use --team only to select the Team.
 cli-heading-usage = Usage
 cli-heading-commands = Commands
@@ -224,10 +223,10 @@ cli-example =
     For Herdr and hooks preparation, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
-      azami task create --team team-id member-2 \
+      azami task create member-2 \
         --summary "Review the patch" --acceptance "Review every changed file" \
-        --acceptance "Report findings" --command-id assign-review-1
-cli-example-status = Example: azami team show team-id
+        --acceptance "Report findings"
+cli-example-status = Example: azami team show
 
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }
@@ -649,7 +648,7 @@ cli-example-team-create =
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
-cli-command-team-rename = Rename a Team using its immutable Team ID.
+cli-command-team-rename = Rename the Team from your verified seat, or select it by immutable Team ID.
 cli-command-team-close = Close a Team by name or ID when it satisfies the closure conditions.
  Success confirms closure while withdrawal of old deliveries continues.
 
@@ -672,7 +671,7 @@ cli-option-member-move-role = Destination Role. Repeat once per Member, in the s
 cli-option-member-move-operator = Use explicit Operator authority for a Role move.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
-cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
+cli-command-task-create = Give a Member a bounded Task. Omit the recipient when exactly one is eligible. Put request details in --summary and leave standard input empty.
 
 cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
 
@@ -776,14 +775,14 @@ cli-option-node = Filter by immutable Node ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: reads use your verified seat or the current Node’s scope. Rename and close require the immutable Team ID. Team list can filter by Node ID.
-cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
+cli-details-team = Targets and authority: reads use your verified seat or the current Node’s scope. Rename and close use the Team from your verified seat when it is unique. Team list can filter by Node ID.
+cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add can omit the Role when one vacant Role and one eligible window remain.
 cli-details-task =
-    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
+    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit a unique recipient. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.
 
     To read a Report that has already arrived, find its Task ID in the list, then use it as TASK:
-      azami task list --team TEAM
-      azami task read TASK --team TEAM
+      azami task list
+      azami task read TASK
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
 cli-details-pane = Targets and authority: list shows panes visible to your verified seats or your registered Node. --node filters by immutable Node ID.
 cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
@@ -862,23 +861,22 @@ cli-option-message-list-undelivered = Show only Messages still waiting or with a
 cli-command-message-read = Read the latest Message, a full ID, or --history. JSON: result.messages. Saved output can outlast the body on the Server.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
-    Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
+    Pass the recipient Team name or ID as the positional argument. Use --team to select your source Team when you have more than one.
     Send: azami message write target < message.txt
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
-    Send a new Message to a Role on the same Team: azami message write member lead --team TEAM < message.txt
-    Reply to the sender shown by azami message read: azami message write member id=MEMBER_ID --team TEAM < reply.txt
-    Use azami member list TEAM to find other recipient Roles and Member IDs.
-    Check a previous write: azami message write --team run:source -c COMMAND </dev/null
+    Send a new Message to a Role on the same Team: azami message write member lead < message.txt
+    Reply to the sender shown by azami message read: azami message write member id=MEMBER_ID < reply.txt
+    Use azami member list to find other recipient Roles and Member IDs.
+    Check a previous write: azami message write -c COMMAND </dev/null
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     Only coordinators can reply across Teams. Use the source Team ID shown on the left as the destination:
     azami message write run:original-source < reply.txt
-    This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member id=MEMBER_ID --team TEAM < reply.txt.
+    This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member id=MEMBER_ID < reply.txt.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-read-history = Browse received Messages in newest-first order.
-cli-option-message-page-size = Return 1 to 50 Messages per history page. The default history page size is 20.
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
 cli-option-message-member = Choose a recipient by Role or Member ID. Use id=MEMBER_ID to require an exact Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.
@@ -1409,6 +1407,7 @@ cli-error-task-close-candidates =
 cli-option-task-cancel-target = Task name, ID, or eight-digit reference.
 cli-option-task-close-target = Task name, ID, or eight-digit reference. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
 cli-error-member-add-no-window = No eligible unseated window was found.
+cli-error-member-add-role-candidates = Choose one vacant Role: { $candidates }.
 cli-error-member-add-window-candidates =
     More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.
     { $candidates }

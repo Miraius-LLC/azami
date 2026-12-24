@@ -250,14 +250,12 @@ pub enum TaskCommand {
 #[derive(Subcommand)]
 pub enum HooksCommand {
     /// Install delivery receipt hooks for Claude Code and Codex.
-    #[command(aliases = ["add", "update"])]
     Install {
         /// Limit installation to this agent.
         #[arg(long, value_enum)]
         agent: Option<skills::Agent>,
     },
     /// Remove Azami delivery receipt hooks for Claude Code and Codex.
-    #[command(alias = "remove")]
     Uninstall,
 }
 
@@ -351,7 +349,6 @@ pub enum ServerNodeCommand {
 #[derive(Subcommand)]
 pub enum NodeCommand {
     /// Register at SERVER and configure the Worker to start at login.
-    #[command(alias = "update")]
     Add {
         #[arg(value_name = "SERVER")]
         server: String,
@@ -625,7 +622,6 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
     let team = ["run", "team", positional];
     let task = ["task", "tasks"];
     let member: &[&str] = match (object, verb) {
-        ("member", "show") => &["positional", "member"],
         ("member", "delete") => &["entries"],
         _ => &["member"],
     };
@@ -655,16 +651,15 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
                 .any(|value| value.to_str().is_some_and(|value| value.trim().is_empty()))
         {
             return Err(Failure::MissingTarget {
-                flag: if flag == "--task" { "TASK" } else { flag },
+                flag: match flag {
+                    "--task" => "TASK",
+                    "--member" if (object, verb) == ("member", "show") => "MEMBER",
+                    _ => flag,
+                },
                 help: help(),
             });
         }
-        let symbolic_show = (object, verb, flag) == ("member", "show", "--member")
-            && supplied
-                .iter()
-                .flatten()
-                .any(|value| *value == "self" || *value == "coordinator");
-        if supplied.windows(2).any(|pair| pair[0] != pair[1]) && !symbolic_show {
+        if supplied.windows(2).any(|pair| pair[0] != pair[1]) {
             return Err(Failure::ConflictingTarget { flag, help: help() });
         }
         if flag == "--team"
@@ -722,7 +717,6 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
     }
     match &mut command {
         Command::Message(args) => args.validate()?,
-        Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
         _ => {}
     }
@@ -790,9 +784,6 @@ mod tests {
             vec!["azami", "team", "list", "--as-member", "lead"],
             vec!["azami", "member", "show", "--operator"],
             vec!["azami", "member", "list", "--operator"],
-            vec![
-                "azami", "member", "show", "member-1", "--member", "member-2",
-            ],
             vec!["azami", "member", "list", "run:a", "--team", "run:b"],
         ] {
             assert!(
@@ -1010,28 +1001,61 @@ mod tests {
     }
 
     #[test]
-    fn seat_move_aliases_select_the_same_positional_forms() {
-        for verb in ["move", "bind", "rebind"] {
-            for target in [&["reviewer"][..], &["reviewer", "p2"][..]] {
-                let argv = ["azami", "member", verb, "--team", "run:example"]
-                    .into_iter()
-                    .chain(target.iter().copied());
-                let cli = Cli::try_parse_from(argv).unwrap();
-                let Command::Member(member_current::MemberCommand::Move(args)) =
-                    validate_command(cli.command).unwrap()
-                else {
-                    panic!("aliases must resolve to the same move");
-                };
-                if target.len() == 1 {
-                    let args = args.into_here().unwrap();
-                    assert_eq!(args.member, "reviewer");
-                    assert!(!args.reconcile);
-                } else {
-                    let args = args.into_seat().unwrap();
-                    assert_eq!(args.member, "reviewer");
-                    assert_eq!(args.pane, "p2");
-                    assert!(!args.reconcile);
-                }
+    fn pruned_forms_use_claps_unknown_argument_errors() {
+        use clap::error::ErrorKind;
+
+        for args in [
+            &["member", "show", "--member", "reviewer"][..],
+            &["task", "read", "--page-size", "1"],
+            &["message", "read", "--page-size", "1"],
+            &["team", "list", "--page-size", "1"],
+        ] {
+            let error = Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
+                .err()
+                .expect("the retired argument should be unknown");
+            assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+        }
+        for (object, verbs) in [
+            ("member", &["bind", "rebind"][..]),
+            ("node", &["update"][..]),
+            ("skills", &["add", "update", "remove"][..]),
+            ("plugin", &["add", "update", "remove"][..]),
+            ("hooks", &["add", "update", "remove"][..]),
+        ] {
+            for verb in verbs {
+                let error = Cli::try_parse_from(["azami", object, verb])
+                    .err()
+                    .expect("the retired verb should be unknown");
+                assert_eq!(
+                    error.kind(),
+                    ErrorKind::InvalidSubcommand,
+                    "{object} {verb}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seat_move_selects_the_positional_forms() {
+        for target in [&["reviewer"][..], &["reviewer", "p2"][..]] {
+            let argv = ["azami", "member", "move", "--team", "run:example"]
+                .into_iter()
+                .chain(target.iter().copied());
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let Command::Member(member_current::MemberCommand::Move(args)) =
+                validate_command(cli.command).unwrap()
+            else {
+                panic!("expected a Member move");
+            };
+            if target.len() == 1 {
+                let args = args.into_here().unwrap();
+                assert_eq!(args.member, "reviewer");
+                assert!(!args.reconcile);
+            } else {
+                let args = args.into_seat().unwrap();
+                assert_eq!(args.member, "reviewer");
+                assert_eq!(args.pane, "p2");
+                assert!(!args.reconcile);
             }
         }
         for tail in [
@@ -1074,28 +1098,6 @@ mod tests {
     }
 
     #[test]
-    fn member_bind_alias_accepts_role_move() {
-        assert_role_move_alias("bind");
-    }
-
-    #[test]
-    fn member_rebind_alias_accepts_role_move() {
-        assert_role_move_alias("rebind");
-    }
-
-    fn assert_role_move_alias(alias: &str) {
-        let cli =
-            Cli::try_parse_from(["azami", "member", alias, "reviewer", "--role", "docs"]).unwrap();
-        let Command::Run {
-            action: RunSubcommand::Seat { reseat, .. },
-        } = validate_command(cli.command).unwrap()
-        else {
-            panic!("member {alias} must use the Role seating plan");
-        };
-        assert_eq!(reseat, ["docs=reviewer".parse().unwrap()]);
-    }
-
-    #[test]
     fn member_move_retires_reconnect_and_restart_verbs() {
         for verb in ["reconnect", "restart"] {
             assert!(Cli::try_parse_from(["azami", "member", verb, "reviewer"]).is_err());
@@ -1134,7 +1136,6 @@ mod tests {
     fn closure_targets_are_positional_and_team_closure_requires_a_selector() {
         for args in [
             vec!["azami", "team", "close"],
-            vec!["azami", "task", "create", "--summary", "work"],
             vec!["azami", "task", "close", "task:a", "--task", "task:b"],
             vec!["azami", "task", "close", "task:a", "--task", "task:a"],
             vec!["azami", "team", "close", "run:a", "--team", "run:b"],
@@ -1145,6 +1146,8 @@ mod tests {
             assert!(parsed.is_none(), "{args:?}");
         }
         for args in [
+            vec!["azami", "task", "create", "--summary", "work"],
+            vec!["azami", "team", "rename", "--name", "example"],
             vec!["azami", "team", "close", "run:a"],
             vec!["azami", "team", "close", "named-team"],
             vec!["azami", "task", "close"],
@@ -1213,6 +1216,7 @@ mod tests {
         );
         assert!(parse(&["--new-role", "a"]).is_ok());
         assert!(parse(&["a"]).is_ok());
+        assert!(parse(&[]).is_ok());
         for args in [
             &["--new-role", "a@"][..],
             &["a@old", "--new-role", "b@new"],
@@ -1989,7 +1993,6 @@ mod noun_command_tests {
             ],
             vec!["worker", "start", "--config", "with spaces.toml"],
             vec!["node", "add", "https://example.test"],
-            vec!["node", "update", "https://example.test"],
             vec!["node", "show"],
             vec!["node", "delete"],
             #[cfg(any(target_os = "linux", target_os = "macos"))]

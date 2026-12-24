@@ -1162,14 +1162,22 @@ pub(super) async fn dispatch_team_mutation(
     let Command::Run { action } = command else {
         return Ok(false);
     };
-    let Some(selector) = action.member_actor() else {
+    let Some(mut selector) = action.member_actor() else {
         return Ok(false);
     };
     if action.unconfirmed_target().is_some() {
         return Ok(false);
     }
-    if let Some(seating) = action.member_seating(&selector)? {
+    if let Some(mut seating) = action.member_seating(&selector)? {
         let deadline = deadline().await?;
+        if seating.needs_role() {
+            if seating.lookup {
+                return Err(Failure::MemberAddMissingTarget);
+            }
+            let (actor, status) = unique_team_status(&selector, binding).await?;
+            seating.infer_addition(&actor, &status.vacant_role_ids)?;
+            selector = actor;
+        }
         let prepared = prepare_entry(
             &selector,
             Intent::MemberSeating(&seating.intent),
@@ -1313,8 +1321,10 @@ pub(super) async fn dispatch_team_mutation(
             }
         })?;
     let selected = actor(&prepared)?;
-    if let WireCommand::CloseTeam(request) = &mut request {
-        request.run_id.clone_from(&selected.run);
+    match &mut request {
+        WireCommand::CloseTeam(request) => request.run_id.clone_from(&selected.run),
+        WireCommand::RenameTeam(request) => request.team_id.clone_from(&selected.run),
+        _ => {}
     }
     let result = if rename {
         prepared.execute(request).await.map_err(|error| {
@@ -1348,6 +1358,50 @@ pub(super) async fn dispatch_team_mutation(
         json,
     )?;
     Ok(true)
+}
+
+async fn unique_team_status(
+    selector: &MemberArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(MemberArgs, azami_client::ReadRunStatusResponse), Failure> {
+    let team = (!selector.run.is_empty()).then_some(selector.run.as_str());
+    let prepared = contexts(team, Intent::TeamShow, binding)
+        .await?
+        .ok_or_else(incompatible)?;
+    let ([actor], ContextViews::Status(rows)) = (prepared.actors.as_slice(), prepared.views) else {
+        return Err(incompatible());
+    };
+    let [status] =
+        <[azami_client::ReadRunStatusResponse; 1]>::try_from(rows).map_err(|_| incompatible())?;
+    Ok((actor.clone(), status))
+}
+
+async fn infer_task_recipient(
+    selector: &MemberArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(MemberArgs, String), Failure> {
+    let (actor, status) = unique_team_status(selector, binding).await?;
+    let rows = status
+        .member_overview
+        .as_option()
+        .filter(|overview| overview.scope == "run")
+        .ok_or_else(|| super::team_messages::task_recipient_failure(&actor.run, Vec::new()))?;
+    let candidates: Vec<_> = rows
+        .members
+        .iter()
+        .filter(|member| member.seat.is_set())
+        .map(|member| azami_client::formation_entry::MessageRecipient {
+            member_id: member.member_id.clone(),
+            role_id: member.role_id.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let [recipient] = candidates.as_slice() else {
+        return Err(super::team_messages::task_recipient_failure(
+            &actor.run, candidates,
+        ));
+    };
+    Ok((actor, recipient.member_id.clone()))
 }
 
 pub(super) async fn dispatch_single_task(
@@ -1428,7 +1482,13 @@ pub(super) async fn dispatch_single_task(
             let deadline = deadline().await?;
             let reconcile_only = args.reconcile_only();
             let mut request = args.prepare_request();
-            let selected_team = (!args.actor.run.is_empty()).then_some(args.actor.run.as_str());
+            let mut selector = args.actor.clone();
+            if !reconcile_only && request.member_id.is_empty() {
+                let inferred = infer_task_recipient(&selector, binding).await?;
+                selector = inferred.0;
+                request.member_id = format!("id={}", inferred.1);
+            }
+            let selected_team = (!selector.run.is_empty()).then_some(selector.run.as_str());
             fn intent(
                 request: &azami_client::CreateAssignmentRequest,
                 reconcile_only: bool,
@@ -1445,7 +1505,7 @@ pub(super) async fn dispatch_single_task(
                 }
             }
             let Some(prepared) = prepare(
-                &args.actor,
+                &selector,
                 intent(&request, reconcile_only),
                 Some(&request.command_id),
                 reconcile_only,
@@ -1472,6 +1532,11 @@ pub(super) async fn dispatch_single_task(
                 return Err(incompatible());
             };
             let selected = actor(&prepared)?;
+            if !selector.as_member.is_empty() && selected.as_member != selector.as_member {
+                return Err(Failure::MemberSelection(
+                    azami_cli::member_selection::SelectionError::NoMatch,
+                ));
+            }
             request.run_id.clone_from(&selected.run);
             let id = request.command_id.clone();
             let recipient_selection = prepared.scope.task_recipient_selection.as_option().cloned();

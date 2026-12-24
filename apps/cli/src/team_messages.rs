@@ -57,9 +57,6 @@ pub struct MessageReadArgs {
     /// Continue the same inbox history traversal.
     #[arg(long, conflicts_with = "message")]
     pub page_token: Option<String>,
-    /// Return 1 to 50 Messages. The default is 20.
-    #[arg(long, conflicts_with = "message", value_parser = clap::value_parser!(u32).range(1..=50))]
-    pub page_size: Option<u32>,
 }
 
 impl MessageWriteArgs {
@@ -80,9 +77,7 @@ impl MessageCommand {
                     Some("coordinator") => recipient.is_none(),
                     Some("member") => recipient.is_some_and(|(target, _)| identifier(target)),
                     Some(team) => recipient.is_none() && team_selector(team),
-                    None => {
-                        args.team.is_some() && args.command_id.as_deref().is_some_and(identifier)
-                    }
+                    None => args.command_id.as_deref().is_some_and(identifier),
                 };
                 if !valid {
                     let mut failure = MessageFailure::new(
@@ -400,6 +395,7 @@ mod tests {
             &["message", "write", "member", "id=test"][..],
             &["message", "write", "member", "test"][..],
             &["message", "read", "1a2b3c4d"][..],
+            &["message", "write", "-c", "1a2b3c4d"][..],
             &["message", "write", "run:target"][..],
             &["message", "write", "named-team", "--team", "source"][..],
             &[
@@ -411,7 +407,6 @@ mod tests {
                 "command",
             ][..],
             &["message", "read", "message:fixture"][..],
-            &["message", "read", "--page-size", "10"][..],
             &["message", "list"][..],
             &[
                 "message",
@@ -445,7 +440,6 @@ mod tests {
                 "--command-id",
                 "command",
             ][..],
-            &["message", "read", "message:fixture", "--page-size", "5"][..],
             &["message", "list", "--team", "Invalid-Team"][..],
         ] {
             let parsed =

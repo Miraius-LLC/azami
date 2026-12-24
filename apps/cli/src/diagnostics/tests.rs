@@ -225,8 +225,6 @@ fn numbers_and_report_paging_keep_existing_acceptance() {
         "task:fixture",
         "--team",
         "fixture",
-        "--page-size",
-        "0",
         "--page-token",
         "unusable-fixture",
     ];

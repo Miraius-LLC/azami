@@ -123,7 +123,7 @@ enrollment. A Worker can restart using the same Node identity.
 
 | Current | Proposed | Reason |
 | --- | --- | --- |
-| `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); hidden alias `node update`; `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
+| `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
 | `worker status` | `node show` (approved) | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
 | `worker recover SERVER` | `node add SERVER` (approved) | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
 | `worker forget SERVER` | `node delete SERVER` (verb approved; origin operand proposed) | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
@@ -173,7 +173,7 @@ operation.
 | --- | --- | --- |
 | `help [TOPIC]` | `help [TOPIC]` (approved exception) | Explain how to use the CLI and show setup guidance. |
 | `team abandon-input` | Remove without a replacement command (approved) | After the lease and grace period, the Server records still-unknown input and notifies the original sender. The Task stays open. |
-| `member rebind MEMBER TARGET` and `member reconnect` | `member move MEMBER [PANE] [--team TEAM] [--command-id COMMAND] [--json]` (aliases `bind` and `rebind`) | Move the same Member to a verified pane in one invocation while retaining work and Role. Omit `PANE` to use the verified calling pane. |
+| `member rebind MEMBER TARGET` and `member reconnect` | `member move MEMBER [PANE] [--team TEAM] [--command-id COMMAND] [--json]` | Move the same Member to a verified pane in one invocation while retaining work and Role. Omit `PANE` to use the verified calling pane. |
 | `member move ROLE=MEMBER` and `--move` | `member move MEMBER --role ROLE` (decision 21) | Pair Members and destination Roles in order. Apply the entire plan atomically and refuse moves blocked by unfinished Tasks. |
 | Move preview and eight-digit confirmation | Remove (approved) | The writer rechecks the original binding and destination when applying the move. |
 | Move with `--operator` | Remove (approved) | Use the enrolled Node credential for seat recovery, including when recovering the coordinator. |
@@ -181,21 +181,18 @@ operation.
 | `member restart MEMBER --fresh` | `member move MEMBER --fresh` (removal candidate) | Revisit after automatic seating in the same pane can take over the fresh-conversation workflow. |
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
 | `config explain` | `config show` (approved) | Inspect effective settings and their sources, including hook status and its source, with current redaction. This is the only action under `config`. |
-| `config plugin enable ID` | `plugin install ID` (approved, aliases `add` and `update`) | Install or repair the managed integration through the top-level `plugin` object. |
-| `config plugin remove ID` | `plugin uninstall ID` (approved, alias `remove`) | Remove the managed integration through the top-level `plugin` object. |
+| `config plugin enable ID` | `plugin install ID` (approved) | Install or repair the managed integration through the top-level `plugin` object. |
+| `config plugin remove ID` | `plugin uninstall ID` (approved) | Remove the managed integration through the top-level `plugin` object. |
 | `config plugin disable ID` | Remove (approved) | Use `plugin uninstall ID` and install the integration again when needed. |
-| `hooks install`, `hooks uninstall` | `hooks install` (aliases `add` and `update`), `hooks uninstall` (alias `remove`), both approved | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
-| `skills install`, `skills uninstall` | `skills install` (aliases `add` and `update`), `skills uninstall` (alias `remove`), both approved | Add or remove owned skill registrations, preserving user edits. |
+| `hooks install`, `hooks uninstall` | `hooks install` and `hooks uninstall` | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
+| `skills install`, `skills uninstall` | `skills install` and `skills uninstall` | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show` | Inspect installation metadata. |
 | `skills show ROLE` | `skills read ROLE` | Read the bundled role guidance offline. |
 | `pane list` and `target list` | `pane list` | Keep the existing pane inventory and authorized, eligible unseated discovery under one listing. |
 
 #### Approved exceptions
 
-Declare `bind` and `rebind` as clap aliases of `member move`. All three
-spellings use the same arguments, authorization, and implementation.
-Show one help row as `move (bind, rebind)` and use `member move` in
-generated next commands.
+Use only the canonical command names in parsing, help, and generated next commands.
 
 For a seat move, verify the destination and the original binding under the
 writer. Refuse while the original conversation is observable. Require
@@ -203,13 +200,7 @@ confirmation that it ended before moving the seat. The same decision applies
 to coordinator recovery from the replacement pane. A locally entered
 confirmation code and a separate preview are outside this workflow.
 
-For hooks, skills, and plugins, declare `add` and `update` as clap aliases
-of `install` and `remove` as the alias of `uninstall`. Each alias uses
-the canonical action's implementation, arguments, and authorization. The
-parser rejects `delete` for these objects. The help rows are
-`install (add, update)` and `uninstall (remove)`. Help prose, examples,
-and generated next commands use `install` and `uninstall`. Node enrollment
-accepts the hidden `update` alias for `node add` only.
+Keep the installation verbs canonical. Node enrollment keeps one command and an explicit Server address.
 
 - Server and Worker may use `start`, `stop`, and `restart` for process
   lifecycle operations. The existing `start` commands launch foreground
@@ -306,7 +297,7 @@ renewal, and replay protections.
 
 Scripts, examples, and help need to move with these
 breaking changes. Update guidance and tests in the same implementation
-commit, with no transitional alias. Reconcile the conflicting alias,
+commit, without keeping retired spellings. Reconcile the conflicting alias,
 duplicate-target, and accepted-long-form text in the existing
 `rename-run-to-team`, `group-help-by-purpose`, and
 `shorten-cli-references` artifacts or their current normative owners.

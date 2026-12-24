@@ -455,11 +455,11 @@ pub(super) fn write_page(
     mut output: impl Write,
     page: &TeamMessagePage,
     actor: &MemberArgs,
-    page_size: Option<u32>,
-    exact: bool,
+    exact_and_scoped: (bool, bool),
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
+    let (exact, scoped) = exact_and_scoped;
     if json {
         let messages = page
             .messages
@@ -512,6 +512,7 @@ pub(super) fn write_page(
                 &receipt.source_member_id,
                 &receipt.recipient_team_id,
                 &receipt.recipient_member_id,
+                scoped,
             )
         {
             writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;
@@ -525,10 +526,9 @@ pub(super) fn write_page(
     }
     if !page.next_page_token.is_empty() {
         let command = message_history_command(&actor.run);
-        let page_size = page_size.map_or_else(String::new, |size| format!(" --page-size={size}"));
         writeln!(
             output,
-            "{} {command}{page_size} --page-token={}",
+            "{} {command} --page-token={}",
             render(language, "cli-message-continue", &[]),
             quote_shell_word(&page.next_page_token)
         )

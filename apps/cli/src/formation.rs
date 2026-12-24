@@ -316,10 +316,12 @@ fn write_created_team_result(
     name_only: bool,
 ) -> Result<(), Failure> {
     let next = name_only.then(|| {
-        format!(
-            "azami member add --new-role 'reviewer@WINDOW' --team {}",
-            quote_shell_word(if json { team_id } else { team_name })
-        )
+        let add = "azami member add --new-role 'reviewer@WINDOW'";
+        if json {
+            format!("{add} --team {}", quote_shell_word(team_id))
+        } else {
+            add.to_owned()
+        }
     });
     if json {
         let mut value = serde_json::json!({
@@ -1280,13 +1282,8 @@ impl MemberArgs {
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select a recipient by Role or Member ID. Use id=MEMBER_ID for an exact Member ID.
-    #[arg(
-        value_name = "MEMBER",
-        default_value = "",
-        hide_default_value = true,
-        required_unless_present = "command_id"
-    )]
+    /// Select a recipient by Role or Member ID. Omit this when exactly one recipient is eligible.
+    #[arg(value_name = "MEMBER", default_value = "", hide_default_value = true)]
     member: String,
     /// Describe the work the receiving Member should do.
     #[arg(long, required_unless_present = "command_id")]
@@ -1338,7 +1335,7 @@ impl CreateTaskArgs {
         if self.reconcile_only() {
             return Ok(());
         }
-        let missing = if self.member.trim().is_empty() {
+        let missing = if self.command_id.is_some() && self.member.is_empty() {
             Some("MEMBER")
         } else if self.summary.is_none() {
             Some("--summary")
@@ -1849,9 +1846,6 @@ pub struct TaskReportsArgs {
     /// Continue Report history with the token from the previous page.
     #[arg(long)]
     page_token: Option<String>,
-    /// Read Report history with this page size. Zero uses the server default.
-    #[arg(long)]
-    page_size: Option<u32>,
 }
 
 impl TaskReportsArgs {
@@ -1861,8 +1855,7 @@ impl TaskReportsArgs {
             assignment_id: self.task.clone(),
             run_id: self.actor.run.clone(),
             page_token: self.page_token.clone().unwrap_or_default(),
-            page_size: self.page_size.unwrap_or_default(),
-            latest: !self.history && self.page_token.is_none() && self.page_size.is_none(),
+            latest: !self.history && self.page_token.is_none(),
             ..Default::default()
         }
     }
@@ -1878,9 +1871,6 @@ impl TaskReportsArgs {
         }
         if !request.latest {
             command.push_str(" --history");
-        }
-        if request.page_size != 0 {
-            command.push_str(&format!(" --page-size={}", request.page_size));
         }
         command
     }
@@ -3137,9 +3127,12 @@ impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
         match self {
-            Self::End { run: None, .. } | Self::Rename { run: None, .. } => {
-                Err(Failure::InvalidArguments)
-            }
+            Self::End { run: None, .. }
+            | Self::Rename {
+                run: None,
+                command_id: Some(_),
+                ..
+            } => Err(Failure::InvalidArguments),
             Self::Status { as_member, .. }
             | Self::Start { as_member, .. }
             | Self::End { as_member, .. }
@@ -3756,6 +3749,39 @@ impl RunSubcommand {
 }
 
 impl MemberSeating {
+    /// Whether the caller left the Role to verified Team context.
+    pub fn needs_role(&self) -> bool {
+        self.add.is_empty()
+            && self.seats.is_empty()
+            && self.vacate.is_empty()
+            && self.reseat.is_empty()
+    }
+
+    /// Pin the only vacant Role before preparing the write.
+    pub fn infer_addition(&mut self, actor: &MemberArgs, vacant: &[String]) -> Result<(), Failure> {
+        let [role] = vacant else {
+            return Err(if vacant.is_empty() {
+                Failure::MemberAddMissingTarget
+            } else {
+                Failure::MemberAddAmbiguousRole {
+                    candidates: vacant
+                        .iter()
+                        .map(|role| role.escape_debug().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                }
+            });
+        };
+        self.add.push(MemberAddition {
+            role: role.clone(),
+            label: String::new(),
+            target: None,
+            creates_role: false,
+        });
+        self.intent = member_add_intent(actor, &self.add);
+        Ok(())
+    }
+
     /// Additions can look up a committed result after the response is lost.
     pub fn can_reconcile(&self) -> bool {
         !self.add.is_empty()

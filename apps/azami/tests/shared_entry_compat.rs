@@ -1368,8 +1368,7 @@ const READ: &[&str] = &[
     "--team",
     TEAM,
     "task:matrix-task",
-    "--page-size",
-    "50",
+    "--history",
 ];
 
 fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
@@ -1965,7 +1964,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             team_name: "entry-compat".into(),
             command_id: command.clone(),
             formation_toml:
-                "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n"
                     .into(),
             initial_seats: seats,
             worker_create: launch.into(),
@@ -2030,6 +2029,100 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             );
         }
     }
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["member", "move", "leader"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "coordinator_recovery_ineligible");
+    assert!(
+        refusal["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .contains(&team),
+        "{refusal}"
+    );
+    let task = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "create", "--summary", "Check the fixture"],
+        None,
+    )
+    .await;
+    assert!(task["result"]["task_id"].is_string());
+    let (status, refusal) = fixture
+        .invoke_from(binary, PANE, &["member", "add"], None, false)
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "window_selection_ambiguous");
+    std::fs::write(fixture.socket.with_file_name("fixture-review-hidden"), "").unwrap();
+    let observation = azami_cli::enrolled_create_source((PANE, SESSION), &()).unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let view = fixture_enrolled_view(&client, &observation).await.unwrap();
+            if view
+                .panes
+                .iter()
+                .all(|pane| pane.pane.pane_id != REVIEW_PANE)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let addition = successful_member(&fixture, binary, PANE, &["member", "add"], None).await;
+    assert_eq!(addition["result"]["added"][0]["role_id"], "review");
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "create", "--summary", "Ambiguous work"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "message_destination_unavailable");
+    let sent = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["message", "write", "coordinator"],
+        Some("Fixture message"),
+    )
+    .await;
+    let id = sent["result"]["command_id"]
+        .as_str()
+        .expect("recorded Message command");
+    let recorded = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["message", "write", "-c", id],
+        None,
+    )
+    .await;
+    assert_eq!(
+        recorded["result"]["message_id"],
+        sent["result"]["message_id"]
+    );
+    let renamed = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "rename", "--name", "renamed-from-seat"],
+        None,
+    )
+    .await;
+    assert_eq!(renamed["result"]["team_id"], team);
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
@@ -5926,7 +6019,9 @@ async fn check_message_reads(database: Option<&str>) {
 
 async fn check_latest_message(fixture: &Fixture, binary: &Path) {
     let (oldest, _) = seed_message(fixture, binary).await;
-    let (middle, _) = seed_message(fixture, binary).await;
+    for _ in 0..19 {
+        seed_message(fixture, binary).await;
+    }
     let (latest, _) = seed_message(fixture, binary).await;
     let read = ["message", "read"];
     let exact = ["message", "read", &oldest, "--team", TEAM];
@@ -5963,14 +6058,18 @@ async fn check_latest_message(fixture: &Fixture, binary: &Path) {
             .exists()
     );
 
-    let history = ["message", "read", "--history", "--page-size", "2"];
+    let history = ["message", "read", "--history"];
     let first = successful_member(fixture, binary, REVIEW_PANE, &history, None).await;
     let messages = first["result"]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
+    assert_eq!(messages.len(), 20);
     assert_eq!(messages[0]["message_id"], latest);
-    assert_eq!(messages[1]["message_id"], middle);
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["message_id"] != oldest)
+    );
     let token = first["result"]["next_page_token"].as_str().unwrap();
-    let next = ["message", "read", "--page-size", "2", "--page-token", token];
+    let next = ["message", "read", "--page-token", token];
     let older = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;
     assert_eq!(older["result"]["messages"][0]["message_id"], oldest);
     let repeated = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;

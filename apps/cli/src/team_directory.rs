@@ -8,9 +8,6 @@ use std::io::Write;
 pub struct ListArgs {
     #[arg(long, value_parser = crate::parse_node_id)]
     pub node: Option<String>,
-    /// Teams per page (1–100, default 50).
-    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u32).range(1..=100))]
-    pub page_size: u32,
     #[arg(long, default_value = "", hide_default_value = true)]
     pub page_token: String,
 }
@@ -101,14 +98,13 @@ impl ListArgs {
     pub fn request(&self) -> azami_client::ListActiveTeamsRequest {
         azami_client::ListActiveTeamsRequest {
             machine_id: self.node.clone(),
-            page_size: self.page_size,
             page_token: self.page_token.clone(),
             ..Default::default()
         }
     }
 
     pub fn first_page_command(&self) -> String {
-        let mut command = format!("azami team list --page-size={}", self.page_size);
+        let mut command = "azami team list".to_owned();
         if let Some(node) = &self.node {
             command.push_str(" --node=");
             command.push_str(&crate::quote_shell_word(node));
@@ -123,7 +119,6 @@ fn team_directory_recovery_preserves_filters_and_authority() {
     let failure = Failure::TeamDirectoryCursor {
         restart: ListArgs {
             node: Some("node:0123456789abcdef0123456789abcdef".into()),
-            page_size: 3,
             page_token: "private-token".into(),
         }
         .first_page_command(),
@@ -132,7 +127,7 @@ fn team_directory_recovery_preserves_filters_and_authority() {
     assert_eq!(report.code, "invalid_team_directory_cursor");
     assert_eq!(
         report.next_commands,
-        ["azami team list --page-size=3 --node='node:0123456789abcdef0123456789abcdef'"]
+        ["azami team list --node='node:0123456789abcdef0123456789abcdef'"]
     );
     assert!(report.message.contains("--page-token"));
     assert!(!report.message.contains("private-token"));

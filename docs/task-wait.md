@@ -1,7 +1,7 @@
 # Wait for Task reports
 
 If Reports arrive in your conversation, end your turn while waiting.
-Use `azami task read TASK_ID --team TEAM_ID` to reread a Result or check
+Use `azami task read TASK_ID` to reread a Result or check
 for a Report when delivery is uncertain. From a coordinator
 seat without direct delivery, or in a script, wait for all readable open
 Tasks, including added and inherited work.

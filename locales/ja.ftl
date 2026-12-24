@@ -44,8 +44,6 @@ cli-command-close = 結果を受理して Task を閉じます。
 cli-command-cancel = Task を取り消し、通知を登録します。ツールの停止や即時の確認を保証しません。
 cli-command-reports = Task の報告を 1 ページ読み取ります。
 cli-option-page-token = 前のページが返したトークンで続きを読み取ります。
-cli-option-page-size = 1ページの報告の最大件数。0 はサーバーの既定値です。
-cli-option-team-page-size = 1ページの件数（1〜100、既定値50）。
 cli-task-reports-empty = 報告は記録されていません。
 cli-task-report-kind-progress = 進捗
 cli-task-report-kind-result = 結果
@@ -208,6 +206,7 @@ cli-option-reseat = 現在の Member とセッションを別の Role に移し�
 cli-option-run = Team を不変の ID で選びます。
 -cli-command-id-recovery = 結果が不明な場合は、まず記録済みの状態を確認してください。再試行できる場合は、同じ ID と入力で実行してください。
 cli-option-command-id = コマンド ID を指定します。例は --command-id review-1 です。{ -cli-command-id-recovery }
+cli-option-task-create-member = 宛先を Role または Member ID で選びます。宛先の候補が一つなら省略できます。完全一致には id=MEMBER_ID を使います。
 cli-option-task-create-command-id = { cli-option-command-id } 照合だけ行う場合は元の Command ID を指定し、作成用の入力は省いてください。 --team は Team の選択にだけ使います。
 cli-heading-usage = 使い方
 cli-heading-commands = コマンド
@@ -224,10 +223,10 @@ cli-example =
     Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
-      azami task create --team team-id member-2 \
+      azami task create member-2 \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
-        --acceptance "指摘事項を報告する" --command-id assign-review-1
-cli-example-status = 例: azami team show team-id
+        --acceptance "指摘事項を報告する"
+cli-example-status = 例: azami team show
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -649,7 +648,7 @@ cli-example-team-create =
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
-cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
+cli-command-team-rename = 確認済みの席にある Team、または不変の Team ID で指定した Team の名前を変更します。
 cli-command-team-close = 名前か ID で指定した Team が終了条件を満たしていれば閉じます。
  成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 
@@ -672,7 +671,7 @@ cli-option-member-move-role = 移動先の Role です。Member ごとに同じ�
 cli-option-member-move-operator = Role の移動に明示的な Operator 権限を使います。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
 
-cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
+cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先が一つなら省略できます。依頼の詳細は --summary に書き、標準入力は空にします。
 
 cli-command-task-write = 標準入力から --kind progress|result を記録します。自分の未完了 Task が1つなら、ID を付けずに task write -k result を使えます。
 
@@ -776,14 +775,14 @@ cli-option-node = 不変の Node ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限は、確認済みの席か登録済みの Node の範囲で決まります。rename と close には不変のチーム ID が必要です。list は Node ID で絞れます。
-cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
+cli-details-team = 対象と権限は、確認済みの席か登録済みの Node の範囲で決まります。rename と close では、確認済みの席で Team が一つに決まれば省略できます。list は Node ID で絞れます。
+cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞れます。add は空き Role と使える窓が一つずつなら Role を省略できます。
 cli-details-task =
-    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
+    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create は宛先が一つなら省略できます。close は完了できる Result が一つなら Task ID を省略できます。cancel では Task ID を指定します。
 
     すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
-      azami task list --team TEAM
-      azami task read TASK --team TEAM
+      azami task list
+      azami task read TASK
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限は、確認済みの席か登録済みの Node から見える窓を表示します。--node は不変の Node ID で絞ります。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
@@ -862,23 +861,22 @@ cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明
 cli-command-message-read = 最新の Message、完全な ID、または --history で履歴を読みます。JSON は result.messages。保存した出力は Server が本文を削除しても残ります。
 cli-example-message-write =
     コーディネーターは、別 Team のコーディネーターへの宛先を azami team list の team_name または team_id 列から選べます。
-    位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
+    位置引数に宛先 Team の名前か ID を指定します。自分の送信元 Team が複数ある場合は --team で選びます。
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
-    同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
-    azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID --team TEAM < reply.txt
-    ほかの宛先の役名と Member ID は azami member list TEAM で確認できます。
-    送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
+    同じ Team の役名に新しい Message を送る: azami message write member lead < message.txt
+    azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID < reply.txt
+    ほかの宛先の役名と Member ID は azami member list で確認できます。
+    送信結果の照合: azami message write -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team に返信できるのはコーディネーターだけです。左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
-    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID --team TEAM < reply.txt
+    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID < reply.txt
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
 cli-option-message-read-history = 受信した Message を新しい順に表示します。
-cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
 cli-option-message-member = 宛先を役名または Member ID で指定します。Member ID の完全一致で指定するには id=MEMBER_ID を使います。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
@@ -1409,6 +1407,7 @@ cli-error-task-close-candidates =
 cli-option-task-cancel-target = Task の名前、ID、または 8 桁の参照。
 cli-option-task-close-target = Task の名前、ID、または 8 桁の参照。現在の担当の Result がある未完了 Task が 1 件だけなら省略できます。Command ID を指定して省略すると、記録済みの完了だけを照会します。
 cli-error-member-add-no-window = 着席できる空き窓がありません。
+cli-error-member-add-role-candidates = 空いている Role を 1 つ選んでください。候補: { $candidates }。
 cli-error-member-add-window-candidates =
     着席できる窓が複数あります。下の Node と窓 ID で目的の窓を確認してください。同じラベルの窓があるときは目的の窓に固有のラベルを付け、ROLE@LABEL で指定してください。
     { $candidates }

@@ -177,6 +177,9 @@ pub enum Failure {
     MemberAddMixedModes,
     MemberAddMissingTarget,
     MemberAddNoEligibleWindow,
+    MemberAddAmbiguousRole {
+        candidates: String,
+    },
     MemberAddAmbiguousWindow {
         candidates: String,
     },
@@ -1074,6 +1077,10 @@ impl Failure {
             Self::SeatingIdentityPending { seats, .. } => Some((
                 "cli-error-selected-seat-identity-pending",
                 vec![("seats", MessageValue::Text(seats))],
+            )),
+            Self::MemberAddAmbiguousRole { candidates } => Some((
+                "cli-error-member-add-role-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
             )),
             Self::MemberAddAmbiguousWindow { candidates } => Some((
                 "cli-error-member-add-window-candidates",

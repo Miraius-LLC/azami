@@ -52,26 +52,18 @@ existing explicit target and immutable-ID requirements.
 - **THEN** the CLI refuses it before dispatch
 - **AND** the Server owns expired unknown-input settlement without another CLI command
 
-#### Scenario: Accept the approved installation aliases
+#### Scenario: Use canonical command names
 
-- **WHEN** a caller uses `add` or `update` for hooks, skills, or a configured plugin
-- **THEN** parsing and execution use the corresponding `install` action with the same arguments and checks
-- **AND** `remove` uses the corresponding `uninstall` action with the same arguments and checks, and the parser rejects `delete` for these objects
-- **AND** help shows one row per action as `install (add, update)` and `uninstall (remove)`
-- **AND** help prose and generated next commands use the canonical `install` and `uninstall` spellings
+- **WHEN** a caller installs or uninstalls skills, hooks, or a plugin, moves a Member, or enrolls a Node
+- **THEN** the CLI accepts the canonical command and rejects alternate command names as unknown subcommands
+- **AND** the Node enrollment command requires the Server address
 
-#### Scenario: Accept the hidden Node update alias
+#### Scenario: Continue a CLI read with the default page size
 
-- **WHEN** a caller uses `node update`
-- **THEN** parsing and execution use `node add` with the same arguments and checks
-- **AND** Node enrollment help presents `node add` and the parser rejects `node install` and `node uninstall`
-
-#### Scenario: Accept the approved Member move aliases
-
-- **WHEN** a caller uses `member bind` or `member rebind`
-- **THEN** the CLI runs `member move` with the same arguments and authorization
-- **AND** Member help shows the single row `move (bind, rebind)`
-- **AND** generated next commands use `member move`
+- **WHEN** a caller reads Task or Message history or lists Teams
+- **THEN** the CLI uses the default page size for that operation
+- **AND** the caller can continue the same view using the returned page token
+- **AND** Clap refuses an explicit page-size override
 
 #### Scenario: Move a seat with one invocation
 

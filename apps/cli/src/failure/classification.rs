@@ -175,6 +175,12 @@ impl Failure {
             Self::MemberAddNoEligibleWindow => {
                 ("window_selection_no_match", false, "azami pane list", 2)
             }
+            Self::MemberAddAmbiguousRole { .. } => (
+                "role_selection_ambiguous",
+                false,
+                "azami member add --help",
+                2,
+            ),
             Self::MemberAddAmbiguousWindow { .. } => {
                 ("window_selection_ambiguous", false, "azami pane list", 2)
             }

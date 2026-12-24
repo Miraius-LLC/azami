@@ -13,6 +13,10 @@
 
 ### Progress
 
+- **Omit targets that your seat already determines.** Create a Task for the only eligible recipient, fill the only vacant Role when one window is ready, check a recorded Message from a single seat, or rename the only Team you coordinate. When recovering a coordinator, the registered Node can supply its only matching Team.
+
+- **Use canonical selectors and command names.** Give the Member as a positional argument to `member show`. Task and Message history and the Team directory use their default page sizes and keep cursor-based continuation. Use `member move`, `node add SERVER`, and the canonical installation verbs.
+
 - **Use shorter references from a seat.** Task close and cancel accept unique eight-digit Task references. Routine text uses shorter references for generated IDs and a Team name where available. JSON and instructions for recovering an uncertain write keep the original IDs.
 
 - **Restore the coordinator after Node revocation.** If the coordinator’s machine was lost permanently, a Server administrator can revoke that Node. In a verified window on another registered Node, use `member move` to recover the seat. See [seat recovery](docs/seated-run-commands.md#restore-the-coordinators-seat).

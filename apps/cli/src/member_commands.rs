@@ -19,7 +19,8 @@ pub struct MembershipContext {
 pub struct Add {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "ROLE[@LABEL]", required_unless_present = "new_role")]
+    /// Omit the entry when one vacant Role and one window are available.
+    #[arg(value_name = "ROLE[@LABEL]")]
     entries: Vec<MemberAddition>,
     /// Create a new Role and seat its first Member. Repeat for each ROLE[@LABEL].
     #[arg(long, value_name = "ROLE[@LABEL]", conflicts_with = "entries")]
@@ -50,6 +51,7 @@ pub struct Move {
     fresh: bool,
 }
 
+#[derive(Clone)]
 pub struct MoveHere {
     pub team: String,
     pub member: String,

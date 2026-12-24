@@ -1090,18 +1090,41 @@ async fn move_to_calling_window(
             recovered => recovered,
         };
     }
-    reconnect_member(args, &mut io::stdout(), json, language).await
+    let mut args = args;
+    let reconnect = reconnect_member(args.clone(), &mut io::stdout(), json, language).await;
+    if args.team.is_empty()
+        && !args.reconcile
+        && matches!(
+            &reconnect,
+            Err(Failure::Reconnect {
+                error: azami_cli::member_current::ReconnectFailure::Unsupported
+                    | azami_cli::member_current::ReconnectFailure::NoPlacement,
+                ..
+            })
+        )
+        && let Some(team) = infer_coordinator_recovery_team(&args.member, binding).await?
+    {
+        args.team = team;
+        return move_coordinator(&args, binding, json, language).await;
+    }
+    reconnect
 }
 
 #[cfg(windows)]
 async fn move_to_calling_window(
-    args: azami_cli::MoveHere,
+    mut args: azami_cli::MoveHere,
     binding: &mut Option<MemberConnectionBinding>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
     use azami_cli::{member_current::ReconnectFailure, quote_powershell_word};
 
+    if args.team.is_empty()
+        && !args.reconcile
+        && let Some(team) = infer_coordinator_recovery_team(&args.member, binding).await?
+    {
+        args.team = team;
+    }
     let error = if args.team.starts_with("run:") {
         let result = move_coordinator(&args, binding, json, language).await;
         if !matches!(&result, Err(Failure::MemberConnection(error)) if error.code() == "run_actor_required")
@@ -1303,7 +1326,6 @@ async fn run_command(
             write_member_contexts(
                 args.team.as_deref(),
                 Some(args.member.as_deref().unwrap_or("self")),
-                args.equivalent.as_deref(),
                 &mut *output,
                 json,
                 language,
@@ -1311,15 +1333,7 @@ async fn run_command(
             .await
         }
         Command::Member(azami_cli::member_current::MemberCommand::List(args)) => {
-            write_member_contexts(
-                args.team.as_deref(),
-                None,
-                None,
-                &mut *output,
-                json,
-                language,
-            )
-            .await
+            write_member_contexts(args.team.as_deref(), None, &mut *output, json, language).await
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Member(azami_cli::member_current::MemberCommand::Move(args))
@@ -1879,7 +1893,6 @@ fn append_scoped_context(
 async fn write_member_contexts(
     team: Option<&str>,
     target: Option<&str>,
-    equivalent: Option<&str>,
     output: &mut dyn io::Write,
     json: bool,
     language: Language,
@@ -1918,7 +1931,6 @@ async fn write_member_contexts(
     #[cfg(any(unix, windows))]
     if let Some(team) = team
         && target != Some("self")
-        && equivalent != Some("self")
         && matches!(
             &prepared,
             Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
@@ -1947,12 +1959,6 @@ async fn write_member_contexts(
             let member = select(target).ok_or(Failure::MemberSelection(
                 azami_cli::member_selection::SelectionError::NoMatch,
             ))?;
-            if equivalent.is_some_and(|other| select(other) != Some(member)) {
-                return Err(Failure::ConflictingTarget {
-                    flag: "--member",
-                    help: "azami member show --help".into(),
-                });
-            }
             let member = member.to_owned();
             summary
                 .roles
@@ -2131,21 +2137,6 @@ async fn write_member_contexts(
         let own = Some(actor.as_member.as_str());
         let overview =
             azami_cli::member_current::select_overview(&status, own, target).map_err(classify)?;
-        if let Some(other) = equivalent {
-            let other = azami_cli::member_current::select_overview(&status, own, Some(other))
-                .map_err(classify)?;
-            if overview
-                .members
-                .iter()
-                .map(|row| &row.member_id)
-                .ne(other.members.iter().map(|row| &row.member_id))
-            {
-                return Err(classify(Failure::ConflictingTarget {
-                    flag: "--member",
-                    help: "azami member show --help".into(),
-                }));
-            }
-        }
         let mut bytes = Vec::new();
         azami_cli::member_current::write_overview(
             &overview, &status, own, &origin, &mut bytes, json, language,
@@ -2549,6 +2540,50 @@ async fn move_coordinator(
         settings.non_replayable_unary_deadline_ms().get(),
     )?;
     move_enrolled_coordinator(&client, args, pane, session, json, language).await
+}
+
+#[cfg(any(unix, windows))]
+async fn infer_coordinator_recovery_team(
+    member: &str,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<Option<String>, Failure> {
+    let mut request = azami_client::ListActiveTeamsRequest::default();
+    let mut candidates = Vec::new();
+    loop {
+        let view = read_enrolled_view(
+            azami_client::ReadPickerViewRequest {
+                enrolled_team_directory: Some(request.clone()).into(),
+                ..Default::default()
+            },
+            binding,
+        )
+        .await?;
+        let directory = view
+            .enrolled_team_directory
+            .as_option()
+            .ok_or_else(formation_entry::incompatible)?;
+        for entry in &directory.teams {
+            let summary = read_enrolled_team_summary(&entry.team_id, binding).await?;
+            if summary
+                .roles
+                .iter()
+                .any(|role| role.coordinator && role.member_id.as_deref() == Some(member))
+            {
+                candidates.push(entry.team_id.clone());
+            }
+        }
+        if directory.next_page_token.is_empty() {
+            break;
+        }
+        request.page_token.clone_from(&directory.next_page_token);
+    }
+    if candidates.len() > 1 {
+        return Err(Failure::PositionalTeamAmbiguous {
+            candidates: format_candidates(&candidates),
+            help: "azami member move --help",
+        });
+    }
+    Ok(candidates.pop())
 }
 
 #[cfg(any(unix, windows))]

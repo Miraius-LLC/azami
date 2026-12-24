@@ -156,8 +156,9 @@ the existing safely rendered report text. Use the same stored byte cap
 (currently 64 KiB) and existing output envelope bounds. If the longer
 text cannot fit the wait response, preserve the match and provide one
 shell-quoted command of the form
-`azami task read TASK_ID --team=TEAM_ID --page-size=1 --page-token=POSITION`
-where POSITION identifies the preceding Report on that Task, or zero. Expired or
+`azami task read TASK_ID --team=TEAM_ID --page-token=POSITION`
+where POSITION identifies the preceding Report on that Task, or zero.
+The CLI uses the default history page and starts it at the matched Report. Expired or
 absent text is reported as unavailable. Do not say the follow-up can
 restore expired text. Use the same behavior for Progress and Result.
 
