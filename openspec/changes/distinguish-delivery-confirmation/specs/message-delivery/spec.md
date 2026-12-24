@@ -8,6 +8,7 @@ The Server SHALL distinguish a disconnected recipient in sender-facing delivery 
 
 - **WHEN** a Member sends a Message or lists sent Messages, and the recipient's Worker is disconnected before the first offer
 - **THEN** the response SHALL show that delivery waits for the recipient's machine to connect
+- **AND** waiting for the recipient's first conversation takes precedence over connection status
 
 ### Requirement: Wait for confirmation while reconciling a Message
 

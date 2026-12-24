@@ -3797,6 +3797,122 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     }).await;
 }
 
+#[tokio::test]
+async fn sqlite_message_response_uses_the_dispatch_destination_after_a_move() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    message_response_uses_the_dispatch_destination_after_a_move(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_message_response_uses_the_dispatch_destination_after_a_move() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    message_response_uses_the_dispatch_destination_after_a_move(database.url()).await;
+}
+
+async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) {
+    use azami_formation::message::MessageRoute;
+    use azami_protocol::azami::v1::team_message_response::Result::Recorded;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+
+    Fixture::with_database(url)
+        .await
+        .run(async |fixture| {
+            fixture.seed("a", "owner").await;
+            fixture.seed("run:b", "owner").await;
+            let transport = &fixture.transport;
+            let storage = &transport.storage;
+            azami_storage::test_fixtures::seed_enrolled_worker(
+                storage,
+                "live-node",
+                &fixture.origin,
+                &digest("live-worker"),
+            )
+            .await
+            .unwrap();
+            transport
+                .connections
+                .request_disconnect("node", "generation");
+            transport
+                .connections
+                .connect("live-node", "live", WorkerResources::default(), vec![]);
+            let scope = MessageScope {
+                team: &RunId("a".into()),
+                member: &MemberId("leader".into()),
+                binding: &SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: "a".into(),
+                    session_id: "a".into(),
+                    window_id: None,
+                },
+                credential: (&fixture.origin, &digest("directory-worker")),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+            let place = async |node: &str| {
+                azami_storage::test_fixtures::place_direct_notice_sender(
+                    storage,
+                    "run:b",
+                    "leader",
+                    &SeatBinding {
+                        node_id: node.into(),
+                        pane_id: "run:b".into(),
+                        session_id: "run:b".into(),
+                        window_id: Some("recipient-window".into()),
+                    },
+                )
+                .await
+                .unwrap();
+            };
+            for (written_to, dispatched_to, expected) in [
+                ("node", "live-node", None),
+                ("live-node", "node", Some("worker_offline")),
+            ] {
+                place(written_to).await;
+                let body = format!("Recorded for {written_to}");
+                let prepared = storage
+                    .prepare_message(
+                        scope,
+                        MessageRoute::TeamCoordinator(RunId("run:b".into())),
+                        Sha256::digest(body.as_bytes()).into(),
+                    )
+                    .await
+                    .unwrap();
+                let write = storage
+                    .submit_direct_message(
+                        scope,
+                        &prepared.command_id,
+                        body.as_bytes(),
+                        || Ok(()),
+                        &|_| false,
+                    )
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    write.notice,
+                    MessageNotice::Direct {
+                        unoffered: true,
+                        ..
+                    }
+                ));
+                place(dispatched_to).await;
+                let Recorded(receipt) = transport
+                    .finish_message_delivery(Ok(MessageOutcome::Recorded(write)), None)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected the original Message receipt");
+                };
+                assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
+                assert_eq!(receipt.notice_reason.as_deref(), expected);
+            }
+        })
+        .await;
+}
+
 async fn sender_node_for_notice(fixture: &Fixture) -> ServiceStream<Delivery> {
     let transport = &fixture.transport;
     let storage = &transport.storage;

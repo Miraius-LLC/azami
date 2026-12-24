@@ -16,7 +16,7 @@ pub enum MessageNotice {
         compatibility: &'static str,
         stage: &'static str,
         detail: Option<&'static str>,
-        unoffered_node: Option<String>,
+        unoffered: bool,
         // Only a live, unresolved offer can turn this provisional unknown
         // into waiting. The pair identifies the Node and Delivery to check.
         awaiting_outcome: Option<(String, String)>,

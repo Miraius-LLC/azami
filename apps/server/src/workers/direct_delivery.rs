@@ -437,8 +437,8 @@ impl WorkerTransport {
         &self,
         recipient: &MessageEndpoint,
         admission: Option<crate::AdmittedRequest>,
-    ) {
-        self.direct_dispatcher().push_to(recipient, admission).await;
+    ) -> Option<String> {
+        self.direct_dispatcher().push_to(recipient, admission).await
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
@@ -531,14 +531,18 @@ impl DirectDispatcher {
         &'a self,
         recipient: &'a MessageEndpoint,
         admission: Option<crate::AdmittedRequest>,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
         Box::pin(async move {
             match self.recipient_seat(recipient).await {
-                Ok(Some((node, pane))) => self.push_node(&node, Some(&pane), admission).await,
-                Ok(None) => {}
+                Ok(Some((node, pane))) => {
+                    self.push_node(&node, Some(&pane), admission).await;
+                    Some(node)
+                }
+                Ok(None) => None,
                 Err(error) => {
                     tracing::debug!(%error, "Could not read the direct delivery seat");
                     self.retry_recipient(recipient, admission);
+                    None
                 }
             }
         })

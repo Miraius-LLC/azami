@@ -1281,7 +1281,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             compatibility: "expired",
             stage: "unknown",
             detail: None,
-            unoffered_node: None,
+            unoffered: false,
             awaiting_outcome: None,
         },
         "the sender sees expiry even before a cleanup transaction runs"
@@ -1302,7 +1302,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             compatibility: "received",
             stage: "handed_off",
             detail: None,
-            unoffered_node: None,
+            unoffered: false,
             awaiting_outcome: None,
         },
         "positive evidence takes precedence over expiry"
