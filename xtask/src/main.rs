@@ -851,7 +851,13 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
     DependencyRule {
         crates: &["azami-plugin-herdr"],
         row: "plugins/",
-        allowed: Some(&["packages/plugin"]),
+        allowed: Some(&["packages/plugin", "tests/e2e"]),
+    },
+    // The independent test harness uses Azami through its executable.
+    DependencyRule {
+        crates: &["azami-e2e"],
+        row: "tests/e2e",
+        allowed: Some(&[]),
     },
     // Workspace tooling is outside the product dependency table.
     DependencyRule {
@@ -1094,6 +1100,7 @@ mod tests {
             ("azami-cli", "azami-server"),
             ("azami-cli", "azami-storage"),
             ("azami-core", "azami-plugin-herdr"),
+            ("azami-e2e", "azami-storage"),
             ("azami-plugin-herdr", "azami-core"),
             ("azami-plugin", "azami-formation"),
         ]);
@@ -1106,6 +1113,7 @@ mod tests {
                 "Workspace rule apps/cli forbids azami-cli -> azami-server.",
                 "Workspace rule apps/cli forbids azami-cli -> azami-storage.",
                 "Workspace rule packages/core forbids azami-core -> azami-plugin-herdr.",
+                "Workspace rule tests/e2e forbids azami-e2e -> azami-storage.",
                 "Workspace rule packages/plugin forbids azami-plugin -> azami-formation.",
                 "Workspace rule plugins/ forbids azami-plugin-herdr -> azami-core.",
             ]
@@ -1362,6 +1370,7 @@ edition = "2024"
             ("azami-protocol", "azami-formation"),
             ("azami-core", "azami-plugin"),
             ("azami-plugin-herdr", "azami-plugin"),
+            ("azami-plugin-herdr", "azami-e2e"),
             ("azami-server", "azami-application"),
             ("azami-server", "azami-config"),
             ("azami-application", "azami-formation"),
