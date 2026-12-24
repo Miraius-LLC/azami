@@ -1891,7 +1891,7 @@ async fn verify_herdr_coordinator(
             fixture,
             pane,
             "HERDR-COORDINATOR-SENT",
-            &["message", "list", "--sent", "--team", team_id],
+            &["message", "list", "--team", team_id],
         )
         .await;
     herdr
