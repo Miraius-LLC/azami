@@ -47,9 +47,10 @@ azami node add SERVER --config /absolute/path/worker.toml
 Relative sockets in that file remain relative to its directory. Relative
 socket environment values are resolved from the installation directory.
 The absolute socket is saved, so later logins do not require exports. The
-Worker waits with its existing backoff if Herdr starts later, and reconnects
-when Herdr returns at the same socket. A different socket requires uninstall
-and install with the intended selection; enrollment and receipts remain.
+Worker keeps retrying its saved, approved socket if Herdr is unavailable
+at login. Seats and delivery recover when Herdr starts at that socket,
+without restarting the Worker. A different socket requires uninstall and
+install with the intended selection; enrollment and receipts remain.
 
 Install preserves the invoked executable entry, including a Homebrew
 symlink. To choose a different executable explicitly:

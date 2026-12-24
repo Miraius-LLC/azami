@@ -46,8 +46,9 @@ conflicts. Inspect and resolve them yourself; Azami never adopts them.
 
 The unit runs the selected absolute executable entry through `/usr/bin/env -i`
 with the saved non-secret allowlist. It neither starts Herdr nor installs
-hooks. Keep the same XDG_RUNTIME_DIR used by your foreground Worker. Herdr
-may start later: the Worker keeps its existing backoff/reconnection loop.
+hooks. Keep the same XDG_RUNTIME_DIR used by your foreground Worker. If
+Herdr is unavailable when the service starts, the Worker retries its saved,
+approved socket. Seats and delivery recover when Herdr starts at that socket.
 There is no crash respawn; inspect the failure and explicitly restart.
 
 ## Inspect and replace a build

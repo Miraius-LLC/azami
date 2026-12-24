@@ -4031,9 +4031,7 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let managed_plan = worker_service::managed_plan(language)
-                .await
-                .map_err(Failure::Service)?;
+            let managed_plan = worker_service::managed_plan(language).map_err(Failure::Service)?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let adapter_endpoint = if let Some(plan) = &managed_plan {
                 plan.environment
