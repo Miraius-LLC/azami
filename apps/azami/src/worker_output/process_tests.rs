@@ -88,8 +88,9 @@ fn invocation_child() {
         language: Language::English,
         language_option: None,
         command: Ok(Some(azami_cli::Command::Worker {
-            config: Some("worker.toml".into()),
-            action: azami_cli::WorkerCommand::Start,
+            action: azami_cli::WorkerCommand::Start {
+                config: Some("worker.toml".into()),
+            },
         })),
         json: true,
     });

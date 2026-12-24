@@ -103,14 +103,12 @@ publishes Linux and macOS archives.
    the CA certificate from the Server administrator and follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no additional setup.
-2. Replace `https://server.example.com:7420` in both commands with your
-   Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
-   requesting terminal. The approving terminal uses the authority configured
-   for that HTTPS origin. Run
-   `azami node add https://server.example.com:7420`. Ask the
-   Operator to run `azami approve https://server.example.com:7420` and compare
-   the origin and verification phrase with your live terminal. Keep the
-   code and phrase out of shell history.
+2. Unset any inherited `AZAMI_TOKEN` in the requesting terminal. Run
+   `azami node add https://server.example.com:7420` with your Server's
+   verified HTTPS origin. Ask the Server administrator to approve the
+   request from the Server host using the
+   [live approval procedure](../getting-started.md#register-with-a-live-approval-code).
+   Keep the code and phrase out of shell history.
 3. Run `azami worker start` in that pane and leave it running. To restart it,
    run the same command with the saved enrollment.
 4. In a dedicated pane in the same Windows Herdr session, run
@@ -373,8 +371,8 @@ in any foreground terminal.
 Azami starts a private listener and closes it with the terminal session.
 Herdr is optional for launch. Azami currently uses Herdr observation to
 route Messages to this listener, including while a Codex turn is active.
-If an external `SIGSTOP` leaves Codex's display or input modes active, run
-`reset` when you return to the shell.
+When the Codex job is suspended, Azami restores the shell's terminal modes.
+Use `fg` to resume the same job in an interactive shell with job control.
 
 ## Start a fresh Claude Code conversation in the same terminal
 
@@ -445,7 +443,8 @@ Open Picker from a vacant agent window on a machine with an active Worker
 enrollment. Picker uses that window for the coordinator. The default list
 shows windows in the same workspace and repository, including linked
 worktrees, in tab order. Press L to cycle through other locations and R
-to refresh activity and available seats. Opening from a seated window
+to refresh activity and available seats. **Turn complete** marks a finished
+response and is distinct from **idle**. Opening from a seated window
 shows its Team name and Role. If the invoking
 directory has a valid `formation.toml`, Picker loads it. Press F to choose
 another [Formation TOML](../formation-file.md#minimal-example) and N to name

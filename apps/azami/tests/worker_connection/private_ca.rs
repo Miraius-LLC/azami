@@ -120,7 +120,11 @@ impl Drop for Server {
 }
 
 fn azami_command(home: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_azami"));
+    azami_command_at(home, Path::new(env!("CARGO_BIN_EXE_azami")))
+}
+
+fn azami_command_at(home: &Path, executable: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
     command
         .env_clear()
         .env("HOME", home)
@@ -154,6 +158,15 @@ fn success(output: Output) -> Value {
 
 #[tokio::test]
 async fn local_server_restarts_then_stops_through_its_deployment_socket() {
+    exercise_local_server_restart(false).await;
+}
+
+#[tokio::test]
+async fn local_server_refuses_restart_without_an_executable_and_uses_the_replacement() {
+    exercise_local_server_restart(true).await;
+}
+
+async fn exercise_local_server_restart(replace_executable: bool) {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let path = scratch.path().join("server");
     let (ports, config, _) = server_fixture(&path, &FixtureCa::new(), false).await;
@@ -164,10 +177,23 @@ async fn local_server_restarts_then_stops_through_its_deployment_socket() {
         command.args(["server", verb, "--config"]).arg(deployment);
         command
     };
-    let mut server = command("start", &config)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let launch_path = scratch.path().join("installed-azami");
+    let marker = scratch.path().join("replacement-started");
+    let mut start = if replace_executable {
+        fs::copy(env!("CARGO_BIN_EXE_azami"), &launch_path).unwrap();
+        let mut command = azami_command_at(scratch.path(), &launch_path);
+        command.env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"));
+        command.env("FIXTURE_MARKER", &marker);
+        let mut start = Command::from(command);
+        start
+            .kill_on_drop(true)
+            .args(["server", "start", "--config"])
+            .arg(&config);
+        start
+    } else {
+        command("start", &config)
+    };
+    let mut server = start.stdout(Stdio::null()).spawn().unwrap();
     let wait_for_ready = |previous: Option<Vec<u8>>| {
         let command = &command;
         let config = &config;
@@ -205,12 +231,44 @@ async fn local_server_restarts_then_stops_through_its_deployment_socket() {
             .success()
     );
     assert_eq!(fs::read(&instance).unwrap(), first);
+    if replace_executable {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::remove_file(&launch_path).unwrap();
+        let refused = command("restart", &config).output().await.unwrap();
+        assert!(!refused.status.success(), "{refused:?}");
+        let diagnostic: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "server_restart_unavailable");
+        assert_eq!(
+            diagnostic["next_commands"],
+            serde_json::json!([format!("azami server show --config '{}'", config.display())])
+        );
+        assert_eq!(fs::read(&instance).unwrap(), first);
+        assert!(
+            command("show", &config)
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+
+        // Mark when the new image starts serving, separately from a version probe.
+        fs::write(
+            &launch_path,
+            "#!/bin/sh\nif [ \"$1\" = server ]; then printf 'replacement\\n' > \"$FIXTURE_MARKER\"; fi\nexec \"$FIXTURE_AZAMI\" \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&launch_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let restarted = success(command("restart", &config).output().await.unwrap());
     assert_eq!(
         restarted["result"],
         serde_json::json!({"action":"restart","status":"accepted"})
     );
     let next = wait_for_ready(Some(first)).await;
+    if replace_executable {
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "replacement\n");
+    }
     assert!(server.try_wait().unwrap().is_none());
     assert_eq!(fs::read(&instance).unwrap(), next);
     let stopped = success(command("stop", &config).output().await.unwrap());

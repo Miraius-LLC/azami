@@ -21,10 +21,12 @@ disable-model-invocation: true
   recovery instructions returned by Azami and keep the original Command ID
   when checking whether a prior action completed.
 - Run `azami node show` and compare the saved adapter socket with the
-  socket of the Herdr session containing the pane. For a first installation,
-  set `AZAMI_WORKER_PROVIDER_SOCKET` to the intended socket when running
-  `azami node add SERVER`. To change the socket saved by an existing service,
-  run `azami node delete` first, then install with the new socket.
-  Receipts are retained. The Node needs a new approval.
+  socket of the Herdr session containing the pane. With Herdr enabled,
+  a new service uses the absolute `socket` in `[plugins.herdr.worker]`,
+  then `[worker].provider_socket` in the deployment file, then the
+  discoverable default. To change the saved socket, set
+  `[plugins.herdr.worker].socket` in the trusted user configuration, start
+  Herdr at the new socket, and run `azami worker restart`. Verify the
+  selected socket with `azami node show`.
 - In a seated stock Codex pane, avoid `/clear`. Herdr may still report the
   old conversation until the next turn, which can delay deliveries.

@@ -544,13 +544,19 @@ older development builds may still report `0.0.3-dev` but accept different synta
 
 | Object | Operations |
 | --- | --- |
-| `team` | create, show, close, list; coordinator or Operator abandon-input |
+| `team` | create, show, rename, close, list |
 | `member` | show, list, add, delete, move |
 | `task` | list, create, write, read, wait, close, cancel |
 | `pane` | list |
 | `skills` | show; install, status, uninstall for human maintenance |
 
 `azami help OBJECT` and `azami OBJECT --help` show the same local help.
+
+When the Server cannot confirm input after the delivery lease and grace
+period, it records the outcome as unknown and notifies the original sender.
+Use `azami team show` to inspect Task delivery and `azami message list` to
+inspect sent Messages. A late Receipt can supply evidence without repeating
+the input.
 `azami help setup` lists server, Worker, hooks, configuration and skill
 maintenance. Bare objects perform no action and return usage errors. Removed
 commands have no compatibility redirect or special migration hint.

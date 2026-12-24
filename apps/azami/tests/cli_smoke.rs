@@ -662,12 +662,12 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
 
     for (args, environment, expected) in [
         (
-            &["--lang", "ja", "worker", "--help"][..],
+            &["--lang", "ja", "worker", "start", "--help"][..],
             "en",
             &["Worker のデプロイ設定", "--config"][..],
         ),
         (
-            &["--lang", "en", "worker", "--help"][..],
+            &["--lang", "en", "worker", "start", "--help"][..],
             "ja",
             &["Read Worker deployment settings", "--config"][..],
         ),
@@ -2978,7 +2978,7 @@ fn noninteractive_operator_reports_an_unsafe_saved_store() {
 
 #[cfg(unix)]
 #[test]
-fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
+fn worker_start_rejects_invalid_timing_before_using_credentials() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let fixture = ServerConfigFixture::new("worker-invalid-timing");
@@ -2991,11 +2991,11 @@ fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
         .tempdir_in("/tmp")
         .unwrap();
     {
-        let action = ["start"];
+        let action = ["worker", "start", "--config", "worker.toml"];
         let output = fixture
             .azami()
             .env("XDG_RUNTIME_DIR", runtime.path())
-            .args(["--json", "worker", "--config", "worker.toml"])
+            .arg("--json")
             .args(action)
             .stdin(std::process::Stdio::null())
             .output()
@@ -6078,27 +6078,31 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[cfg(feature = "bundled-herdr")]
-    async fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
-        member_report_contract(
-            ServerFixture::new("reoffer"),
-            Addition::ReofferFailure,
-            None,
-        )
-        .await;
+    fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("reoffer"),
+                Addition::ReofferFailure,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[cfg(feature = "bundled-herdr")]
-    async fn unscoped_create_reconciliation_requires_the_original_delivery() {
-        member_report_contract(
-            ServerFixture::new("create-reconciliation"),
-            Addition::ReconcileCreate,
-            None,
-        )
-        .await;
+    fn unscoped_create_reconciliation_requires_the_original_delivery() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("create-reconciliation"),
+                Addition::ReconcileCreate,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]

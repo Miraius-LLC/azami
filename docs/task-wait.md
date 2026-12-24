@@ -26,10 +26,10 @@ If your HOME is writable by other users, set `XDG_STATE_HOME` to a safe absolute
 path outside HOME to restore automatic continuation. Use a directory you own
 whose path cannot be changed by other users. An older Server can also cause a
 Report to repeat. A new conversation with a new seat binding starts
-from the beginning. Use `--after=0` to replay from the beginning without
-updating the saved position, including after a restart that restores the
-binding. An explicit `--after` continues independently of the local
-position. JSON still returns `result.next_cursor` for explicit continuation.
+from the beginning. Use `azami task wait --after 0` to replay from the
+beginning without updating the saved position, including after a restart
+that restores the binding. An explicit `--after` continues independently
+of the local position. JSON still returns `result.next_cursor`.
 
 An empty Team can wait for new work. A timeout reports what the last check
 found and gives the same wait command and a Task list in `next_commands`.
@@ -44,6 +44,9 @@ Use matching CLI and Server builds to continue.
 
 Supply explicit Task IDs from any verified seat authorized to read their
 Reports. Use `--team` to narrow a multi-seat caller.
+Use `azami task wait TASK_ID --after 0` to start from the beginning of
+the named Task's Report history with the selected filter. Pass the
+returned cursor to the next wait to continue.
 
 ```sh
 azami --json task wait 'task:a' 'task:b' --team 'run:work' --timeout 300
