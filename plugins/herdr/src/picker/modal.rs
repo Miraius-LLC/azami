@@ -13,7 +13,7 @@ pub struct CloseReview<'a> {
     pub open_tasks: u64,
     pub tasks: Vec<OpenTask<'a>>,
     pub unresolved_input: Option<&'a str>,
-    pub correction: Option<&'a [String]>,
+    pub seats_changed: bool,
 }
 
 pub struct OpenTask<'a> {
@@ -25,8 +25,13 @@ pub struct OpenTask<'a> {
 pub enum Close<'a> {
     Review(CloseReview<'a>),
     Unavailable,
-    Finished(Option<bool>, &'a [String]),
-    Refused(&'a str, &'a [String]),
+    Finished {
+        reported: Option<bool>,
+        pending: &'a [String],
+        no_window: &'a [String],
+        capacity: &'a [String],
+    },
+    Refused(&'a str),
     Unknown(&'a str),
 }
 
@@ -248,7 +253,7 @@ impl Close<'_> {
                     if let Some(delivery) = review.unresolved_input {
                         lines.push(t("herdr-picker-close-input"));
                         lines.push(delivery.into());
-                    } else if review.open_tasks == 0 && review.correction.is_none() {
+                    } else if review.open_tasks == 0 && !review.seats_changed {
                         lines.push(t("herdr-picker-close-blocked"));
                     }
                     lines.extend(command);
@@ -272,12 +277,8 @@ impl Close<'_> {
                         .map_or_else(|| t("herdr-picker-close-task-unavailable"), str::to_owned);
                     lines.push(format!("{}  {summary}  ·  {state}", task.role));
                 }
-                if let Some(roles) = review.correction {
+                if review.seats_changed {
                     lines.push(t("herdr-picker-close-seats-changed"));
-                    if !roles.is_empty() {
-                        lines.push(t("cli-team-close-correction-unconfirmed"));
-                        lines.extend(roles.iter().cloned());
-                    }
                 }
                 controls
             }
@@ -286,27 +287,36 @@ impl Close<'_> {
                 lines.extend(command);
                 "herdr-picker-close-refresh-help"
             }
-            Self::Finished(reported, roles) => {
+            Self::Finished {
+                reported,
+                pending,
+                no_window,
+                capacity,
+            } => {
                 lines.push(t("herdr-picker-close-finished"));
                 lines.push(t("herdr-picker-close-keeps-windows"));
                 if reported == Some(false) {
                     lines.push(t("cli-team-close-notice-replayed"));
                 } else if reported.is_none() {
                     lines.push(t("cli-team-close-notice-unsupported"));
-                } else if !roles.is_empty() {
-                    lines.push(t("cli-team-close-unconfirmed"));
-                    lines.extend(roles.iter().cloned());
+                } else {
+                    for (key, roles) in [
+                        ("cli-team-close-unconfirmed", pending),
+                        ("cli-team-close-no-window", no_window),
+                        ("cli-team-close-capacity", capacity),
+                    ] {
+                        if !roles.is_empty() {
+                            lines.push(t(key));
+                            lines.extend(roles.iter().cloned());
+                        }
+                    }
                 }
                 "herdr-picker-close-back-help"
             }
-            Self::Refused(reason, roles) => {
+            Self::Refused(reason) => {
                 lines.push(t("herdr-picker-close-refused"));
                 lines.push(reason.into());
                 lines.extend(command);
-                if !roles.is_empty() {
-                    lines.push(t("cli-team-close-correction-unconfirmed"));
-                    lines.extend(roles.iter().cloned());
-                }
                 "herdr-picker-close-refresh-help"
             }
             Self::Unknown(command) => {

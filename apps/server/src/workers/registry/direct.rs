@@ -198,20 +198,6 @@ impl WorkerConnections {
             })
     }
 
-    pub(in crate::workers) fn has_live_direct_recipient<'a>(
-        &self,
-        mut recipient_nodes: impl Iterator<Item = &'a str>,
-    ) -> bool {
-        let nodes = self.nodes();
-        let now = Instant::now();
-        recipient_nodes.any(|node| {
-            nodes
-                .get(node)
-                .and_then(|entry| entry.connection.as_ref())
-                .is_some_and(|connection| connection.is_live(now) && connection.supports_direct())
-        })
-    }
-
     pub(in crate::workers) fn direct_windows(
         &self,
         node_id: &str,
@@ -472,13 +458,17 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
+        dispatch: &Arc<tokio::sync::Mutex<()>>,
         placements: &HashSet<String>,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
+            && Arc::ptr_eq(dispatch, &direct.dispatch)
         {
             for (id, offer) in &mut direct.offered {
-                if placements.contains(&offer.placement) {
+                if placements.contains(&offer.placement)
+                    && !azami_storage::messages::is_closing_notice(id)
+                {
                     offer.withdraw(id, &direct.sender);
                 }
             }

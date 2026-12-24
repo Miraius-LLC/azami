@@ -24,7 +24,7 @@ pub enum MessageNotice {
 
 pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
-const DEADLINE_MS: i64 = 300_000;
+pub(super) const DEADLINE_MS: i64 = 300_000;
 
 /// Compatibility reason for expired legacy notices that can still be delivered directly.
 pub const LEGACY_EXPIRED_WAITING: &str = "The Message is waiting for the recipient window.";
@@ -1035,6 +1035,7 @@ impl Storage {
                      LEFT JOIN azami_direct_deliveries d ON d.delivery_id = n.delivery_id
                      LEFT JOIN azami_delivery_seats s ON s.team_id = n.team_id AND s.member_id = n.member_id
                      WHERE n.node_id = $1 AND n.state = 'pending'
+                       AND (m.command_id IS NULL OR m.command_id NOT LIKE 'team-close-notice:%')
                        AND (d.delivery_id IS NULL OR (d.state = 'waiting'
                            AND (d.offer_route = 'legacy'
                                OR (d.offer_route IS NULL AND (NOT $2 OR s.window_id IS NULL)))))

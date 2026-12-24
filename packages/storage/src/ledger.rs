@@ -454,13 +454,19 @@ impl Clone for LedgerEvent {
     }
 }
 
-/// The seat that was present when a closure announcement was registered.
-#[derive(Clone, Debug)]
-pub struct ClosureRecipient {
-    pub member: MemberId,
-    pub role: String,
-    placement: String,
-    pub node_id: String,
+/// The notice rendered for the placements closed by an End command.
+pub struct ClosingNotice<'a> {
+    pub confirmed_seating_revision: Option<u64>,
+    pub render: &'a (dyn Fn(&Run) -> Option<String> + Sync),
+    pub details: &'a std::sync::Mutex<Option<ClosingNoticeDetails>>,
+}
+
+/// Immediate registration results for a fresh Team close.
+#[derive(Default)]
+pub struct ClosingNoticeDetails {
+    pub pending: Vec<String>,
+    pub no_window: Vec<String>,
+    pub capacity: Vec<String>,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -1087,7 +1093,8 @@ impl Storage {
         actor: &SeatingActor,
         expected: Option<&SeatBinding>,
         admission: Option<MemberWriteAdmission<'_>>,
-        announced: Option<&[ClosureRecipient]>,
+
+        notice: Option<ClosingNotice<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if entry.event.transition != RunTransition::End
             || !matches!(
@@ -1108,132 +1115,14 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: None,
-                announced,
+
+                notice,
             },
             || Ok(()),
             admission,
             None,
         )
         .await
-    }
-
-    /// Use the End rules before recording the notices for a pending closure.
-    ///
-    /// # Errors
-    /// Rejects a changed seat, unfinished work, or a failed Ledger write.
-    pub async fn register_run_end_notices(
-        &self,
-        entry: &NewLedgerEvent,
-        actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
-        confirmed_seating_revision: Option<u64>,
-        mut render: impl FnMut(&Run) -> Option<String> + Send,
-        admission: Option<MemberWriteAdmission<'_>>,
-    ) -> Result<Option<Vec<ClosureRecipient>>, LedgerError> {
-        let command = entry
-            .command_id
-            .as_deref()
-            .ok_or(LedgerError::InvalidCommand)?;
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            if recorded_range(tx.connection(), command).await?.is_some() {
-                return Ok(None);
-            }
-            if let (Some(binding), Some(admission)) = (expected, admission.as_ref()) {
-                crate::workers::require_worker_on_connection(
-                    tx.connection(),
-                    &binding.node_id,
-                    admission.credential.0,
-                    admission.credential.1,
-                )
-                .await?;
-                (admission.confirm_live)()?;
-            }
-            let history = tx.0.current_writer_history(&entry.event.run).await?;
-            let run = history.projection()?;
-            validate_end_actor(run, actor, expected)?;
-            if let Some(confirmed) = confirmed_seating_revision
-                && u64::try_from(run.seating_revision_snapshot().0).ok() != Some(confirmed)
-            {
-                return Err(LedgerError::ClosureSeatsChanged);
-            }
-            apply_single(run.clone(), entry)?;
-            let run = run.clone();
-            let recipients = closure_recipients(&mut tx, &run).await?;
-            if let Some(body) = render(&run) {
-                let messages = recipients
-                    .iter()
-                    .map(|seat| (seat.member.clone(), body.clone()))
-                    .collect();
-                let notice = format!("team-close:advance:{command}");
-                messages::try_formation_notices(&mut tx, &notice, &run, messages).await?;
-            }
-            if let Some(admission) = admission {
-                (admission.confirm_live)()?;
-            }
-            Ok(Some(recipients))
-        }
-        .await;
-        tx.finish(result).await
-    }
-
-    /// Correct previously registered announcements for a refused Team closure.
-    /// Returns the recipients of corrections and the original roles that could not be reached.
-    ///
-    /// # Errors
-    /// Returns a Ledger failure when the still-active Team cannot be read or updated.
-    pub async fn cancel_run_end_notices(
-        &self,
-        team: &RunId,
-        command: &str,
-        recipients: &[ClosureRecipient],
-        render: impl FnOnce(&Run) -> Option<String> + Send,
-    ) -> Result<(Vec<ClosureRecipient>, Vec<String>), LedgerError> {
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            if recorded_range(tx.connection(), command).await?.is_some() {
-                return Ok((Vec::new(), Vec::new()));
-            }
-            let history = tx.0.current_writer_history(team).await?;
-            let run = history.projection()?.clone();
-            let current = if run.is_ended() {
-                Vec::new()
-            } else {
-                closure_recipients(&mut tx, &run).await?
-            };
-            let mut registered = Vec::new();
-            let mut unreachable = Vec::new();
-            let advance = format!("team-close:advance:{command}");
-            for original in recipients {
-                let possibly_handed_off =
-                    messages::retract_formation_notice(&mut tx, &advance, &original.member).await?;
-                if possibly_handed_off {
-                    if current.iter().any(|seat| {
-                        seat.member == original.member && seat.placement == original.placement
-                    }) {
-                        registered.push(original.clone());
-                    } else {
-                        unreachable.push(original.role.clone());
-                    }
-                }
-            }
-            if let Some(body) = render(&run) {
-                let messages = registered
-                    .iter()
-                    .map(|seat| (seat.member.clone(), body.clone()))
-                    .collect();
-                messages::try_formation_notices(
-                    &mut tx,
-                    &format!("team-close:cancel:{command}"),
-                    &run,
-                    messages,
-                )
-                .await?;
-            }
-            Ok((registered, unreachable))
-        }
-        .await;
-        tx.finish(result).await
     }
 
     /// Records a reasoned cancellation through the Run management transaction.
@@ -1276,7 +1165,8 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: None,
-                announced: None,
+
+                notice: None,
             },
             || Ok(()),
             admission,
@@ -1346,7 +1236,8 @@ impl Storage {
                 actor,
                 expected,
                 confirm_lease: Some(&confirm_lease),
-                announced: None,
+
+                notice: None,
             },
         )
         .await
@@ -3684,7 +3575,8 @@ enum CommandWrite<'a> {
         actor: &'a SeatingActor,
         expected: Option<&'a SeatBinding>,
         confirm_lease: Option<InputLeaseCheck<'a>>,
-        announced: Option<&'a [ClosureRecipient]>,
+
+        notice: Option<ClosingNotice<'a>>,
     },
 }
 
@@ -3838,30 +3730,6 @@ fn validate_end_actor(
 fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError> {
     apply_command_event(&mut run, entry)?;
     Ok(run)
-}
-
-async fn closure_recipients(
-    tx: &mut LedgerWriteTx,
-    run: &Run,
-) -> Result<Vec<ClosureRecipient>, LedgerError> {
-    enrolled_seats::current_team_seats(&mut tx.0, run.id())
-        .await?
-        .into_iter()
-        .map(|seat| {
-            let member = MemberId(seat.member_id);
-            let role = run
-                .member_role(&member)
-                .ok_or(LedgerError::InvalidEvent)?
-                .0
-                .clone();
-            Ok(ClosureRecipient {
-                member,
-                role,
-                placement: seat.placement_event_id,
-                node_id: seat.node_id,
-            })
-        })
-        .collect()
 }
 
 async fn validate_unkeyed_legacy_transition(
@@ -5015,24 +4883,30 @@ async fn project_command(
         CommandWrite::End {
             actor,
             expected,
-            announced,
+            notice,
             ..
         } => {
             let projection = projection.ok_or(LedgerError::InvalidEvent)?;
             validate_end_actor(&projection, actor, expected)?;
-            if let Some(announced) = announced {
-                let current = closure_recipients(transaction, &projection).await?;
-                let expected: HashSet<_> = announced
-                    .iter()
-                    .map(|seat| (&seat.member, &seat.placement))
-                    .collect();
-                let actual: HashSet<_> = current
-                    .iter()
-                    .map(|seat| (&seat.member, &seat.placement))
-                    .collect();
-                if expected != actual {
+            if let Some(notice) = notice {
+                if let Some(confirmed) = notice.confirmed_seating_revision
+                    && u64::try_from(projection.seating_revision_snapshot().0).ok()
+                        != Some(confirmed)
+                {
                     return Err(LedgerError::ClosureSeatsChanged);
                 }
+                let ended = apply_single(projection.clone(), first)?;
+                if let Some(body) = (notice.render)(&projection) {
+                    let command = first
+                        .command_id
+                        .as_deref()
+                        .ok_or(LedgerError::InvalidCommand)?;
+                    let details =
+                        messages::try_closing_notices(transaction, command, &projection, &body)
+                            .await?;
+                    *notice.details.lock().expect("closure notice details") = Some(details);
+                }
+                return Ok(ended);
             }
             let outcome = apply_single(projection, first);
             if let Some((check, admitted_at, deadline, now)) = lease

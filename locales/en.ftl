@@ -1213,8 +1213,9 @@ cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
 
 
-cli-team-close-unconfirmed = Notice handoff unconfirmed for these seats
-cli-team-close-correction-unconfirmed = Correction notice handoff unconfirmed for these seats
+cli-team-close-unconfirmed = Closure notice awaiting delivery (receipt unconfirmed) for
+cli-team-close-no-window = Closure notice cannot be delivered without a verified window for
+cli-team-close-capacity = Closure notice could not be recorded due to storage capacity for
 cli-team-close-notice-replayed = The Team is closed. Individual seat notice outcomes are unknown.
 cli-team-close-notice-unsupported = This Server does not support seat notices, so none were sent.
 cli-error-closure-seats-changed = The Team seats changed. Review the closure again.
@@ -1237,8 +1238,7 @@ formation-notice-member-role = Your role is { $role }.
 formation-notice-member-coordinator = Your coordinator is { $coordinator }.
 formation-notice-member-wait = Wait for work from the coordinator. No reply needed.
 formation-notice-member-separator = { " " }
-formation-notice-closure = Team { $team } will close. Your seat will be removed, and this conversation will stay open. No reply needed.
-formation-notice-closure-canceled = Team { $team } will stay open. The closure was canceled. No reply needed.
+formation-notice-closure = Team { $team } has closed. Your seat was removed, and this conversation stays open. No reply needed.
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
 cli-message-notice-short-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.

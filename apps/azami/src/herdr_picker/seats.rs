@@ -396,7 +396,7 @@ impl Team {
 pub(super) struct ClosureReview {
     pub(super) status: ReadRunStatusResponse,
     pub(super) command: String,
-    pub(super) previous_correction: Option<Vec<String>>,
+    pub(super) seats_changed: bool,
 }
 
 impl ClosureReview {
@@ -414,12 +414,12 @@ impl ClosureReview {
         Some(Self {
             status,
             command: azami_cli::team_close_command_id(None),
-            previous_correction: None,
+            seats_changed: false,
         })
     }
 
     pub(super) fn can_close(&self) -> bool {
-        self.previous_correction.is_none() && self.status.close_ready == Some(true)
+        !self.seats_changed && self.status.close_ready == Some(true)
     }
 }
 

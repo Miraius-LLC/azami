@@ -7,7 +7,6 @@ pub mod team_messages;
 
 pub use azami_protocol::SeatingIntentVersion;
 
-pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
 pub use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
 use std::{
@@ -519,39 +518,6 @@ fn delivery_input_lease_detail(error: &ConnectError) -> Option<i64> {
         let detail = DeliveryInputLeaseActive::decode_from_slice(&bytes).ok()?;
         (detail.abandon_after_unix_ms > 0).then_some(detail.abandon_after_unix_ms)
     })
-}
-
-/// A Team closure failed, with any known gaps in the correction notices.
-#[derive(Debug, thiserror::Error)]
-#[error("{error}")]
-pub struct TeamCloseError {
-    pub error: ClientError,
-    pub unconfirmed_correction_roles: Vec<String>,
-}
-
-pub(crate) fn closure_notice_refusal(error: &ConnectError) -> Vec<String> {
-    use azami_protocol::azami::v1::ClosureNoticeRefusal;
-    error
-        .details
-        .iter()
-        .find_map(|detail| {
-            if detail.type_url != ClosureNoticeRefusal::FULL_NAME
-                && detail.type_url != ClosureNoticeRefusal::TYPE_URL
-            {
-                return None;
-            }
-            let value = detail.value.as_ref()?;
-            let bytes = STANDARD_NO_PAD
-                .decode(value)
-                .or_else(|_| STANDARD.decode(value))
-                .ok()?;
-            Some(
-                ClosureNoticeRefusal::decode_from_slice(&bytes)
-                    .ok()?
-                    .unconfirmed_correction_roles,
-            )
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -2551,44 +2517,18 @@ impl Client {
 
     /// End a Run as its Operator.
     pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
-        self.end_run_with_notices(request)
-            .await
-            .map_err(|failure| failure.error)
-    }
-
-    /// End a Run and retain any notice details on refusal.
-    pub async fn end_run_with_notices(
-        &self,
-        request: EndRunRequest,
-    ) -> Result<EndRunResponse, TeamCloseError> {
-        let mut client = self.clone();
-        if request.closure_notice_language.is_some() {
-            client.unary_budget += azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
-        }
-        let corrections = Mutex::new(Vec::new());
-        let result = client
-            .formation_unary(
-                ReplayPolicy::Mutation,
-                None,
-                |error| {
-                    *corrections.lock().expect("Team close notice details") =
-                        closure_notice_refusal(&error);
-                    self.classify_ledger_write_rpc_error(error, false)
-                },
-                async |client, options| {
-                    client
-                        .end_run_with_options(request.clone(), options)
-                        .await
-                        .map(|response| response.into_owned())
-                },
-            )
-            .await;
-        result.map_err(|error| TeamCloseError {
-            error,
-            unconfirmed_correction_roles: corrections
-                .into_inner()
-                .expect("Team close notice details"),
-        })
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            None,
+            |error| self.classify_ledger_write_rpc_error(error, false),
+            async |client, options| {
+                client
+                    .end_run_with_options(request.clone(), options)
+                    .await
+                    .map(|response| response.into_owned())
+            },
+        )
+        .await
     }
 
     /// Record work for an assignee through the authenticated coordinator's session.

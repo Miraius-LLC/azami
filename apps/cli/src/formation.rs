@@ -135,26 +135,9 @@ pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<S
 
 /// Keep the immutable Team and command ID in Team close recovery guidance.
 pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
-    team_close_notice_failure(
-        azami_client::TeamCloseError {
-            error,
-            unconfirmed_correction_roles: Vec::new(),
-        },
-        run,
-        command_id,
-    )
-}
-
-/// Keep the original closure refusal and the seats whose corrections are unconfirmed.
-pub fn team_close_notice_failure(
-    failure: azami_client::TeamCloseError,
-    run: &str,
-    command_id: &str,
-) -> Failure {
     Failure::RunEnd {
-        error: Box::new(failure.error),
+        error: Box::new(error),
         command_id: command_id.into(),
-        unconfirmed_correction_roles: failure.unconfirmed_correction_roles,
         inspect_command: status_command(run),
         retry_command: format!(
             "azami team close {} --command-id={}",
@@ -251,13 +234,29 @@ pub fn write_run_end_notice_result(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    let missing = &result.unconfirmed_notice_roles;
+    let roles = [
+        (
+            "unconfirmed_notice_roles",
+            "cli-team-close-unconfirmed",
+            &result.unconfirmed_notice_roles,
+        ),
+        (
+            "notice_roles_without_window",
+            "cli-team-close-no-window",
+            &result.notice_roles_without_window,
+        ),
+        (
+            "notice_roles_over_capacity",
+            "cli-team-close-capacity",
+            &result.notice_roles_over_capacity,
+        ),
+    ];
     let notice_message = match result.closure_notices_reported {
         Some(true) => None,
         Some(false) => Some(("replayed", "cli-team-close-notice-replayed")),
         None => Some(("unsupported", "cli-team-close-notice-unsupported")),
     };
-    if missing.is_empty() && notice_message.is_none() {
+    if roles.iter().all(|(_, _, roles)| roles.is_empty()) && notice_message.is_none() {
         return write_run_end_result(output, &result.run_id, command_id, json, language);
     }
     if json {
@@ -265,7 +264,11 @@ pub fn write_run_end_notice_result(
         if let Some((status, _)) = notice_message {
             body["closure_notice_status"] = status.into();
         } else {
-            body["unconfirmed_notice_roles"] = serde_json::json!(missing);
+            for (field, _, roles) in roles {
+                if !roles.is_empty() {
+                    body[field] = serde_json::json!(roles);
+                }
+            }
         }
         return write_json(output, &serde_json::json!({"result": body}))
             .map_err(Failure::OutputFailed);
@@ -276,10 +279,13 @@ pub fn write_run_end_notice_result(
     {
         return writeln!(output, "{message}").map_err(Failure::OutputFailed);
     }
-    let label = render_run_message(language, "cli-team-close-unconfirmed", &[])
-        .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
-    for role in missing {
-        writeln!(output, "{label} {}", role.escape_debug()).map_err(Failure::OutputFailed)?;
+    for (_, key, roles) in roles {
+        if let Some(label) = render_run_message(language, key, &[]) {
+            for role in roles {
+                writeln!(output, "{label} {}", role.escape_debug())
+                    .map_err(Failure::OutputFailed)?;
+            }
+        }
     }
     Ok(())
 }
@@ -3891,14 +3897,14 @@ impl RunSubcommand {
                 let id = team_close_command_id(command_id.as_deref());
                 let run = run.ok_or(Failure::InvalidArguments)?;
                 let result = client
-                    .end_run_with_notices(EndRunRequest {
+                    .end_run(EndRunRequest {
                         run_id: run.clone(),
                         command_id: id.clone(),
                         closure_notice_language: Some(language.tag().into()),
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| team_close_notice_failure(error, &run, &id))?;
+                    .map_err(|error| team_close_failure(error, &run, &id))?;
                 return write_run_end_notice_result(output, &result, &id, json, language)
                     .map(|()| None);
             }

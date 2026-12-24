@@ -184,7 +184,7 @@ pub(super) async fn close_from_picker(
     language: Language,
 ) -> Result<azami_client::EndRunResponse, Failure> {
     let mut binding = Some(origin.clone());
-    let deadline = deadline().await? + azami_client::TEAM_CLOSE_NOTICE_WAIT;
+    let deadline = deadline().await?;
     let proof = prepare_entry(
         selector,
         Intent::TeamClose,
@@ -212,11 +212,9 @@ pub(super) async fn close_from_picker(
         ..Default::default()
     };
     let result = proof
-        .execute_team_close(command.into())
+        .execute(command.into())
         .await
-        .map_err(|failure| {
-            azami_cli::team_close_notice_failure(failure, &selected.run, command_id)
-        })?;
+        .map_err(|failure| azami_cli::team_close_failure(failure, &selected.run, command_id))?;
     match result {
         WireResult::ClosedTeam(result) if result.run_id == selected.run => Ok(*result),
         _ => Err(Failure::MemberConnection(ClientError::OutcomeUnknown)),
@@ -1282,13 +1280,9 @@ pub(super) async fn dispatch_team_mutation(
             azami_cli::team_rename_failure(error, &selected.run, &id, false).for_member(&selected)
         })?
     } else {
-        prepared
-            .execute_team_close(request)
-            .await
-            .map_err(|error| {
-                azami_cli::team_close_notice_failure(error, &selected.run, &id)
-                    .for_member(&selected)
-            })?
+        prepared.execute(request).await.map_err(|error| {
+            azami_cli::team_close_failure(error, &selected.run, &id).for_member(&selected)
+        })?
     };
     let mut output = Vec::new();
     let recorded = match result {

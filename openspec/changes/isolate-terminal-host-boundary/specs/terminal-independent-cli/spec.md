@@ -44,6 +44,12 @@ the caller and placement.
 - **THEN** Azami refuses the placement or command without a new Ledger effect
 - **AND** the existing two-tool owned MCP cannot act as the coordinator
 
+#### Scenario: A verified coordinator uses the CLI in a terminal host
+
+- **WHEN** a verified owned Codex caller seated as coordinator uses a Team or Task command in a host-managed window
+- **THEN** Azami authorizes the CLI through the same current Worker generation, launch, placement, and Role checks as in an ordinary terminal
+- **AND** the existing assigned Task list and Result are the only operations exposed by the owned MCP
+
 ### Requirement: Migrate the target inventory command for v0.0.3
 
 Azami SHALL expose verified execution targets through `azami pane list`

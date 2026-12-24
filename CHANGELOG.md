@@ -37,6 +37,8 @@
 - **Use the seated CLI in a verified Windows conversation.** The CLI uses shared Formation entry for Tasks, Team changes, Member operations, and Messages from a conversation verified by the Windows Worker.
 - **Get closure and seating results without waiting for delivery cleanup.** Team close and membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.
+- **Close a Team without waiting for notice receipt.** The Ledger records closure and its notices together. Azami then delivers the notices to the windows that held the seats when the Team closed.
+- **Use coordinator commands from owned Codex in Herdr.** A verified coordinator can create, cancel, and close Tasks and rename or close a Team from that window through the CLI.
 - **Add Members while other seats change.** Additions use the current availability of the selected Roles and windows, so unrelated seating changes no longer require a fresh plan.
 - **Create Teams when communication settings are unavailable.** Formation notices use the display language when the communication language cannot be resolved.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.

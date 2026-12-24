@@ -50,6 +50,9 @@ async fn contract(url: &str) {
     verify_stock_execute_loses_its_prepared_scope(&storage).await;
     verify_owned_message_commit_order(&storage, false).await;
     verify_owned_message_commit_order(&storage, true).await;
+    verify_owned_cli_close_authority(&storage).await;
+    verify_owned_cli_prepare_rejects_reconnect(&storage).await;
+    verify_stale_owned_close_records_no_notice(&storage).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -65,6 +68,290 @@ async fn contract(url: &str) {
         }
     }
     azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
+async fn verify_owned_cli_prepare_rejects_reconnect(storage: &Arc<Storage>) {
+    use azami_protocol::azami::v1::{
+        PrepareTeamMessage, ReportObservationsRequest, prepare_team_message::Destination,
+    };
+    use azami_storage::test_fixtures::fixture_message_preparation_count;
+
+    const SCENARIO: &str = "owned-cli-prepare-reconnect";
+    const NODE: &str = "owned-cli-prepare-reconnect-filter";
+    const REPLACEMENT: &str = "replacement-prepare-generation";
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        team,
+        subscription: _subscription,
+        ..
+    } = owned_task_fixture(storage, SCENARIO).await;
+    assert_eq!(binding.node_id, NODE);
+    let digest: [u8; 32] = Sha256::digest("Owned CLI Message during reconnect").into();
+    let intent = Intent::MessageWrite(digest);
+    let request = |generation: &str| PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        owned_generation: generation.into(),
+        payload_digest: intent.payload_digest().to_vec(),
+        message_write: PrepareTeamMessage {
+            destination: Some(Destination::OwnCoordinator(true)),
+            body_sha256: digest.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let rows = fixture_message_preparation_count(storage).await.unwrap();
+    *transport.before_message_observation_recheck.lock().unwrap() = Some(|connections| {
+        connections.connect(
+            NODE,
+            REPLACEMENT,
+            WorkerResources::default(),
+            vec![
+                azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
+            ],
+        );
+        let report: ReportObservationsRequest =
+            snapshot(REPLACEMENT, 1, vec![observed_owner("current", OLD_LAUNCH)]);
+        connections.report_observations(NODE, report).unwrap();
+    });
+    let refusal = transport
+        .prepare_formation_scope(&ctx, request(GENERATION))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refusal.message.as_deref(),
+        Some("formation_preparation_rejected")
+    );
+    assert!(
+        transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .proofs
+            .is_empty()
+    );
+    assert_eq!(
+        fixture_message_preparation_count(storage).await.unwrap(),
+        rows
+    );
+    let fresh = transport
+        .prepare_formation_scope(&ctx, request(REPLACEMENT))
+        .await
+        .unwrap();
+    assert!(fresh.headers.contains_key(FORMATION_PREPARATION_HEADER));
+}
+
+async fn verify_owned_cli_close_authority(storage: &Arc<Storage>) {
+    let scenario = "owned-cli-close";
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        credential,
+        team,
+        actor,
+        subscription: _subscription,
+        ..
+    } = owned_task_fixture(storage, scenario).await;
+    let lead_team = RunId(format!("run:{scenario}-lead"));
+    let before_lead = storage.read_run_events(&lead_team).await.unwrap();
+    let before_member = storage.read_run_events(&team).await.unwrap();
+    let request = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(Intent::TeamClose.route() as u8).into(),
+        team_id: lead_team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        owned_generation: GENERATION.into(),
+        payload_digest: Intent::TeamClose.payload_digest().to_vec(),
+        command_id: "owned-cli-close-attempt".into(),
+        ..Default::default()
+    };
+    for invalid in [
+        PrepareFormationEntryRequest {
+            owned_generation: "previous-generation".into(),
+            ..request.clone()
+        },
+        PrepareFormationEntryRequest {
+            session_id: format!("owned:codex:{NEW_LAUNCH}"),
+            ..request.clone()
+        },
+        PrepareFormationEntryRequest {
+            team_id: team.0.clone(),
+            owned_actor: actor.into(),
+            ..request.clone()
+        },
+    ] {
+        let refused = transport
+            .prepare_formation_scope(&ctx, invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.message.as_deref(),
+            Some("formation_preparation_rejected")
+        );
+    }
+    let prepared = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                team_id: team.0.clone(),
+                ..request
+            },
+        )
+        .await
+        .unwrap();
+    let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+        .to_str()
+        .unwrap();
+    let entry = transport
+        .formation_preparations
+        .lock()
+        .unwrap()
+        .inspect(proof, Instant::now())
+        .unwrap();
+    let refused = transport
+        .execute_prepared_write(
+            WireCommand::from(azami_protocol::azami::v1::EndRunRequest {
+                run_id: team.0.clone(),
+                command_id: "owned-cli-close-attempt".into(),
+                ..Default::default()
+            }),
+            &entry,
+            proof,
+            NAMED_ORIGIN,
+            &credential,
+            &axum::http::Extensions::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, connectrpc::ErrorCode::PermissionDenied);
+    assert_eq!(
+        storage.read_run_events(&lead_team).await.unwrap(),
+        before_lead
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before_member);
+}
+
+async fn verify_stale_owned_close_records_no_notice(storage: &Arc<Storage>) {
+    use azami_storage::{MemberRebind, RebindAuthority, RebindDelivery};
+
+    let scenario = "owned-cli-stale-close";
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        credential,
+        subscription: _subscription,
+        ..
+    } = owned_task_fixture(storage, scenario).await;
+    let transport = transport
+        .with_formation_notice_renderer(Some(|_, _| Some("The fixture Team is closing.".into())));
+    let team = RunId(format!("run:{scenario}-lead"));
+    let command = "owned-cli-stale-end";
+    let prepared = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(Intent::TeamClose.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                owned_generation: GENERATION.into(),
+                payload_digest: Intent::TeamClose.payload_digest().to_vec(),
+                command_id: command.into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+        .to_str()
+        .unwrap();
+    let entry = transport
+        .formation_preparations
+        .lock()
+        .unwrap()
+        .inspect(proof, Instant::now())
+        .unwrap();
+
+    let coordinator = MemberId("actor".into());
+    let replacement = SeatBinding {
+        session_id: format!("owned:codex:{NEW_LAUNCH}"),
+        ..binding.clone()
+    };
+    for (move_id, destination) in [
+        ("owned-cli-close-move-away", &replacement),
+        ("owned-cli-close-move-back", &binding),
+    ] {
+        let authority = RebindAuthority::EnrolledCoordinator {
+            origin: NAMED_ORIGIN,
+            digest: &credential,
+        };
+        let (_, placement) = storage
+            .read_rebind_placement(&team, &authority, &coordinator)
+            .await
+            .unwrap();
+        storage
+            .rebind_member_with_delivery(
+                MemberRebind {
+                    run: &team,
+                    member: &coordinator,
+                    previous_placement: &placement,
+                    destination,
+                    binding_revision: "fixture-rebind",
+                    command_id: move_id,
+                    occurred_at: 3,
+                },
+                authority,
+                RebindDelivery::OwnedManual,
+                async |_| Ok(((), Ok(None))),
+            )
+            .await
+            .unwrap();
+    }
+    let before = storage.read_run_events(&team).await.unwrap();
+    let refused = transport
+        .execute_prepared_write(
+            WireCommand::from(azami_protocol::azami::v1::EndRunRequest {
+                run_id: team.0.clone(),
+                command_id: command.into(),
+                closure_notice_language: Some("en".into()),
+                ..Default::default()
+            }),
+            &entry,
+            proof,
+            NAMED_ORIGIN,
+            &credential,
+            &axum::http::Extensions::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message.as_deref(),
+        Some("seat_binding_changed"),
+        "the old placement proof must not End the Team"
+    );
+    let recipient = MemberId("assignee".into());
+    assert_eq!(
+        storage
+            .formation_notice_status(&format!("team-close:advance:{command}"), &recipient)
+            .await,
+        "not_registered"
+    );
+    assert_eq!(
+        storage.closing_notice_status(command, &recipient).await,
+        "not_registered"
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
 }
 
 async fn verify_owned_message_commit_order(storage: &Arc<Storage>, write_first: bool) {

@@ -1517,8 +1517,15 @@ impl WorkerConnections {
     }
 
     pub(crate) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
-        self.owned_observation(binding)
-            .map(|(generation, revision, _)| (generation, revision))
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return None;
+            };
+            let launch = pane.observation.owned_codex()?;
+            (binding.session_id == launch.session())
+                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+        })
+        .flatten()
     }
 
     pub(crate) fn is_native_target(&self, binding: &SeatBinding) -> bool {
@@ -1530,30 +1537,6 @@ impl WorkerConnections {
                 == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
         })
         .unwrap_or(false)
-    }
-
-    pub(super) fn owned_observation(
-        &self,
-        binding: &SeatBinding,
-    ) -> Option<(
-        String,
-        String,
-        azami_protocol::azami::v1::ObservedTargetKind,
-    )> {
-        self.with_active_projection(&binding.node_id, |generation, projection| {
-            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
-                return None;
-            };
-            let launch = pane.observation.owned_codex()?;
-            (binding.session_id == launch.session()).then(|| {
-                (
-                    generation.to_owned(),
-                    pane.revision.opaque_token(),
-                    pane.observation.target_kind,
-                )
-            })
-        })
-        .flatten()
     }
 
     pub(super) fn owned_window_rebind(

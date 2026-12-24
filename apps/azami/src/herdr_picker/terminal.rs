@@ -378,12 +378,17 @@ fn review(
                         })
                         .collect(),
                     unresolved_input: status.close_unresolved_input.as_deref(),
-                    correction: review.previous_correction.as_deref(),
+                    seats_changed: review.seats_changed,
                 })
             }
             Closure::Unavailable => modal::Close::Unavailable,
-            Closure::Finished(reported, roles) => modal::Close::Finished(*reported, roles),
-            Closure::Refused(reason, roles) => modal::Close::Refused(reason, roles),
+            Closure::Finished(reply) => modal::Close::Finished {
+                reported: reply.closure_notices_reported,
+                pending: &reply.unconfirmed_notice_roles,
+                no_window: &reply.notice_roles_without_window,
+                capacity: &reply.notice_roles_over_capacity,
+            },
+            Closure::Refused(reason) => modal::Close::Refused(reason),
             Closure::Unknown(command) => modal::Close::Unknown(command),
         };
         let command = popup.team.as_ref().map(|team| {
@@ -570,7 +575,7 @@ mod tests {
                         has_result: false,
                     }],
                     unresolved_input: None,
-                    correction: None,
+                    seats_changed: false,
                 }),
                 command: Some(command.into()),
             };
@@ -601,7 +606,7 @@ mod tests {
                     ..Default::default()
                 },
                 command: "close-fixture".into(),
-                previous_correction: None,
+                seats_changed: false,
             },
         )));
         let catalog = super::super::product_catalog(Language::English).unwrap();

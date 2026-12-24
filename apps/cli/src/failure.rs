@@ -477,7 +477,6 @@ pub enum Failure {
     },
     RunEnd {
         error: Box<ClientError>,
-        unconfirmed_correction_roles: Vec<String>,
         command_id: String,
         inspect_command: String,
         retry_command: String,
@@ -504,8 +503,6 @@ pub struct FailureReport<'a> {
     pub next_cursor: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_task_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unconfirmed_correction_roles: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_unseated_teams: Option<&'a [String]>,
     pub code: &'static str,
@@ -548,8 +545,6 @@ pub struct FailureReport<'a> {
     pub command_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keychain: Option<azami_config::MacKeychainDiagnostic>,
-    #[serde(skip)]
-    next_note: Option<String>,
     #[serde(skip)]
     terminal_message: Option<String>,
     #[serde(skip)]
@@ -731,30 +726,8 @@ impl Failure {
             } => None,
             _ => input_lease_deadline,
         };
-        let corrections = match self {
-            Self::RunEnd {
-                unconfirmed_correction_roles,
-                ..
-            } if !unconfirmed_correction_roles.is_empty() => {
-                Some(unconfirmed_correction_roles.as_slice())
-            }
-            _ => None,
-        };
         let retry_after_seconds = input_lease_deadline
             .and_then(|deadline| input_lease_remaining_seconds(deadline, SystemTime::now()));
-        let next_note = (|| {
-            let roles = corrections?;
-            let title = crate::formation::render_run_message(
-                language,
-                "cli-team-close-correction-unconfirmed",
-                &[],
-            )?;
-            let roles = roles
-                .iter()
-                .map(|role| role.escape_debug().to_string())
-                .collect::<Vec<_>>();
-            Some(format!("{title} {}", roles.join(", ")))
-        })();
         let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
@@ -821,7 +794,6 @@ impl Failure {
             observed_progress: None,
             next_cursor: None,
             failed_task_id: None,
-            unconfirmed_correction_roles: corrections,
             skipped_unseated_teams: match self {
                 Self::Message(error) if !error.skipped_unseated_teams.is_empty() => {
                     Some(&error.skipped_unseated_teams)
@@ -937,7 +909,6 @@ impl Failure {
                 _ => None,
             },
             keychain: self.macos_keychain_save(),
-            next_note,
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
                 Self::ServerMigrationTimedOut { .. } => Some("retry_after_contention"),
@@ -1713,9 +1684,6 @@ impl fmt::Display for FailureReport<'_> {
         }
         if let Some(cursor) = self.next_cursor {
             write!(formatter, "\n--after={}", crate::quote_shell_word(cursor))?;
-        }
-        if let Some(note) = &self.next_note {
-            write!(formatter, "\n{note}")?;
         }
         Ok(())
     }
