@@ -13,6 +13,8 @@
 
 ### Progress
 
+- **Start a Team with its name.** Run `azami team create NAME` from a verified, unseated window to seat it as `lead`. Add Roles and seats with `member add --new-role`.
+
 - **Set up a machine in one review flow.** `azami setup` lets you choose the display language, review local components and plugins, and see the registration command when needed. Cancel before confirming to leave the machine untouched. `--agent` limits the provider, and `--yes` applies the local plan and prints enrollment commands without starting registration. At a setup prompt, Ctrl+D on an empty line stops setup. Input closure reports `setup_input_closed` (exit 2) unless an earlier setup failure takes precedence.
 - **Install on Linux with mise.** The [getting-started guide](docs/getting-started.md#install-azami) uses an explicit version of the published x86-64 GNU/Linux build. Homebrew remains the macOS channel. Windows Worker and Member trials use a matching Windows 11 x64 candidate.
 - **Create and manage Teams from verified seats.** Name Teams and find active Teams across machines with `team list`. Use the enrolled pane or the Herdr popup to review and create a Team, or use explicit Operator access. The popup can deliver the coordinator guide after confirming a new Team. A seated coordinator can fill vacant Roles in one batch, create Roles and seat their first Members with `member add --new-role`, or close the Team. `member show` discovers verified seats. New Member IDs cannot use the reserved names `self` or `coordinator`.

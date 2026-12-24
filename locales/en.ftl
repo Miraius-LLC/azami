@@ -333,6 +333,7 @@ cli-run-status = Team { $run } ({ $formation }) — { $ended ->
 cli-run-started = Started Team { $run } (command { $command }).
 cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
+cli-error-team-create-seats-without-formation = Use --formation with --seat, or create the Team first and add seats with member add --new-role.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. From a verified seat, check labels with azami pane list. If you have no seat, ask an Operator to inspect the panes with azami pane list --operator.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
@@ -634,10 +635,9 @@ cli-command-team = Manage a Team.
 
 cli-command-team-create = Create a named Team with initial seating.
 cli-example-team-create =
-    To start a Team, run this from a ready agent pane with no seat on an enrolled Worker. Enrollment supplies access.
-    Example: azami team create example --formation formation.toml --seat lead=lead@lead
-    Seat the Formation's coordinator in the pane running the command, using its unique label. Repeat --seat for other Roles.
-    Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Choose a name unique among the Operator's active Teams.
+    From a verified, unseated agent window on an enrolled Worker, run azami team create example. Azami seats this window as lead.
+    Use --formation FILE to define Roles in advance. Omit the coordinator's --seat to use this window; a --seat requires --formation.
+    For a follow-on from an existing coordinator seat, use the source Team's Formation. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups.
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
@@ -966,6 +966,7 @@ cli-team-name = Team name: { $name }
 cli-error-operator-create-origin-required = No server address is set. To use the address saved for this machine's Worker, run the command below.
 cli-run-renamed = Team { $run } renamed (command { $command }).
 cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
+cli-team-created-next = To add a Role and seat, replace WINDOW with a target from azami pane list: { $command }
 worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
 worker-delivery-admission-unconfirmed = Do not resend. Check { $command }. Input permission was not confirmed at { $stage } ({ $reason }).
 worker-delivery-outcome-recorded = Do not resend. Check { $command }. This Delivery already has a recorded outcome.
