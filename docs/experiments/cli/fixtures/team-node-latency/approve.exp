@@ -1,0 +1,23 @@
+set timeout 4
+log_user 0
+if {[gets stdin code] < 1 || [gets stdin phrase] < 1} { exit 98 }
+set start [clock microseconds]
+spawn -noecho [lindex $argv 0] --lang en server node add --config [lindex $argv 1]
+expect {
+  -exact "Approval code:" { set first [clock microseconds]; send -- "$code\r" }
+  eof { exit 96 }
+  timeout { exit 124 }
+}
+expect {
+  -glob "*Leave it blank to exit:" { set second [clock microseconds]; send -- "$phrase\r" }
+  eof { exit 97 }
+  timeout { exit 124 }
+}
+expect {
+  eof {
+    set end [clock microseconds]
+    send_user "[expr {$first - $start}]\t[expr {$second - $first}]\t[expr {$end - $second}]\n"
+    exit [lindex [wait] 3]
+  }
+  timeout { exit 124 }
+}
