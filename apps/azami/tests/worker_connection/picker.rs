@@ -1588,7 +1588,7 @@ pub(super) async fn exercise_disband(
         let expected = if case == Disband::NewTask {
             let created = create().await.unwrap();
             assert!(created.status.success(), "{created:?}");
-            "Unfinished Tasks appeared"
+            "This Team has open Tasks."
         } else {
             let added = invoke(&[
                 "member",
@@ -1609,6 +1609,9 @@ pub(super) async fn exercise_disband(
         let frame =
             tokio::task::block_in_place(|| popup.frame_for(expected, Duration::from_secs(8)));
         assert!(!frame.contains("c confirm closure"), "{frame}");
+        if case == Disband::NewTask {
+            assert!(frame.contains("azami team show"), "{frame}");
+        }
         let status = read().await.unwrap();
         assert!(!status.ended);
         assert_eq!(status.open_assignments, u64::from(case == Disband::NewTask));
