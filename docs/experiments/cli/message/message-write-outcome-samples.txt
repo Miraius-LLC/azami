@@ -1,0 +1,14 @@
+# PostgreSQL 19 writer control
+MESSAGE_PG_QUEUE phase=prepare release_before_deadline=false before_forward_ms=11 forward_to_exit_ms=9985 elapsed_ms=10014 postgres_waiters=1 requests=1 exit=Some(7) code=Some("client_deadline_exceeded") recorded_at_reply=0
+MESSAGE_PG_QUEUE phase=execute release_before_deadline=true before_forward_ms=42 forward_to_exit_ms=9175 elapsed_ms=9245 postgres_waiters=1 requests=2 exit=Some(0) code=None recorded_at_reply=1
+MESSAGE_PG_QUEUE phase=execute release_before_deadline=false before_forward_ms=24 forward_to_exit_ms=9977 elapsed_ms=10021 postgres_waiters=1 requests=2 exit=Some(9) code=Some("client_outcome_unknown") recorded_at_reply=0
+
+# PostgreSQL 19 Execute-only control
+MESSAGE_PG_QUEUE release_before_deadline=true prepare_ms=18 execute_to_exit_ms=9183 elapsed_ms=9245 postgres_waiters=1 exit=Some(0) recorded_at_reply=1
+MESSAGE_PG_QUEUE release_before_deadline=false prepare_ms=17 execute_to_exit_ms=9979 elapsed_ms=10015 postgres_waiters=1 exit=Some(9) recorded_at_reply=0
+
+# SQLite Herdr and TLS control
+MESSAGE_STARTUP phase=herdr-0 release=false reached_ms=10 elapsed_ms=10012 exit=Some(7) code="client_deadline_exceeded" rpc=0
+MESSAGE_STARTUP phase=herdr-1 release=true reached_ms=12 elapsed_ms=9208 exit=Some(0) code=null rpc=2
+MESSAGE_STARTUP phase=herdr-1 release=false reached_ms=11 elapsed_ms=10010 exit=Some(9) code="client_outcome_unknown" rpc=1
+MESSAGE_STARTUP phase=tls reached_ms=12 elapsed_ms=10013 exit=7 code="client_deadline_exceeded" rpc=0
