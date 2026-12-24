@@ -2566,16 +2566,18 @@ impl Storage {
             }
 
             const RUNS: &str = "SELECT changed.run_id,
-                    (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
-                     WHERE latest.run_id = changed.run_id)
-                FROM azami_ledger_events AS changed
-                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
-                AND changed.sequence > $4
-                AND NOT EXISTS (
+                       (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
+                        WHERE latest.run_id = changed.run_id)
+                FROM (
+                    SELECT DISTINCT run_id FROM azami_ledger_events
+                    WHERE node_id = $1
+                      AND event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
+                      AND sequence > $4
+                ) AS changed
+                WHERE NOT EXISTS (
                     SELECT 1 FROM azami_ledger_events AS ended
                     WHERE ended.run_id = changed.run_id AND ended.event_type = $5
                 )
-                GROUP BY changed.run_id
                 ORDER BY changed.run_id";
             let registered = GatedEventKind::DeliveryRegistered.name();
             let reserved = GatedEventKind::DeliveryFencedOfferReserved.name();
@@ -7686,6 +7688,67 @@ async fn worker_delivery_fence_contract(url: &str) {
         .await
         .unwrap();
     let reoffer_id = DeliveryId("delivery:worker-fence-reoffer".into());
+    let before_reoffer = storage.read_run_events(&run).await.unwrap();
+    let middle = before_reoffer
+        .iter()
+        .find(|event| event.entry.event_id == reoffer_id.0)
+        .unwrap()
+        .sequence;
+
+    let other = SeatBinding {
+        node_id: "other-node".into(),
+        ..binding.clone()
+    };
+    for (team, destination) in [("other", &other), ("ended", &binding)] {
+        member_discovery_tests::seed(&storage, team, destination, false).await;
+        let task = TaskId(format!("task:{team}"));
+        let delivery = DeliveryId(format!("delivery:{team}"));
+        let member = MemberId("member".into());
+        let mut events = vec![
+            (
+                format!("issue-{team}"),
+                RunTransition::IssueTask {
+                    by: member.clone(),
+                    task: Task {
+                        id: task.clone(),
+                        member,
+                        summary: "Check reoffer scope".into(),
+                        touching: vec![],
+                        acceptance: vec![],
+                    },
+                },
+            ),
+            (
+                delivery.0.clone(),
+                RunTransition::RegisterDelivery {
+                    delivery: delivery.clone(),
+                    task: task.clone(),
+                    destination: destination.clone(),
+                },
+            ),
+            (
+                format!("reserve-{team}"),
+                RunTransition::ReserveFencedDeliveryOffer {
+                    delivery,
+                    generation: "generation".into(),
+                    previous_generation: None,
+                },
+            ),
+        ];
+        if team == "ended" {
+            events.extend([
+                (
+                    "cancel-ended".into(),
+                    RunTransition::CancelTask {
+                        task,
+                        reason: "Finished the fixture".into(),
+                    },
+                ),
+                ("end-fixture".into(), RunTransition::End),
+            ]);
+        }
+        delivery_scan_tests::append_events(&storage, team, destination, events).await;
+    }
     let mut warm = storage.begin_ledger_write().await.unwrap();
     warm.0.current_writer_history(&run).await.unwrap();
     warm.finish(Ok(())).await.unwrap();
@@ -7703,6 +7766,27 @@ async fn worker_delivery_fence_contract(url: &str) {
         .unwrap();
     assert_eq!(same_watermark, watermark);
     assert!(subsequent.is_empty());
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|offer| offer.delivery == reoffer_id)
+            .count(),
+        1
+    );
+    assert!(candidates.iter().all(|offer| offer.run == run));
+    let (same_watermark, remaining) = storage
+        .pending_delivery_reoffers(&binding.node_id, "replacement", middle, &mut skipped)
+        .await
+        .unwrap();
+    assert_eq!(same_watermark, watermark);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].delivery, reoffer_id);
+    let (_, other_offers) = storage
+        .pending_delivery_reoffers(&other.node_id, "replacement", middle, &mut skipped)
+        .await
+        .unwrap();
+    assert_eq!(other_offers.len(), 1);
+    assert_eq!(other_offers[0].delivery.0, "delivery:other");
     let candidate = candidates
         .iter()
         .find(|offer| offer.delivery == reoffer_id)

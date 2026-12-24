@@ -4,9 +4,9 @@ date = "2026-12-24"
 topic = "server"
 trial_kind = "latency"
 title = "Separate reoffer discovery from other recovery offers"
-status = "On hold"
-reason = "With a 75 ms reoffer pause, the independent cancellation offer p95 fell from 79.754 to 0.785 ms. Keep the change scoped to the recovery stream."
-revisit_when = "Verify deferred Task ordering, generation replacement, and read-error behavior before adopting the one-scan change."
+status = "Declined"
+reason = "The cold read exceeded 20 ms, but the lead declined scheduling separation. Ordinary delivery uses another path, and the measured delay does not yet justify roughly 50 added lines of concurrency in recovery."
+revisit_when = "Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read."
 anchor = "scheduling"
 
 [[trials]]
@@ -34,19 +34,29 @@ date = "2026-12-24"
 topic = "server"
 trial_kind = "latency"
 title = "Measure unpaused reoffer history on PostgreSQL 19"
-status = "On hold"
-reason = "The 3,753-Event restored Ledger had 284.823 ms cold p95. A concentrated 65,000-Event Team had 87.437 ms p95, above the 20 ms threshold. Advance the narrow scheduling proposal."
-revisit_when = "Verify the standalone scan, cancellation and Task ordering, and identify the cause of the two latency bands before attributing the result to replay alone."
+status = "Declined"
+reason = "The cold read exceeded 20 ms but the lead declined scheduling separation after the query-plan correction. Ordinary delivery uses another path."
+revisit_when = "Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read."
 anchor = "unpaused-reoffer"
 [[trials]]
 date = "2026-12-24"
 topic = "server"
 trial_kind = "latency"
 title = "Diagnose the PostgreSQL reoffer query plan switch"
-status = "On hold"
-reason = "ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one and restore constant execution across the switch for the measured copy."
-revisit_when = "Review and verify the SQL-only change first. Separately reconsider scheduling using corrected cold read times and the frequency of overlap."
+status = "Adopted"
+reason = "ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one, with no new index or setting."
+revisit_when = "If the same query regresses on a representative Ledger, check the number of ended probes and the custom and generic plans again."
 anchor = "reoffer-plan"
+
+[[trials]]
+date = "2026-12-24"
+topic = "server"
+trial_kind = "diagnosis"
+title = "Check related PostgreSQL statements for generic-plan regressions"
+status = "Declined"
+reason = "None of the 15 statement variants met both the fivefold and 20 ms slowdown thresholds. The enrolled directory was slow in both modes and did not qualify for the same rewrite."
+revisit_when = "Measure the enrolled directory separately if its latency is observed in normal Node-scoped reads."
+anchor = "related-plans"
 
 +++
 
@@ -364,14 +374,13 @@ reach an agent.
 The original timings reached the one-scan proposal threshold. The concentrated synthetic
 layout crossed the 20 ms threshold, and the restored copy did so at
 its current size. The spread layout and unchanged polls stayed below
-the threshold. Start with one abortable reoffer read per recovery
-stream, merge its cursor, skipped Teams and candidates on completion,
-and keep cancellation and due recovery checks able to advance on
+the threshold. The proposed design used one abortable reoffer read per recovery
+stream, merging its cursor, skipped Teams and candidates on completion,
+and keeping cancellation and due recovery checks able to advance on
 other destinations. Preserve generation checks, per-window ordering,
 and publication fences. Estimate roughly 50 added and 25–30 removed
 registry lines plus focused tests from the measured overlay.
-Investigate the two bands in the restored copy separately. An observed
-query-plan correction could change how often separating the read helps.
+The plan correction and final scheduling decision are recorded below.
 
 The cancellation index remains declined. Reopen it if the exact
 cancellation discovery query exceeds 20 ms p95 on a representative
@@ -480,11 +489,20 @@ duplicate registration, ended and other-Node Teams, and the latest
 watermark across all Events. The original and the grouped query
 returned the same three expected pages.
 
-### Related SQL inventory
+<a id="related-plans"></a>
+
+### Related SQL inventory and measurements
 
 This inspection looked for Team-level predicates at Event-row
 cardinality, and for similarly correlated checks in delivery, reads
-and Message writes. These paths were inspected rather than timed.
+and Message writes. The follow-up compares these statements on the restored PostgreSQL 19
+copy after a full `ANALYZE`. Prepare each exact SQL statement with
+production parameter types and run it once per forced plan mode,
+within one minute total. Use the same arguments in both modes, and roll
+back diagnostic writes. Adopt another rewrite only if generic execution
+is at least five times as slow and at least 20 ms slower. An unbound
+statement uses the same planning rules in both modes. These are
+single samples, including statements that may find no active work.
 
 | Area | Site | Cardinality and follow-up |
 | --- | --- | --- |
@@ -495,6 +513,51 @@ and Message writes. These paths were inspected rather than timed.
 | Team directory and seat discovery | `packages/storage/src/ledger.rs:5758`, `packages/storage/src/ledger/enrolled_seats.rs:113`, `packages/storage/src/ledger/enrolled_seats.rs:155` | Directory scans already work with an ended-ID set. Binding history deduplicates candidate Team IDs before filtering. The legacy active-seat fallback at `enrolled_seats.rs:33` starts from Team-start Events. |
 | Message announcement | `packages/storage/src/ledger/messages/announcements.rs:119` | The ended check is keyed to a Team-start Event, before per-Team reservation. It does not share the many-delivery-rows outer relation. |
 | Message delivery and writes | `packages/storage/src/ledger/message_notices.rs:95`, `packages/storage/src/ledger/messages/direct.rs:1226`, `packages/storage/src/ledger/messages/direct.rs:2150`, `packages/storage/src/ledger/messages/sent.rs:109` | Predicates depend on individual delivery IDs, selected seats or Message rows. The legacy exclusion uses an Event-ID range and the claim update selects one delivery. Moving a Team-level filter cannot be substituted for these. |
+
+The table below reports execution milliseconds, excluding planning.
+Each cell is one sample, using the same copied Ledger with 3,753
+Events and the same arguments within a pair. It uses an active Team
+ID and a current seat from the copy, cursor zero for delivery pages,
+and the most recent Member sender for the sent lists. The scan of
+active directory histories takes no parameters. The older active-seat
+fallback is test-only. The direct claim selected a waiting delivery,
+but neither that statement nor the moved-window update changed a row
+with the sampled arguments. The measurements describe that bounded
+case. Every transaction was rolled back after sampling.
+
+| Statement | Custom ms | Generic ms | Rows |
+| --- | ---: | ---: | ---: |
+| Explicit active Team history (`READ_DISCOVERY_HISTORIES`) | 1.600 | 1.846 | 3,753 |
+| Active directory (unparameterized) | 4.128 | 3.386 | 3,753 |
+| Enrolled directory | 1,784.971 | 1,848.868 | 0 |
+| Legacy active-seat history (test-only) | 5.385 | 4.299 | 3,753 |
+| Binding history | 3.453 | 3.534 | 3,753 |
+| Binding candidate IDs | 1.090 | 0.951 | 1 |
+| Earlier-window Task check | 0.070 | 0.068 | 1 |
+| Deferred delivery page | 0.211 | 0.282 | 32 |
+| Cancellation offer page | 0.985 | 1.503 | 18 |
+| Announcement candidates | 1.012 | 1.076 | 1 |
+| Direct waiting with legacy expiry filter | 18.494 | 20.127 | 60 |
+| Direct claim | 0.176 | 0.105 | 0 |
+| Moved-window outcome | 0.336 | 0.277 | 0 |
+| Recent sent Messages | 0.753 | 0.505 | 20 |
+| Undelivered sent Messages | 0.352 | 0.321 | 1 |
+
+No additional statement met both thresholds. The direct waiting query
+crossed 20 ms in generic mode by 0.127 ms, a difference of 1.633 ms
+from custom. The enrolled directory exceeded the absolute threshold in
+both modes, with 9,112,890 shared buffer hits in each. Its generic plan
+took 1.04 times as long as custom. Leave it unchanged under this trial's
+criterion. The complete pairs took about four seconds of database
+planning and execution. The first invocation stopped at an invalid
+test-only SQL expansion after the first three pairs. The harness was
+corrected and resumed at that statement, with all three completed
+pairs preserved.
+
+| Original | SHA-256 |
+| --- | --- |
+| [Sanitized measurements](fixtures/current-recovery-contention/related-plans.tsv) | `7b9ce703e5a0cefa8b5a391ca54c197b2b1b0f4ecd46cbdf2e553ab55e8d9ee8` |
+| [Plan comparison harness](fixtures/current-recovery-contention/related-plans.ts) | `5002de66fb7cfdc9f1ae74d71be37d31c1a7f221d3803c18b5c65d172d53ec98` |
 
 ### Whole-read A/B after ANALYZE
 
@@ -541,18 +604,21 @@ delimiter. No interrupted timing samples were mixed into the journals.
 Prefer the [SQL-only patch](fixtures/current-recovery-contention/reoffer-grouped.patch)
 first. It changes nine added and seven removed lines in the one query,
 retains the same columns and parameter types, and leaves `ANALYZE`
-and plan choice to normal database operation. Keep the cancellation
+and plan choice to normal database operation. The shared Worker fence
+test returned the same results on SQLite and PostgreSQL 19 with each
+query. It covers an ended Team, a second Node, repeated Events for
+one offer, and a cursor between registration and reservation.
+Keep the cancellation
 index declined. Do not begin scheduling implementation in this trial.
 
-After the SQL correction the 65,000-Event cold p95 remains above
-20 ms, most clearly in the concentrated layout. The scheduling
-proposal still meets its cold-read criterion. The narrower query
-removes the prepared-plan amplification, while the large cold Team
-must still be reconstructed. Require evidence of overlap with ready
-work, plus reconnect, ordering and failure checks, before changing
-when that remaining read executes. Unchanged scans have p95 below
-2 ms in all measured layouts and do not justify separate scheduling
-on their own.
+After the SQL correction, the 65,000-Event cold p95 still exceeded
+20 ms. The threshold was exceeded, but the lead declined scheduling
+separation. The excess occurs on the first read without a history
+cache. Ordinary delivery uses a separate path, and a demonstrated
+delay in live cancellation or deadline processing is needed to justify
+adding roughly 50 lines of concurrency to recovery. Reopen when such
+processing on a real Ledger waits at least 100 ms behind this read.
+Unchanged scans had p95 below 2 ms in all measured layouts.
 
 ### Reproduction and originals
 
