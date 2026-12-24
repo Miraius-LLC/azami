@@ -470,40 +470,44 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     let different = "https://127.0.0.1:1";
     azami_config::save_worker_origin(&saved_origin, different).unwrap();
     let wrong_ca = FixtureCa::new();
-    import(
-        &home,
-        &serde_json::json!({"result":{"origin":origin,"ca_pem":wrong_ca.pem}}),
-        origin,
-    );
-    let request_home = home.clone();
-    let request_origin = origin.clone();
-    let (status, diagnostics) =
-        tokio::task::spawn_blocking(move || run(&request_home, &["node", "add", &request_origin]))
+    for (trusted, bundle) in [
+        (
+            false,
+            serde_json::json!({"result":{"origin":origin,"ca_pem":wrong_ca.pem}}),
+        ),
+        (true, bundle.clone()),
+    ] {
+        // The wrong root would cause a TLS error if the old registration were tried.
+        import(&home, &bundle, origin);
+        let output = azami(&home)
+            .args(["node", "add", origin])
+            .output()
             .await
             .unwrap();
-    assert_eq!(status, 11, "{diagnostics}");
-    assert!(diagnostics.contains("client_tls_failed"), "{diagnostics}");
-    assert!(!diagnostics.contains("Type yes"), "{diagnostics}");
-    assert!(
-        !diagnostics.contains("Waiting for approval"),
-        "{diagnostics}"
+        assert_eq!(
+            output.status.code(),
+            Some(5),
+            "trusted={trusted}: {output:?}"
+        );
+        let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(failure["code"], "enrollment_worker_origin_changed");
+        assert_eq!(
+            failure["next_commands"],
+            serde_json::json!(["azami node delete"])
+        );
+        assert!(store.pending_enrollment(origin).unwrap().is_none());
+        assert_eq!(
+            azami_config::load_worker_origin(&saved_origin).unwrap(),
+            different
+        );
+    }
+    success(
+        azami(&home)
+            .args(["node", "delete"])
+            .output()
+            .await
+            .unwrap(),
     );
-    assert!(store.pending_enrollment(origin).unwrap().is_none());
-    assert_eq!(
-        azami_config::load_worker_origin(&saved_origin).unwrap(),
-        different
-    );
-    assert_eq!(
-        store
-            .resolve(&worker)
-            .unwrap()
-            .unwrap()
-            .secret
-            .expose_secret(),
-        bearer
-    );
-
-    import(&home, &bundle, origin);
     success(
         azami(&home)
             .args(["node", "add", origin])
@@ -623,11 +627,11 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
+    assert!(diagnostic.contains("To switch"), "{diagnostic}");
     assert!(
-        diagnostic.contains("original registration origin"),
+        diagnostic.contains("next: azami node delete"),
         "{diagnostic}"
     );
-    assert!(diagnostic.contains("next: azami node show"), "{diagnostic}");
     assert!(!diagnostic.contains("--replace"), "{diagnostic}");
     assert!(
         store

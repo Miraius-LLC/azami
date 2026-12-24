@@ -71,6 +71,7 @@ impl Component {
     async fn inspect(self) -> Result<(), Failure> {
         match self {
             Self::Skills(agent) => skills::inspect_agent_skills(agent).map_err(Failure::from),
+            Self::Hooks(_) if cfg!(windows) => Err(Failure::HookInstallUnsupported),
             Self::Hooks(agent) => azami_cli::inspect_agent_hook_settings(agent),
             Self::Plugin => Ok(()),
             Self::WorkerService => {
@@ -368,6 +369,7 @@ impl Step {
         }
         .map(|path| path.to_string_lossy().into_owned());
         self.next_command = Some(match (&error, self.component, operation) {
+            (Failure::HookInstallUnsupported, _, _) => "azami hooks uninstall --help".into(),
             (Failure::SetupPluginFailed { next, .. }, _, _) => next.clone(),
             (Failure::PluginWorkerConfigMismatch { next, .. }, _, _) => next.clone(),
             (_, Component::Skills(_), Operation::Detect) => "azami skills show".into(),
@@ -989,14 +991,15 @@ pub(super) async fn run(
         }
         let inspected = step.component.inspect().await;
         if let Err(error) = inspected {
-            let optional = matches!(step.component, Component::WorkerService)
-                && matches!(
-                    error,
-                    Failure::Service(
-                        azami_cli::ServiceFailure::ProviderUnavailable
-                            | azami_cli::ServiceFailure::ManagerUnavailable
-                    )
-                );
+            let optional = matches!(error, Failure::HookInstallUnsupported)
+                || matches!(step.component, Component::WorkerService)
+                    && matches!(
+                        error,
+                        Failure::Service(
+                            azami_cli::ServiceFailure::ProviderUnavailable
+                                | azami_cli::ServiceFailure::ManagerUnavailable
+                        )
+                    );
             step.fail(Operation::Detect, error);
             if optional {
                 step.outcome = Outcome::NotApplicable;

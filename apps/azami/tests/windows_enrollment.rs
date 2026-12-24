@@ -718,7 +718,7 @@ async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
 }
 
 #[tokio::test]
-async fn windows_origin_mismatch_guides_the_worker_back_to_its_saved_origin() {
+async fn windows_origin_mismatch_explains_how_to_switch_servers() {
     let fixture = Fixture::new(None, false).await;
     let saved = fixture.peer.worker_dir.join("worker-origin");
     let saved_origin = "https://original.example.test";
@@ -730,9 +730,9 @@ async fn windows_origin_mismatch_guides_the_worker_back_to_its_saved_origin() {
         diagnostic.starts_with("enrollment_worker_origin_changed:"),
         "{diagnostic}"
     );
-    assert!(diagnostic.contains("registration origin"), "{diagnostic}");
+    assert!(diagnostic.contains("To switch"), "{diagnostic}");
     assert!(
-        diagnostic.contains("next: azami worker start"),
+        diagnostic.contains("next: azami node delete"),
         "{diagnostic}"
     );
     assert!(

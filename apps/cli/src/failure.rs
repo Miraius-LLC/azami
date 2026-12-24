@@ -334,6 +334,7 @@ pub enum Failure {
     WorkerSavedCredentialRejected,
     WorkerOriginSaveFailed(#[source] std::io::Error),
     HookInstallFailed,
+    HookInstallUnsupported,
     CodexHookInstallFailedAfterClaude,
     HookUninstallFailed,
     CodexHookUninstallFailedAfterClaude,
@@ -930,6 +931,12 @@ impl Failure {
                 approving: false,
                 ..
             } => "cli-error-code-enrollment-unsupported-windows".to_owned(),
+            Self::Enrollment {
+                error: EnrollmentFailure::WorkerOrigin,
+                next,
+            } if next == "azami node delete" => {
+                "cli-error-enrollment-worker-origin-change-refused".to_owned()
+            }
             #[cfg(windows)]
             Self::Enrollment {
                 error: EnrollmentFailure::WorkerOrigin,

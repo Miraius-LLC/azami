@@ -151,6 +151,8 @@ pub(crate) async fn register_node(
             replace || local.active()?.is_none() || store.pending_enrollment(origin)?.is_some();
         if needs_enrollment {
             require_terminal(json)?;
+        } else {
+            local.check_origin()?;
         }
         // An incompatible Server must not create local enrollment state.
         #[cfg(windows)]
@@ -261,11 +263,7 @@ pub(crate) async fn register_node(
         ) {
             "azami node add --help".to_owned()
         } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
-            if cfg!(windows) {
-                "azami worker start".to_owned()
-            } else {
-                "azami node show".to_owned()
-            }
+            "azami node delete".to_owned()
         } else {
             next
         };

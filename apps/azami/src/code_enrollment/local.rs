@@ -160,7 +160,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         let path = self.paths.worker()?;
         match load_worker_origin(path) {
             Ok(origin) if origin == self.origin => {}
-            Ok(_) => save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?,
+            Ok(_) => return Err(LocalError::WorkerOrigin.into()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?;
             }

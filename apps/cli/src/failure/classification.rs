@@ -332,6 +332,12 @@ impl Failure {
                 "azami hooks install --help",
                 1,
             ),
+            Self::HookInstallUnsupported => (
+                "hook_install_unsupported",
+                false,
+                "azami hooks uninstall --help",
+                2,
+            ),
             Self::HookUninstallFailed | Self::CodexHookUninstallFailedAfterClaude => (
                 "hook_uninstall_failed",
                 false,

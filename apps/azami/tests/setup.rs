@@ -44,6 +44,7 @@ fn env(root: &Path, agents: &[&str]) -> Command {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn config_show_reports_hook_status_and_source_without_changes() {
     let root = setup_root();
     let show = || {
@@ -275,11 +276,17 @@ fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
     assert_eq!(first["steps"].as_array().unwrap().len(), 2);
     for step in first["steps"].as_array().unwrap() {
         assert_eq!(step["agent"], "claude");
-        assert_eq!(step["outcome"], "ready", "{step}");
+        let expected = if cfg!(windows) && step["component"] == "hooks" {
+            "not_applicable"
+        } else {
+            "ready"
+        };
+        assert_eq!(step["outcome"], expected, "{step}");
     }
     let home = root.path().join("home");
     assert!(!home.join(".codex").exists());
     let paths = [
+        #[cfg(not(windows))]
         home.join(".claude/settings.json"),
         home.join(".claude/skills/azami-member/SKILL.md"),
     ];
@@ -301,6 +308,77 @@ fn yes_filters_components_and_repeat_keeps_owned_files_and_json() {
     let second = result(&run("ja", "-y"));
     assert_eq!(first, second);
     assert_eq!(before, snapshot(&paths));
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_setup_and_hook_install_report_unavailable_but_uninstall_still_works() {
+    let root = setup_root();
+    let home = root.path().join("home");
+    let settings = [
+        home.join(".claude/settings.json"),
+        home.join(".codex/hooks.json"),
+    ];
+    let old_command = format!(
+        "{} hook-receipt >/dev/null 2>&1 || : # azami-delivery-receipt:v1",
+        azami_cli::quote_shell_word(env!("CARGO_BIN_EXE_azami")),
+    );
+    let before = serde_json::json!({
+        "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": old_command}]}]},
+        "keep": true,
+    });
+    for path in &settings {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, before.to_string()).unwrap();
+    }
+    let agents = ["claude", "codex"];
+    let setup = result(
+        &env(root.path(), &agents)
+            .args(["setup", "--yes", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let hooks: Vec<_> = setup["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["component"] == "hooks")
+        .collect();
+    assert_eq!(hooks.len(), 2);
+    for hook in hooks {
+        assert_eq!(hook["outcome"], "not_applicable", "{hook}");
+        assert_eq!(
+            hook["diagnostic"]["code"], "hook_install_unsupported",
+            "{hook}"
+        );
+    }
+    for (language, message) in [
+        ("en", "Receipt hooks are unavailable on Windows."),
+        ("ja", "Windows では受け取りのフックを使えません。"),
+    ] {
+        let output = env(root.path(), &agents)
+            .args(["--lang", language, "hooks", "install"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+    }
+    for path in &settings {
+        assert_eq!(fs::read_to_string(path).unwrap(), before.to_string());
+    }
+    result(
+        &env(root.path(), &agents)
+            .args(["hooks", "uninstall", "--json"])
+            .output()
+            .unwrap(),
+    );
+    for path in &settings {
+        let after: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(after, serde_json::json!({"keep": true}));
+    }
 }
 
 #[test]
@@ -1504,6 +1582,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
     let root = setup_root();
     let mut command = env(root.path(), &["codex"]);
@@ -1530,14 +1609,6 @@ fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
             .as_str()
             .unwrap()
             .contains(".azami-hooks.json.lock"),
-        "{failure}"
-    );
-    #[cfg(windows)]
-    assert!(
-        failure["diagnostic"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Permission denied"),
         "{failure}"
     );
     assert_eq!(failure["next_command"], "azami hooks install --agent codex");
@@ -1756,7 +1827,7 @@ fn fresh_home_setup_handles_each_provider_combination() {
             for file in files {
                 assert_eq!(
                     root.path().join("home").join(file).is_file(),
-                    detected.contains(&provider),
+                    detected.contains(&provider) && (!cfg!(windows) || file.ends_with("SKILL.md")),
                     "{detected:?}: {file}"
                 );
             }
@@ -2286,8 +2357,13 @@ fn codex_disabled_skill_is_unavailable_in_setup_plan() {
     assert_eq!(output.status.code(), Some(5), "{output:?}");
     let plan = String::from_utf8(output.stderr).unwrap();
     assert!(plan.contains("[-] Skills (codex)"), "{plan}");
-    assert!(plan.contains("[x] Hooks (codex)"), "{plan}");
-    assert!(codex.join("hooks.json").is_file());
+    if cfg!(windows) {
+        assert!(plan.contains("[-] Hooks (codex)"), "{plan}");
+        assert!(!codex.join("hooks.json").exists());
+    } else {
+        assert!(plan.contains("[x] Hooks (codex)"), "{plan}");
+        assert!(codex.join("hooks.json").is_file());
+    }
 }
 
 #[test]
