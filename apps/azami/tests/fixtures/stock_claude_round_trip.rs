@@ -230,7 +230,7 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
         let reply = format!("fixture-reply-{turn}");
         let (input, response) = (body(&incoming), body(&reply));
         let deadline = Instant::now() + Duration::from_secs(13);
-        tokio::time::timeout_at(deadline, async {
+        let handoffs = tokio::time::timeout_at(deadline, async {
             loop {
                 windows
                     .wait(
@@ -252,8 +252,30 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
                 sleep(Duration::from_millis(20)).await;
             }
         })
-        .await
-        .expect("both native Message handoffs");
+        .await;
+        if let Err(error) = handoffs {
+            for (role, marker, session, text) in [
+                ("reviewer", &incoming, &current, &input),
+                ("leader", &reply, &lead, &response),
+            ] {
+                let states = azami_storage::test_fixtures::fixture_direct_message_states(
+                    &windows.model.database,
+                    text,
+                    text,
+                )
+                .await;
+                let prompts = matches(windows, role, marker, session);
+                eprintln!(
+                    "{turn} {role}: matching prompts {}, direct delivery states {states:?}",
+                    prompts.len()
+                );
+            }
+            eprintln!(
+                "Fixture Message writes: {}",
+                fs::read_to_string(root.join("sent.log")).unwrap_or_default()
+            );
+            panic!("both native Message handoffs: {error}");
+        }
         for (role, marker, session, body) in [
             ("reviewer", &incoming, &current, &input),
             ("leader", &reply, &lead, &response),
