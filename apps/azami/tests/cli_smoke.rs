@@ -5443,6 +5443,7 @@ mod worker_connection {
         let storage = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();
+        let lead = azami_formation::MemberId("lead".into());
         for (pane, name, tag) in [
             ("test-pane", "invalid-tag", r#""bad tag""#),
             ("other-pane", "invalid-type", "42"),
@@ -5467,7 +5468,6 @@ mod worker_connection {
                     .collect::<Vec<_>>(),
             )
             .unwrap();
-            let lead = azami_formation::MemberId("lead".into());
             assert_eq!(custom_team.member_role(&lead).unwrap().0, "chair");
             assert_eq!(custom_team.communication_tag(), Some("ja"));
             assert_eq!(custom_team.seat_binding(&lead).unwrap().pane_id, pane);
