@@ -131,7 +131,11 @@ impl World {
         // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
         let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
         let path = root.path().canonicalize()?;
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now()
+            + match agents {
+                AgentMode::Substitute => crate::counts::SUBSTITUTE_SCENE_TIMEOUT,
+                AgentMode::Real => crate::counts::REAL_SCENE_TIMEOUT,
+            };
         for name in ["home", "config", "data", "runtime", "admin", "bin"] {
             use std::os::unix::fs::DirBuilderExt as _;
             fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
@@ -319,23 +323,36 @@ impl World {
         self.start_worker_with(command).await
     }
 
-    pub async fn start_worker_with(&mut self, mut command: Command) -> Result<()> {
-        let connection = Signal::begin("Worker connection");
+    pub async fn start_worker_with(&mut self, command: Command) -> Result<()> {
+        self.spawn_worker(command)?;
+        self.wait_for_worker().await
+    }
+
+    pub(crate) fn spawn_worker(&mut self, mut command: Command) -> Result<()> {
         if self.worker.is_some() {
             return Err(io::Error::other("Worker is already running").into());
         }
-        let mut worker = command
+        let worker = command
             .args(["worker", "start", "--json"])
             .stderr(Stdio::inherit())
             .stdout(Stdio::null())
             .spawn()?;
+        self.worker = Some(worker);
+        Ok(())
+    }
+
+    async fn wait_for_worker(&mut self) -> Result<()> {
+        let connection = Signal::begin("Worker connection");
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Worker has not started"))?;
         timeout_at(self.deadline, async {
             tokio::select! {
                 () = self.connected.notified() => Ok(()),
                 status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
             }
         }).await.map_err(|_| io::Error::other("Server did not report a Worker connection"))??;
-        self.worker = Some(worker);
         connection.seen("Server reported the Worker connection");
         Ok(())
     }
@@ -356,14 +373,29 @@ impl World {
         Ok(())
     }
 
-    pub async fn restart_server(&mut self) -> Result<()> {
-        let signal = Signal::begin("Server restart");
+    pub(crate) async fn stop_worker_for_restart(&mut self) -> Result<()> {
         let worker = self
             .worker
             .as_mut()
-            .ok_or_else(|| io::Error::other("Server restart requires a running Worker"))?;
-        self.server.kill().await?;
+            .ok_or_else(|| io::Error::other("Worker has not started"))?;
+        stop_process(worker, self.deadline, "Worker").await?;
         self.seat_history.restarted();
+        self.worker.take();
+        Ok(())
+    }
+
+    pub(crate) async fn stop_server_for_restart(&mut self) -> Result<()> {
+        stop_process(&mut self.server, self.deadline, "Server").await?;
+        self.seat_history.restarted();
+        Ok(())
+    }
+
+    pub async fn restart_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server restart");
+        if self.server.id().is_some() {
+            self.server.kill().await?;
+            self.seat_history.restarted();
+        }
         self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
         self.server = start_server(
             self.root.path(),
@@ -374,19 +406,26 @@ impl World {
             "server-restart.log",
         )
         .await?;
-        timeout_at(self.deadline, async {
-            tokio::select! {
-                () = self.connected.notified() => Ok(()),
-                status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
-            }
-        }).await.map_err(|_| io::Error::other("Worker did not reconnect after the Server restart"))??;
-        signal.seen("Worker reconnected");
+        if self.worker.is_some() {
+            self.wait_for_worker().await?;
+            signal.seen("Worker reconnected");
+        } else {
+            signal.seen("Server ready");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replace_staged_binary(&self, next: &Path) -> Result<()> {
+        let staged = stage(next, self.binary.with_file_name("azami-next"))?;
+        fs::rename(staged, &self.binary)?;
         Ok(())
     }
 
     pub async fn finish(mut self) -> Result<()> {
         self.stop_worker().await?;
-        self.server.kill().await?;
+        if self.server.id().is_some() {
+            self.server.kill().await?;
+        }
         if let Some(postgres) = &mut self.postgres {
             if let Some(pid) = postgres
                 .id()
@@ -613,6 +652,23 @@ impl World {
             deadline: self.deadline,
             seat_history: self.seat_history.clone(),
         })
+    }
+}
+
+async fn stop_process(child: &mut Child, deadline: Instant, label: &str) -> Result<()> {
+    let pid = child
+        .id()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| io::Error::other(format!("{label} is already stopped")))?;
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM)?;
+    let status = timeout_at(deadline, child.wait())
+        .await
+        .map_err(|_| io::Error::other(format!("{label} did not stop after SIGTERM")))??;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("{label} stopped with {status}")).into())
     }
 }
 
