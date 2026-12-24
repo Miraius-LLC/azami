@@ -3055,7 +3055,7 @@ mod tests {
             session_id: "session".into(),
         };
         connections.connect("node", "generation", WorkerResources::default(), vec![]);
-        let observe = |sequence, continuity_only| {
+        let observe = |sequence, session| {
             connections
                 .nodes()
                 .get_mut("node")
@@ -3072,18 +3072,21 @@ mod tests {
                         workspace_id: None,
                         label: None,
                         owned_launch: None,
-                        session: Some(SessionObservation {
-                            window_rebind_verified: false,
-                            session_id: binding.session_id.clone(),
-                            agent_runtime_id: None,
-                            activity: None,
-                            foreground_launch: None,
-                            continuity_only,
-                        }),
+                        session,
                     }]),
                 )
         };
-        assert_eq!(observe(1, false), ReportOutcome::Accepted);
+        let session = |continuity_only| {
+            Some(SessionObservation {
+                window_rebind_verified: false,
+                session_id: binding.session_id.clone(),
+                agent_runtime_id: None,
+                activity: None,
+                foreground_launch: None,
+                continuity_only,
+            })
+        };
+        assert_eq!(observe(1, session(false)), ReportOutcome::Accepted);
         let revision = connections.picker_observations()[0]
             .binding_revision
             .clone()
@@ -3096,7 +3099,12 @@ mod tests {
                 .is_ok()
         );
 
-        assert_eq!(observe(2, true), ReportOutcome::Accepted);
+        assert_eq!(observe(2, session(true)), ReportOutcome::Accepted);
+        assert!(
+            connections
+                .member_observation(Some(&binding), false)
+                .available
+        );
         let accepted = connections.with_active_projection("node", |_, projection| {
             projection
                 .current_binding_revision("node", "pane", "session")
@@ -3117,6 +3125,15 @@ mod tests {
                 .recovery_binding(&binding, "generation")
                 .is_none()
         );
+        assert!(
+            connections
+                .confirm_input_binding(&binding, "generation")
+                .is_err()
+        );
+
+        assert_eq!(observe(3, None), ReportOutcome::Accepted);
+        let missing = connections.member_observation(Some(&binding), false);
+        assert_eq!(missing.reason.as_deref(), Some("session_mismatch"));
         assert!(
             connections
                 .confirm_input_binding(&binding, "generation")
