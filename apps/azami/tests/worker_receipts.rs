@@ -673,6 +673,13 @@ while IFS= read -r request; do
         *'"method":"mcpServerStatus/list"'*)
             printf '%s\n' '{"id":3,"result":{"data":[{"name":"azami_member","tools":{"task_list":{},"task_result":{}}}]}}'
             ;;
+        *'"method":"turn/start"'*)
+            # The coordinator receives the notice that its Team is ready.
+            id=${request#*\"id\":}
+            id=${id%%,*}
+            printf '{"id":%s,"result":{"turn":{"id":"relay-fixture-turn"}}}\n' "$id"
+            printf '%s\n' '{"method":"turn/completed","params":{"threadId":"relay-fixture-thread","turn":{"id":"relay-fixture-turn"}}}'
+            ;;
         *) exit 1 ;;
     esac
 done
