@@ -639,9 +639,22 @@ fn stdin_is_lookup_safe() -> bool {
 
 #[cfg(windows)]
 fn stdin_is_lookup_safe() -> bool {
+    use std::{io::Seek as _, os::windows::io::AsHandle as _};
+
     let stdin = io::stdin();
-    // For redirected input, only EOF proves that no body was supplied.
-    stdin.is_terminal() || matches!(stdin.lock().read(&mut [0]), Ok(0))
+    if stdin.is_terminal() {
+        return true;
+    }
+    // Inspect seekable input without advancing the caller's file position.
+    let mut input = stdin.lock();
+    let at_end = stdin
+        .as_handle()
+        .try_clone_to_owned()
+        .ok()
+        .map(std::fs::File::from)
+        .and_then(|mut file| Some(file.stream_position().ok()? >= file.metadata().ok()?.len()));
+    // A pipe or the null device can also prove that no body was supplied.
+    at_end.unwrap_or_else(|| matches!(input.read(&mut [0]), Ok(0)))
 }
 
 #[cfg(not(any(unix, windows)))]
