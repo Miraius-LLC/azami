@@ -8,7 +8,7 @@ use std::{
         fd::OwnedFd,
         unix::{
             ffi::OsStrExt as _,
-            fs::{DirBuilderExt as _, OpenOptionsExt as _},
+            fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
             net::UnixStream,
             process::{CommandExt as _, ExitStatusExt as _},
         },
@@ -19,6 +19,10 @@ use std::{
 
 use std::time::Duration;
 
+use azami_plugin::{
+    claude_process::{process_arguments, process_ids},
+    unix_process::process_info,
+};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
     io::AsyncReadExt as _,
@@ -111,7 +115,7 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
     let mut owns_directory = false;
     let result = (|| {
         terminal.give_foreground_to(group)?;
-        DirBuilder::new().mode(0o700).create(directory)?;
+        prepare_launch(directory, guardian.id())?;
         owns_directory = true;
         owner.write_all(&[1])?;
         // Keep the group leader waitable so its process group ID cannot be
@@ -138,7 +142,7 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
         .then(|| retain_diagnostic(directory))
         .flatten();
     if owns_directory {
-        remove_listener(directory);
+        remove_launch(directory);
     }
     result?;
     restored?;
@@ -146,14 +150,66 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
     if !status.success() || diagnostic.is_some() {
         restore_tui_modes();
         let message = match diagnostic {
-            Some((stage, path)) => format!(
-                "Codex App Server failed {stage} ({status}). Check the Codex configuration, then run the launch command again. Diagnostic: {path:?}"
-            ),
+            Some((stage, path)) => {
+                let mut message = format!(
+                    "Codex App Server failed {stage} ({status}). Check the Codex configuration, then run the launch command again."
+                );
+                if let Some(path) = path {
+                    message.push_str(&format!(" Diagnostic: {path:?}"));
+                }
+                message
+            }
             None => format!("The dedicated Codex launch exited with {status}"),
         };
         return Err(io::Error::other(message).into());
     }
     Ok(())
+}
+
+fn prepare_launch(directory: &Path, new_guardian: u32) -> io::Result<()> {
+    let create = || DirBuilder::new().mode(0o700).create(directory);
+    let Err(error) = create() else {
+        return Ok(());
+    };
+    if error.kind() != io::ErrorKind::AlreadyExists {
+        return Err(error);
+    }
+    let uid = nix::unistd::geteuid().as_raw();
+    let metadata = std::fs::symlink_metadata(directory)?;
+    // The launcher can stop before publishing its record. Its directory and
+    // listener arguments still identify a live owner or surviving child.
+    let owner = std::process::id();
+    let pids = process_ids();
+    let endpoint = format!("unix://{}", directory.join("app.sock").display());
+    if !metadata.is_dir()
+        || metadata.uid() != uid
+        || metadata.mode() & 0o777 != 0o700
+        || !pids.contains(&owner)
+        || pids
+            .into_iter()
+            .filter(|pid| *pid != owner && *pid != new_guardian)
+            .any(|pid| {
+                process_info(pid).is_some_and(|process| process.uid == uid && !process.exited)
+                    && process_arguments(pid).is_some_and(|args| match args.as_slice() {
+                        [_, entry, path, ..] if entry == OWNER || entry == GUARDIAN => {
+                            path == directory.as_os_str()
+                        }
+                        [_, command, listen, address, ..]
+                            if command == "app-server" && listen == "--listen" =>
+                        {
+                            address == endpoint.as_str()
+                        }
+                        [_, remote, address, ..] if remote == "--remote" => {
+                            address == endpoint.as_str()
+                        }
+                        _ => false,
+                    })
+            })
+    {
+        return Err(error);
+    }
+    remove_launch(directory);
+    create()
 }
 
 pub(crate) fn internal_invocation() -> Option<ExitCode> {
@@ -353,7 +409,7 @@ fn app_server_exit(
     Ok(ExitCode::from(code.unwrap_or(1)))
 }
 
-fn retain_diagnostic(directory: &Path) -> Option<(&'static str, PathBuf)> {
+fn retain_diagnostic(directory: &Path) -> Option<(&'static str, Option<PathBuf>)> {
     [
         (STARTUP_LOG, "during startup"),
         (RUNNING_LOG, "while Codex was running"),
@@ -364,14 +420,17 @@ fn retain_diagnostic(directory: &Path) -> Option<(&'static str, PathBuf)> {
         if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
             return None;
         }
-        // The Herdr launch directory is reused for this pane.
-        let saved =
-            directory.with_extension(format!("{}.stderr.log", uuid::Uuid::new_v4().simple()));
-        Some((
-            stage,
-            std::fs::rename(&path, &saved).map_or(path, |()| saved),
-        ))
+        let uid = nix::unistd::geteuid().as_raw();
+        let saved = std::env::temp_dir().join(format!("azami-codex-{uid}-last.stderr.log"));
+        Some((stage, std::fs::rename(path, &saved).ok().map(|()| saved)))
     })
+}
+
+fn remove_launch(directory: &Path) {
+    for log in [STARTUP_LOG, RUNNING_LOG] {
+        let _ = std::fs::remove_file(directory.join(log));
+    }
+    remove_listener(directory);
 }
 
 fn restore_tui_modes() {
@@ -382,7 +441,7 @@ fn restore_tui_modes() {
 }
 
 fn remove_listener(directory: &Path) {
-    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    use std::os::unix::fs::FileTypeExt as _;
 
     let alias = directory.join("app.sock");
     if let Ok(socket) = azami_worker::native_input::codex_protected_socket_path(&alias)

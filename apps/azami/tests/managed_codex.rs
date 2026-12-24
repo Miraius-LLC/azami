@@ -49,8 +49,12 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
 
 #[test]
 fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
+    let directory = tempfile::tempdir().unwrap();
+    let uid = nix::unistd::geteuid().as_raw();
+    let expected = directory
+        .path()
+        .join(format!("azami-codex-{uid}-last.stderr.log"));
     for failure in ["fresh", "resume"] {
-        let directory = tempfile::tempdir().unwrap();
         let mut terminal = pairing_terminal::Terminal::new();
         let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_FAILURE", failure);
         if failure == "resume" {
@@ -67,18 +71,68 @@ fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
             .and_then(|(_, tail)| tail.split_once('"'))
             .map(|(file, _)| Path::new(file))
             .unwrap_or_else(|| panic!("missing diagnostic path: {output}"));
+        assert_eq!(diagnostic, expected);
         assert_eq!(
             fs::metadata(diagnostic).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(
-            fs::read_to_string(diagnostic)
-                .unwrap()
-                .contains(FIXTURE_SECRET)
+        assert_eq!(
+            fs::read_to_string(diagnostic).unwrap(),
+            format!("{FIXTURE_SECRET} ({failure})\n")
         );
-        fs::remove_file(diagnostic).unwrap();
         assert!(pairing_terminal::finish(supervisor).status.success());
     }
+}
+
+#[test]
+fn failed_diagnostic_archive_does_not_block_the_next_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let uid = nix::unistd::geteuid().as_raw();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let scope = tempfile::Builder::new()
+        .prefix(&format!("azami-cn-{uid}-{}", &nonce[..20]))
+        .rand_bytes(0)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap();
+    let launch = scope.path().join(format!("azami-codex-{nonce}"));
+    fs::write(
+        directory.path().join("same-launch"),
+        launch.to_str().unwrap(),
+    )
+    .unwrap();
+    fs::create_dir(
+        directory
+            .path()
+            .join(format!("azami-codex-{uid}-last.stderr.log")),
+    )
+    .unwrap();
+
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut first = start_fixture(directory.path(), &terminal, "FIXTURE_FAILURE", "resume");
+    terminal.wait_output(&mut first, "Fixture failing TUI ready");
+    // The previous launcher archives alongside this directory. Leaving the
+    // parent unwritable until it exits also covers interrupted cleanup.
+    fs::set_permissions(scope.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    fs::write(directory.path().join("fail"), []).unwrap();
+    let output = terminal.wait_output(&mut first, "Fixture launcher failed and restored");
+    fs::set_permissions(scope.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(pairing_terminal::finish(first).status.success());
+    let leftover_diagnostic = launch.join("app-server-running.stderr.log").exists();
+    fs::remove_file(directory.path().join("ready")).unwrap();
+
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut next = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", "group");
+    terminal.wait_output(&mut next, "Fixture launcher resumed");
+    terminal.send(b"x");
+    terminal.wait_output(&mut next, "Fixture launcher exited");
+    assert!(pairing_terminal::finish(next).status.success());
+    assert!(!launch.exists());
+    assert!(!leftover_diagnostic);
+    assert!(output.contains("while Codex was running"), "{output}");
+    assert!(output.contains("exit status: 43"), "{output}");
+    assert!(output.contains("Check the Codex configuration"), "{output}");
+    assert!(!output.contains("Diagnostic:"), "{output}");
 }
 
 fn start_fixture(
@@ -104,6 +158,7 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
         .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
         .env(mode, value)
         .env("HOME", directory)
+        .env("TMPDIR", directory)
         .env("PATH", directory)
         .current_dir(directory)
         .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
@@ -119,9 +174,15 @@ async fn codex_fixture_supervisor() {
         return;
     }
     let failure = std::env::var("FIXTURE_FAILURE").ok();
-    let invocation = match failure.as_deref() {
-        Some("fresh") => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex"#,
-        Some("resume") => {
+    let same_launch = fs::read_to_string("same-launch").ok();
+    let invocation = match (same_launch.is_some(), failure.as_deref()) {
+        (true, _) => {
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" en fixture"#
+        }
+        (false, Some("fresh")) => {
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex"#
+        }
+        (false, Some("resume")) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
         }
         _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
@@ -140,11 +201,12 @@ async fn codex_fixture_supervisor() {
     };
     let original = modes();
     let mut child_changes = signal(SignalKind::child()).unwrap();
-    let child = Command::new("/bin/sh")
-        .args(["-c", invocation])
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", invocation]).process_group(0);
+    if let Some(same_launch) = same_launch {
+        command.env("FIXTURE_LAUNCH", same_launch);
+    }
+    let child = command.spawn().unwrap();
     let mut job = FixtureJob::new(child);
     job.wait_stopped(&mut child_changes, "initial shell stop")
         .await;
@@ -277,7 +339,8 @@ fn codex_fixture_process() {
 }
 
 fn fail_app_server() -> ! {
-    eprintln!("{FIXTURE_SECRET}");
+    let stage = std::env::var("FIXTURE_FAILURE").unwrap();
+    eprintln!("{FIXTURE_SECRET} ({stage})");
     std::process::exit(43)
 }
 

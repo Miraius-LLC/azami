@@ -378,10 +378,10 @@ scope. Check the Worker connection and reopen Codex before attempting to
 seat that window.
 
 If the App Server fails, Azami restores the terminal and reports the failed
-stage, exit status, and path to its private diagnostic file. Check that file
-and the Codex configuration before running the same launch command again.
-The file can contain sensitive configuration. Azami removes it after a
-normal exit.
+stage, exit status, and the path if it saves a private diagnostic file. Check
+the diagnostic when available and the Codex configuration before relaunching.
+The file can contain sensitive configuration. Azami keeps only the latest
+failed launch's diagnostic per user and discards the temporary log on normal exit.
 When the Codex job is suspended, Azami restores the shell's terminal modes.
 Use `fg` to resume the same job in an interactive shell with job control.
 
