@@ -71,6 +71,12 @@ and kernel process generation. It checks that the reported launch is
 still a direct child of that peer and that the host identifies that
 process as foreground for the same observed native identity. An exit
 report must refer to the recorded child generation after it has ended.
+An ordinary terminal is no longer observed when it has no agent. The
+Worker reports the exit only after the same launcher regains foreground
+ownership of that terminal. The Server can claim with no current target
+entry only from that authenticated exit, in the same Worker connection
+generation and for the reserved target and old conversation. The next
+child still needs a current ordinary observation before seating.
 The Worker binds this local connection to a Server stream and retains the
 verified launch across a Server reconnect. Closing the local connection
 drops the stream. A cancelled frame exchange closes the local socket.
