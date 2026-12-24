@@ -1,8 +1,10 @@
 //! Local models and launch isolation for real provider adapters.
 
-mod conversation;
+pub(crate) mod conversation;
+pub(crate) mod terminal;
 
 pub use conversation::RealConversation;
+pub use terminal::TerminalConversation;
 
 use std::{
     collections::BTreeMap,
@@ -132,11 +134,15 @@ impl ModelState {
             } else {
                 None
             };
-            let command = user_text.iter().find_map(|marker| {
+            let marker = user_text
+                .iter()
+                .flat_map(|text| text.lines())
+                .find(|line| state.commands.contains_key(*line));
+            let command = marker.and_then(|marker| {
                 state
                     .commands
-                    .remove(*marker)
-                    .map(|command| ((*marker).to_owned(), command))
+                    .remove(marker)
+                    .map(|command| (marker.to_owned(), command))
             });
             (hold, command)
         };

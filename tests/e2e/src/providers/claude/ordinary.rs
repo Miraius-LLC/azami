@@ -1,0 +1,105 @@
+//! Launch real Claude Code on an ordinary terminal.
+
+use std::{fs, io, path::Path};
+
+use serde_json::Value;
+use tokio::{io::AsyncWriteExt as _, net::UnixStream};
+
+use super::real as claude;
+
+use crate::{
+    Result, World,
+    real::{Control, LocalModel, TerminalConversation, sandbox, terminal::Launch},
+};
+
+pub async fn start_claude(
+    world: &World,
+    name: &str,
+    executable: &Path,
+) -> Result<TerminalConversation> {
+    let executable = executable.canonicalize()?;
+    let root = world.root().canonicalize()?;
+    let directory = root.join(name);
+    fs::create_dir(&directory)?;
+    let profile = root.join("home").join(name);
+    let model = LocalModel::start(claude::router).await?;
+    let service = format!(
+        "127.0.0.1:{}",
+        world
+            .origin()
+            .rsplit_once(':')
+            .expect("local HTTPS origin")
+            .1
+    )
+    .parse()?;
+    let policy = sandbox(
+        &directory,
+        world.root(),
+        model.address,
+        service,
+        Some(&executable),
+    )?;
+    let control = Control::new(&directory.join("tool.sock"), &world.peer, world.binary())?;
+    let (mut command, terminal) = world.terminal_with_profile(&executable, &policy)?;
+    let hook = format!("'{}' hook-receipt", world.binary().display());
+    command
+        .env("CLAUDE_CODE_TMPDIR", world.root())
+        .env("USER", "fixture");
+    claude::configure(
+        &mut command,
+        &profile,
+        &directory,
+        model.address,
+        &hook,
+        control.tool(),
+    )?;
+    command.arg("Prepare the disposable conversation.");
+    let registration = profile.join("sessions");
+    let socket = profile.join("message.sock");
+    let submit = Box::new(move |prompt| {
+        let registration = registration.clone();
+        let socket = socket.clone();
+        Box::pin(async move { send_prompt(&registration, &socket, prompt).await })
+            as std::pin::Pin<Box<dyn Future<Output = Result<()>>>>
+    });
+    TerminalConversation::start(Launch {
+        command,
+        terminal,
+        ready: "❯",
+        directory: &directory,
+        profile,
+        inputs: claude::inputs,
+        model,
+        control,
+        deadline: world.deadline,
+        submit: Some(submit),
+    })
+    .await
+}
+
+async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<()> {
+    let mut registrations = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let record: Value = serde_json::from_slice(&fs::read(path)?)?;
+            if record["messagingSocketPath"].as_str() == socket.to_str()
+                && let Some(session) = record["sessionId"].as_str()
+            {
+                registrations.push(session.to_owned());
+            }
+        }
+    }
+    let [session] = registrations.as_slice() else {
+        return Err(io::Error::other("fixture messaging socket has no unique session").into());
+    };
+    let frame = serde_json::json!({
+        "type": "user", "session_id": session,
+        "message": {"role": "user", "content": prompt},
+    });
+    let mut connection = UnixStream::connect(socket).await?;
+    connection
+        .write_all(format!("{frame}\n").as_bytes())
+        .await?;
+    Ok(())
+}

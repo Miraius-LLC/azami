@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout_at};
 use super::{Control, ConversationInput, LocalModel};
 use crate::{Result, team::Conversation};
 
-type Submit<'a> = dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
+pub(crate) type Submit<'a> = dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
 type Inputs = fn(&Path) -> io::Result<Vec<ConversationInput>>;
 
 pub struct RealConversation<'a> {

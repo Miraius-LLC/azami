@@ -1,0 +1,141 @@
+//! A real conversation in an isolated ordinary terminal.
+
+use std::{
+    fs::{self, File},
+    io::{self, Read as _, Write as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use rustix::termios::{Winsize, tcsetwinsize};
+use tokio::{
+    process::{Child, Command},
+    task::JoinHandle,
+    time::Instant,
+};
+
+use crate::{Result, world::Console};
+
+use super::{
+    Control, ConversationInput, LocalModel, ModelState, RealConversation, conversation::Submit,
+};
+
+pub struct TerminalConversation {
+    pub conversation: RealConversation<'static>,
+    pub model: Arc<ModelState>,
+    child: Child,
+    output: JoinHandle<io::Result<()>>,
+}
+
+pub(crate) struct Launch<'a> {
+    pub command: Command,
+    pub terminal: File,
+    pub ready: &'a str,
+    pub directory: &'a Path,
+    pub profile: PathBuf,
+    pub inputs: fn(&Path) -> io::Result<Vec<ConversationInput>>,
+    pub model: LocalModel,
+    pub control: Control,
+    pub deadline: Instant,
+    pub submit: Option<Box<Submit<'static>>>,
+}
+
+impl TerminalConversation {
+    pub(crate) async fn start(launch: Launch<'_>) -> Result<Self> {
+        let Launch {
+            mut command,
+            terminal,
+            ready,
+            directory,
+            profile,
+            inputs,
+            model,
+            control,
+            deadline,
+            submit,
+        } = launch;
+        tcsetwinsize(
+            &terminal,
+            Winsize {
+                ws_row: 28,
+                ws_col: 100,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )?;
+        let mut console = Console::new(terminal.try_clone()?)?;
+        let mut child = command.spawn()?;
+        tokio::select! {
+            ready = console.until(ready, deadline) => ready?,
+            status = child.wait() => return Err(io::Error::other(format!("agent exited before its terminal was ready: {}", status?)).into()),
+        }
+        let reader = terminal.try_clone()?;
+        let log = fs::File::create(directory.join("terminal.log"))?;
+        let output = tokio::task::spawn_blocking(move || drain(reader, log, deadline));
+        let state = model.state.clone();
+        let submit = submit.unwrap_or_else(|| {
+            let terminal = Arc::new(terminal);
+            Box::new(move |marker| {
+                let terminal = terminal.clone();
+                Box::pin(async move {
+                    write!(&*terminal, "{marker}\r")?;
+                    Ok(())
+                })
+            })
+        });
+        let conversation = RealConversation::new(profile, inputs, model, control, submit, deadline);
+        Ok(Self {
+            conversation,
+            model: state,
+            child,
+            output,
+        })
+    }
+
+    pub async fn stop(mut self) -> Result<()> {
+        self.child.kill().await?;
+        Ok(())
+    }
+}
+
+impl Drop for TerminalConversation {
+    fn drop(&mut self) {
+        self.output.abort();
+    }
+}
+
+fn drain(mut terminal: File, mut log: File, deadline: Instant) -> io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    let mut buffer = [0; 4096];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        let duration = Timespec {
+            tv_sec: remaining.as_secs() as i64,
+            tv_nsec: remaining.subsec_nanos().into(),
+        };
+        let mut fds = [PollFd::new(&terminal, PollFlags::IN)];
+        match poll(&mut fds, Some(&duration)) {
+            Ok(0) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            result => {
+                result?;
+            }
+        }
+        match terminal.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(bytes) => log.write_all(&buffer[..bytes])?,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
