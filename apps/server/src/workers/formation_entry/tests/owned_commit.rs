@@ -1570,8 +1570,66 @@ async fn verify_owned_delivery_receipt(
     );
     assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
     drop(subscription);
+    let window = "owned-receipt-window";
+    storage
+        .remember_direct_window(
+            &binding.node_id,
+            &binding.pane_id,
+            &binding.session_id,
+            window,
+        )
+        .await
+        .unwrap();
     let uploading = "new-receipt-generation";
-    connect(&transport, &binding.node_id, uploading);
+    transport.connections.connect(
+        &binding.node_id,
+        uploading,
+        WorkerResources::default(),
+        azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_protocol::WORKER_OBSERVATIONS_CAPABILITY,
+                azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+                azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY,
+            ])
+            .map(str::to_owned)
+            .collect(),
+    );
+    let mut replacement = observed_owner(&binding.pane_id, NEW_LAUNCH);
+    replacement.window_id = Some(window.into());
+    let launch = replacement
+        .session
+        .get_or_insert_default()
+        .owned_launch
+        .get_or_insert_default();
+    launch.task_delivery_supported = true;
+    launch.ended_launch_id = Some(OLD_LAUNCH.into());
+    observe(&transport, &ctx, snapshot(uploading, 1, vec![replacement])).await;
+    let destination = SeatBinding {
+        session_id: format!("owned:codex:{NEW_LAUNCH}"),
+        ..binding.clone()
+    };
+    assert!(
+        transport
+            .connections
+            .owned_rebind_delivery_ready(&destination)
+    );
+    let rebound = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(&rebound[..before.len()], &before);
+    assert!(rebound[before.len()..].iter().any(|row| matches!(
+        &row.entry.event.transition,
+        azami_formation::RunTransition::MemberRebound { member, destination: actual, .. }
+            if member.0 == "actor" && actual == &destination
+    )));
+    assert!(!rebound[before.len()..].iter().any(|row| matches!(
+        &row.entry.event.transition,
+        azami_formation::RunTransition::RegisterReboundDelivery { .. }
+            | azami_formation::RunTransition::AdmitDeliveryInput { .. }
+            | azami_formation::RunTransition::RecordDeliveryReceipt { .. }
+    )));
+    let before = rebound;
     let submit = async |request: &wire::RecordDeliveryReceiptRequest| {
         let request = wire::RecordDeliveryReceiptRequestOwnedView::from_owned(request).unwrap();
         transport

@@ -1568,25 +1568,31 @@ async fn terminal_round_trip(
                 _ => None,
             })
             .collect();
-        let relevant = |delivery: &azami_formation::DeliveryId| {
-            delivery.0 == original_delivery || successors.contains(&delivery)
+        let [successor] = successors.as_slice() else {
+            panic!("expected one successor for the waiting Task: {successors:?}");
         };
-        let admits = all
-            .iter()
-            .filter(|row| {
-                matches!(
-                    &row.entry.event.transition,
-                    RunTransition::AdmitDeliveryInput { delivery, .. } if relevant(delivery)
-                )
-            })
-            .count();
+        let admissions = |id: &str| {
+            all.iter()
+                .filter(|row| {
+                    matches!(
+                        &row.entry.event.transition,
+                        RunTransition::AdmitDeliveryInput { delivery, .. } if delivery.0 == id
+                    )
+                })
+                .count()
+        };
+        let original_admits = admissions(original_delivery);
+        let successor_admits = admissions(&successor.0);
+        assert_eq!(original_admits, 0, "the old Delivery must stay unadmitted");
+        assert_eq!(successor_admits, 1, "the successor must be admitted once");
         let starts = all
             .iter()
             .filter(|row| {
                 matches!(
                     &row.entry.event.transition,
                     RunTransition::RecordDeliveryReceipt { delivery, receipt, .. }
-                        if relevant(delivery) && receipt.stage == DeliveryReceiptStage::TurnStarted
+                        if (delivery.0 == original_delivery || delivery == *successor)
+                            && receipt.stage == DeliveryReceiptStage::TurnStarted
                 )
             })
             .count();
@@ -1598,8 +1604,7 @@ async fn terminal_round_trip(
         assert_eq!(inputs[0].0, reopened_thread[0].0);
         let inputs = inputs.len();
         eprintln!(
-            "TASK-WHILE-CLOSED: successors {} admission {admits} inputs {inputs} start Receipts {starts}",
-            successors.len()
+            "TASK-WHILE-CLOSED: one successor, original admissions {original_admits}, successor admissions {successor_admits}, inputs {inputs}, start Receipts {starts}"
         );
         assert_eq!(
             (inputs, starts),
