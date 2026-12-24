@@ -1,9 +1,6 @@
 //! The stored session binding for Claude in an operating-system terminal.
 
-use std::{
-    fmt,
-    num::{NonZeroU32, NonZeroU64},
-};
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// Identifies a Claude process instance and its conversation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +16,11 @@ impl<'a> PlainClaudeSession<'a> {
         "Claude changed conversation in the same process before input.";
 
     pub const PREFIX: &'static str = "claude:tty:";
+
+    pub fn binding(pid: u32, start: NonZeroU64, conversation: &str) -> Option<String> {
+        let pid = NonZeroU32::new(pid)?;
+        Some(format!("{}{pid}:{start}:{conversation}", Self::PREFIX))
+    }
 
     pub fn parse(binding: &'a str) -> Option<Self> {
         let mut fields = binding.strip_prefix(Self::PREFIX)?.splitn(3, ':');
@@ -39,19 +41,6 @@ impl<'a> PlainClaudeSession<'a> {
     }
 }
 
-impl fmt::Display for PlainClaudeSession<'_> {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            output,
-            "{}{}:{}:{}",
-            Self::PREFIX,
-            self.pid,
-            self.start,
-            self.conversation
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,7 +49,10 @@ mod tests {
     fn preserves_binding_and_checks_process_generation() {
         let binding = "claude:tty:42:123:original";
         let original = PlainClaudeSession::parse(binding).unwrap();
-        assert_eq!(original.to_string(), binding);
+        assert_eq!(
+            PlainClaudeSession::binding(42, original.start, original.conversation).as_deref(),
+            Some(binding)
+        );
         assert!(!original.continues(original));
         assert!(
             PlainClaudeSession::parse("claude:tty:42:123:cleared")

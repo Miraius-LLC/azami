@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::ErrorKind,
-    num::{NonZeroU32, NonZeroU64},
+    num::NonZeroU64,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -142,14 +142,11 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     Some(Route {
         claude: Some((window, registered.conversation.clone())),
         identity: NativeSessionIdentity {
-            binding: SessionId(
-                PlainClaudeSession {
-                    pid: NonZeroU32::new(pid)?,
-                    start,
-                    conversation: &registered.conversation.session_id,
-                }
-                .to_string(),
-            ),
+            binding: SessionId(PlainClaudeSession::binding(
+                pid,
+                start,
+                &registered.conversation.session_id,
+            )?),
             agent_label: "claude-code".into(),
             id: registered.conversation.session_id.clone(),
             target,

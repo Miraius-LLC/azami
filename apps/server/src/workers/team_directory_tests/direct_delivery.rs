@@ -170,7 +170,8 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                 offer.direct_offer_reference.as_deref(),
             )
             .unwrap()
-            .expect("ordinary offer has a current placement");
+            .expect("ordinary offer has a current placement")
+            .0;
         Some((offer.delivery_id, placement))
     } else {
         None
@@ -253,7 +254,8 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                                 offer.direct_offer_reference.as_deref()
                             )
                             .unwrap()
-                            .as_deref(),
+                            .as_ref()
+                            .map(|(placement, _)| placement.as_str()),
                         Some(placement.as_str()),
                         "the ordinary Message and the closure notice use the same retired placement"
                     );

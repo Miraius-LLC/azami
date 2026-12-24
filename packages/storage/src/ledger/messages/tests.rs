@@ -1679,8 +1679,11 @@ async fn contract(storage: Storage) {
         let writer = storage.begin_ledger_write().await.unwrap();
         let notices = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            storage
-                .notice_disconnected_messages(&[], std::future::ready(None::<((), Vec<String>)>)),
+            storage.notice_disconnected_messages(
+                &[],
+                30_000,
+                std::future::ready(None::<((), Vec<String>)>),
+            ),
         )
         .await
         .expect("an empty sweep must not wait for the writer")

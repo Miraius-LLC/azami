@@ -1048,6 +1048,21 @@ async fn exercise_observed_rebind(url: &str) {
             .await.unwrap(),
         Some(("10000013".into(), false))
     );
+    let stalled = write_window_message(
+        fixture, &RunId("unverified".into()), &native_member, ("unverified", plain), "Waiting without a verified replacement",
+    ).await;
+    let stalled_delivery = format!("delivery:{}", stalled.message_id);
+    assert_eq!(
+        store.claim_direct_offer(&stalled_delivery, "node", "unverified", plain, &native_member, "10000014").await.unwrap(),
+        Some(("10000014".into(), false))
+    );
+    assert_eq!(
+        store.record_direct_message_outcome(
+            &stalled_delivery, "node", ("unverified", None), (&fixture.origin, &digest("directory-worker")),
+            azami_storage::messages::DirectMessageOutcome::BeforeClaudeRebind,
+        ).await.unwrap(),
+        (true, None, false),
+    );
     let blocked_task = TaskId("task:blocked-by-occupied-conversation".into());
     let lead = MemberId("lead".into());
     let blocked_binding = SeatBinding {
@@ -1287,6 +1302,20 @@ async fn exercise_observed_rebind(url: &str) {
             .await.unwrap(),
         Some(("10000012".into(), false))
     );
+    assert_eq!(store.record_direct_start(
+        &digest("10000012"), "node", "cleared", (&fixture.origin, &worker_digest), |_| Some(cleared.into()),
+    ).await.unwrap(), Some((waiting_delivery.clone(), true)));
+    let sweep = || fixture.transport.sweep_disconnected_messages(tokio::time::Instant::now());
+    let notices = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
+    sweep().await;
+    assert_eq!(notices(&stalled_delivery).await.unwrap(), 0);
+    azami_storage::test_fixtures::age_fixture_direct_outcome(store, &stalled_delivery).await.unwrap();
+    for _ in 0..2 {
+        sweep().await;
+        assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
+        assert_eq!(notices(&waiting_delivery).await.unwrap(), 0);
+    }
+    assert_eq!(azami_storage::test_fixtures::fixture_direct_message_receipt_count(store, &waiting_delivery).await.unwrap(), 1);
     let reference = digest("10000011");
     let credential = digest("directory-worker");
     let receipt = async |node: &str, session: &str| {

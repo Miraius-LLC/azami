@@ -2010,37 +2010,46 @@ async fn suppress_unoffered_notice(
     Ok(())
 }
 
-fn disconnected_messages(postgres: bool) -> String {
+fn unsettled_messages(postgres: bool) -> String {
     let workers = if postgres {
         "SELECT jsonb_array_elements_text($1::text::jsonb)"
     } else {
         "SELECT value FROM json_each($1)"
     };
     format!(
-        "SELECT d.delivery_id FROM azami_delivery_seats s
+        "SELECT d.delivery_id, d.message_sequence FROM azami_delivery_seats s
          CROSS JOIN azami_direct_deliveries d
          JOIN azami_messages m ON m.sequence = d.message_sequence
          WHERE s.node_id NOT IN ({workers}) AND d.team_id = s.team_id AND d.member_id = s.member_id
            AND d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
            AND d.started_ms IS NULL AND d.input_unknown <> 2
            AND (d.outcome_ms IS NULL OR d.reason = $2) AND d.reason IS DISTINCT FROM $3
+           AND m.source_member IS NOT NULL AND m.expires_ms > $4
+         UNION ALL
+         SELECT d.delivery_id, d.message_sequence FROM azami_direct_deliveries d
+         JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
+           AND d.started_ms IS NULL AND d.input_unknown = 2
+           AND d.reason = $5 AND d.outcome_ms <= $6
            AND m.source_member IS NOT NULL AND m.expires_ms > $4"
     )
 }
 
 impl Storage {
-    /// Settle direct Messages without an input outcome after the Worker's lease lapses.
+    /// Settle direct Messages after a lost Worker lease or a rebind deadline.
     ///
     /// # Errors
     /// Returns a storage error if the bounded batch cannot be committed.
     pub async fn notice_disconnected_messages<G: Send>(
         &self,
         protected: &[String],
+        rebind_budget_ms: i64,
         protect_workers: impl Future<Output = Option<(G, Vec<String>)>> + Send,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let candidates =
-            disconnected_messages(matches!(read.connection(), LedgerConnection::Postgres(_)));
+            unsettled_messages(matches!(read.connection(), LedgerConnection::Postgres(_)));
+        let rebind_reason = azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT;
         let sql = format!("SELECT EXISTS ({candidates})");
         let protected = encode(&protected)?;
         let now = read.database_time_ms().await?;
@@ -2050,6 +2059,8 @@ impl Storage {
                 .bind(CODEX_RECONCILING)
                 .bind(CODEX_QUEUED)
                 .bind(now)
+                .bind(rebind_reason)
+                .bind(now.saturating_sub(rebind_budget_ms))
                 .fetch_one(conn)
         });
         read.finish(Ok(())).await?;
@@ -2065,25 +2076,28 @@ impl Storage {
             let protected = encode(&protected)?;
             let now = database_time_ms(&mut tx).await?;
             let sql = format!(
-                "WITH due AS ({candidates} ORDER BY d.message_sequence LIMIT $5)
-                 UPDATE azami_direct_deliveries SET reason = $6, outcome_ms = $4, input_unknown = 1
-                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id"
+                "WITH due AS ({candidates} ORDER BY message_sequence LIMIT $7)
+                 UPDATE azami_direct_deliveries
+                 SET reason = CASE WHEN reason = $5 THEN $9 ELSE $8 END,
+                     outcome_ms = $4, input_unknown = 1
+                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id, reason"
             );
-            let deliveries: Vec<String> = query!(&mut tx, |conn| {
-                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            let deliveries: Vec<(String, String)> = query!(&mut tx, |conn| {
+                sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(protected)
                     .bind(CODEX_RECONCILING)
                     .bind(CODEX_QUEUED)
                     .bind(now)
+                    .bind(rebind_reason)
+                    .bind(now.saturating_sub(rebind_budget_ms))
                     .bind(CLEANUP_BATCH)
                     .bind(CODEX_WORKER_DISCONNECTED)
+                    .bind(crate::ledger::input_expiry::REASON)
                     .fetch_all(conn)
             })?;
             let mut senders = Vec::new();
-            for delivery in deliveries {
-                if let Some(sender) =
-                    register_non_delivery(&mut tx, &delivery, CODEX_WORKER_DISCONNECTED).await?
-                {
+            for (delivery, reason) in deliveries {
+                if let Some(sender) = register_non_delivery(&mut tx, &delivery, &reason).await? {
                     senders.push(sender);
                 }
             }

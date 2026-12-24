@@ -1149,3 +1149,31 @@ pub async fn fixture_direct_message_notice_count(
     };
     tx.finish(count.map_err(|_| LedgerError::Read)).await
 }
+
+/// Move a fixture outcome before the delivery deadline without changing body retention.
+/// # Errors
+/// Returns a Ledger error if the delivery cannot be updated.
+pub async fn age_fixture_direct_outcome(
+    storage: &Storage,
+    delivery: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let sql = "UPDATE azami_direct_deliveries SET outcome_ms = 1 WHERE delivery_id = $1";
+    let rows = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(sql)
+            .bind(delivery)
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+        LedgerConnection::Postgres(conn) => sqlx::query(sql)
+            .bind(delivery)
+            .execute(conn)
+            .await
+            .map(|result| result.rows_affected()),
+    };
+    tx.finish(match rows {
+        Ok(1) => Ok(()),
+        _ => Err(LedgerError::Write),
+    })
+    .await
+}

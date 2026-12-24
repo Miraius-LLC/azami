@@ -38,12 +38,10 @@ async fn set_rebind_window(
 }
 
 fn same_window_agent(old: &str, new: &str) -> bool {
-    if old.starts_with(azami_formation::PlainClaudeSession::PREFIX)
-        || new.starts_with(azami_formation::PlainClaudeSession::PREFIX)
+    if let Some((old, new)) = azami_formation::PlainClaudeSession::parse(old)
+        .zip(azami_formation::PlainClaudeSession::parse(new))
     {
-        return azami_formation::PlainClaudeSession::parse(old)
-            .zip(azami_formation::PlainClaudeSession::parse(new))
-            .is_some_and(|(old, new)| new.continues(old));
+        return new.continues(old);
     }
 
     let agent = |session: &str| {
