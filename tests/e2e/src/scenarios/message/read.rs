@@ -69,3 +69,38 @@ pub(super) async fn scenario(
     println!("PASS message/read by ID, latest, history and unrelated Member refusal");
     Ok(())
 }
+
+pub(super) async fn run(world: &mut crate::World) -> Result<()> {
+    use crate::{
+        providers,
+        team::{Seat, TeamCheck, assert_team_alive},
+    };
+
+    let available = providers::available(world.agents())?;
+    let [sending, receiving, ..] = available.as_slice() else {
+        return Err(std::io::Error::other("Message read needs two providers").into());
+    };
+    let mut lead = sending.start(world, "lead").await?;
+    let mut reviewer = receiving.start(world, "reviewer").await?;
+    let mut author = receiving.start(world, "author").await?;
+    let super::Seating {
+        team,
+        lead_id,
+        reviewer_id,
+        author_id,
+    } = super::seat_team(world, &mut lead, &mut reviewer, &mut author).await?;
+    let source = super::write::Seat {
+        team: &team,
+        member: &lead_id,
+    };
+    scenario(&mut lead, &mut reviewer, &mut author, &source, &reviewer_id).await?;
+    assert_team_alive(
+        TeamCheck::new(&team),
+        [
+            Seat::new(&lead_id, &mut lead),
+            Seat::new(&reviewer_id, &mut reviewer),
+            Seat::new(&author_id, &mut author),
+        ],
+    )
+    .await
+}

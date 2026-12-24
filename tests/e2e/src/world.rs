@@ -1028,7 +1028,11 @@ impl Member {
         self.await_input(|| self.has_input_line(body), body).await
     }
 
-    async fn await_input(&self, matches: impl Fn() -> Result<bool>, body: &str) -> Result<()> {
+    pub(crate) async fn await_input(
+        &self,
+        matches: impl Fn() -> Result<bool>,
+        body: &str,
+    ) -> Result<()> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
         timeout_at(deadline, async {
             loop {
@@ -1040,6 +1044,10 @@ impl Member {
         })
         .await
         .map_err(|_| io::Error::other(format!("input {body:?} did not reach the conversation")))?
+    }
+
+    pub(crate) fn has_matching_input(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
+        check_transcript(&self.transcript, matches)
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {

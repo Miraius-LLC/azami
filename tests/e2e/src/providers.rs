@@ -8,9 +8,6 @@ use crate::{
 pub mod claude;
 pub mod codex;
 
-pub(crate) use claude::{defer_receipts, release_receipt};
-pub(crate) use codex::HeldTurn;
-
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 type Launch = for<'a> fn(
     &'a World,
@@ -18,6 +15,20 @@ type Launch = for<'a> fn(
     &'a [(&'a str, &'a str)],
     Option<LaunchTerminal<'a>>,
 ) -> LaunchResult<'a>;
+type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
+type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str) -> HeldLaunchResult<'a>;
+
+pub(crate) trait HeldTurn {
+    fn wait_for_queue(&self) -> ActionResult<'_>;
+    fn release(&self) -> ActionResult<'_>;
+}
+
+struct ReceiptGate {
+    environment: fn(&str) -> (&str, &str),
+    release: for<'a> fn(&'a mut Member, &'a str) -> ActionResult<'a>,
+}
+
 type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 
 pub struct Provider {
@@ -28,17 +39,44 @@ pub struct Provider {
     real: Option<Launch>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
-    holds_turn: bool,
-    defers_receipts: bool,
+    held_launch: Option<HeldLaunch>,
+    receipt_gate: Option<ReceiptGate>,
+    input_body: fn(&str) -> &str,
 }
 
 impl Provider {
     pub(crate) fn holds_turn(&self) -> bool {
-        self.holds_turn
+        self.held_launch.is_some()
     }
 
     pub(crate) fn defers_receipts(&self) -> bool {
-        self.defers_receipts
+        self.receipt_gate.is_some()
+    }
+
+    pub(crate) async fn start_with_held_turn(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_launch
+            .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
+        launch(world, name, prefix).await
+    }
+
+    pub(crate) async fn start_with_held_receipts(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<Member> {
+        let gate = self
+            .receipt_gate
+            .as_ref()
+            .ok_or_else(|| io::Error::other("provider cannot defer a Receipt"))?;
+        self.start_with(world, name, &[(gate.environment)(prefix)])
+            .await
     }
 
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {
@@ -156,4 +194,20 @@ pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Resu
         return Err(io::Error::other("a conversation received two Task inputs").into());
     }
     Ok(saw_summary || saw_prompt)
+}
+
+pub(crate) fn input_body<'a>(member: &Member, input: &'a str) -> &'a str {
+    PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .map_or(input, |provider| (provider.input_body)(input))
+}
+
+pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {
+    let gate = PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .and_then(|provider| provider.receipt_gate.as_ref())
+        .ok_or_else(|| io::Error::other("provider cannot release a Receipt"))?;
+    (gate.release)(member, marker).await
 }

@@ -146,15 +146,17 @@ pub(super) async fn absent(sender: &mut Member, team: &str, body: &str) -> Resul
     Ok(())
 }
 
-pub(super) async fn scenario(
+async fn scenario(
+    world: &crate::World,
     lead: &mut Member,
     removed: &mut Member,
     disappearing: &mut Member,
     spare: &mut Member,
     source: &super::write::Seat<'_>,
-    removed_id: &str,
-    disappearing_id: &str,
+    seats: &super::Seating,
 ) -> Result<()> {
+    let removed_id = seats.reviewer_id.as_str();
+    let disappearing_id = seats.author_id.as_str();
     super::write::replies_before_receipts(lead, disappearing, removed, source, disappearing_id)
         .await?;
     let id = super::write::received_once(
@@ -189,8 +191,8 @@ pub(super) async fn scenario(
     )
     .await?;
     println!("PASS message/list refused destination and no sent row");
-    let spare_id = super::assign_role(lead, spare, source.team, "reviewer", &[]).await?;
-    let target = super::own_target(disappearing).await?;
+    let spare_id = super::assign_role(world, lead, spare, source.team, "reviewer", &[]).await?;
+    let target = crate::world::departure::ready_target(world, disappearing).await?;
     disappearing.end_conversation().await?;
     timeout_at(Instant::now() + Duration::from_secs(8), async {
         loop {
@@ -224,7 +226,7 @@ pub(super) async fn scenario(
         None,
     )
     .await?;
-    let new_author = super::assign_role(lead, removed, source.team, "author", &[]).await?;
+    let new_author = super::assign_role(world, lead, removed, source.team, "author", &[]).await?;
     let after_departure = TeamCheck {
         other_windows: &[disappearing],
         foreign_inputs: &[rejected],
@@ -243,4 +245,34 @@ pub(super) async fn scenario(
         super::window_has_no_input(window, pending)?;
     }
     team_health
+}
+
+pub(super) async fn run(world: &mut crate::World) -> Result<()> {
+    use crate::providers;
+
+    let available = providers::available(world.agents())?;
+    let receiving_provider = super::receipt_provider(&available)?;
+    let lead_provider = available
+        .iter()
+        .find(|provider| !std::ptr::eq(**provider, receiving_provider))
+        .ok_or_else(|| io::Error::other("Message list needs two providers"))?;
+    let mut lead = lead_provider.start(world, "lead").await?;
+    let mut reviewer = receiving_provider.start(world, "reviewer").await?;
+    let mut author = super::start_author_with_held_receipts(receiving_provider, world).await?;
+    let mut spare = receiving_provider.start(world, "spare").await?;
+    let seats = super::seat_team(world, &mut lead, &mut reviewer, &mut author).await?;
+    let source = super::write::Seat {
+        team: &seats.team,
+        member: &seats.lead_id,
+    };
+    scenario(
+        world,
+        &mut lead,
+        &mut reviewer,
+        &mut author,
+        &mut spare,
+        &source,
+        &seats,
+    )
+    .await
 }
