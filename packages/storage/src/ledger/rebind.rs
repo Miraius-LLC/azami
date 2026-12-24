@@ -708,8 +708,7 @@ pub(super) async fn append_rebind(
         .cloned()
         .ok_or(LedgerError::SeatBindingChanged)?;
     let allow_before_admission = (delivery == RebindDelivery::Native
-        || (delivery == RebindDelivery::OwnedTask
-            && matches!(actor, SeatingActor::EnrolledWorker { .. })))
+        || (delivery == RebindDelivery::OwnedTask && observed_window.is_some()))
         && ledger_event_is_active(
             tx.connection(),
             GatedEventKind::DeliveryReboundRegistered.name(),
