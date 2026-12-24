@@ -814,11 +814,26 @@ async fn window_session_candidates(url: &str) {
     }
     writer.finish(Ok(())).await.unwrap();
 
-    // The next observation sees the first seat, but the second only becomes
-    // visible when the writer fence is released. Attach both under that fence.
-    let second = RunId("second-window-session".into());
+    // The next observation sees the first placement. A transfer replaces it
+    // before the attachment can acquire the writer.
+    let successor = MemberId("successor".into());
     let mut writer = storage.begin_ledger_write().await.unwrap();
-    append_placement_history(&mut writer, &second, &second.0, initial()).await;
+    append_placement_history(
+        &mut writer,
+        &first,
+        "transfer-window-session",
+        [
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Transfer {
+                role: RoleId("lead".into()),
+                outgoing: member,
+                successor: successor.clone(),
+                binding: seat.clone(),
+                tasks: Vec::new(),
+            }),
+        ],
+    )
+    .await;
     let pending = TEST_WRITER_ACQUIRING.scope(Arc::clone(&acquiring), attach());
     tokio::pin!(pending);
     tokio::select! {
@@ -826,15 +841,13 @@ async fn window_session_candidates(url: &str) {
         () = acquiring.notified() => {}
     }
     writer.finish(Ok(())).await.unwrap();
-    assert!(pending.await.unwrap().is_empty(), "neither seat has a Task");
-    for team in [first, second] {
-        let events = storage.read_run_events(&team).await.unwrap();
-        assert!(matches!(
-            &events.last().unwrap().entry.event.transition,
-            RunTransition::MemberSessionAttached { member: attached, session_id, .. }
-                if attached == &member && session_id == "observed"
-        ));
-    }
+    assert!(pending.await.unwrap().is_empty(), "the seat has no Task");
+    let events = storage.read_run_events(&first).await.unwrap();
+    assert!(matches!(
+        &events.last().unwrap().entry.event.transition,
+        RunTransition::MemberSessionAttached { member: attached, session_id, .. }
+            if attached == &successor && session_id == "observed"
+    ));
     crate::test_fixtures::close_pool(&storage).await;
 }
 
