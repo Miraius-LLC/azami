@@ -124,18 +124,14 @@ impl World {
             ),
         )?;
         drop((api, health));
-        let mut server = command(&path, &origin, &binary)?
-            .args(["--lang", "en", "server", "start", "--config", "server.toml"])
-            .stderr(Stdio::inherit())
-            .stdout(Stdio::piped())
-            .spawn()?;
         let connected = std::sync::Arc::new(tokio::sync::Notify::new());
-        follow(
-            &mut server,
+        let server = start_server(
+            &path,
+            &origin,
+            &binary,
             deadline,
-            "Server listening",
-            path.join("server.log"),
             connected.clone(),
+            "server.log",
         )
         .await?;
         let world = Self {
@@ -228,6 +224,36 @@ impl World {
         if let Some(mut worker) = self.worker.take() {
             worker.kill().await?;
         }
+        Ok(())
+    }
+
+    pub async fn restart_worker(&mut self, command: Command) -> Result<()> {
+        self.stop_worker().await?;
+        self.start_worker_with(command).await
+    }
+
+    pub async fn restart_server(&mut self) -> Result<()> {
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Server restart requires a running Worker"))?;
+        self.server.kill().await?;
+        self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
+        self.server = start_server(
+            self.root.path(),
+            &self.origin,
+            &self.binary,
+            self.deadline,
+            self.connected.clone(),
+            "server-restart.log",
+        )
+        .await?;
+        timeout_at(self.deadline, async {
+            tokio::select! {
+                () = self.connected.notified() => Ok(()),
+                status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
+            }
+        }).await.map_err(|_| io::Error::other("Worker did not reconnect after the Server restart"))??;
         Ok(())
     }
 
@@ -497,6 +523,30 @@ fn command_in_profile(
     Ok(command)
 }
 
+async fn start_server(
+    root: &Path,
+    origin: &str,
+    binary: &Path,
+    deadline: Instant,
+    connected: std::sync::Arc<tokio::sync::Notify>,
+    log: &str,
+) -> Result<Child> {
+    let mut server = command(root, origin, binary)?
+        .args(["--lang", "en", "server", "start", "--config", "server.toml"])
+        .stderr(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    follow(
+        &mut server,
+        deadline,
+        "Server listening",
+        root.join(log),
+        connected,
+    )
+    .await?;
+    Ok(server)
+}
+
 async fn follow(
     child: &mut Child,
     deadline: Instant,
@@ -611,7 +661,8 @@ impl Console {
                         ) => {}
                     outcome => {
                         return Err(io::Error::other(format!(
-                            "console ended before {expected:?}: {outcome:?}"
+                            "console ended before {expected:?}: {outcome:?}\n{}",
+                            String::from_utf8_lossy(&output[output.len().saturating_sub(2048)..])
                         )));
                     }
                 }
