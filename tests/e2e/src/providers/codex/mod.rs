@@ -115,21 +115,26 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
             },
             gate = release.accept() => {
                 let (reply, _) = gate?;
-                let mut gate = held.lock().await;
+                let mut gate = held.clone().lock_owned().await;
                 let queue = gate.take().ok_or_else(invalid)?;
                 if queue.is_empty() {
                     return Err(io::Error::other("No accepted Message held behind this turn"));
                 }
                 turns.lock().await[0]["status"] = json!("completed");
-                for params in &queue {
-                    start_queued_input(&session, &turns, params).await?;
-                }
-                let inputs: Vec<_> = queue
-                    .iter()
-                    .filter_map(|params| params["input"][0]["text"].as_str())
-                    .collect();
-                drop(gate);
-                write_turn_signal(reply, "released", &inputs).await?;
+                let session = session.clone();
+                let turns = turns.clone();
+                // Receipt validation can connect back to the same app-server.
+                clients.spawn(async move {
+                    for params in &queue {
+                        start_queued_input(&session, &turns, params).await?;
+                    }
+                    let inputs: Vec<_> = queue
+                        .iter()
+                        .filter_map(|params| params["input"][0]["text"].as_str())
+                        .collect();
+                    drop(gate);
+                    write_turn_signal(reply, "released", &inputs).await
+                });
             },
             Some(result) = clients.join_next() => {
                 result.map_err(io::Error::other)??;
