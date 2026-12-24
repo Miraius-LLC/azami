@@ -344,7 +344,7 @@ fn worker(svg: &mut String, summary: &str, evidence: &str, panes: &[Pane]) {
     svg.push_str("  <path d=\"M411 154v25\" class=\"line\" marker-end=\"url(#arrow)\"/>\n");
 
     card(svg, (50, 183, 722, 204), 12, "emphasis");
-    text(svg, 68, 213, "label", "Herdr");
+    text(svg, 68, 213, "label", "Agent windows");
     let width = (685 - 21 * (panes.len() - 1)) / panes.len();
     for (index, pane) in panes.iter().enumerate() {
         let x = 68 + index * (width + 21);

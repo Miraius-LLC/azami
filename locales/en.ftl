@@ -219,7 +219,7 @@ cli-example =
       azami pane list --help
       azami team create --help
       azami task create --help
-    For Herdr and hooks preparation, see docs/getting-started.md.
+    For agent setup and seating in an ordinary terminal, see docs/getting-started.md. The Herdr plugin adds a Picker.
 cli-example-task-create =
     Examples:
       azami task create member-2 \
@@ -301,7 +301,7 @@ cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
 cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.
-cli-member-no-pane = This terminal has no pane context for a Member seat, so verification stopped before observation. If you already have a seat, move to your seated agent pane before trying again. To join an existing Team, ask its coordinator to seat your agent.
+cli-member-no-pane = Azami could not identify a Member window from this terminal. If you already have a seat, retry from the seated conversation. To open Codex for seating, run azami agent create codex in an ordinary terminal. To join an existing Team, ask its coordinator to seat your agent.
 cli-read-unseated-window = This terminal has no verified Member seat for this read. Use a seated agent pane.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami node show. For a manually started Worker, check its output. When observations return, retry the same command.
 cli-member-observation-missing = The Worker observation could not verify the intended execution target. Check the active Worker with azami node show, then retry from the seated agent session.
@@ -720,6 +720,7 @@ cli-root-short =
 cli-root-long =
     Use azami <object> --help for verb descriptions, targets and defaults.
     Human setup and maintenance: azami help setup
+    Open Codex for seating with azami agent create codex in an ordinary terminal. The Herdr plugin adds a Picker.
 
     Task reports
       task write requires --kind progress or --kind result; the body comes from stdin.
@@ -795,7 +796,7 @@ cli-details-task =
       azami task list
       azami task read TASK
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
-cli-details-pane = Targets and authority: list shows panes visible to your verified seats or your registered Node. --node filters by immutable Node ID.
+cli-details-pane = Targets and authority: list shows agent windows visible to your verified seats or registered Node, including eligible ordinary terminals. --node filters by immutable Node ID.
 cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami node add SERVER. The registration and process were left as found.
@@ -1045,7 +1046,7 @@ cli-member-rebind-messages = From the restored coordinator's seat, read retained
 cli-error-coordinator-recovery-needs-move = To restore the coordinator from a new registered window, see azami member move --help.
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-create = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
+cli-command-agent-create = Launch Claude Code or Codex under Azami in this terminal. To open Codex for seating in an ordinary terminal, run azami agent create codex. A plain codex launch alone does not register a seating candidate.
 cli-option-agent-create-arguments = Pass arguments following -- to Codex.
 cli-command-plugin = Manage a bundled integration and its agent skill.
 cli-command-plugin-install = Enable or repair the named integration.

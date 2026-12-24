@@ -26,10 +26,10 @@ registered Node. Add colleagues from the coordinator seat.
 ## Add colleagues to vacant Roles
 
 Use `azami team show 'run:example'` to find vacant Roles, including Roles
-added after the Team started. Open the intended Herdr panes and agents, then
-inspect `azami pane list`. Follow its readiness
-guidance; labels alone are not verified session identities. Pane labels are
-visible inventory, so do not put secrets or private work descriptions in them.
+added after the Team started. Open the intended agent windows. For Codex,
+follow [Open Codex for seating](getting-started.md#open-codex-for-seating).
+Use `azami pane list` to check readiness. Window labels are visible to
+others who can list them. Keep secrets and private work descriptions out.
 
 ```sh
 azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d \

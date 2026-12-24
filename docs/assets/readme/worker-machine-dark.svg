@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="487" viewBox="0 0 840 487" role="img" aria-labelledby="figure-title figure-description">
   <title id="figure-title">Inside a Worker machine</title>
-  <desc id="figure-description">A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Each agent hook returns turn-start evidence to the Worker. The server records a Receipt from matching evidence.</desc>
+  <desc id="figure-description">A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Each agent hook returns turn-start evidence to the Worker. The server records a Receipt from matching evidence.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#d46bd0"/></marker>
   </defs>
@@ -27,12 +27,12 @@
   <rect x="50" y="93" width="722" height="61" rx="10" class="emphasis"/>
   <rect x="66" y="107" width="5" height="33" rx="2" class="accent"/>
   <text x="82" y="131" class="heading">Worker</text>
-  <text x="181" y="131" class="muted">Observes panes and delivers Messages via eligible routes</text>
+  <text x="181" y="131" class="muted">Observes agent windows and delivers Messages</text>
   <path d="M411 154v25" class="line" marker-end="url(#arrow)"/>
   <rect x="50" y="183" width="722" height="204" rx="12" class="emphasis"/>
-  <text x="68" y="213" class="label">Herdr</text>
+  <text x="68" y="213" class="label">Agent windows</text>
   <rect x="68" y="227" width="332" height="141" rx="10" class="inset"/>
-  <text x="83" y="255" class="label">Pane A</text>
+  <text x="83" y="255" class="label">Window A</text>
   <rect x="83" y="267" width="302" height="84" rx="8" class="panel"/>
   <text x="98" y="298" class="label">Claude Code</text>
   <text x="98" y="326" class="muted">Member</text>
@@ -40,7 +40,7 @@
   <text x="328" y="328" class="tag">Hook</text>
   <path d="M328 337v67" class="line return"/>
   <rect x="421" y="227" width="332" height="141" rx="10" class="inset"/>
-  <text x="436" y="255" class="label">Pane B</text>
+  <text x="436" y="255" class="label">Window B</text>
   <rect x="436" y="267" width="302" height="84" rx="8" class="panel"/>
   <text x="451" y="298" class="label">Codex</text>
   <text x="451" y="326" class="muted">Member</text>

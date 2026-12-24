@@ -219,7 +219,7 @@ cli-example =
       azami pane list --help
       azami team create --help
       azami task create --help
-    Herdr と hooks の準備は docs/getting-started.md を参照してください。
+    通常の端末でエージェントを準備して着席する手順は docs/getting-started.md を参照してください。Herdr プラグインを使うと Picker で配席できます。
 cli-example-task-create =
     使用例:
       azami task create member-2 \
@@ -301,7 +301,7 @@ cli-error-resource-exhausted = リソース不足のため、作業が中断さ�
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
-cli-member-no-pane = この端末には Member の席を確認するための窓情報がなく、観察に進む前に確認が止まりました。すでに席がある場合は、着席済みのエージェントの窓に移ってから実行してください。既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
+cli-member-no-pane = この端末から Member の窓を確認できませんでした。すでに席がある場合は、着席済みの会話から実行してください。Codex を着席できるように開くには、通常の端末で azami agent create codex を実行してください。既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
 cli-read-unseated-window = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓から実行してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami node show で稼働中の Worker を確認し、着席済みのエージェントのセッションから再実行してください。
@@ -720,6 +720,7 @@ cli-root-short =
 cli-root-long =
     動詞の説明、対象、省略時の動き: azami <物> --help
     人が入れる・整えるとき: azami help setup
+    通常の端末で Codex を着席できるように開くには azami agent create codex を使います。Herdr プラグインを使うと Picker で配席できます。
 
     仕事の報告
       task write は --kind progress または --kind result が必須。本文は標準入力。
@@ -795,7 +796,7 @@ cli-details-task =
       azami task list
       azami task read TASK
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
-cli-details-pane = 対象と権限は、確認済みの席か登録済みの Node から見える窓を表示します。--node は不変の Node ID で絞ります。
+cli-details-pane = 対象と権限: list は確認済みの席または登録済みの Node から見えるエージェントの窓を表示します。着席できる通常の端末も含みます。--node で変更されない Node ID を指定して絞り込めます。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
@@ -1045,7 +1046,7 @@ cli-member-rebind-messages = 立て直したコーディネーターの席から
 cli-error-coordinator-recovery-needs-move = 新しい登録済みの窓で司令塔を復旧するには、azami member move --help を参照してください。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-create = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
+cli-command-agent-create = この端末で Azami の管理下に Claude Code または Codex を起動します。通常の端末で Codex を着席できるように開くには azami agent create codex を使います。codex を直接開くだけでは配席の候補に登録されません。
 cli-option-agent-create-arguments = -- より後の引数を Codex に渡します。
 cli-command-plugin = 同梱の連携機能とエージェント用の skill を管理します。
 cli-command-plugin-install = 指定した連携機能を有効にするか、設定を修復します。
