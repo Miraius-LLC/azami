@@ -66,6 +66,29 @@ must work after it starts, after a refused command, after a restart or
 replacement, and after a Team is closed and another starts in the same shell
 or host window. A neighboring Team must keep working throughout.
 
+### Decide each fact in one place
+
+Azami makes three decisions. Each has one owner.
+
+1. **Who is this window?** Which conversation runs in it, or why that
+   cannot be verified.
+2. **Whose seat is this?** Which Member of which Team holds it.
+3. **Where does this delivery go, and what became of it?**
+
+Other code receives the answer and never works it out again. An answer that
+is still pending differs from one that was checked and remains unknown.
+
+Rebuild the inside around these decisions, one at a time and in this order.
+The same scenes pass before and after each stage, and the code it replaces
+is deleted within that stage.
+
+### Close a defect with its cause
+
+Close a defect when its record says why it happened and why the tests missed
+it, the shared tests cover that kind of event or rule, and the owner of the
+decision holds the fix. When a report matches a known kind, add its trigger
+to the suite and fix the kind.
+
 ### Define each agent once
 
 1. One standalone package, `packages/agent-runtime`, owns every agent
