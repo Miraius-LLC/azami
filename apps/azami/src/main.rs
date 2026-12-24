@@ -2936,7 +2936,7 @@ struct MemberConfiguration {
 #[cfg(any(unix, windows))]
 enum MemberCaller {
     #[cfg(unix)]
-    Adapter,
+    Adapter { adopted: bool },
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Native,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -2962,7 +2962,11 @@ impl MemberConfiguration {
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
-            return Self::new(TargetId(pane), MemberCaller::Adapter, claude_session);
+            return Self::new(
+                TargetId(pane),
+                MemberCaller::Adapter { adopted: false },
+                claude_session,
+            );
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
@@ -2985,7 +2989,7 @@ impl MemberConfiguration {
 
     #[cfg(unix)]
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
-        Self::new(pane, MemberCaller::Adapter, None)
+        Self::new(pane, MemberCaller::Adapter { adopted: true }, None)
     }
 
     fn new(
@@ -3185,6 +3189,16 @@ async fn observe_member_connection(
             )),
         ))
     };
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    let mut target = pane.clone();
+    #[cfg(not(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    )))]
+    let target = pane.clone();
     let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
         tokio::time::timeout_at(deadline, async {
             match &configuration.caller {
@@ -3228,34 +3242,55 @@ async fn observe_member_connection(
                     Ok((host, session, String::new()))
                 }
                 #[cfg(unix)]
-                MemberCaller::Adapter => {
+                MemberCaller::Adapter { adopted } => {
                     #[cfg(all(
                         feature = "bundled-herdr",
                         any(target_os = "linux", target_os = "macos")
                     ))]
                     {
-                        let host = composition::member_host()?;
                         let expected = caller.map(azami_worker::claude::member_binding);
-                        let session = host
-                            .member_binding_at(pane, expected.as_ref())
-                            .await
-                            .map_err(observation_failed)?;
-                        if let Some(session) = &session
-                            && configuration.claude_session.is_some()
-                            && expected.as_ref() != Some(session)
+                        let candidates = if *adopted {
+                            Vec::new()
+                        } else {
+                            vec![pane.0.clone()]
+                        };
+                        let mut resolution = composition::adapter_targets(candidates)
+                            .await?
+                            .into_iter()
+                            .find(|candidate| {
+                                if *adopted {
+                                    candidate.target == pane.0
+                                } else {
+                                    candidate.source == pane.0
+                                }
+                            })
+                            .ok_or_else(composition::missing_target)?;
+                        if *adopted {
+                            resolution = composition::verify_adapter_target(&resolution).await?;
+                        }
+                        if let (Some(expected), Some(source)) =
+                            (expected.as_ref(), resolution.source_session.as_ref())
+                            && &expected.0 != source
                         {
                             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                                 MemberBindingFailure::CallerSessionMismatch,
                             )));
                         }
-                        Ok((host, session, String::new()))
+                        target.0.clone_from(&resolution.target);
+                        let session = resolution.session.clone().map(SessionId);
+                        let host = composition::ResolvedAdapterMember::new(resolution);
+                        Ok((
+                            Arc::new(host) as Arc<dyn WorkerHost>,
+                            session,
+                            String::new(),
+                        ))
                     }
                     #[cfg(not(all(
                         feature = "bundled-herdr",
                         any(target_os = "linux", target_os = "macos")
                     )))]
                     {
-                        let _ = caller;
+                        let _ = (caller, adopted);
                         Err(Failure::MemberConnection(ClientError::MemberBinding(
                             MemberBindingFailure::ObservationMissing,
                         )))
@@ -3277,7 +3312,7 @@ async fn observe_member_connection(
             .ok_or(Failure::MemberConnection(ClientError::InvalidConfiguration))?
             .value
             .to_string(),
-        pane: pane.clone(),
+        pane: target,
         session,
         owned_generation,
     };
@@ -3996,6 +4031,29 @@ async fn run_worker(
                                 return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        LocalHookReport::ResolveTargets(request) => {
+                            let provider = local_host.clone();
+                            let connected = generation.borrow().is_some();
+                            tokio::spawn(async move {
+                                let targets = if connected {
+                                    tokio::time::timeout(
+                                        azami_worker::target_resolution::BUDGET,
+                                        provider.resolve_adapter_targets(&request),
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                                } else {
+                                    Some(Vec::new())
+                                };
+                                if let Some(targets) = targets {
+                                    azami_worker::target_resolution::reply(peer, targets).await;
+                                }
+                            });
+                        }
+                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                        LocalHookReport::ResolveTargets(_) => {}
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Reconnect(request) => {
                             use azami_worker::reconnect::{Reply, VerifiedReconnect, reply};

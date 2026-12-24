@@ -155,6 +155,14 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
         format!("{leader}\n{reviewer}\n"),
     )
     .unwrap();
+    if mode == "mixed" {
+        windows
+            .wait("native leader published", Duration::from_secs(12), |_| {
+                root.join("show-native-leader").is_file()
+            })
+            .await;
+        let _ = plugin.as_ref().unwrap().updates.send(());
+    }
     windows
         .wait("seating", Duration::from_secs(25), |_| {
             root.join("seated").exists()

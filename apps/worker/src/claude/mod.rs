@@ -220,6 +220,33 @@ impl ClaudeHost {
         self
     }
 
+    /// Read the correspondence published by this Worker's terminal observations.
+    pub async fn resolve_adapter_targets(
+        &self,
+        request: &crate::target_resolution::Request,
+    ) -> Result<Vec<crate::target_resolution::Target>, HostUnavailable> {
+        let targets = self.windows.resolve(request);
+        let Some(terminal) = &self.terminal else {
+            return Ok(Vec::new());
+        };
+        if request.sources.is_empty() {
+            // A Picker snapshot is paired with its own verified adapter view.
+            return Ok(targets);
+        }
+        let mut verified = Vec::with_capacity(targets.len());
+        for target in targets {
+            let Some(session) = target.source_session.as_ref() else {
+                continue;
+            };
+            let source = TargetId(target.source.clone());
+            let expected = SessionId(session.clone());
+            if terminal.member_binding_at(&source, Some(&expected)).await? == Some(expected) {
+                verified.push(target);
+            }
+        }
+        Ok(verified)
+    }
+
     /// Resolve a CLI caller using its own verified process ancestry.
     pub fn local_caller_target(session: &str) -> Option<TargetId> {
         plain::calling_target(session)

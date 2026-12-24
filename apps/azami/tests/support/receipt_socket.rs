@@ -30,3 +30,103 @@ pub(super) async fn wait_for_listener(path: &Path, deadline: Instant) -> io::Res
         )
     })?
 }
+
+#[cfg(feature = "bundled-herdr")]
+pub(super) struct FixtureTargets(tokio::task::JoinHandle<()>);
+
+#[cfg(feature = "bundled-herdr")]
+impl Drop for FixtureTargets {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(feature = "bundled-herdr")]
+pub(super) fn serve_fixture_targets(
+    listener: azami_worker::hook_receipts::Listener,
+    terminal: &Path,
+) -> FixtureTargets {
+    use azami_plugin::WorkerHost as _;
+    use azami_worker::{hook_receipts::LocalHookReport, target_resolution};
+
+    let host = azami_plugin_herdr::HerdrWorkerProvider::new(terminal.to_owned())
+        .host(None)
+        .unwrap();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let host = host.with_session_probes(
+        azami_worker::native_input::codex_loaded_conversation,
+        azami_worker::foreground_conversation,
+        azami_worker::claude::qualify_adapter_foreground,
+    );
+    let host = std::sync::Arc::new(host);
+    let windows = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+        String,
+        Option<String>,
+    >::new()));
+    FixtureTargets(tokio::spawn(async move {
+        let mut requests = tokio::task::JoinSet::new();
+        while let Ok((report, peer)) = listener.receive_hook(target_resolution::BUDGET).await {
+            while requests.try_join_next().is_some() {}
+            let LocalHookReport::ResolveTargets(request) = report else {
+                continue;
+            };
+            let host = host.clone();
+            let windows = windows.clone();
+            requests.spawn(async move {
+                let targets = if request.sources.is_empty() {
+                    let Ok(subscription) = host.observe().await else {
+                        return;
+                    };
+                    subscription
+                        .initial
+                        .panes
+                        .into_iter()
+                        .map(|pane| {
+                            let session = pane.session.map(|session| session.id.0);
+                            windows
+                                .lock()
+                                .unwrap()
+                                .insert(pane.target.0.clone(), pane.window_id.clone());
+                            target_resolution::Target {
+                                source: pane.target.0.clone(),
+                                source_session: session.clone(),
+                                source_window: pane.window_id.clone(),
+                                target: pane.target.0,
+                                session,
+                                window: pane.window_id,
+                            }
+                        })
+                        .collect()
+                } else {
+                    let mut targets = Vec::new();
+                    let mut failed = false;
+                    for source in request.sources {
+                        let target = azami_plugin::TargetId(source.clone());
+                        let session = match host.member_binding_at(&target, None).await {
+                            Ok(Some(session)) => session.0,
+                            Ok(None) => continue,
+                            Err(_) => {
+                                failed = true;
+                                break;
+                            }
+                        };
+                        let window = windows.lock().unwrap().get(&source).cloned().flatten();
+                        targets.push(target_resolution::Target {
+                            source: source.clone(),
+                            source_session: Some(session.clone()),
+                            source_window: window.clone(),
+                            target: source,
+                            session: Some(session),
+                            window,
+                        });
+                    }
+                    if failed {
+                        return;
+                    }
+                    targets
+                };
+                target_resolution::reply(peer, targets).await;
+            });
+        }
+    }))
+}

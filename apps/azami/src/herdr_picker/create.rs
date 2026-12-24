@@ -86,6 +86,10 @@ impl Enrolled {
         read_enrolled_panes(&self.client, &source).await
     }
 
+    pub(super) fn pane(&self) -> &str {
+        &self.pane
+    }
+
     pub(super) fn node(&self) -> &str {
         &self.node
     }

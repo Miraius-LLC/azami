@@ -38,6 +38,7 @@
 
 ### Improvements
 
+- **Use the same window in the CLI and Picker.** When the Worker verifies that both terminal observations refer to the same foreground Claude conversation, the adopted target stays the same and uses the terminal adapter’s display name. The Picker reports an unverified source window when its identity cannot be confirmed.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.

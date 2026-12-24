@@ -398,7 +398,8 @@ impl Fixture {
     }
 
     // Keep local terminal discovery separate from observations sent to the Server.
-    fn publish_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
+    #[cfg(feature = "bundled-herdr")]
+    fn publish_local_terminal(&self) -> receipt_socket::FixtureTargets {
         let runtime = self
             .member_runtime
             .clone()
@@ -406,7 +407,7 @@ impl Fixture {
         let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(&runtime)).unwrap();
         let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
         worker.publish_provider_socket(&self.socket).unwrap();
-        worker
+        receipt_socket::serve_fixture_targets(worker, &self.socket)
     }
 
     async fn invoke_from(
@@ -13538,7 +13539,16 @@ async fn stock_claude_keeps_both_seat_addresses_after_server_and_worker_replacem
 #[cfg(target_os = "macos")]
 async fn stock_claude_round_trip(mode: &str) {
     let binary = Path::new(CURRENT);
-    let mut fixture = Fixture::start(binary, false).await;
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_STOCK_WINDOW_URL").is_some() {
+        let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STOCK_WINDOW_URL").unwrap();
+        azami_storage::Storage::open_ledger(&url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        Some(url)
+    } else {
+        None
+    };
+    let mut fixture = Fixture::start_with_database(binary, false, database.as_deref(), false).await;
     let directory = fixture.directory.path().to_owned();
     let path = directory.as_path();
     let mut terminals = stock_claude::spawn(path, mode, &fixture.database_url, &fixture.socket);
@@ -13668,6 +13678,25 @@ async fn stock_claude_round_trip(mode: &str) {
         .expect("Worker observed the leader before the alternate configuration was opened");
         std::fs::write(path.join("open-alternate-config"), "").unwrap();
     }
+    if mode == "mixed" {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some((source, view)) = leader_observations().await
+                    && source.pane_id.starts_with("tty:")
+                    && view
+                        .panes
+                        .iter()
+                        .any(|row| row.pane.pane_id == source.pane_id)
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the Worker published the native leader before the adapter");
+        std::fs::write(path.join("show-native-leader"), "").unwrap();
+    }
     let mut last_view = String::new();
     let (source, seats, windows) = timeout(Duration::from_secs(28), async {
         loop {
@@ -13686,14 +13715,20 @@ async fn stock_claude_round_trip(mode: &str) {
                     .iter()
                     .zip([("lead", "leader"), ("review", "reviewer")])
                     .filter_map(|(id, (role, member))| {
-                        let target = view.panes.iter().find(|view| {
-                            (mode != "herdr" || !view.pane.session.session_id.is_empty())
-                                && view
-                                    .pane
-                                    .label
-                                    .as_deref()
-                                    .is_some_and(|name| name.ends_with(&format!("({id})")))
-                        })?;
+                        let target =
+                            view.panes.iter().find(|view| {
+                                (mode != "herdr" || !view.pane.session.session_id.is_empty())
+                                    && (mode != "mixed"
+                                        || role != "lead"
+                                        || view.pane.label.as_deref().is_some_and(|label| {
+                                            label.starts_with("Fixture leader")
+                                        }))
+                                    && view
+                                        .pane
+                                        .label
+                                        .as_deref()
+                                        .is_some_and(|name| name.ends_with(&format!("({id})")))
+                            })?;
                         assert_eq!(
                             view.panes
                                 .iter()
@@ -13737,17 +13772,64 @@ async fn stock_claude_round_trip(mode: &str) {
             std::fs::read_to_string(path.join("worker.log")).unwrap_or_default()
         )
     });
-    worker_client
-        .start_run(StartRunRequest {
-            team_name: "native-fixture".into(),
-            command_id: "native-fixture".into(),
-            formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-            initial_seats: seats,
-            worker_create: Some(source).into(),
-            ..Default::default()
-        })
+    if mode == "mixed" {
+        let resolution = azami_worker::target_resolution::call(
+            &azami_worker::hook_receipts::socket_path_for_runtime(Some(&path.join("runtime")))
+                .unwrap(),
+            &azami_worker::target_resolution::Request {
+                sources: vec!["leader".into()],
+            },
+        )
         .await
-        .expect("registered Worker creates the Team from its leader observation");
+        .expect("the Worker resolves the leader adapter source");
+        assert_eq!(resolution.len(), 1);
+        assert_eq!(resolution[0].target, source.pane_id);
+        assert_eq!(
+            resolution[0].session.as_deref(),
+            Some(source.session_id.as_str())
+        );
+        let formation = path.join("native-fixture.toml");
+        std::fs::write(
+            &formation,
+            "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+        )
+        .unwrap();
+        let pids = std::fs::read_to_string(path.join("ready-windows")).unwrap();
+        let mut pids = pids.lines();
+        let leader = format!("lead=leader@Fixture leader ({})", pids.next().unwrap());
+        let reviewer = format!("review=reviewer@Claude Code ({})", pids.next().unwrap());
+        let output = fixture_command(path, binary)
+            .env("HERDR_PANE_ID", "leader")
+            .args(["--json", "team", "create", "native-fixture", "--formation"])
+            .arg(formation)
+            .args(["--seat", &leader, "--seat", &reviewer])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    } else {
+        worker_client
+            .start_run(StartRunRequest {
+                team_name: "native-fixture".into(),
+                command_id: "native-fixture".into(),
+                formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+                initial_seats: seats,
+                worker_create: Some(source).into(),
+                ..Default::default()
+            })
+            .await
+            .expect("registered Worker creates the Team from its leader observation");
+    }
+    if mode == "mixed"
+        && let Some(baseline) = std::env::var_os("AZAMI_TEST_STOCK_WINDOW_BASELINE")
+    {
+        stock_window_read_latency(path, Path::new(&baseline), binary).await;
+    }
     std::fs::write(path.join("seated"), "").unwrap();
     if mode == "alias-restart" {
         assert!(windows.contains_key("reviewer"));
@@ -13878,6 +13960,50 @@ async fn stock_claude_round_trip(mode: &str) {
     }
     assert!(status.success(), "real Claude round trip failed");
     stop(&mut worker).await;
+}
+
+#[cfg(target_os = "macos")]
+async fn stock_window_read_latency(path: &Path, baseline: &Path, candidate: &Path) {
+    let read = async |binary: &Path| {
+        let mut invocation = fixture_command(path, binary);
+        invocation
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "reviewer")
+            .args(["--json", "team", "show", "native-fixture"]);
+        let begin = std::time::Instant::now();
+        let output = invocation.output().await.unwrap();
+        let elapsed = begin.elapsed().as_micros();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let context = &response["result"]["contexts"][0];
+        let key = (
+            context["result"]["team_id"].clone(),
+            context["actor"].clone(),
+        );
+        assert!(key.0.is_string(), "{response}");
+        (key, elapsed)
+    };
+    let (expected, _) = read(baseline).await;
+    for binary in [candidate, baseline, candidate] {
+        assert_eq!(read(binary).await.0, expected);
+    }
+    for (label, pairs, second) in [("AA", 8, baseline), ("AB", 20, candidate)] {
+        for pair in 0..pairs {
+            let (a, b) = if pair % 2 == 0 {
+                (read(baseline).await, read(second).await)
+            } else {
+                let b = read(second).await;
+                (read(baseline).await, b)
+            };
+            assert_eq!(a.0, expected);
+            assert_eq!(b.0, expected);
+            println!("TARGET_RESOLUTION\t{label}\t{pair}\t{}\t{}", a.1, b.1);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
