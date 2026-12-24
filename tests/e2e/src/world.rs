@@ -1270,17 +1270,16 @@ impl Member {
 }
 
 fn conversation_inputs(path: &Path) -> Result<Vec<String>> {
-    let transcript = match fs::read_to_string(path) {
+    let transcript = match fs::read(path) {
         Ok(transcript) => transcript,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let Some((complete, _)) = transcript.rsplit_once('\n') else {
-        return Ok(Vec::new());
-    };
-    complete
-        .lines()
-        .map(|line| serde_json::from_str(line).map_err(Into::into))
+    // The appended fragment may end in the middle of a UTF-8 character.
+    transcript
+        .split_inclusive(|byte| *byte == b'\n')
+        .take_while(|frame| frame.ends_with(b"\n"))
+        .map(|frame| serde_json::from_slice(frame).map_err(Into::into))
         .collect()
 }
 
@@ -1375,6 +1374,30 @@ impl PausedDelivery {
 #[cfg(test)]
 mod transcript_tests {
     use super::*;
+
+    #[test]
+    fn conversation_reads_only_newline_terminated_frames() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let transcript = directory.path().join("conversation.jsonl");
+
+        let mut bytes = b"\"First input\"\n\"".to_vec();
+        bytes.push(0xe3);
+        fs::write(&transcript, &bytes)?;
+        assert_eq!(conversation_inputs(&transcript)?, ["First input"]);
+
+        bytes.extend_from_slice(&[0x81, 0x82, b'"']);
+        fs::write(&transcript, &bytes)?;
+        assert_eq!(conversation_inputs(&transcript)?, ["First input"]);
+
+        bytes.push(b'\n');
+        fs::write(&transcript, &bytes)?;
+        assert_eq!(conversation_inputs(&transcript)?, ["First input", "あ"]);
+
+        bytes.extend_from_slice(b"malformed\n");
+        fs::write(&transcript, &bytes)?;
+        assert!(conversation_inputs(&transcript).is_err());
+        Ok(())
+    }
 
     #[test]
     fn conversation_rejects_missing_and_duplicate_input() -> Result<()> {
