@@ -6,6 +6,7 @@ use std::io;
 
 use serde_json::Value;
 
+use crate::team::{Seat, TeamCheck, assert_team_alive};
 use crate::{
     Member, Result, World,
     providers::{self, Provider},
@@ -149,6 +150,24 @@ async fn seat_team(
         reviewer_id,
         author_id,
     })
+}
+
+async fn check_team(
+    source: &write::Seat<'_>,
+    lead: &mut Member,
+    (reviewer_id, reviewer): (&str, &mut Member),
+    (author_id, author): (&str, &mut Member),
+    check: TeamCheck<'_, Member>,
+) -> Result<()> {
+    assert_team_alive(
+        check,
+        [
+            Seat::new(source.member, "lead", lead),
+            Seat::new(reviewer_id, "reviewer", reviewer),
+            Seat::new(author_id, "author", author),
+        ],
+    )
+    .await
 }
 
 async fn current_seat(member: &mut Member, team: &str) -> Result<String> {

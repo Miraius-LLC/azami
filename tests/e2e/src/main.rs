@@ -24,7 +24,16 @@ fn main() -> ExitCode {
     let selection = args.next();
     if selection.as_deref().is_some_and(|value| value == "--list") {
         for scenario in SCENARIOS {
-            println!("{scenario}");
+            print!("{scenario}");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            for event in match *scenario {
+                "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
+                "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+                _ => &[],
+            } {
+                print!("\t{event}");
+            }
+            println!();
         }
         return ExitCode::SUCCESS;
     }
@@ -93,6 +102,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         } else {
                             let mut a = provider_a.start(&world, "a").await?;
                             let mut b = provider_b.start(&world, "b").await?;
+                            a.await_targets(2).await?;
                             task::run(selection, &world, provider_a, &mut a, &mut b).await?;
                             a.stop().await?;
                             b.stop().await?;

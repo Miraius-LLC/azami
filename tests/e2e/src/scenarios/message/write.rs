@@ -3,8 +3,18 @@ use super::{
 };
 use crate::{
     Member, Result,
+    counts::{CONCURRENT_MESSAGES, OVERLAPPING_REPLIES, SEQUENTIAL_MESSAGES},
     providers::{HeldTurn, release_receipt},
 };
+
+pub const EVENTS: [&str; 6] = [
+    "active-turn",
+    "sequential",
+    "concurrent",
+    "independent-receipts",
+    "held-turn",
+    "distinct-teams",
+];
 
 pub struct Seat<'a> {
     pub team: &'a str,
@@ -57,7 +67,11 @@ pub(super) async fn burst(
     recipient_id: &str,
     parallel: bool,
 ) -> Result<()> {
-    let (scene, count) = if parallel { ("C3", 14) } else { ("C2", 10) };
+    let (scene, count) = if parallel {
+        ("C3", CONCURRENT_MESSAGES)
+    } else {
+        ("C2", SEQUENTIAL_MESSAGES)
+    };
     let bodies: Vec<_> = (1..=count)
         .map(|index| format!("{scene}: delivery probe {index:02}."))
         .collect();
@@ -277,7 +291,7 @@ pub(super) async fn replies_before_receipts(
     recipient_id: &str,
 ) -> Result<()> {
     let mut sent = Vec::new();
-    for index in 1..=13 {
+    for index in 1..=OVERLAPPING_REPLIES {
         let body = format!("Held receipt: C10 Message {index:02}.");
         let envelope = Envelope {
             team: source.team,
@@ -311,7 +325,7 @@ pub(super) async fn replies_before_receipts(
     for (body, _) in &sent {
         input_once(body, recipient, &[sender, other])?;
     }
-    println!("PASS C10 thirteen replies preceded the original started receipts");
+    println!("PASS C10 {OVERLAPPING_REPLIES} replies preceded the original started receipts");
     Ok(())
 }
 
@@ -386,6 +400,8 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         team: &team,
         member: &reviewer_id,
     };
+    let [active, sequential, concurrent, receipts, held, distinct] = EVENTS;
+    println!("EVENT BEGIN {active}");
     let lookup = Envelope {
         team: &team,
         sender: &reviewer_id,
@@ -395,7 +411,72 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     let recorded = send(&mut reviewer, &lookup, Destination::Coordinator).await?;
     look_up_recorded(&mut reviewer, &lookup, &recorded).await?;
     check_delivery(&lead, lookup.body, &[&reviewer, &author, &spare]).await?;
-    println!("PASS message/write recorded Command ID resolves to the original delivery");
+    super::check_team(
+        &lead_seat,
+        &mut lead,
+        (&reviewer_id, &mut reviewer),
+        (&author_id, &mut author),
+        TeamCheck::new(&team),
+    )
+    .await?;
+    println!("EVENT PASS {active}");
+    for (event, parallel) in [(sequential, false), (concurrent, true)] {
+        println!("EVENT BEGIN {event}");
+        burst(
+            &mut reviewer,
+            &mut lead,
+            &author,
+            &review_seat,
+            &lead_id,
+            parallel,
+        )
+        .await?;
+        super::check_team(
+            &lead_seat,
+            &mut lead,
+            (&reviewer_id, &mut reviewer),
+            (&author_id, &mut author),
+            TeamCheck::new(&team),
+        )
+        .await?;
+        println!("EVENT PASS {event}");
+    }
+
+    println!("EVENT BEGIN {receipts}");
+    independent_receipts(&mut lead, &mut author, &reviewer, &lead_seat, &author_id).await?;
+
+    super::check_team(
+        &lead_seat,
+        &mut lead,
+        (&reviewer_id, &mut reviewer),
+        (&author_id, &mut author),
+        TeamCheck::new(&team),
+    )
+    .await?;
+    println!("EVENT PASS {receipts}");
+
+    println!("EVENT BEGIN {held}");
+    held_turn(
+        turn.as_ref(),
+        &mut reviewer,
+        &mut lead,
+        &mut author,
+        &review_seat,
+        &lead_id,
+        &author_id,
+    )
+    .await?;
+    super::check_team(
+        &lead_seat,
+        &mut lead,
+        (&reviewer_id, &mut reviewer),
+        (&author_id, &mut author),
+        TeamCheck::new(&team),
+    )
+    .await?;
+    println!("EVENT PASS {held}");
+
+    println!("EVENT BEGIN {distinct}");
     let second_lead = &mut spare;
     let second = starts_team(second_lead, "second-team").await?;
     let second_lead_id = super::current_seat(second_lead, &second).await?;
@@ -428,47 +509,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         second_body,
     )
     .await?;
-    println!("PASS message/write distinct Teams sharing a conversation");
 
-    for parallel in [false, true] {
-        burst(
-            &mut reviewer,
-            &mut lead,
-            &author,
-            &review_seat,
-            &lead_id,
-            parallel,
-        )
-        .await?;
-    }
-
-    independent_receipts(&mut lead, &mut author, &reviewer, &lead_seat, &author_id).await?;
-
-    held_turn(
-        turn.as_ref(),
-        &mut reviewer,
-        &mut lead,
-        &mut author,
-        &review_seat,
-        &lead_id,
-        &author_id,
-    )
-    .await?;
-
-    let first = TeamCheck {
-        other_windows: &[second_lead],
-        other_teams: &[&second],
-        ..TeamCheck::new(&team)
-    };
-    assert_team_alive(
-        first,
-        [
-            TeamSeat::new(&lead_id, "lead", &mut lead),
-            TeamSeat::new(&reviewer_id, "reviewer", &mut reviewer),
-            TeamSeat::new(&author_id, "author", &mut author),
-        ],
-    )
-    .await?;
     let neighbor = TeamCheck {
         other_windows: &[&lead],
         other_teams: &[&team],
@@ -483,5 +524,6 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         ],
     )
     .await?;
+    println!("EVENT PASS {distinct}");
     Ok(())
 }

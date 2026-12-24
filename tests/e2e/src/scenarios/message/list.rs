@@ -3,10 +3,13 @@ use std::{io, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 use super::{Envelope, only_message, rows};
-use crate::{
-    Member, Result,
-    team::{Seat, TeamCheck, assert_team_alive},
-};
+use crate::{Member, Result, team::TeamCheck};
+
+pub const EVENTS: [&str; 3] = [
+    "replies-before-receipts",
+    "refused-destination",
+    "absent-conversation",
+];
 
 async fn sent(member: &mut Member, team: &str, undelivered: bool) -> Result<serde_json::Value> {
     let mut args = vec!["message", "list", "--team", team];
@@ -135,8 +138,21 @@ async fn scenario(
 ) -> Result<()> {
     let removed_id = seats.reviewer_id.as_str();
     let disappearing_id = seats.author_id.as_str();
+    let [replies, refused, absent] = EVENTS;
+    println!("EVENT BEGIN {replies}");
     super::write::replies_before_receipts(lead, disappearing, removed, source, disappearing_id)
         .await?;
+    super::check_team(
+        source,
+        lead,
+        (removed_id, removed),
+        (disappearing_id, disappearing),
+        TeamCheck::new(source.team),
+    )
+    .await?;
+    println!("EVENT PASS {replies}");
+
+    println!("EVENT BEGIN {refused}");
     let id = super::write::received_once(
         lead,
         removed,
@@ -169,8 +185,22 @@ async fn scenario(
         rejected,
     )
     .await?;
-    println!("PASS message/list refused destination and no sent row");
     let spare_id = super::assign_role(world, lead, spare, source.team, "reviewer", &[]).await?;
+    super::check_team(
+        source,
+        lead,
+        (&spare_id, spare),
+        (disappearing_id, disappearing),
+        TeamCheck {
+            other_windows: &[removed],
+            foreign_inputs: &[rejected],
+            ..TeamCheck::new(source.team)
+        },
+    )
+    .await?;
+    println!("EVENT PASS {refused}");
+
+    println!("EVENT BEGIN {absent}");
     let target = crate::world::departure::ready_target(world, disappearing).await?;
     disappearing.end_conversation().await?;
     timeout_at(Instant::now() + Duration::from_secs(8), async {
@@ -199,7 +229,6 @@ async fn scenario(
         pending,
     )
     .await?;
-    println!("PASS message/list absent conversation remains waiting");
     lead.invoke(
         &["member", "delete", disappearing_id, "--team", source.team],
         None,
@@ -210,19 +239,19 @@ async fn scenario(
         other_windows: &[disappearing],
         ..TeamCheck::new(source.team)
     };
-    let team_health = assert_team_alive(
+    super::check_team(
+        source,
+        lead,
+        (&spare_id, spare),
+        (&new_author, removed),
         after_departure,
-        [
-            Seat::new(source.member, "lead", lead),
-            Seat::new(&spare_id, "reviewer", spare),
-            Seat::new(&new_author, "author", removed),
-        ],
     )
-    .await;
+    .await?;
     for window in [lead, spare, removed, disappearing] {
         super::window_has_no_input(window, pending)?;
     }
-    team_health
+    println!("EVENT PASS {absent}");
+    Ok(())
 }
 
 pub(super) async fn run(world: &mut crate::World) -> Result<()> {

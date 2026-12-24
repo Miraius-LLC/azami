@@ -56,7 +56,7 @@ pub(super) async fn scenario(
     let refusal = bystander
         .invoke_failure(&["message", "read", &id, "--team", source.team], None)
         .await?;
-    assert_eq!(refusal["code"], "message_not_found", "{refusal}");
+    check_private_read_refused(&refusal)?;
     println!("PASS message/read history and unrelated Member refusal");
     Ok(())
 }
@@ -86,10 +86,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     };
     scenario(&mut lead, &mut reviewer, &mut author, &source, &reviewer_id).await?;
     assert_team_alive(
-        TeamCheck {
-            check_private_read: true,
-            ..TeamCheck::new(&team)
-        },
+        TeamCheck::new(&team),
         [
             Seat::new(&lead_id, "lead", &mut lead),
             Seat::new(&reviewer_id, "reviewer", &mut reviewer),
@@ -97,4 +94,27 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         ],
     )
     .await
+}
+
+fn check_private_read_refused(refusal: &serde_json::Value) -> Result<()> {
+    if refusal["code"] == "message_not_found" {
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!(
+        "expected a refusal for the unrelated Member's Message read: {refusal}"
+    ))
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unrelated_member_must_be_refused() {
+        assert!(check_private_read_refused(&json!({"code": "message_not_found"})).is_ok());
+        let leaked = json!({"result": {"messages": [{"body": "Private fixture Message."}]}});
+        assert!(check_private_read_refused(&leaked).is_err());
+    }
 }

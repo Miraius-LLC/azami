@@ -79,7 +79,6 @@ impl SeatedTeam {
                 other_teams,
                 previous_teams: &previous_teams,
                 foreign_inputs,
-                check_private_read: false,
             },
             [
                 Seat::new("lead", "lead", lead),

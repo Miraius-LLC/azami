@@ -15,8 +15,6 @@ pub trait Conversation {
     fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
     -> impl Future<Output = Result<Value>>;
 
-    fn invoke_failure(&mut self, args: &[&str]) -> impl Future<Output = Result<Value>>;
-
     fn shows_once(&self, marker: &str) -> impl Future<Output = Result<()>>;
 
     fn has_input_line(&self, body: &str) -> Result<bool>;
@@ -30,10 +28,6 @@ pub trait Conversation {
 impl Conversation for Member {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.invoke(args, stdin).await
-    }
-
-    async fn invoke_failure(&mut self, args: &[&str]) -> Result<Value> {
-        self.invoke_failure(args, None).await
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
@@ -54,7 +48,6 @@ pub struct TeamCheck<'a, C> {
     pub team: &'a str,
     pub other_windows: &'a [&'a C],
     pub other_teams: &'a [&'a str],
-    pub check_private_read: bool,
     pub previous_teams: &'a [&'a str],
     /// Markers sent to a different Team that none of these Members should receive.
     pub foreign_inputs: &'a [&'a str],
@@ -66,7 +59,6 @@ impl<'a, C> TeamCheck<'a, C> {
             team,
             other_windows: &[],
             other_teams: &[],
-            check_private_read: false,
             previous_teams: &[],
             foreign_inputs: &[],
         }
@@ -440,17 +432,6 @@ async fn separation<C: Conversation>(
         confined(seats, team.other_windows, 0, |window| {
             window.has_input_line(marker)
         })?;
-    }
-    if team.check_private_read {
-        let message = &messages[0].2;
-        let refusal = seats[2]
-            .conversation
-            .invoke_failure(&["message", "read", &message.id, "--team", team.team])
-            .await?;
-        check(
-            refusal["code"] == "message_not_found",
-            "an unrelated Member could read the Message",
-        )?;
     }
     for marker in team.foreign_inputs {
         for seat in &*seats {

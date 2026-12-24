@@ -15,7 +15,7 @@ use super::{Control, ConversationInput, LocalModel};
 use crate::{
     Result,
     team::{Conversation, one_input},
-    world::{failed_cli_output, successful_cli_output},
+    world::successful_cli_output,
 };
 
 pub(crate) type Submit<'a> = dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
@@ -75,10 +75,6 @@ impl<'a> RealConversation<'a> {
 impl Conversation for RealConversation<'_> {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         successful_cli_output(args, &self.cli_response(args, stdin).await?)
-    }
-
-    async fn invoke_failure(&mut self, args: &[&str]) -> Result<Value> {
-        failed_cli_output(args, &self.cli_response(args, None).await?)
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
