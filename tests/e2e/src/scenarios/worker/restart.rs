@@ -1,0 +1,94 @@
+use std::{io, path::Path};
+
+use crate::{
+    Result, World,
+    counts::RESTART_ROUNDS,
+    providers::Provider,
+    team::Conversation,
+    world::{departure::send, formation::SeatedTeam},
+};
+
+pub async fn run(binary: &Path, peer: &Path, sender: &Provider, receiver: &Provider) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    let result = interrupted_worker(&mut world, sender, receiver).await;
+    let cleanup = world.finish().await;
+    result.and(cleanup)
+}
+
+async fn interrupted_worker(
+    world: &mut World,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    world.start_worker().await?;
+    let mut windows = [
+        sender.start(world, "coordinator").await?,
+        receiver.start(world, "reviewer").await?,
+        receiver.start(world, "verifier").await?,
+    ];
+    let team = SeatedTeam::create(world, &mut windows, "worker-restart").await?;
+    let mut failures = Vec::new();
+    for round in 1..=RESTART_ROUNDS {
+        let [lead, reviewer, verifier] = &mut windows;
+        // World stops the process before returning. This case covers an
+        // abrupt interruption; it does not claim a graceful shutdown.
+        world.stop_worker().await?;
+        let body = format!("Message while the Worker is stopped {round}.");
+        let summary = format!("Task while the Worker is stopped {round}.");
+        let target = format!("id={}", team.reviewer_id);
+        let assignment = [
+            "task",
+            "create",
+            &target,
+            "--team",
+            &team.id,
+            "--summary",
+            &summary,
+        ];
+        let (message, task) = tokio::join!(
+            send(verifier, &team.id, &team.reviewer_id, &body),
+            lead.invoke(&assignment, None),
+        );
+
+        world.start_worker().await?;
+        let message_delivery = async {
+            message?;
+            reviewer.await_input_line(&body).await?;
+            if lead.has_input_line(&body)? || verifier.has_input_line(&body)? {
+                return Err(io::Error::other("Message entered another conversation").into());
+            }
+            Result::Ok(())
+        };
+        let task_delivery = async {
+            let task = task?;
+            let id = task["result"]["task_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("accepted Task has no ID"))?;
+            reviewer
+                .await_input(|| reviewer.has_task_input(id, &summary), &summary)
+                .await?;
+            if lead.has_task_input(id, &summary)? || verifier.has_task_input(id, &summary)? {
+                return Err(io::Error::other("Task entered another conversation").into());
+            }
+            Result::Ok(())
+        };
+        for (label, result) in [
+            ("Message", message_delivery.await),
+            ("Task", task_delivery.await),
+        ] {
+            if let Err(error) = result {
+                failures.push(format!("round {round} {label}: {error}"));
+            }
+        }
+    }
+
+    let health = team.check_alive(&mut windows, &[], &[], &[], &[]).await;
+    if failures.is_empty() {
+        health
+    } else {
+        if let Err(error) = health {
+            failures.push(format!("working Team after restart: {error}"));
+        }
+        Err(io::Error::other(failures.join(" | ")).into())
+    }
+}
