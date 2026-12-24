@@ -125,7 +125,11 @@ impl World {
         // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
         let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
         let path = root.path().canonicalize()?;
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now()
+            + match agents {
+                AgentMode::Substitute => crate::counts::SUBSTITUTE_SCENE_TIMEOUT,
+                AgentMode::Real => crate::counts::REAL_SCENE_TIMEOUT,
+            };
         for name in ["home", "config", "data", "runtime", "admin", "bin"] {
             use std::os::unix::fs::DirBuilderExt as _;
             fs::DirBuilder::new().mode(0o700).create(path.join(name))?;

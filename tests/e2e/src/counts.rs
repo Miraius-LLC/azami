@@ -1,5 +1,10 @@
 //! Workload sizes and run counts for the independent E2E suite.
 
+use std::time::Duration;
+
+pub(crate) const SUBSTITUTE_SCENE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const REAL_SCENE_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub const COORDINATOR_WINDOWS: usize = 1;
 pub const MEMBER_WINDOWS: usize = 2;
 pub const TEAM_WINDOWS: usize = COORDINATOR_WINDOWS + MEMBER_WINDOWS;
