@@ -18,7 +18,40 @@ use tokio::{
 #[path = "../../support/pty.rs"]
 mod pty;
 
+pub(crate) mod departure;
+pub mod formation;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub struct Terminal {
+    master: fs::File,
+    slave: fs::File,
+    owner: Option<TerminalOwner>,
+}
+
+struct TerminalOwner {
+    child: Child,
+    control: BufReader<UnixStream>,
+}
+
+impl TerminalOwner {
+    async fn agent_status(&mut self) -> io::Result<Option<i32>> {
+        let mut line = String::new();
+        self.control.read_line(&mut line).await?;
+        Ok(serde_json::from_str(&line)?)
+    }
+}
+
+impl Terminal {
+    fn open() -> io::Result<Self> {
+        let (master, slave) = pty::open_pty()?;
+        Ok(Self {
+            master,
+            slave,
+            owner: None,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentMode {
@@ -189,15 +222,52 @@ impl World {
         program: &Path,
         profile: &Path,
     ) -> Result<(Command, fs::File)> {
-        let (master, slave) = pty::open_pty()?;
+        let terminal = Terminal::open()?;
+        let command = self.terminal_command(program, profile, &terminal)?;
+        Ok((command, terminal.master))
+    }
+
+    fn terminal_command(
+        &self,
+        program: &Path,
+        profile: &Path,
+        terminal: &Terminal,
+    ) -> Result<Command> {
         let mut command = command_in_profile(self.root(), &self.origin, &self.peer, profile)?;
         command
             .arg("terminal")
             .arg(program)
-            .stdin(slave.try_clone()?)
-            .stdout(slave.try_clone()?)
-            .stderr(slave);
-        Ok((command, master))
+            .stdin(terminal.slave.try_clone()?)
+            .stdout(terminal.slave.try_clone()?)
+            .stderr(terminal.slave.try_clone()?);
+        Ok(command)
+    }
+
+    async fn start_terminal_owner(
+        &self,
+        terminal: &Terminal,
+        directory: &Path,
+    ) -> Result<TerminalOwner> {
+        let control = directory.join("terminal.sock");
+        let listener = UnixListener::bind(&control)?;
+        let mut command =
+            self.terminal_command(&self.peer, &self.root().join("sandbox.sb"), terminal)?;
+        let mut child = command
+            .args(["terminal-owner"])
+            .arg(&control)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let control = timeout_at(self.deadline, async {
+            tokio::select! {
+                accepted = listener.accept() => accepted.map(|(stream, _)| stream),
+                status = child.wait() => Err(io::Error::other(format!("terminal owner exited: {}", status?))),
+            }
+        }).await??;
+        Ok(TerminalOwner {
+            child,
+            control: BufReader::new(control),
+        })
     }
 
     pub async fn start_worker(&mut self) -> Result<()> {
@@ -328,32 +398,75 @@ impl World {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Result<Member> {
+        self.member_in_terminal(name, executable, args, env, None)
+            .await
+    }
+
+    pub async fn member_in_terminal(
+        &self,
+        name: &str,
+        executable: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        terminal: Option<Terminal>,
+    ) -> Result<Member> {
+        let mut terminal = match terminal {
+            Some(terminal) => terminal,
+            None => Terminal::open()?,
+        };
         let directory = self.root().join(name);
         fs::create_dir(&directory)?;
         let control = directory.join("cli.sock");
         let input = UnixListener::bind(directory.join("input.sock"))?;
         let transcript = directory.join("conversation.jsonl");
         let readiness = UnixListener::bind(&control)?;
-        let (mut command, master) = self.terminal(executable)?;
-        command
-            .args(args)
-            .envs(env.iter().copied())
-            .env("AZAMI_E2E_CONTROL", &control)
-            .env("AZAMI_E2E_BINARY", &self.binary)
-            .env("AZAMI_E2E_TRANSCRIPT", &transcript)
-            .env("AZAMI_E2E_INPUT_EVENT", directory.join("input.sock"))
-            .stdout(fs::File::create(directory.join("stdout.log"))?)
-            .stderr(fs::File::create(directory.join("stderr.log"))?);
-        if std::env::var("AZAMI_E2E_DROP_INPUT").as_deref() == Ok(name) {
-            command.env("AZAMI_E2E_DROP_INPUT", "1");
+        if terminal.owner.is_none() {
+            terminal.owner = Some(self.start_terminal_owner(&terminal, &directory).await?);
         }
-        let mut child = command.spawn()?;
+        let owner = terminal.owner.as_mut().expect("started terminal owner");
+        let mut environment = env
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect::<Vec<(String, String)>>();
+        for (key, path) in [
+            ("AZAMI_E2E_CONTROL", control),
+            ("AZAMI_E2E_BINARY", self.binary.clone()),
+            ("AZAMI_E2E_TRANSCRIPT", transcript.clone()),
+            ("AZAMI_E2E_INPUT_EVENT", directory.join("input.sock")),
+            (
+                "AZAMI_E2E_PROVIDER_SOCKET",
+                directory.join("provider-socket"),
+            ),
+        ] {
+            environment.push((
+                key.into(),
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| io::Error::other("non-UTF-8 fixture path"))?,
+            ));
+        }
+        if std::env::var("AZAMI_E2E_DROP_INPUT").as_deref() == Ok(name) {
+            environment.push(("AZAMI_E2E_DROP_INPUT".into(), "1".into()));
+        }
+        let stderr = directory.join("stderr.log");
+        let launch = json!({
+            "program": executable, "args": args, "env": environment,
+            "stdout": directory.join("stdout.log"), "stderr": stderr,
+        });
         let stream = timeout_at(self.deadline, async {
+            owner
+                .control
+                .get_mut()
+                .write_all(format!("{launch}\n").as_bytes())
+                .await?;
             tokio::select! {
                 result = readiness.accept() => result.map(|(stream, _)| stream),
-                status = child.wait() => Err(io::Error::other(format!(
-                    "{name} exited before opening its CLI: {}", status?
-                ))),
+                status = owner.agent_status() => {
+                    let stderr = fs::read_to_string(stderr).unwrap_or_default();
+                    Err(io::Error::other(format!(
+                        "{name} exited before opening its CLI: {:?}: {}", status?, stderr.trim()
+                    )))
+                },
             }
         })
         .await
@@ -367,8 +480,8 @@ impl World {
             provider: None,
             session_id: None,
             pid,
-            child,
-            _terminal: master,
+            directory,
+            terminal,
             cli: BufReader::new(stream),
             input,
             transcript,
@@ -632,8 +745,8 @@ pub struct Member {
     provider: Option<&'static str>,
     session_id: Option<String>,
     pub pid: u32,
-    child: Child,
-    _terminal: fs::File,
+    directory: PathBuf,
+    terminal: Terminal,
     cli: BufReader<UnixStream>,
     input: UnixListener,
     transcript: PathBuf,
@@ -655,14 +768,31 @@ impl Member {
         self.session_id.as_deref()
     }
 
+    pub(crate) async fn cli_response(
+        &mut self,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<Value> {
+        invoke_peer(&mut self.cli, self.deadline, args, stdin).await
+    }
+
     pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
+        let output = self.cli_response(args, stdin).await?;
         if output["status"] != 0 {
             return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
         }
         Ok(serde_json::from_str(
             output["stdout"].as_str().unwrap_or(""),
         )?)
+    }
+
+    pub(crate) async fn expect_failure(&mut self, args: &[&str], code: &str) -> Result<Value> {
+        let output = self.cli_response(args, None).await?;
+        let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
+        assert_eq!(report["code"], code, "{output}");
+        assert_eq!(output["status"], report["exit_code"], "{output}");
+        assert_ne!(output["status"], 0, "{output}");
+        Ok(report)
     }
 
     /// Wait for readiness reported by the public window inventory.
@@ -695,6 +825,61 @@ impl Member {
         }
     }
 
+    fn provider_socket(&self) -> Result<(u32, PathBuf)> {
+        Ok(serde_json::from_slice(&fs::read(
+            self.directory.join("provider-socket"),
+        )?)?)
+    }
+
+    pub(crate) fn provider_pid(&self) -> Result<u32> {
+        let (pid, _) = self.provider_socket()?;
+        Ok(pid)
+    }
+
+    pub fn pause_delivery(&self) -> Result<PausedDelivery> {
+        let (_, endpoint) = self.provider_socket()?;
+        let parked = endpoint.with_extension("paused");
+        fs::rename(&endpoint, &parked)?;
+        Ok(PausedDelivery { endpoint, parked })
+    }
+
+    pub async fn close_terminal(self) -> Result<()> {
+        let Self {
+            terminal, deadline, ..
+        } = self;
+        let Terminal {
+            master,
+            slave,
+            owner,
+        } = terminal;
+        drop(master);
+        drop(slave);
+        if let Some(mut owner) = owner {
+            timeout_at(deadline, owner.child.wait()).await??;
+        }
+        Ok(())
+    }
+
+    pub async fn end_agent(mut self) -> Result<Terminal> {
+        timeout_at(self.deadline, async {
+            self.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
+            let owner = self
+                .terminal
+                .owner
+                .as_mut()
+                .expect("started terminal owner");
+            let status = owner.agent_status().await?;
+            if status != Some(0) {
+                return Err(io::Error::other(format!(
+                    "agent did not exit cleanly: {status:?}"
+                )));
+            }
+            Ok(())
+        })
+        .await??;
+        Ok(self.terminal)
+    }
+
     pub async fn sends_to(&mut self, recipient: &str, body: &str) -> Result<String> {
         let response = self
             .invoke(&["message", "write", "member", recipient], Some(body))
@@ -722,37 +907,38 @@ impl Member {
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
-        self.input_count_matching(|input| input.contains(body))
+        check_transcript(&self.transcript, |input| input.contains(body))
     }
 
     /// Check a one-line payload without counting excerpts in delivery notices.
     pub fn has_input_line(&self, body: &str) -> Result<bool> {
-        self.input_count_matching(|input| input.lines().any(|line| line == body))
+        check_transcript(&self.transcript, |input| {
+            input.lines().any(|line| line == body)
+        })
     }
 
-    fn input_count_matching(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
-        let transcript = match fs::read_to_string(&self.transcript) {
-            Ok(transcript) => transcript,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        };
-        let count = transcript
-            .lines()
-            .map(serde_json::from_str::<String>)
-            .collect::<serde_json::Result<Vec<_>>>()?
-            .iter()
-            .filter(|text| matches(text))
-            .count();
-        match count {
-            0 => Ok(false),
-            1 => Ok(true),
-            count => Err(io::Error::other(format!("conversation received {count} copies")).into()),
-        }
+    pub async fn stop(self) -> Result<()> {
+        self.close_terminal().await
     }
+}
 
-    pub async fn stop(mut self) -> Result<()> {
-        self.child.kill().await?;
-        Ok(())
+fn check_transcript(path: &Path, matches: impl Fn(&str) -> bool) -> Result<bool> {
+    let transcript = match fs::read_to_string(path) {
+        Ok(transcript) => transcript,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let count = transcript
+        .lines()
+        .map(serde_json::from_str::<String>)
+        .collect::<serde_json::Result<Vec<_>>>()?
+        .iter()
+        .filter(|text| matches(text))
+        .count();
+    match count {
+        0 => Ok(false),
+        1 => Ok(true),
+        count => Err(io::Error::other(format!("conversation received {count} copies")).into()),
     }
 }
 
@@ -774,4 +960,41 @@ pub async fn invoke_peer(
     let output: Value = serde_json::from_str(&response)
         .map_err(|error| io::Error::other(format!("No CLI reply for {args:?}: {error}")))?;
     Ok(output)
+}
+
+pub struct PausedDelivery {
+    endpoint: PathBuf,
+    parked: PathBuf,
+}
+
+impl PausedDelivery {
+    pub fn resume(self) -> Result<()> {
+        fs::rename(&self.parked, &self.endpoint)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    #[test]
+    fn conversation_rejects_missing_and_duplicate_input() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let transcript = directory.path().join("conversation.jsonl");
+        let body = "Expected input.";
+        let matches = |input: &str| input.contains(body);
+        assert!(!check_transcript(&transcript, matches)?);
+        let unrelated = json!("Another Message.");
+        let expected = json!(body);
+        fs::write(&transcript, format!("{unrelated}\n{expected}\n"))?;
+        assert!(check_transcript(&transcript, matches)?);
+        fs::write(
+            &transcript,
+            format!("{unrelated}\n{expected}\n{expected}\n"),
+        )?;
+        let error = check_transcript(&transcript, matches).expect_err("duplicate input accepted");
+        assert_eq!(error.to_string(), "conversation received 2 copies");
+        Ok(())
+    }
 }

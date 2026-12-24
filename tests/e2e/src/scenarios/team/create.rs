@@ -1,63 +1,160 @@
+//! Build, reject, close, and rebuild a Team in ordinary terminals.
+
 use std::io;
 
-use crate::{Member, Result};
+use crate::{Member, Result, World, providers::Provider, world::formation::SeatedTeam};
 
-pub async fn seating_and_messages(a: &mut Member, b: &mut Member) -> Result<()> {
-    let team = starts_team(a, "example").await?;
-    println!("PASS starts_team");
-    let reviewer = adds(a, b, &team).await?;
-    println!("PASS adds");
-    let incoming = "Message for the new Member.";
-    let outgoing = "Reply from the new Member.";
-    let first = a.sends_to(&reviewer, incoming).await?;
-    b.conversation_shows_once(incoming).await?;
-    reads(b, &first, incoming).await?;
-    let second = b.sends_to("lead", outgoing).await?;
-    a.conversation_shows_once(outgoing).await?;
-    reads(a, &second, outgoing).await?;
-    assert!(b.check_input_count(incoming)?);
-    assert!(a.check_input_count(outgoing)?);
-    println!("PASS bidirectional conversation delivery and read");
-    a.invoke(&["member", "delete", &reviewer, "--team", &team], None)
+async fn reject_second_create(
+    team: &SeatedTeam,
+    lead: &mut Member,
+    current_name: &str,
+    attempted_name: &str,
+    task: &str,
+) -> Result<()> {
+    let report = lead
+        .expect_failure(
+            &["team", "create", attempted_name],
+            "team_create_window_seated",
+        )
         .await?;
-    let report = b.invoke(&["member", "show"], None).await?;
-    assert!(!report.to_string().contains(&reviewer), "{report}");
-    println!("PASS member delete");
+    assert!(
+        report["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(current_name) && message.contains("lead")),
+        "{report}"
+    );
+    assert_eq!(
+        report["next_commands"][0],
+        format!("azami team create {attempted_name}"),
+        "{report}"
+    );
+    let list = lead
+        .invoke(&["task", "list", "--team", &team.id], None)
+        .await?;
+    let context = &list["result"]["contexts"][0];
+    assert_eq!(context["actor"]["team_id"], team.id, "{list}");
+    assert_eq!(context["actor"]["member_id"], "lead", "{list}");
+    let tasks = context["result"]["entries"]
+        .as_array()
+        .ok_or_else(|| io::Error::other(format!("missing Task list: {list}")))?;
+    assert!(
+        tasks
+            .iter()
+            .any(|row| row["task_id"] == task && row["status"] == "open"),
+        "{list}"
+    );
     Ok(())
 }
 
-pub async fn starts_team(a: &mut Member, name: &str) -> Result<String> {
-    let response = a.invoke(&["team", "create", name], None).await?;
-    let id = response["result"]["team_id"]
-        .as_str()
-        .ok_or_else(|| io::Error::other(format!("Missing Team ID: {response}")))?;
-    let seat = a.invoke(&["member", "show", "--team", id], None).await?;
-    assert!(seat.to_string().contains("lead"), "{seat}");
-    Ok(id.to_owned())
-}
+pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider) -> Result<()> {
+    println!("RUN J1 compose, close, and rebuild with a neighboring Team");
+    let mut neighboring = [
+        member.start(world, "neighbor-a").await?,
+        coordinator.start(world, "neighbor-b").await?,
+        member.start(world, "neighbor-c").await?,
+    ];
+    let neighbor = SeatedTeam::create(world, &mut neighboring, "neighboring").await?;
+    let mut windows = [
+        coordinator.start(world, "team-a").await?,
+        member.start(world, "team-b").await?,
+        member.start(world, "team-c").await?,
+    ];
+    const PRE_REOPEN_INPUT: &str = "Team rebuild fixture: body for the previous lead conversation.";
+    let mut previous = Vec::new();
+    for round in 1..=3 {
+        let team = SeatedTeam::create(world, &mut windows, "rebuilding").await?;
+        assert!(
+            !previous.contains(&team.id),
+            "Team ID was reused: {}",
+            team.id
+        );
+        let pending = if round == 1 {
+            println!("RUN J2 reject a second creation while work is open");
+            let [lead, reviewer, ..] = &mut windows;
+            let summary = "Keep this task open across the rejected Team creation.";
+            let task = lead
+                .invoke(
+                    &[
+                        "task",
+                        "create",
+                        &team.reviewer_id,
+                        "--team",
+                        &team.id,
+                        "--summary",
+                        summary,
+                    ],
+                    None,
+                )
+                .await?;
+            let id = task["result"]["task_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other(format!("missing Task ID: {task}")))?;
+            reviewer.conversation_shows_once(summary).await?;
+            reject_second_create(&team, lead, "rebuilding", "second-team", id).await?;
+            Some(id.to_owned())
+        } else {
+            None
+        };
+        team.check_alive(&mut windows, &neighboring, &[&neighbor.id], &previous, &[])
+            .await?;
+        if let Some(task) = pending {
+            let [lead, reviewer, ..] = &mut windows;
+            reviewer
+                .invoke(
+                    &[
+                        "task", "write", &task, "--kind", "result", "--team", &team.id,
+                    ],
+                    Some("The task survived the rejected Team creation."),
+                )
+                .await?;
+            lead.invoke(&["task", "close", &task, "--team", &team.id], None)
+                .await?;
+        }
+        if round == 3 {
+            let [lead, reviewer, ..] = &mut windows;
+            reviewer.sends_to("lead", PRE_REOPEN_INPUT).await?;
+            lead.conversation_shows_once(PRE_REOPEN_INPUT).await?;
+        }
+        team.close(&mut windows).await?;
+        previous.push(team.id);
+        if round == 2 {
+            println!("PASS J2 rejected creation, retained the active Team, and rebuilt it");
+        }
+    }
+    println!("PASS J1 rebuilt the Team three times in the same conversations");
 
-pub async fn adds(a: &mut Member, b: &mut Member, team: &str) -> Result<String> {
-    let response = a
-        .invoke(
-            &["member", "add", "--team", team, "--new-role", "reviewer"],
-            None,
+    println!("RUN J3 reopen the coordinator in the same terminal");
+    let [lead, reviewer, verifier] = windows;
+    let previous_session = lead.session_id().map(str::to_owned);
+    let terminal = lead.end_agent().await?;
+    let restarted = coordinator
+        .reopen(world, "team-a-reopened", terminal)
+        .await?;
+    assert_ne!(restarted.session_id(), previous_session.as_deref());
+    let mut windows = [restarted, reviewer, verifier];
+    let fresh = SeatedTeam::create(world, &mut windows, "rebuilding").await?;
+    assert!(
+        !previous.contains(&fresh.id),
+        "Team ID was reused: {}",
+        fresh.id
+    );
+    fresh
+        .check_alive(
+            &mut windows,
+            &neighboring,
+            &[&neighbor.id],
+            &[],
+            &[PRE_REOPEN_INPUT],
         )
         .await?;
-    let id = response["result"]["added"][0]["member_id"]
-        .as_str()
-        .ok_or_else(|| io::Error::other(format!("Missing new Member ID: {response}")))?;
-    for (member, recipient) in [(a, id), (b, "lead")] {
-        let listed = member.invoke(&["member", "list", team], None).await?;
-        let recipients = listed["result"]["contexts"][0]["message_recipient_ids"]
-            .as_array()
-            .ok_or_else(|| io::Error::other(format!("Missing Message recipients: {listed}")))?;
-        assert!(recipients.iter().any(|id| id == recipient), "{listed}");
-    }
-    Ok(id.into())
-}
+    fresh.close(&mut windows).await?;
+    neighbor
+        .check_alive(&mut neighboring, &windows, &[], &[], &[])
+        .await?;
+    println!("PASS J3 rebuilt after reopening the agent and verified the neighboring Team");
 
-pub async fn reads(member: &mut Member, id: &str, body: &str) -> Result<()> {
-    let report = member.invoke(&["message", "read", id], None).await?;
-    assert_eq!(report["result"]["messages"][0]["body"], body, "{report}");
+    for window in windows.into_iter().chain(neighboring) {
+        window.stop().await?;
+    }
     Ok(())
 }

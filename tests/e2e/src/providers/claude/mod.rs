@@ -7,7 +7,9 @@ use tokio::{
     process::Command,
 };
 
-use crate::peer::{cli_control, discards_input, invalid, record_input, variable};
+use crate::peer::{
+    cli_control, discards_input, invalid, record_input, record_provider_socket, variable,
+};
 
 use super::{PeerResult, Provider};
 
@@ -15,7 +17,9 @@ pub(super) const PROVIDER: Provider = Provider {
     id: "claude-code",
     name: "Claude Code",
     substitute: "claude",
-    launch: |world, name, environment| Box::pin(start(world, name, environment)),
+    launch: |world, name, environment, terminal| {
+        Box::pin(start(world, name, environment, terminal))
+    },
     real: None,
     peer,
     task_prompt: None,
@@ -32,6 +36,7 @@ pub(crate) async fn serve() -> io::Result<()> {
     let session = env::var("CLAUDE_CODE_SESSION_ID").map_err(io::Error::other)?;
     let socket = variable("AZAMI_E2E_CLAUDE_SOCKET")?;
     let listener = registration::listen(&socket)?;
+    record_provider_socket(&socket)?;
     registration::register(&variable("HOME")?.join(".claude"), &socket, &session)?;
     tokio::select! {
         result = cli_control() => result,
@@ -76,9 +81,14 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
     }
 }
 
-use crate::{Member, Result, World};
+use crate::{Member, Result, World, world::Terminal};
 
-pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> Result<Member> {
+pub async fn start(
+    world: &World,
+    name: &str,
+    environment: &[(&str, &str)],
+    terminal: Option<Terminal>,
+) -> Result<Member> {
     let session = uuid::Uuid::new_v4().to_string();
     let socket = world.root().join(name).join("claude.sock");
     let socket = socket.to_str().ok_or_else(invalid)?;
@@ -88,11 +98,12 @@ pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> R
         ("AZAMI_E2E_CLAUDE_SOCKET", socket),
     ]);
     world
-        .member(
+        .member_in_terminal(
             name,
             &world.root().join("bin").join(PROVIDER.substitute),
             &["claude-peer"],
             &environment,
+            terminal,
         )
         .await
         .map(|member| member.with_identity("claude-code", session))

@@ -12,13 +12,42 @@ pub async fn run() -> io::Result<()> {
     let first = args.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
     match first {
         "terminal" => {
-            rustix::process::setsid()?;
-            rustix::process::ioctl_tiocsctty(io::stdin())?;
-            Err(std::process::Command::new(&args[2]).args(&args[3..]).exec())
+            rustix::process::setsid()
+                .map_err(|error| io::Error::other(format!("create terminal session: {error}")))?;
+            rustix::process::ioctl_tiocsctty(io::stdin()).map_err(|error| {
+                io::Error::other(format!("assign controlling terminal: {error}"))
+            })?;
+            let error = std::process::Command::new(&args[2]).args(&args[3..]).exec();
+            Err(io::Error::other(format!("start terminal command: {error}")))
         }
-        "--remote" => cli_control().await,
+        "terminal-owner" => terminal_owner(&args[2]).await,
         _ => crate::providers::peer(&args[1..]).await,
     }
+}
+
+async fn terminal_owner(control: &std::ffi::OsStr) -> io::Result<()> {
+    let mut stream = BufReader::new(UnixStream::connect(std::path::Path::new(control)).await?);
+    let mut line = String::new();
+    while stream.read_line(&mut line).await? != 0 {
+        let request: Value = serde_json::from_str(&line)?;
+        let path = |key: &str| request[key].as_str().ok_or_else(invalid);
+        let args: Vec<String> = serde_json::from_value(request["args"].clone())?;
+        let env: Vec<(String, String)> = serde_json::from_value(request["env"].clone())?;
+        let status = Command::new(path("program")?)
+            .args(args)
+            .envs(env)
+            .stdout(std::fs::File::create(path("stdout")?)?)
+            .stderr(std::fs::File::create(path("stderr")?)?)
+            .kill_on_drop(true)
+            .status()
+            .await?;
+        stream
+            .get_mut()
+            .write_all(format!("{}\n", json!(status.code())).as_bytes())
+            .await?;
+        line.clear();
+    }
+    Ok(())
 }
 
 pub(super) fn variable(name: &str) -> io::Result<PathBuf> {
@@ -27,6 +56,11 @@ pub(super) fn variable(name: &str) -> io::Result<PathBuf> {
 
 pub(super) fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
+}
+
+pub(crate) fn record_provider_socket(path: &std::path::Path) -> io::Result<()> {
+    let marker = json!([std::process::id(), path]);
+    std::fs::write(variable("AZAMI_E2E_PROVIDER_SOCKET")?, marker.to_string())
 }
 
 pub(super) fn discards_input() -> bool {
@@ -51,6 +85,9 @@ pub(super) async fn cli_control() -> io::Result<()> {
     let mut line = String::new();
     while stream.read_line(&mut line).await? != 0 {
         let request: Value = serde_json::from_str(&line)?;
+        if request["exit"] == true {
+            return Ok(());
+        }
         let args = request["args"].as_array().ok_or_else(invalid)?;
         let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
         command.args(["--lang", "en", "--json"]);

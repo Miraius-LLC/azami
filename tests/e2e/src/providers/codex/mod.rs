@@ -9,7 +9,7 @@ use tokio::{
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-use crate::peer::{discards_input, invalid, record_input};
+use crate::peer::{discards_input, invalid, record_input, record_provider_socket};
 
 use super::{PeerResult, Provider};
 
@@ -17,7 +17,9 @@ pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
     name: "Codex",
     substitute: "codex",
-    launch: |world, name, environment| Box::pin(start(world, name, environment)),
+    launch: |world, name, environment, terminal| {
+        Box::pin(start(world, name, environment, terminal))
+    },
     real: None,
     peer,
     task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
@@ -32,6 +34,7 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
                 .ok_or_else(invalid)?;
             serve(address).await
         })),
+        "--remote" => Some(Box::pin(crate::peer::cli_control())),
         "queue" => Some(Box::pin(async {
             println!("Add an item to the Codex queue");
             Ok(())
@@ -42,7 +45,9 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
 
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
-    let listener = UnixListener::bind(address.strip_prefix("unix://").ok_or_else(invalid)?)?;
+    let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
+    let listener = UnixListener::bind(path)?;
+    record_provider_socket(std::path::Path::new(path))?;
     let turns = Arc::new(Mutex::new(Vec::new()));
     let mut clients = JoinSet::new();
     loop {
@@ -118,18 +123,24 @@ async fn respond(
     Ok(())
 }
 
-use crate::{Member, Result, World};
+use crate::{Member, Result, World, world::Terminal};
 
-pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> Result<Member> {
+pub async fn start(
+    world: &World,
+    name: &str,
+    environment: &[(&str, &str)],
+    terminal: Option<Terminal>,
+) -> Result<Member> {
     let session = uuid::Uuid::new_v4().to_string();
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
     world
-        .member(
+        .member_in_terminal(
             name,
             &world.root().join("bin/azami"),
             &["agent", "create", "codex", "--", "resume", &session],
             &environment,
+            terminal,
         )
         .await
         .map(|member| member.with_identity("codex", session))

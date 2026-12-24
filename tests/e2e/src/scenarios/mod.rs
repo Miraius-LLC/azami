@@ -1,1 +1,42 @@
+use std::{io, path::Path};
+
+use crate::{Result, providers::Provider};
+
+mod member;
 pub mod team;
+
+pub async fn departures(
+    selection: &str,
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    macro_rules! run {
+        ($name:literal, $scenario:path) => {{
+            println!("RUN {}", $name);
+            let result = $scenario(binary, peer, sender, receiver).await;
+            match result {
+                Ok(()) => {
+                    println!("PASS {}", $name);
+                    Ok(())
+                }
+                Err(error) => {
+                    eprintln!("FAIL {}: {error}", $name);
+                    Err(io::Error::other(format!("{}: {error}", $name)).into())
+                }
+            }
+        }};
+    }
+    match selection {
+        "member/delete" => run!("E18 member delete", member::delete::run),
+        "member/move" => run!("E19 member move", member::r#move::run),
+        "member/show" => {
+            let window = run!("E20 close the terminal", member::show::close_window);
+            let agent = run!("E21 end the agent", member::show::end_agent);
+            window.and(agent)
+        }
+        "team/close" => run!("E22 team close and seat again", team::close::run),
+        _ => Err(io::Error::other(format!("unknown departure scenario {selection}")).into()),
+    }
+}
