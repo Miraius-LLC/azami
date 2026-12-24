@@ -743,9 +743,17 @@ impl Member {
             };
             let report: Value = serde_json::from_str(output[field].as_str().unwrap_or(""))?;
             if output["status"] == 0 {
-                if report["result"]["targets"]
+                let result = &report["result"];
+                if result["targets"]
                     .as_array()
                     .is_some_and(|targets| ready(targets))
+                    || result["contexts"].as_array().is_some_and(|contexts| {
+                        contexts.iter().any(|context| {
+                            context["result"]["targets"]
+                                .as_array()
+                                .is_some_and(|targets| ready(targets))
+                        })
+                    })
                 {
                     return Ok(());
                 }
