@@ -184,40 +184,28 @@ For the local trial, use the foreground Worker with the trial CA.
 On Linux or macOS, use a Codex CLI that is already authenticated. Open a
 terminal in the working directory and run `azami agent create codex` for
 the lead. In that conversation, ask Codex to run `azami --json pane list`.
-Record the lead's `target_id` in `result.targets` when `is_self` is true and
-`seating.status` is `ready`. Open a second terminal in the same directory
-and run `azami agent create codex` for the reviewer. Run the same list
-command again in the lead conversation and record the new ready `target_id`
-for the reviewer. For the Herdr route, follow the
-[plugin setup and pane instructions](../plugins/herdr/README.md) and use the
-verified pane labels in the Team command below.
+Check that the lead window has `is_self` set to true and
+`seating.status` set to `ready`. Open a second terminal in the same
+directory and run `azami agent create codex` for the reviewer. Run the
+same list command again from the lead window and copy the reviewer's
+ready `target_id` as `REVIEWER_WINDOW`. When using Herdr, use the
+reviewer's unique pane label from the
+[plugin instructions](../plugins/herdr/README.md).
 
-Save this as `formation.toml` in the working directory:
-
-```toml
-version = 1
-id = "two-seat-review"
-coordinator = "lead"
-
-[[roles]]
-id = "lead"
-
-[[roles]]
-id = "reviewer"
-```
-
-Substitute the two verified IDs or unique labels for `LEAD_WINDOW` and
-`REVIEWER_WINDOW`.
-Ask the lead agent to run this from its verified, unseated window:
+From the verified, unseated lead window, run:
 
 ```sh
-azami team create first-review --formation formation.toml \
-  --seat 'lead=lead@LEAD_WINDOW' --seat 'reviewer=reviewer@REVIEWER_WINDOW'
+azami team create first-review
+azami member add --new-role 'reviewer@REVIEWER_WINDOW' --team first-review
 azami --json task create reviewer --team first-review \
   --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.'
 ```
 
-Keep the `result.task_id` from the second command. If the Task does not
+Azami seats the current window as `lead` and creates a Formation with that
+one Role. To start with predefined Roles, see the
+[Formation file guide](formation-file.md).
+
+Keep the `result.task_id` from the final command. If the Task does not
 arrive automatically, have the reviewer run `azami task list --team first-review`
 or use the Task list tool in an owned Codex conversation. In the reviewer
 seat, write the Result, replacing `TASK_ID` with the returned ID:

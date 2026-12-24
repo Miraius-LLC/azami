@@ -4,6 +4,15 @@ A Formation file defines the Roles available in a Team and names the
 coordinator. A Member occupies a Role when seated. The definition can be
 read without starting a Team or seating Members.
 
+From a verified, unseated window, `azami team create NAME` creates a
+Formation with ID `NAME` and one Role, `lead`, and seats that window as
+Member `lead`. Add more Roles and Members with `azami member add --new-role`.
+
+To use a custom definition, run `azami team create NAME --formation FILE`.
+Without an explicit coordinator `--seat`, Azami seats the current verified
+window as Member `lead` in the definition's coordinator Role. Use
+`--seat ROLE=MEMBER@LABEL` with `--formation` to choose explicit initial seats.
+
 ## File structure
 
 Starting with v0.0.3, use `[task_defaults]` for Azami Task defaults.

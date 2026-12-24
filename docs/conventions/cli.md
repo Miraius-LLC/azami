@@ -35,10 +35,13 @@ Provide a JSON output mode. Keep secrets out of argv. Register a Node with
 through the local Worker. See
 [Setup and remote access](#setup-and-remote-access) for Worker enrollment.
 
-A verified unseated agent pane on an enrolled machine can run
-`azami team create NAME --formation FILE --seat 'lead=lead-member@Lead pane'`
-without an Operator token. Seat the coordinator Role from the Formation file in
-the invoking pane. The CLI can use the Worker origin recorded at enrollment.
+Run `azami team create NAME` from a verified, unseated agent window on an
+enrolled Node. Azami seats that window as `lead`. Use `--formation FILE`
+to supply a custom definition. If its coordinator has no explicit
+`--seat`, use the invoking window. Reserve `--seat ROLE=MEMBER@LABEL` for
+creation with a Formation file. Add Roles and seats later using
+`azami member add --new-role`. To recover an unknown creation outcome,
+repeat the original intent with the reported `--command-id`.
 
 ### Human-readable output
 

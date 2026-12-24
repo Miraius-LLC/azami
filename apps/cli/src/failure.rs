@@ -90,6 +90,7 @@ pub enum Failure {
     AgentLaunch {
         diagnostic: String,
     },
+    TeamCreateSeatsWithoutFormation,
     TeamNameInvalid {
         subcommand: &'static str,
     },
@@ -896,6 +897,10 @@ impl Failure {
             command_id: match self {
                 Self::Reconnect { command, .. } => Some(command),
                 Self::CoordinatorRecovery { command_id, .. } => command_id.as_deref(),
+                Self::RunWrite {
+                    subcommand: "start",
+                    ..
+                } => outcome_command_id,
                 _ => None,
             },
             keychain: self.macos_keychain_save(),
@@ -990,6 +995,9 @@ impl Failure {
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
+            Self::TeamCreateSeatsWithoutFormation => {
+                "cli-error-team-create-seats-without-formation".to_owned()
+            }
             Self::TeamNameInvalid { .. } => "cli-error-team-name-invalid".to_owned(),
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()

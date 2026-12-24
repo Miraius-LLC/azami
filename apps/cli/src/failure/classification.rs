@@ -34,6 +34,9 @@ impl Failure {
             Self::MessageLookupWithWriteInput => {
                 ("invalid_arguments", false, "azami message write --help", 2)
             }
+            Self::TeamCreateSeatsWithoutFormation => {
+                ("invalid_arguments", false, "azami member add --help", 2)
+            }
             Self::TeamNameInvalid { subcommand } => (
                 "invalid_arguments",
                 false,
