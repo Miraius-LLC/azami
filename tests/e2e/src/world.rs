@@ -1063,7 +1063,7 @@ impl Member {
     }
 
     pub(crate) fn has_matching_input(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
-        check_transcript(&self.transcript, matches)
+        check_transcript(&self.transcript, |input| usize::from(matches(input)))
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
