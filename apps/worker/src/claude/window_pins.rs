@@ -1,17 +1,13 @@
 //! Keep the published identity of a Claude terminal across Worker replacement.
 
 use std::{
-    collections::HashMap,
     fs::{self, File},
     io,
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
 
-use azami_plugin::{
-    TargetId,
-    claude_process::{process_stamp, worker_effective_uid},
-};
+use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -24,6 +20,23 @@ pub(super) type Process = (u32, NonZeroU64);
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Leader(pub(super) u32, pub(super) NonZeroU64);
 
+impl Leader {
+    pub(super) fn ended(self) -> bool {
+        let Some(uid) = worker_effective_uid() else {
+            return false;
+        };
+        if let Some((start, _)) = process_stamp(self.0, uid) {
+            return start != self.1;
+        }
+        i32::try_from(self.0)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|pid| {
+                rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
+            })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Alias {
     pub(super) target: String,
@@ -35,11 +48,11 @@ pub(super) struct Alias {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Pin {
-    terminal: String,
-    leader: Leader,
-    process: Process,
-    alias: Option<Alias>,
+pub(super) struct Pin {
+    pub(super) terminal: String,
+    pub(super) leader: Leader,
+    pub(super) process: Process,
+    pub(super) alias: Option<Alias>,
 }
 
 impl WindowPins {
@@ -55,10 +68,10 @@ impl WindowPins {
         serde_json::from_slice(&read_private_file(path, uid, 4096)?).map_err(io::Error::other)
     }
 
-    pub(super) fn prepare(&self) -> io::Result<HashMap<Process, TargetId>> {
+    pub(super) fn prepare(&self) -> io::Result<Vec<Pin>> {
         let uid = Self::uid()?;
         ensure_private_directory(&self.0, uid)?;
-        let mut native = HashMap::new();
+        let mut pins = Vec::new();
         for entry in fs::read_dir(&self.0)? {
             let path = entry?.path();
             let Ok(pin) = Self::read(&path, uid) else {
@@ -67,10 +80,8 @@ impl WindowPins {
             if self.path(&pin.terminal) != path {
                 continue;
             }
-            if process_stamp(pin.leader.0, uid).is_some_and(|(start, _)| start == pin.leader.1) {
-                if pin.alias.is_none() {
-                    native.insert(pin.process, TargetId(pin.terminal));
-                }
+            if !pin.leader.ended() {
+                pins.push(pin);
             } else {
                 match fs::remove_file(path) {
                     Ok(()) => {}
@@ -79,7 +90,7 @@ impl WindowPins {
                 }
             }
         }
-        Ok(native)
+        Ok(pins)
     }
 
     pub(super) fn load(
