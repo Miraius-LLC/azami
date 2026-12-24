@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="487" viewBox="0 0 840 487" role="img" aria-labelledby="figure-title figure-description">
   <title id="figure-title">Inside a Worker machine</title>
-  <desc id="figure-description">A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Each agent hook returns turn-start evidence to the Worker. The server records a Receipt from matching evidence.</desc>
+  <desc id="figure-description">A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported. The server records a Receipt from matching evidence.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0l8 4-8 4z" fill="#9b229f"/></marker>
   </defs>

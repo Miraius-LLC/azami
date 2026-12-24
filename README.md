@@ -70,16 +70,16 @@ for live Receipt and recovery evidence.
 On Windows 11 x64, an enrolled Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).
-A coordinator on Linux or macOS seats the Windows Member. The Member
-lists assigned Tasks and submits Results from the conversation. A seated
+See the [Windows seating requirements](docs/getting-started.md#open-codex-for-seating).
+The Member lists Tasks and submits Results from the conversation. A seated
 owned Codex conversation on Windows can also receive Messages.
 Use the seated CLI from that conversation, or ask Codex to use the
 `task_list` and `task_result` MCP tools.
 Use matching development builds while the Windows release package is being
 qualified.
 
-<img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
-<img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
+<img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
+<img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
 
 The server replays recorded Team Events to recover the Team's history after
 a restart. The pre-release checks exercise both Ledger backends. See the

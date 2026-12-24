@@ -5,12 +5,11 @@
 1. [Install Azami](#install-azami). Use matching Server, Worker, and CLI builds.
 2. [Register with an existing HTTPS server](#register-with-a-live-approval-code)
    or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
-   choose the skills and receipt hooks for your agent. To use Herdr, select
-   its plugin in setup or run `azami plugin install herdr`. The CLI workflow
-   below works with the plugin unselected.
+   choose the skills and receipt hooks for your agent.
 3. For a managed Worker, run `azami node show` and check its connection.
-   From a verified agent window on the Node, run `azami pane list` to
-   find eligible agent windows, including ordinary terminals.
+   Once the Worker connects, [open Codex for seating](#open-codex-for-seating).
+   In that conversation, ask Codex to run `azami --json pane list`. Check
+   that your window has `is_self: true` and `seating.status: ready`.
 4. If you are joining an existing Team, ask its coordinator to seat your
    agent. To create your first Team yourself, follow
    [Create a Team and finish a Task](#create-a-team-and-finish-a-task).
@@ -181,8 +180,15 @@ For the local trial, use the foreground Worker with the trial CA.
 
 ## Open Codex for seating
 
-Use an already authenticated Codex CLI. In each terminal you want to
-seat, open the working directory and run:
+Use an authenticated Codex CLI and an enrolled Worker.
+
+- On macOS and Linux, use a regular terminal. The Herdr plugin adds a Picker.
+- On Windows, Codex seating requires Herdr on the Windows Node. Select the
+  Herdr plugin in setup or run `azami plugin install herdr`. As a standard
+  user, run `azami worker start` in one pane and open Codex in another pane
+  in the same Herdr session. Ask a coordinator on macOS or Linux to seat it.
+
+In the working directory, run:
 
 ```sh
 azami agent create codex
@@ -190,7 +196,6 @@ azami agent create codex
 
 This registers the conversation for the enrolled Worker to observe.
 A plain `codex` launch alone does not register a seating candidate.
-An ordinary terminal is sufficient. Herdr adds a Picker for seating.
 
 ## Create a Team and finish a Task
 
@@ -198,11 +203,11 @@ On Linux or macOS, [open Codex for seating](#open-codex-for-seating) in
 two terminals in the same working directory, one for the lead and one
 for the reviewer. From the lead conversation, ask Codex to run
 `azami --json pane list`. Check that the lead window has `is_self` set to
-true and `seating.status` set to `ready`. Copy the reviewer's ready
-`target_id` as `REVIEWER_WINDOW`. With the optional Herdr plugin, you can
-also use the reviewer's [unique pane label](../plugins/herdr/README.md).
+true and `seating.status` set to `ready`.
 
-From the verified, unseated lead window, run:
+From the verified, unseated lead window, run the following. Replace
+`REVIEWER_WINDOW` with the reviewer's `target_id` from a `ready` row.
+In Herdr, a [unique pane label](../plugins/herdr/README.md) also works.
 
 ```sh
 azami team create first-review

@@ -417,8 +417,18 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             failure,
             Failure::MemberConnection(ClientError::MemberBinding(Stage::NoPaneContext))
         ) {
-            for report in [&diagnostic, &localized] {
+            for (report, guidance) in [
+                (
+                    &diagnostic,
+                    "Use a regular terminal on macOS or Linux, or a Herdr pane on Windows.",
+                ),
+                (
+                    &localized,
+                    "macOS・Linux では通常の端末、Windows では Herdr の窓を使います。",
+                ),
+            ] {
                 assert!(report.message.contains("azami agent create codex"));
+                assert!(report.message.contains(guidance), "{report}");
             }
         } else if matches!(
             failure,

@@ -1,5 +1,5 @@
 title = "Inside a Worker machine"
-description = "A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Each agent hook returns turn-start evidence to the Worker. The server records a Receipt from matching evidence."
+description = "A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported. The server records a Receipt from matching evidence."
 caption = "The server records a turn-start Receipt from matching hook evidence."
 
 [diagram]

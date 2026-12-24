@@ -397,7 +397,7 @@ that will request or approve enrollment or connect to the Server.
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
 2. For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
-3. Prepare [the agent](../getting-started.md#start-with-the-cli). In the Worker account, run:
+3. Enroll in the account that will run the Worker:
 
    ```sh
    azami node add https://server.example.com:7420
@@ -415,7 +415,8 @@ that will request or approve enrollment or connect to the Server.
    approves the reviewed request and lets the requester finish registration.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
-   From a verified agent window on that Node, check the observed agent windows.
+   [Open Codex for seating](../getting-started.md#open-codex-for-seating)
+   and check the window from that conversation:
 
    ```sh
    azami --json pane list
