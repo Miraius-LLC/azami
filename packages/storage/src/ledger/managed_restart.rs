@@ -385,6 +385,7 @@ impl Storage {
                 &entries[0],
                 command,
                 CommandWrite::Seating(SeatingPreconditions {
+                    derived_team_credential: None,
                     notice: None,
                     actor: &actor,
                     expected_revision: Some(&revision),

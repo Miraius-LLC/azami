@@ -345,6 +345,13 @@ async fn start_run(
         let authority = principal
             .authorize_start(&start.definition.id, source.as_ref())
             .map_err(authorization_error)?;
+        let credential = if matches!(&principal, RunPrincipal::Member { .. }) {
+            let transport = crate::workers_for_member(context.extensions())
+                .map_err(crate::workers::MemberAuthFailure::rpc_error)?;
+            Some(transport.member_worker_credential(&context)?)
+        } else {
+            None
+        };
         let mut confirmed = None;
         lifecycle
             .start_named_with_admission(
@@ -371,6 +378,9 @@ async fn start_run(
                             .is_ok()
                     }),
                     member: None,
+                    derived_team_credential: credential
+                        .as_ref()
+                        .map(|(origin, digest)| (*origin, digest)),
                     confirm_commit: workers.owned_seating_commit(&plan.targets),
                 },
             )
@@ -1561,6 +1571,7 @@ pub(crate) async fn apply_seating_with_authority(
     let mut new_seating = false;
     let admission = SeatingAdmission {
         member: member_admission.clone(),
+        derived_team_credential: None,
         binding_is_current: Box::new(|_| {
             new_seating = true;
             confirmed

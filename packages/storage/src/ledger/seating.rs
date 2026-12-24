@@ -65,6 +65,8 @@ pub type SeatingCommitCheck<'a> = std::pin::Pin<
 pub struct SeatingAdmission<'a> {
     /// The prepared source to revalidate inside the same writer.
     pub member: Option<super::MemberWriteAdmission<'a>>,
+    /// The Worker credential that issued the Member bearer for a derived Team.
+    pub derived_team_credential: Option<(&'a str, &'a [u8; 32])>,
     pub binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
     pub confirm_commit: Option<SeatingCommitCheck<'a>>,
 }
@@ -74,6 +76,7 @@ impl<'a> SeatingAdmission<'a> {
     pub fn new(check: impl FnMut(&SeatBinding) -> bool + Send + 'a) -> Self {
         Self {
             member: None,
+            derived_team_credential: None,
             binding_is_current: Box::new(check),
             confirm_commit: None,
         }
@@ -85,6 +88,7 @@ pub(super) struct SeatingPreconditions<'a> {
     pub(super) intent_digest: Option<[u8; 32]>,
     pub(super) expected_revision: Option<&'a [usize]>,
     pub(super) notice: Option<&'a super::FormationNotice>,
+    pub(super) derived_team_credential: Option<(&'a str, &'a [u8; 32])>,
     pub(super) binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
 }
 
