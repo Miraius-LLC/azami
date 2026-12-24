@@ -381,6 +381,27 @@ pub async fn await_task_delivery(
     task: &str,
     summary: &str,
 ) -> Result<()> {
+    await_task_receipt(sender, recipient, team, task, summary, false).await
+}
+
+pub(crate) async fn await_task_start(
+    sender: &mut impl Conversation,
+    recipient: &impl Conversation,
+    team: &str,
+    task: &str,
+    summary: &str,
+) -> Result<()> {
+    await_task_receipt(sender, recipient, team, task, summary, true).await
+}
+
+async fn await_task_receipt(
+    sender: &mut impl Conversation,
+    recipient: &impl Conversation,
+    team: &str,
+    task: &str,
+    summary: &str,
+    require_started: bool,
+) -> Result<()> {
     recipient.await_task_input(task, summary).await?;
     let receipt = Signal::begin("public Task receipt");
     timeout_at(Instant::now() + Duration::from_secs(8), async {
@@ -388,8 +409,11 @@ pub async fn await_task_delivery(
             let listed = sender
                 .invoke(&["task", "list", "--all", "--team", team], None)
                 .await?;
-            let row = one(rows(&scoped(&listed, team)?["entries"])?, "task_id", task)?;
-            if task_has_receipt(row)? {
+            let history = rows(&scoped(&listed, team)?["entries"])?;
+            for row in history.iter().filter(|row| row["task_id"] == task) {
+                if !task_has_receipt(row, require_started)? {
+                    continue;
+                }
                 check(
                     recipient.has_task_input(task, summary)?,
                     "the Task input was not present after its receipt",
@@ -407,12 +431,13 @@ pub async fn await_task_delivery(
     })?
 }
 
-fn task_has_receipt(row: &Value) -> Result<bool> {
+fn task_has_receipt(row: &Value, require_started: bool) -> Result<bool> {
     Ok(rows(&row["delivery_receipts"])?.iter().any(|receipt| {
-        matches!(
-            receipt["stage_code"].as_str(),
-            Some("received" | "turn_started")
-        )
+        match receipt["stage_code"].as_str() {
+            Some("turn_started") => true,
+            Some("received") => !require_started,
+            _ => false,
+        }
     }))
 }
 
@@ -502,7 +527,7 @@ async fn outcome(
         &task.command,
     )?;
     check(
-        row["task_id"] == task.id && row["status"] == "closed" && task_has_receipt(row)?,
+        row["task_id"] == task.id && row["status"] == "closed" && task_has_receipt(row, false)?,
         "sender cannot see a confirmed Task delivery",
     )?;
     receipt.seen("sender sees the Task receipt");

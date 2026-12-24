@@ -74,12 +74,14 @@ pub fn is_native_codex_launch(directory: &Path) -> bool {
 }
 
 /// Publish the two children of this Codex launch after the listener is ready.
-pub fn publish_native_codex(
+pub async fn publish_native_codex(
     directory: &std::path::Path,
     server: u32,
     tui: u32,
+    fresh: bool,
+    deadline: tokio::time::Instant,
 ) -> std::io::Result<()> {
-    native_codex::publish(directory, server, tui)
+    native_codex::publish(directory, server, tui, fresh, deadline).await
 }
 
 /// Withdraw the local record owned by this launch.

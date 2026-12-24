@@ -89,7 +89,13 @@ struct Launch {
     thread: String,
 }
 
-pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()> {
+pub(super) async fn publish(
+    directory: &Path,
+    server: u32,
+    tui: u32,
+    fresh: bool,
+    deadline: tokio::time::Instant,
+) -> io::Result<()> {
     if !is_launch(directory) || !private_directory(directory) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -100,16 +106,48 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
             .map(|(start, _)| start)
             .ok_or(io::ErrorKind::NotFound)
     };
-    let Some(thread) = resumed_thread(tui) else {
-        // Only an explicit resume with a native thread ID names a conversation.
+    let tui_start = stamp(tui)?;
+    let server_start = stamp(server)?;
+    let thread = if fresh {
+        let socket = NativeSocket {
+            path: directory.join("app.sock"),
+            process_id: server,
+            process_generation: server_start,
+            #[cfg(target_os = "macos")]
+            identity: NativeSessionIdentity {
+                target: TargetId(String::new()),
+                binding: SessionId(String::new()),
+                agent_label: "codex".into(),
+                id: String::new(),
+            },
+        };
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                if stamp(tui)? != tui_start || stamp(server)? != server_start {
+                    return Err(io::Error::from(io::ErrorKind::NotFound));
+                }
+                if let Some(thread) = crate::native_input::codex_loaded_conversation(&socket).await
+                {
+                    if stamp(tui)? == tui_start && stamp(server)? == server_start {
+                        return Ok(thread);
+                    }
+                    return Err(io::Error::from(io::ErrorKind::NotFound));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await??
+    } else if let Some(thread) = resumed_thread(tui) {
+        thread
+    } else {
         return Ok(());
     };
     let launch = Launch {
         guardian,
         tui,
         server,
-        tui_start: stamp(tui)?,
-        server_start: stamp(server)?,
+        tui_start,
+        server_start,
         thread,
     };
     let mut file = OpenOptions::new()
@@ -160,7 +198,9 @@ fn read(directory: &Path) -> Option<Route> {
         || server_args.get(1).is_none_or(|arg| arg != "app-server")
         || server_args.get(2).is_none_or(|arg| arg != "--listen")
         || server_args.get(3).is_none_or(|arg| arg != address.as_str())
-        || resumed_thread(launch.tui).as_deref() != Some(launch.thread.as_str())
+        || (tui_args.len() != 3
+            && resumed_thread(launch.tui).as_deref() != Some(launch.thread.as_str()))
+        || !crate::native_input::codex_thread_id(&launch.thread)
         || process_stamp(launch.tui, uid()) != Some((launch.tui_start, launch.guardian))
         || process_stamp(launch.server, uid()) != Some((launch.server_start, launch.guardian))
     {

@@ -7,7 +7,10 @@ use std::{
     os::{
         fd::OwnedFd,
         unix::{
-            ffi::OsStrExt as _, fs::DirBuilderExt as _, net::UnixStream, process::CommandExt as _,
+            ffi::OsStrExt as _,
+            fs::{DirBuilderExt as _, OpenOptionsExt as _},
+            net::UnixStream,
+            process::CommandExt as _,
         },
     },
     path::{Path, PathBuf},
@@ -21,6 +24,7 @@ use tokio::{
     io::AsyncReadExt as _,
     process::Command,
     signal::unix::{SignalKind, signal},
+    time::{Instant, timeout_at},
 };
 
 use crate::managed_claude::{LaunchError, Terminal};
@@ -28,6 +32,7 @@ use crate::managed_claude::{LaunchError, Terminal};
 const OWNER: &str = "--azami-codex-owner";
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
+const SERVER_LOG: &str = "app-server.stderr.log";
 
 pub(crate) async fn run(
     arguments: Vec<OsString>,
@@ -73,12 +78,14 @@ pub(crate) async fn run(
 
 fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
     let mut directory = PathBuf::from("/tmp");
-    if arguments.windows(2).any(|pair| {
-        pair[0] == "resume"
-            && pair[1]
-                .to_str()
-                .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
-    }) && let Some(root) = crate::configured_native_codex_root()
+    if (arguments.is_empty()
+        || arguments.windows(2).any(|pair| {
+            pair[0] == "resume"
+                && pair[1]
+                    .to_str()
+                    .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+        }))
+        && let Some(root) = crate::configured_native_codex_root()
     {
         directory = azami_worker::claude::native_codex_directory(root)?;
     }
@@ -232,15 +239,22 @@ async fn guard(
     let mut server = None;
     let mut tui = None;
     let run = async {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let diagnostics = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(directory.join(SERVER_LOG))?;
         let child = server.insert(
             Command::new("codex")
                 .args(["app-server", "--listen", &address])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
+                .stderr(diagnostics)
                 .kill_on_drop(true)
                 .spawn()?,
         );
-        tokio::time::timeout(Duration::from_secs(10), async {
+        timeout_at(deadline, async {
             while !socket.exists() {
                 if let Some(status) = child.try_wait()? {
                     return Err(io::Error::other(format!(
@@ -252,6 +266,8 @@ async fn guard(
             Ok(())
         })
         .await??;
+        let mut arguments = arguments.peekable();
+        let fresh = arguments.peek().is_none();
         let display = tui.insert(
             Command::new("codex")
                 .args(["--remote", &address])
@@ -263,7 +279,8 @@ async fn guard(
         if azami_worker::claude::is_native_codex_launch(directory)
             && let (Some(server), Some(tui)) = (child.id(), display.id())
         {
-            azami_worker::claude::publish_native_codex(directory, server, tui)?;
+            azami_worker::claude::publish_native_codex(directory, server, tui, fresh, deadline)
+                .await?;
         }
         let display_pid = display
             .id()
@@ -352,5 +369,6 @@ fn remove_listener(directory: &Path) {
     }
     azami_worker::claude::withdraw_native_codex(directory);
     let _ = std::fs::remove_file(alias);
+    let _ = std::fs::remove_file(directory.join(SERVER_LOG));
     let _ = std::fs::remove_dir(directory);
 }

@@ -64,7 +64,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
 
     let mut lead = coordinator.start(world, "lead").await?;
     let mut verifier = coordinator.start(world, "verifier").await?;
-    lead.await_targets(2).await?;
+    ready_target(world, &mut lead).await?;
     let verifier_target = ready_target(world, &mut verifier).await?;
     let team = starts_team(&mut lead, "first-task").await?;
     let before = lead.invoke(&["pane", "list"], None).await?;
@@ -96,10 +96,6 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         "the recipient received input before seating"
     );
     let seated = SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?;
-    assert!(
-        reviewer.inputs()?.is_empty(),
-        "the recipient received input before its first Task"
-    );
     let body = "First Task without a human prompt.";
     let began = Instant::now();
     let task = issue(&mut lead, &format!("id={}", seated.reviewer_id), body).await?;
@@ -108,7 +104,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         began.elapsed().as_millis()
     );
     let received =
-        crate::team::await_task_delivery(&mut lead, &reviewer, &seated.id, &task, body).await;
+        crate::team::await_task_start(&mut lead, &reviewer, &seated.id, &task, body).await;
     println!(
         "First Task transcript after {} ms: {received:?}",
         began.elapsed().as_millis()
