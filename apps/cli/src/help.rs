@@ -547,11 +547,13 @@ mod tests {
                         Language::English => [
                             "list shows the Team's open Tasks",
                             "wait without Task IDs watches all of them",
+                            "Create can omit a unique recipient.",
                             "Close can omit a Task ID when one Result is ready.",
                         ],
                         Language::Japanese => [
                             "list は Team の未完了 Task を表示",
                             "wait は Task ID を省くとその全件を待ちます",
+                            "create は宛先が一つなら省略できます",
                             "close は完了できる Result が一つなら Task ID を省略できます",
                         ],
                     };

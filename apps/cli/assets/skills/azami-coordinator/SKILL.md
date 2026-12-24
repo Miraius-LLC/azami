@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-From a verified, unseated window on an enrolled Worker, use `azami team create TEAM`. This seats you as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with a selector from `azami pane list`. If exactly one window is eligible, use `--new-role ROLE`. To fill the only vacant Role with the only eligible window, use `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
+From a verified, unseated window on an enrolled Worker, use `azami team create TEAM`. This seats you as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with a selector from `azami pane list`. If exactly one window is eligible, use `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
 Use your verified coordinator seat. Never seek or share credentials.
 
 Verify your seat with `azami member show` and the Formation. Select the intended conversation or use `--team`.
@@ -16,7 +16,7 @@ Verify your seat with `azami member show` and the Formation. Select the intended
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Rename the selected Team with `azami team rename --name NAME`. Close it with `azami team close`. A successful close or membership batch is committed. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
+Read `azami team show` and `azami task list`. Use `azami team rename --name NAME` and `azami team close`. A successful close or membership batch is committed. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
 azami --json task create '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'
