@@ -7,6 +7,7 @@ pub use member::delete::delete_from_fixture;
 pub mod message;
 pub mod task;
 pub mod team;
+pub mod worker;
 
 pub async fn departures(
     selection: &str,
