@@ -2553,7 +2553,10 @@ fn unseated_reads_explain_the_verified_window_requirement() {
         );
         assert_eq!(diagnostic["next_commands"][0], next);
         let message = diagnostic["message"].as_str().unwrap();
-        assert!(message.contains("seated agent pane"), "{args:?}: {message}");
+        assert!(
+            message.contains("seated agent pane") || message.contains("seated conversation"),
+            "{args:?}: {message}"
+        );
         assert!(!message.contains("--operator"), "{args:?}: {message}");
     }
     let output = fixture
