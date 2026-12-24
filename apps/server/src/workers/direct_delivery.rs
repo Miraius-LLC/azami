@@ -6,7 +6,6 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
-use azami_storage::ClosureRecipient;
 use azami_storage::messages::{DirectMessage, DirectWindowKind};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -26,57 +25,6 @@ pub(super) enum DirectOfferOutcome {
 }
 
 impl WorkerTransport {
-    pub(crate) async fn cancel_closure_notices(
-        &self,
-        team: &RunId,
-        command: &str,
-        recipients: &[ClosureRecipient],
-        deadline: tokio::time::Instant,
-        render: impl FnOnce(&azami_formation::Run) -> Option<String> + Send,
-    ) -> Vec<String> {
-        let advance = format!("team-close:advance:{command}");
-        let ids: HashSet<_> = recipients
-            .iter()
-            .map(|seat| {
-                azami_storage::messages::formation_notice_delivery_id(&advance, &seat.member)
-            })
-            .collect();
-        let gates = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
-        let canceled = self
-            .storage
-            .cancel_run_end_notices(team, command, recipients, render)
-            .await;
-        self.connections
-            .withdraw_direct_where(false, |delivery, _, _, _, _, _| ids.contains(delivery));
-        drop(gates);
-        match canceled {
-            Ok((recipients, mut unconfirmed)) => {
-                // Withdrawal has committed. Dispatch may continue after the reply.
-                if !recipients.is_empty() {
-                    let dispatcher = self.direct_dispatcher();
-                    let team = team.clone();
-                    let dispatch = recipients.clone();
-                    tokio::spawn(async move {
-                        dispatcher.push_closure_notices(&team, &dispatch).await;
-                    });
-                }
-                unconfirmed.extend(
-                    self.wait_for_closure_notices(
-                        &format!("team-close:cancel:{command}"),
-                        recipients,
-                        deadline,
-                    )
-                    .await,
-                );
-                unconfirmed
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not record the Team closure cancellation notices");
-                recipients.iter().map(|seat| seat.role.clone()).collect()
-            }
-        }
-    }
-
     pub(super) async fn notice_lost_windows(
         &self,
         node: &str,
@@ -143,134 +91,12 @@ impl WorkerTransport {
         }
     }
 
-    pub(crate) async fn announce_closure(
-        &self,
-        team: &RunId,
-        command: &str,
-        mut recipients: Vec<ClosureRecipient>,
-        deadline: tokio::time::Instant,
-    ) -> Vec<String> {
-        let notice = format!("team-close:advance:{command}");
-        // A direct-capable replacement can handshake before subscribing.
-        // Give it the existing chance to receive the notice.
-        if !self
-            .connections
-            .has_live_direct_recipient(recipients.iter().map(|seat| seat.node_id.as_str()))
-        {
-            self.remove_confirmed_closure_notices(&notice, &mut recipients)
-                .await;
-            return recipients.into_iter().map(|seat| seat.role).collect();
-        }
-        let _ = tokio::time::timeout_at(
-            deadline,
-            self.direct_dispatcher()
-                .push_closure_notices(team, &recipients),
-        )
-        .await;
-        self.wait_for_closure_notices(&notice, recipients, deadline)
-            .await
-    }
-
-    async fn wait_for_closure_notices(
-        &self,
-        notice: &str,
-        mut recipients: Vec<ClosureRecipient>,
-        deadline: tokio::time::Instant,
-    ) -> Vec<String> {
-        if recipients.is_empty() {
-            return Vec::new();
-        }
-        let mut receipts = self.closure_receipts.subscribe();
-        let members: HashMap<_, _> = recipients
-            .iter()
-            .map(|seat| {
-                (
-                    azami_storage::messages::formation_notice_delivery_id(notice, &seat.member),
-                    seat.member.clone(),
-                )
-            })
-            .collect();
-        // Leave a bounded interval for an authoritative read if a commit
-        // produced no notification. The wait still ends at the same deadline.
-        let backstop_margin = Duration::from_millis(100);
-        #[cfg(test)]
-        let mut after_backstop = self.after_closure_backstop.lock().unwrap().take();
-        #[cfg(test)]
-        let backstop_margin = if after_backstop.is_some() {
-            // Give the real HTTP and database fixture time to commit after the read.
-            Duration::from_secs(4)
-        } else {
-            backstop_margin
-        };
-        let backstop = tokio::time::sleep_until(deadline - backstop_margin);
-        tokio::pin!(backstop);
-        let _ = tokio::time::timeout_at(deadline, async {
-            self.remove_confirmed_closure_notices(notice, &mut recipients)
-                .await;
-            let mut backstop_done = tokio::time::Instant::now() >= backstop.deadline();
-            while !recipients.is_empty() {
-                let result = tokio::select! {
-                    result = receipts.recv() => result,
-                    () = &mut backstop, if !backstop_done => {
-                        backstop_done = true;
-                        self.remove_confirmed_closure_notices(notice, &mut recipients).await;
-                        #[cfg(test)]
-                        if let Some(reached) = after_backstop.take() {
-                            let _ = reached.send(());
-                        }
-                        continue;
-                    }
-                };
-                match result {
-                    Ok(delivery) => {
-                        if let Some(member) = members.get(&delivery)
-                            && let Some(index) =
-                                recipients.iter().position(|seat| &seat.member == member)
-                            && self.closure_notice_confirmed(notice, member).await
-                        {
-                            recipients.remove(index);
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.remove_confirmed_closure_notices(notice, &mut recipients)
-                            .await;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        })
-        .await;
-        recipients.into_iter().map(|seat| seat.role).collect()
-    }
-
-    async fn remove_confirmed_closure_notices(
-        &self,
-        notice: &str,
-        recipients: &mut Vec<ClosureRecipient>,
-    ) {
-        let mut index = 0;
-        while let Some(seat) = recipients.get(index) {
-            if self.closure_notice_confirmed(notice, &seat.member).await {
-                recipients.remove(index);
-            } else {
-                index += 1;
-            }
-        }
-    }
-
-    async fn closure_notice_confirmed(&self, notice: &str, member: &MemberId) -> bool {
-        matches!(
-            self.storage
-                .formation_notice_status(notice, member)
-                .await
-                .as_str(),
-            "received" | "turn_started"
-        )
-    }
-
-    pub(super) fn notify_closure_receipt(&self, delivery: &str) {
-        if self.closure_receipts.receiver_count() > 0 {
-            let _ = self.closure_receipts.send(delivery.to_owned());
+    pub(crate) fn wake_committed_close_notices(&self, nodes: HashSet<String>) {
+        for node in nodes {
+            let dispatcher = self.direct_dispatcher();
+            tokio::spawn(async move {
+                dispatcher.push_node(&node, None, None).await;
+            });
         }
     }
 
@@ -289,6 +115,7 @@ impl WorkerTransport {
                     false,
                     |id, node, run, member, pane, window| {
                         run == team.0
+                            && !azami_storage::messages::is_closing_notice(id)
                             && (coordinator_deliveries.get(id).is_some_and(
                                 |(recipient, offered)| recipient != member || !offered,
                             ) || !seats.get(member).is_some_and(
@@ -661,20 +488,6 @@ pub(super) struct DirectRetry {
 }
 
 impl DirectDispatcher {
-    async fn push_closure_notices(&self, team: &RunId, recipients: &[ClosureRecipient]) {
-        futures_util::future::join_all(recipients.iter().map(|seat| async move {
-            self.push_to(
-                &MessageEndpoint {
-                    team: team.clone(),
-                    member: seat.member.clone(),
-                },
-                None,
-            )
-            .await;
-        }))
-        .await;
-    }
-
     // Failure notices can themselves wake another destination.
     fn push_to<'a>(
         &'a self,
@@ -1447,14 +1260,6 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
             )
             .await;
-        if !failed
-            && matches!(
-                &outcome,
-                Ok((true, _, _)) | Err(azami_storage::messages::MessageError::CommitUnknown)
-            )
-        {
-            self.notify_closure_receipt(delivery);
-        }
         let (recorded, pending, withdraw_notice) = match outcome {
             Ok((false, None, false))
             | Err(azami_storage::messages::MessageError::CommitUnknown)

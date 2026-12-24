@@ -548,7 +548,7 @@ impl Popup {
                 } else {
                     Closure::Refused(
                         match failure.code {
-                            "run_has_open_assignments" => "herdr-picker-close-new-tasks",
+                            "team_has_open_tasks" => "herdr-picker-close-new-tasks",
                             "delivery_input_unresolved" => "herdr-picker-close-input",
                             _ => "herdr-picker-close-refused",
                         },

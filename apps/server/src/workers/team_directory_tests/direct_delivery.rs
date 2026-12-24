@@ -21,10 +21,11 @@ enum ClosureHandoff {
     LostStartAcknowledgement,
     Unconfirmed,
     Disconnect,
+    Reconnect,
 }
 
 #[tokio::test]
-async fn sqlite_team_close_waits_for_committed_notice() {
+async fn sqlite_team_close_commits_before_notice_handoff() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
@@ -34,13 +35,13 @@ async fn sqlite_team_close_waits_for_committed_notice() {
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_team_close_waits_for_committed_notice() {
+async fn postgres_team_close_commits_before_notice_handoff() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     exercise_closure_handoffs(database.url()).await;
 }
 
 async fn exercise_closure_handoffs(url: &str) {
-    Fixture::with_renderers(url, None, Some(|_, _| Some("Advance".into())))
+    Fixture::with_renderers(url, None, Some(|_, _| Some("Team closed".into())))
         .await
         .run(async |fixture| {
             for handoff in [
@@ -48,16 +49,17 @@ async fn exercise_closure_handoffs(url: &str) {
                 ClosureHandoff::LostStartAcknowledgement,
                 ClosureHandoff::Unconfirmed,
                 ClosureHandoff::Disconnect,
+                ClosureHandoff::Reconnect,
             ] {
-                close_with_handoff(fixture, handoff, 0).await;
+                close_with_handoff(fixture, handoff).await;
             }
         })
         .await;
 }
 
-async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: usize) -> Duration {
+async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     use azami_protocol::azami::v1::{EndRunRequest, EndRunResponse};
-    let suffix = format!("{handoff:?}-{round}").to_ascii_lowercase();
+    let suffix = format!("{handoff:?}").to_ascii_lowercase();
     let team = format!("run:close-{suffix}");
     let run = RunId(team.clone());
     let command = format!("close-{suffix}");
@@ -78,66 +80,34 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
         )
         .await
         .unwrap();
-    transport.connections.connect(
-        "node",
-        &generation,
-        WorkerResources::default(),
-        [
-            WORKER_OBSERVATIONS_CAPABILITY,
-            WORKER_DELIVERY_OFFERS_CAPABILITY,
-            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-            WORKER_DIRECT_DELIVERY_CAPABILITY,
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
-    );
-    let mut deliveries = transport
-        .connections
-        .subscribe("node", &generation)
-        .unwrap();
-    fixture
-        .rpc("WorkerService/ReportObservations", "directory-worker")
-        .body(
-            encode_proto(&ReportObservationsRequest {
-                connection_generation: generation.clone(),
-                sequence: 1,
-                report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    ObservationSnapshot {
-                        panes: vec![ObservedPane {
-                            pane_id: team.clone(),
-                            window_id: Some("closure-window".into()),
-                            session: ObservedSession {
-                                session_id: team.clone(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let after_backstop = if matches!(handoff, ClosureHandoff::LostStartAcknowledgement) {
-        let (reached, wait) = tokio::sync::oneshot::channel();
-        *transport.after_closure_backstop.lock().unwrap() = Some(reached);
-        Some(wait)
-    } else {
-        None
+    let connect = |generation: &str| {
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                WORKER_DIRECT_DELIVERY_CAPABILITY,
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        );
+        transport.connections.subscribe("node", generation).unwrap()
     };
+    let mut deliveries = connect(&generation);
+    observe_closure_window(fixture, &team, &generation).await;
+    if matches!(handoff, ClosureHandoff::Reconnect) {
+        transport
+            .connections
+            .request_disconnect("node", &generation);
+    }
     let close = async {
-        let start = Instant::now();
         let response = fixture
             .rpc("FormationService/EndRun", "directory-operator")
-            .timeout(azami_protocol::TEAM_CLOSE_NOTICE_WAIT + Duration::from_secs(3))
+            .timeout(Duration::from_secs(3))
             .body(
                 encode_proto(&EndRunRequest {
                     command_id: command.clone(),
@@ -152,8 +122,26 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
             .unwrap()
             .error_for_status()
             .unwrap();
-        let result: EndRunResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
-        (start.elapsed(), result)
+        decode_proto::<EndRunResponse>(&response.bytes().await.unwrap()).unwrap()
+    };
+    let result = close.await;
+    assert_eq!(result.closure_notices_reported, Some(true));
+    assert_eq!(result.unconfirmed_notice_roles, ["lead"]);
+    assert!(
+        transport
+            .storage
+            .direct_seats_for_team(&run)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let generation = if matches!(handoff, ClosureHandoff::Reconnect) {
+        let replacement = format!("{generation}-reconnected");
+        deliveries = connect(&replacement);
+        observe_closure_window(fixture, &run.0, &replacement).await;
+        replacement
+    } else {
+        generation
     };
     let deliver = async {
         let offer = tokio::time::timeout(Duration::from_secs(3), deliveries.next())
@@ -161,9 +149,9 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(offer.message.body, "Advance");
+        assert_eq!(offer.message.body, "Team closed");
         match handoff {
-            ClosureHandoff::Receipt => {
+            ClosureHandoff::Receipt | ClosureHandoff::Reconnect => {
                 fixture
                     .rpc(
                         "DirectDeliveryService/ReportDirectDeliveryOutcome",
@@ -193,10 +181,6 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
                     .request_disconnect("node", &generation);
             }
             ClosureHandoff::LostStartAcknowledgement => {
-                tokio::time::timeout(Duration::from_secs(3), after_backstop.unwrap())
-                    .await
-                    .expect("final status read")
-                    .unwrap();
                 transport
                     .storage
                     .lose_next_prepared_commit_acknowledgement();
@@ -246,28 +230,17 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
             ClosureHandoff::Unconfirmed => (),
         }
     };
-    let ((elapsed, result), ()) = tokio::join!(close, deliver);
-    assert_eq!(result.closure_notices_reported, Some(true));
+    deliver.await;
     let received = matches!(
         handoff,
-        ClosureHandoff::Receipt | ClosureHandoff::LostStartAcknowledgement
+        ClosureHandoff::Receipt
+            | ClosureHandoff::LostStartAcknowledgement
+            | ClosureHandoff::Reconnect
     );
-    if received {
-        assert!(result.unconfirmed_notice_roles.is_empty());
-    } else {
-        assert_eq!(result.unconfirmed_notice_roles, ["lead"]);
-        assert!(
-            elapsed >= azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
-            "{handoff:?} closed after {elapsed:?}"
-        );
-    }
     assert_eq!(
         transport
             .storage
-            .formation_notice_status(
-                &format!("team-close:advance:{command}"),
-                &MemberId("leader".into())
-            )
+            .closing_notice_status(&command, &MemberId("leader".into()))
             .await,
         if received { "received" } else { "pending" },
     );
@@ -279,410 +252,39 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
             .count(),
         1,
     );
-    elapsed
 }
 
-#[tokio::test]
-async fn closure_does_not_wait_for_a_subscription_on_another_node() {
-    assert_closure_skips_unreachable_recipient(false).await;
-}
-
-#[tokio::test]
-async fn closure_does_not_wait_for_a_generation_only_recipient() {
-    assert_closure_skips_unreachable_recipient(true).await;
-}
-
-async fn assert_closure_skips_unreachable_recipient(generation_only: bool) {
-    Fixture::sqlite(async |fixture| {
-        fixture.seed("a", "owner").await;
-        let transport = &fixture.transport;
-        let team = RunId("a".into());
-        let principal = RunPrincipal::Operator {
-            operator_id: "owner".into(),
-        };
-        transport
-            .lifecycle
-            .rename_team(
-                &principal,
-                &team,
-                "name-unsubscribed-team",
-                2,
-                &azami_formation::TeamName::parse("unsubscribed-team").unwrap(),
-                || Ok(()),
-            )
-            .await
-            .unwrap();
-        transport
-            .connections
-            .request_disconnect("node", "generation");
-        let _other = if generation_only {
-            transport.connections.connect(
-                "node",
-                "generation-only",
-                WorkerResources::default(),
-                vec![azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY.into()],
-            );
-            None
-        } else {
-            transport.connections.connect(
-                "other-node",
-                "other-generation",
-                WorkerResources::default(),
-                vec![
-                    WORKER_OBSERVATIONS_CAPABILITY.into(),
-                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-                ],
-            );
-            Some(
-                transport
-                    .connections
-                    .subscribe("other-node", "other-generation")
-                    .unwrap(),
-            )
-        };
-        let command = azami_application::RunCommand {
-            run: &team,
-            command_id: "close-without-recipient-subscription",
-            occurred_at: 3,
-        };
-        let recipients = transport
-            .lifecycle
-            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(recipients.len(), 1);
-        assert_eq!(
-            transport
-                .storage
-                .formation_notice_status(
-                    "team-close:advance:close-without-recipient-subscription",
-                    &recipients[0].member,
-                )
-                .await,
-            "pending",
-        );
-        let unconfirmed = tokio::time::timeout(
-            Duration::from_secs(2),
-            transport.announce_closure(
-                &team,
-                command.command_id,
-                recipients.clone(),
-                tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
-            ),
+async fn observe_closure_window(fixture: &Fixture, team: &str, generation: &str) {
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: team.to_owned(),
+                            window_id: Some("closure-window".into()),
+                            session: ObservedSession {
+                                session_id: team.to_owned(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
         )
+        .send()
         .await
-        .expect("notice handoff waited without a direct-capable recipient");
-        assert_eq!(unconfirmed, ["lead"]);
-        transport
-            .lifecycle
-            .end_with_entry(&command, &principal, None, Some(&recipients))
-            .await
-            .unwrap();
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn closure_waits_for_the_recipient_to_resubscribe_after_handshake() {
-    Fixture::sqlite(async |fixture| {
-        fixture.seed("a", "owner").await;
-        let transport = &fixture.transport;
-        let team = RunId("a".into());
-        let principal = RunPrincipal::Operator {
-            operator_id: "owner".into(),
-        };
-        transport
-            .lifecycle
-            .rename_team(
-                &principal,
-                &team,
-                "name-reconnecting-team",
-                2,
-                &azami_formation::TeamName::parse("reconnecting-team").unwrap(),
-                || Ok(()),
-            )
-            .await
-            .unwrap();
-        let connect = |generation| {
-            transport.connections.connect(
-                "node",
-                generation,
-                WorkerResources::default(),
-                [
-                    WORKER_OBSERVATIONS_CAPABILITY,
-                    WORKER_DELIVERY_OFFERS_CAPABILITY,
-                    WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-                    WORKER_DIRECT_DELIVERY_CAPABILITY,
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            );
-        };
-        connect("old-generation");
-        let old_subscription = transport
-            .connections
-            .subscribe("node", "old-generation")
-            .unwrap();
-        let generation = "replacement-generation";
-        connect(generation);
-        drop(old_subscription);
-        let command = azami_application::RunCommand {
-            run: &team,
-            command_id: "close-during-reconnect",
-            occurred_at: 3,
-        };
-        let recipients = transport
-            .lifecycle
-            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
-            .await
-            .unwrap()
-            .unwrap();
-        let notice = "team-close:advance:close-during-reconnect";
-        let handoff = transport.announce_closure(
-            &team,
-            command.command_id,
-            recipients.clone(),
-            tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
-        );
-        let mut handoff = std::pin::pin!(handoff);
-        // Drive Close across the handoff decision while Subscribe is still withheld.
-        assert!(futures_util::poll!(&mut handoff).is_pending());
-
-        let mut deliveries = transport.connections.subscribe("node", generation).unwrap();
-        fixture
-            .rpc("WorkerService/ReportObservations", "directory-worker")
-            .body(
-                encode_proto(&ReportObservationsRequest {
-                    connection_generation: generation.into(),
-                    sequence: 1,
-                    report: Some(report_observations_request::Report::Snapshot(Box::new(
-                        ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: "a".into(),
-                                window_id: Some("reconnected-window".into()),
-                                session: ObservedSession {
-                                    session_id: "a".into(),
-                                    ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
-                            ..Default::default()
-                        },
-                    ))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let offer = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(offer.message.body, "Advance");
-        assert!(
-            !transport
-                .storage
-                .read_run_events(&team)
-                .await
-                .unwrap()
-                .iter()
-                .any(|row| matches!(row.entry.event.transition, RunTransition::End))
-        );
-        assert!(futures_util::poll!(&mut handoff).is_pending());
-        let report_outcome = fixture
-            .rpc(
-                "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                "directory-worker",
-            )
-            .body(
-                encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                    delivery_id: offer.delivery_id,
-                    connection_generation: generation.into(),
-                    window_id: offer.window_id,
-                    direct_offer_reference: offer.direct_offer_reference,
-                    outcome: DirectDeliveryOutcome::HandedOff.into(),
-                    route: azami_protocol::azami::v1::DirectDeliveryRoute::Terminal.into(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send();
-        // Keep polling Close while the outcome RPC waits on the same dispatch gate.
-        let (unconfirmed, response) = tokio::join!(&mut handoff, report_outcome);
-        response.unwrap().error_for_status().unwrap();
-        assert!(unconfirmed.is_empty());
-        transport
-            .lifecycle
-            .end_with_entry(&command, &principal, None, Some(&recipients))
-            .await
-            .unwrap();
-        assert_eq!(
-            transport
-                .storage
-                .formation_notice_status(notice, &recipients[0].member)
-                .await,
-            "received",
-        );
-        transport.connections.request_disconnect("node", generation);
-        let replayed = transport
-            .announce_closure(
-                &team,
-                command.command_id,
-                recipients,
-                tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
-            )
-            .await;
-        assert!(
-            replayed.is_empty(),
-            "a recorded receipt survives disconnect"
-        );
-        let events = transport.storage.read_run_events(&team).await.unwrap();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|row| matches!(row.entry.event.transition, RunTransition::End))
-                .count(),
-            1
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
-    Fixture::sqlite(async |fixture| {
-        let transport = &fixture.transport;
-        fixture.seed("a", "owner").await;
-        let team = RunId("a".into());
-        let principal = RunPrincipal::Operator {
-            operator_id: "owner".into(),
-        };
-        transport
-            .lifecycle
-            .rename_team(
-                &principal,
-                &team,
-                "name-closure-fixture",
-                2,
-                &azami_formation::TeamName::parse("closure-fixture").unwrap(),
-                || Ok(()),
-            )
-            .await
-            .unwrap();
-        transport.connections.connect(
-            "node",
-            "generation",
-            WorkerResources::default(),
-            vec![
-                WORKER_OBSERVATIONS_CAPABILITY.into(),
-                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
-                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-            ],
-        );
-        let mut deliveries = transport
-            .connections
-            .subscribe("node", "generation")
-            .unwrap();
-        fixture
-            .rpc("WorkerService/ReportObservations", "directory-worker")
-            .body(
-                encode_proto(&ReportObservationsRequest {
-                    connection_generation: "generation".into(),
-                    sequence: 1,
-                    report: Some(report_observations_request::Report::Snapshot(Box::new(
-                        ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: "a".into(),
-                                window_id: Some("closure-window".into()),
-                                session: ObservedSession {
-                                    session_id: "a".into(),
-                                    ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
-                            ..Default::default()
-                        },
-                    ))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let command = azami_application::RunCommand {
-            run: &team,
-            command_id: "close-fixture",
-            occurred_at: 3,
-        };
-        let recipients = transport
-            .lifecycle
-            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
-            .await
-            .unwrap()
-            .unwrap();
-        transport.push_direct_node("node", Some("a")).await;
-        let mut next = async || {
-            tokio::time::timeout(Duration::from_secs(2), deliveries.next())
-                .await
-                .expect("the Worker received an offer")
-                .unwrap()
-                .unwrap()
-        };
-        assert_eq!(next().await.message.body, "Advance");
-
-        let (_, gate) = transport.connections.direct_gate("node").unwrap();
-        let held = gate.lock().await;
-        let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
-            &team,
-            command.command_id,
-            &recipients,
-            tokio::time::Instant::now(),
-            |_| Some("Correction".into()),
-        ));
-        assert!(futures_util::poll!(&mut refusal).is_pending());
-        // Queue a second holder behind withdrawal and ahead of correction dispatch.
-        let mut busy = std::pin::pin!(gate.lock());
-        assert!(futures_util::poll!(&mut busy).is_pending());
-        drop(held);
-        let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
-            .await
-            .expect("the refusal did not wait for the blocked correction dispatch");
-        assert_eq!(roles, ["lead"]);
-        let waiting = transport
-            .storage
-            .waiting_direct_messages("node", Some("a"))
-            .await
-            .unwrap();
-        assert_eq!(
-            waiting
-                .iter()
-                .map(|notice| notice.body.as_str())
-                .collect::<Vec<_>>(),
-            ["Correction"],
-        );
-        drop(busy.await);
-
-        let withdrawn = next().await;
-        assert_eq!(
-            withdrawn.action.as_known(),
-            Some(DeliveryAction::WithdrawDirect)
-        );
-        assert_eq!(next().await.message.body, "Correction");
-    })
-    .await;
+        .unwrap()
+        .error_for_status()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2995,7 +2597,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     "another-session",
                     (&fixture.origin, &digest),
                     |_| observed.map(str::to_owned),
-                        |_| {},
+
                 )
                 .await,
             Err(azami_storage::messages::MessageError::Source)
