@@ -10126,9 +10126,12 @@ mod worker_connection {
         assert!(!no_result.status.success(), "{no_result:?}");
         let diagnostic = String::from_utf8_lossy(&no_result.stderr);
         assert!(diagnostic.contains("task_result_required"), "{diagnostic}");
-        assert!(
-            diagnostic.contains("azami task close --help"),
-            "{diagnostic}"
+        let diagnostic: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
+        assert_eq!(
+            diagnostic["next_commands"],
+            serde_json::json!([format!(
+                "azami task cancel 'task:assign-fixture' --team='{run}' --reason 'REASON'"
+            )])
         );
 
         let progress_args = [
