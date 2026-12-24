@@ -91,7 +91,6 @@ impl MessageCommand {
                         && !team_selector(destination)
                     {
                         failure.invalid_destination = true;
-                        failure.next = "azami team list".into();
                     }
                     return Err(Failure::Message(Box::new(failure)));
                 }

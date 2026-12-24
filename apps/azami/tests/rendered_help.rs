@@ -98,6 +98,25 @@ fn worker_deployment_option_is_only_in_start_help() {
 }
 
 #[test]
+fn task_help_explains_the_report_target_with_a_command_id() {
+    for (language, line) in [
+        ("en", "With task write --command-id, specify the Task."),
+        (
+            "ja",
+            "task write で --command-id を使う時は Task を指定してください。",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .args(["--lang", language, "task", "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(line));
+    }
+}
+
+#[test]
 fn task_create_command_id_help_explains_reconciliation_only() {
     for (language, explanation) in [
         (

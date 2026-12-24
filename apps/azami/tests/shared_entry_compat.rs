@@ -4518,26 +4518,50 @@ async fn message_destination_guidance_and_short_team_address() {
             .len()
     };
     let before = outbox().await;
-    for destination in ["missing-team", "invalid team"] {
-        let (status, refusal) = fixture
-            .invoke_from(
-                binary,
-                PANE,
-                &["message", "write", destination, "--team", TEAM],
-                Some("Fixture Message"),
-                false,
-            )
-            .await;
-        assert!(!status.success(), "{refusal}");
-        assert_eq!(
-            refusal["next_commands"],
-            serde_json::json!(["azami team list"])
-        );
-        let next = refusal["next_commands"][0].as_str().unwrap();
-        let args = next.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
-        successful_member(&fixture, binary, PANE, &args, Some("Fixture Message")).await;
-        assert_eq!(outbox().await, before);
-    }
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "missing-team", "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{refusal}");
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!(["azami team list"])
+    );
+    let next = refusal["next_commands"][0].as_str().unwrap();
+    let args = next.split_ascii_whitespace().skip(1).collect::<Vec<_>>();
+    successful_member(&fixture, binary, PANE, &args, Some("Fixture Message")).await;
+    assert_eq!(outbox().await, before);
+
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "invalid team", "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{refusal}");
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!(["azami message write --help"])
+    );
+    let next = refusal["next_commands"][0].as_str().unwrap();
+    let help = seated_json_command(
+        &fixture,
+        REVIEW_PANE,
+        &next.split_ascii_whitespace().skip(1).collect::<Vec<_>>(),
+    )
+    .output()
+    .await
+    .unwrap();
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: azami message write"));
     let (status, relay) = fixture
         .invoke_from(
             binary,
@@ -4552,6 +4576,23 @@ async fn message_destination_guidance_and_short_team_address() {
     assert_eq!(
         relay["next_commands"],
         serde_json::json!([format!("azami message write coordinator --team='{TEAM}'")])
+    );
+    let (status, missing) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "write", "missing-team", "--team", TEAM],
+            Some("Fixture Message"),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{missing}");
+    assert_eq!(missing, relay);
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("Ask your own Team's coordinator to relay your Message.")
     );
 
     successful_member(

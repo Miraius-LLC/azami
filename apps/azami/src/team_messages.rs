@@ -302,13 +302,12 @@ async fn send(
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure)) => {
             match failure.error {
-                MessageCallError::DestinationUnavailable | MessageCallError::DestinationChanged
+                MessageCallError::DestinationUnavailable
+                | MessageCallError::DestinationChanged
+                | MessageCallError::CrossTeamCoordinatorRequired
                     if team_address =>
                 {
-                    failure.next = "azami team list".into();
-                }
-                MessageCallError::CrossTeamCoordinatorRequired => {
-                    failure.next = inspect_error(&failure.error)
+                    failure.next = inspect_error(&failure.error);
                 }
                 MessageCallError::DestinationUnavailable
                     if args.destination.as_deref() == Some("member")
@@ -503,11 +502,9 @@ fn write_failure(
         | Error::AnnouncementResponseTooLarge
         | Error::EmptyAudience
         | Error::AnnouncementExpired
-        | Error::CrossTeamCoordinatorRequired => inspect,
-        Error::DestinationUnavailable | Error::DestinationChanged if team_address => {
-            "azami team list"
-        }
-        Error::DestinationUnavailable | Error::DestinationChanged => inspect,
+        | Error::CrossTeamCoordinatorRequired
+        | Error::DestinationUnavailable
+        | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
         Error::Connection(ClientError::ExactMessageRecipientUnsupported) => "azami --version",
         Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),

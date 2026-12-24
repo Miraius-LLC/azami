@@ -2,9 +2,10 @@
 
 ### Requirement: Guide callers using valid targets
 
-The CLI SHALL recommend authorized Team inspection when a Message destination
-is invalid, unavailable, or changed. It SHALL suggest relaying through the
-caller's coordinator only when cross-Team sending requires a coordinator.
+The CLI SHALL point to Message write help when the destination syntax is invalid.
+It SHALL recommend authorized Team inspection when a Team destination is unavailable
+or changed, and suggest relaying through the caller's coordinator only when
+cross-Team sending requires a coordinator.
 
 #### Scenario: Address a displayed Team reference
 

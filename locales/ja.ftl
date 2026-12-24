@@ -780,6 +780,8 @@ cli-details-member = 対象と権限: 相手の Member は位置引数で指定�
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create は自分以外の着席済み Member が一人なら宛先を省略できます。close は完了できる Result が一つなら Task ID を省略できます。cancel では Task ID を指定します。
 
+    task write で --command-id を使う時は Task を指定してください。
+
     すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
       azami task list
       azami task read TASK
