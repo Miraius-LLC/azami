@@ -302,11 +302,18 @@ pub(super) async fn start(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
+    let managed = ["agent", "create", "codex"];
+    let resume = ["agent", "create", "codex", "--", "resume", &session];
+    let arguments = if requested_session.is_none() && terminal.is_none() {
+        managed.as_slice()
+    } else {
+        resume.as_slice()
+    };
     world
         .member_in_terminal(
             name,
             &world.root().join("bin/azami"),
-            &["agent", "create", "codex", "--", "resume", &session],
+            arguments,
             &environment,
             terminal,
         )

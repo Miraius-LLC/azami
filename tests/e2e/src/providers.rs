@@ -205,7 +205,10 @@ impl Provider {
     }
 
     pub async fn start_unprompted(&self, world: &World, name: &str) -> Result<Member> {
-        (self.real_unprompted)(world, name, &[], None, None).await
+        match world.agents() {
+            AgentMode::Real => (self.real_unprompted)(world, name, &[], None, None).await,
+            AgentMode::Substitute => self.start(world, name).await,
+        }
     }
 
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {

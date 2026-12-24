@@ -91,7 +91,15 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
             "unprompted window not in public inventory: {last_inventory}"
         ))
     })??;
+    assert!(
+        reviewer.inputs()?.is_empty(),
+        "the recipient received input before seating"
+    );
     let seated = SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?;
+    assert!(
+        reviewer.inputs()?.is_empty(),
+        "the recipient received input before its first Task"
+    );
     let body = "First Task without a human prompt.";
     let began = Instant::now();
     let task = issue(&mut lead, &format!("id={}", seated.reviewer_id), body).await?;

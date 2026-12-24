@@ -119,11 +119,14 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 let mut failed = false;
                 let mut moves = Ok(());
-                if selection == "task/create" && mode == AgentMode::Real {
+                if selection == "task/create" {
                     for (index, recipient) in available.iter().enumerate() {
                         let coordinator = available[(index + 1) % available.len()];
                         println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
-                        let mut world = World::start_real(binary, &peer).await?;
+                        let mut world = match mode {
+                            AgentMode::Substitute => World::start(binary, &peer).await?,
+                            AgentMode::Real => World::start_real(binary, &peer).await?,
+                        };
                         world.start_worker().await?;
                         if let Err(error) =
                             task::create::first_task(&world, coordinator, recipient).await
