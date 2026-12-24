@@ -17,6 +17,18 @@ enum Order<'a> {
     Replace(&'a Path),
 }
 
+const PREVIOUS_BINARY: &str = "AZAMI_E2E_PREVIOUS_AZAMI";
+const RESTARTS: [&str; 3] = ["server-only", "server-first", "worker-first"];
+const REPLACEMENT: &[&str] = &["replace-builds"];
+
+pub fn events() -> &'static [&'static str] {
+    if env::var_os(PREVIOUS_BINARY).is_some() {
+        REPLACEMENT
+    } else {
+        &RESTARTS
+    }
+}
+
 impl Order<'_> {
     async fn stop(self, world: &mut World) -> Result<()> {
         if !matches!(self, Self::ServerOnly) {
@@ -54,26 +66,25 @@ pub async fn run(binary: &Path, peer: &Path, providers: &[&Provider]) -> Result<
         .copied()
         .find(|provider| !std::ptr::eq(*provider, recipient))
         .ok_or_else(|| io::Error::other("No second substitute is available"))?;
-    let previous = env::var_os("AZAMI_E2E_PREVIOUS_AZAMI");
-    let mut cases = vec![
-        ("Server only", binary, Order::ServerOnly),
-        ("Server first", binary, Order::ServerFirst),
-        ("Worker first", binary, Order::WorkerFirst),
+    let previous = env::var_os(PREVIOUS_BINARY);
+    let [server_only, server_first, worker_first] = RESTARTS;
+    let ordinary = [
+        (server_only, binary, Order::ServerOnly),
+        (server_first, binary, Order::ServerFirst),
+        (worker_first, binary, Order::WorkerFirst),
     ];
-    if let Some(previous) = &previous {
-        cases.push((
-            "Replace builds",
-            Path::new(previous),
-            Order::Replace(binary),
-        ));
+    let replacement;
+    let cases = if let Some(previous) = &previous {
+        replacement = [(REPLACEMENT[0], Path::new(previous), Order::Replace(binary))];
+        replacement.as_slice()
     } else {
-        println!("SKIP Replace builds: no previous binary supplied");
-    }
+        ordinary.as_slice()
+    };
     let mut failed = Vec::new();
-    for (label, start_binary, order) in cases {
-        println!("RUN {label}");
+    for &(label, start_binary, order) in cases {
+        println!("EVENT BEGIN {label}");
         match run_world(start_binary, peer, sender, recipient, order).await {
-            Ok(()) => println!("PASS {label}"),
+            Ok(()) => println!("EVENT PASS {label}"),
             Err(error) => {
                 eprintln!("FAIL {label}: {error}");
                 failed.push(label);

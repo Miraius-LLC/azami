@@ -48,6 +48,7 @@ fn main() -> ExitCode {
             for event in match *scenario {
                 "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
                 "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+                "server/restart" => azami_e2e::scenarios::server::restart::events(),
                 _ => &[],
             } {
                 print!("\t{event}");
