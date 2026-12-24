@@ -11034,8 +11034,8 @@ mod worker_connection {
             "{inbox}"
         );
         for (language, guidance) in [
-            ("en", "Check the Worker observation"),
-            ("ja", "Worker の観測状況"),
+            ("en", "Check the Worker observation of the intended target"),
+            ("ja", "対象の Worker 観測を確認"),
         ] {
             let output =
                 invoke_with_format("lead-pane", &["--lang", language], &coordinator_inbox, None)

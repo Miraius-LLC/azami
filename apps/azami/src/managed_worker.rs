@@ -2166,7 +2166,7 @@ async fn child_bridge(
                     ).await {
                         Ok(()) => true,
                         Err(ClientError::WorkerRetirement(azami_client::WorkerRetirementRefusal::Unsupported)) => false,
-                        Err(error) if error.retry_safe() || error.code() == "worker_delivery_connection_expired" => {
+                        Err(error) if azami_worker::transient_worker_connection_failure(error) => {
                             link.send(&FromChild::Admission { progress: AdmissionProgress::RetirementCheckWaiting }).await?;
                             // Releasing the unopened generation returns it to the Worker's existing reconnect loop.
                             continue;

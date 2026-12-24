@@ -13,6 +13,7 @@ use azami_client::{
     Client, ManagedClaudePhase, ManagedLaunchWatch, ManagedRestartStatus,
     ReportManagedClaudeRequest,
 };
+use azami_plugin::unix_process::{process_info, process_is_zombie, worker_effective_uid};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -319,41 +320,14 @@ struct Process {
     birth: u64,
 }
 
-#[cfg(target_os = "macos")]
 fn process_at(pid: i32) -> io::Result<Process> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid.try_into().map_err(io::Error::other)?))?
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let birth = info
-        .pbi_start_tvsec
-        .checked_mul(1_000_000)
-        .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
-        .filter(|birth| *birth != 0)
+    let info = process_info(pid.try_into().map_err(io::Error::other)?)
         .ok_or(io::ErrorKind::InvalidData)?;
     Ok(Process {
         pid,
-        parent: info.pbi_ppid.0.try_into().map_err(io::Error::other)?,
-        birth,
+        parent: info.parent.try_into().map_err(io::Error::other)?,
+        birth: info.generation.get(),
     })
-}
-
-#[cfg(target_os = "linux")]
-fn process_at(pid: i32) -> io::Result<Process> {
-    // After the name comes field 3. The parent and start time are fields 4 and 22.
-    let invalid = io::ErrorKind::InvalidData;
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let (_, fields) = stat.rsplit_once(')').ok_or(invalid)?;
-    let mut fields = fields.split_whitespace();
-    let parent = fields.nth(1).ok_or(invalid)?.parse().map_err(|_| invalid)?;
-    let birth = fields
-        .nth(17)
-        .ok_or(invalid)?
-        .parse()
-        .map_err(|_| invalid)?;
-    if birth == 0 {
-        return Err(invalid.into());
-    }
-    Ok(Process { pid, parent, birth })
 }
 
 fn parent_pid(pid: i32) -> Option<i32> {
@@ -373,26 +347,29 @@ impl Process {
     }
 
     fn has_exited(self) -> bool {
-        generation_exited(
-            self.birth,
-            process_at(self.pid).map(|process| process.birth),
-            || {
-                Pid::from_raw(self.pid).is_some_and(|pid| {
-                    rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH)
-                })
-            },
-        )
+        let Ok(raw) = u32::try_from(self.pid) else {
+            return false;
+        };
+        generation_exited(self.birth, process_info(raw), || {
+            Pid::from_raw(self.pid).is_some_and(|pid| {
+                match rustix::process::test_kill_process(pid) {
+                    Err(rustix::io::Errno::SRCH) => true,
+                    Ok(()) => worker_effective_uid().is_some_and(|uid| process_is_zombie(raw, uid)),
+                    Err(_) => false,
+                }
+            })
+        })
     }
 }
 
 fn generation_exited(
     birth: u64,
-    observed: io::Result<u64>,
-    pid_absent: impl FnOnce() -> bool,
+    observed: Option<azami_plugin::unix_process::ProcessInfo>,
+    confirm_exit: impl FnOnce() -> bool,
 ) -> bool {
     match observed {
-        Ok(current) => current != birth,
-        Err(_) => pid_absent(),
+        Some(current) => current.generation.get() != birth || current.exited,
+        None => confirm_exit(),
     }
 }
 
@@ -975,30 +952,55 @@ pub(super) async fn request_restart(
 mod tests {
     use super::*;
 
+    fn observed(generation: u64) -> Option<azami_plugin::unix_process::ProcessInfo> {
+        Some(azami_plugin::unix_process::ProcessInfo {
+            uid: 0,
+            generation: generation.try_into().unwrap(),
+            parent: 1,
+            exited: false,
+        })
+    }
+
     #[test]
     fn living_child_preserves_its_launch() {
-        assert!(!generation_exited(10, Ok(10), || unreachable!()));
+        assert!(!generation_exited(10, observed(10), || unreachable!()));
     }
 
     #[test]
     fn absent_pid_or_a_new_generation_proves_exit() {
-        assert!(generation_exited(10, Ok(11), || unreachable!()));
-        assert!(generation_exited(
-            10,
-            Err(io::ErrorKind::NotFound.into()),
-            || true
-        ));
+        assert!(generation_exited(10, observed(11), || unreachable!()));
+        assert!(generation_exited(10, None, || true));
     }
 
     #[test]
     fn failed_process_observation_without_confirmed_absence_preserves_the_launch() {
-        for error in [
-            io::ErrorKind::NotFound,
-            io::ErrorKind::PermissionDenied,
-            io::ErrorKind::InvalidData,
-        ] {
-            assert!(!generation_exited(10, Err(error.into()), || false));
-        }
+        assert!(!generation_exited(10, None, || false));
+    }
+
+    #[test]
+    fn an_unreaped_child_can_report_its_launch_exited() {
+        use rustix::process::{WaitId, WaitIdOptions, test_kill_process, waitid};
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        let process = process_at(pid).unwrap();
+        let raw = Pid::from_raw(pid).unwrap();
+        child.kill().unwrap();
+        let exited = waitid(
+            WaitId::Pid(raw),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap()
+        .is_some();
+        let pid_exists = test_kill_process(raw).is_ok();
+        let detected = process.has_exited();
+        child.wait().unwrap();
+        assert!(exited);
+        assert!(pid_exists);
+        assert!(detected);
     }
 
     async fn receive_report(peer: &mut UnixStream) -> ReportManagedClaudeRequest {

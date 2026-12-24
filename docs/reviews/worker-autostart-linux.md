@@ -336,12 +336,12 @@ if azami worker uninstall; then
   exit 1
 fi
 systemctl --user show azami-worker.service --property=MainPID --property=ActiveState
-kill -0 "$sandbox_hung_pid"
+ps -o stat= -p "$sandbox_hung_pid" | awk 'NF && $1 !~ /^[ZX]/ { live = 1 } END { exit !live }'
 test -f "$HOME/.config/systemd/user/azami-worker.service"
 test -f "$HOME/.local/state/azami/worker/ownership.json"
 ```
 
-Expected: `service_stop_timeout`, the same fixture PID still exists, and both
+Expected: `service_stop_timeout`, the same fixture process is still live, and both
 files remain. Allow for the documented manager-call time in addition to the
 30-second polling window; this is not a wall-clock performance test. The hang
 fixture cannot publish Worker build evidence, so running build is unknown.

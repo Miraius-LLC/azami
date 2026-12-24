@@ -2,6 +2,16 @@
 [[trials]]
 date = "2026-12-21"
 topic = "worker"
+trial_kind = "memory"
+anchor = "dedicated-app-server-comparison"
+title = "Dedicated App Server comparison"
+status = "On hold"
+reason = "Dedicated listeners isolated failures and preserved same-turn steer, at a cost of 402.836–422.444 MiB in the 28-window fixture."
+revisit_when = "Repeat the 28-window memory and same-turn delivery controls with protected per-window endpoint discovery and tested abnormal launcher exit."
+
+[[trials]]
+date = "2026-12-21"
+topic = "worker"
 trial_kind = "latency"
 anchor = "embedded-hook-and-shared-seat"
 title = "Embedded hook and shared seat"
@@ -142,6 +152,33 @@ delivery target.
 **Revisit.** Look for a provider-supported displayed-thread identity and
 reproduce the switch and background controls before changing delivery.
 
+## Dedicated App Server comparison
+
+The uncommitted follow-up to `588204c81` ran 28 Codex windows per cohort
+on Apple Silicon macOS 27.3. The same binary completed one mock turn per
+window and each cohort had three process-tree readings. In run order,
+median physical footprint was 1,277.503 MiB (embedded A), 1,699.947 MiB
+(dedicated), 758.528 MiB (shared), and 1,297.111 MiB (embedded B).
+Dedicated added 402.836–422.444 MiB relative to the embedded medians.
+The two embedded medians differed by 19.608 MiB. Co-resident load was
+uncontrolled, and the figures exclude Herdr and the mock model.
+
+In the separate two-window fixture all six steers reached the original
+turn, and restarting the failed window restored its thread without
+interrupting the other window. In a one-sample-per-route PTY control,
+steer reached the same turn at 520.123 ms and queue reached the next turn
+at 1,223.516 ms. Tool and model holds were staged. Earlier attempts
+stopped on listener selection, a too-early prompt after resume, or harness
+assertions and cleanup. The follow-up supported isolation at a measured
+memory cost and left protected endpoint discovery and abnormal exit
+open. Compare the same 28-window topology and same-turn input once both
+conditions can be qualified. This was a provider fixture and did not time
+end-to-end Azami delivery.
+
+The [37 selected original observations](codex-dedicated-seat-samples.jsonl)
+have SHA-256
+`4b3c71f438c660b19f0c1b060bf37e6c39e03540559a4d82326b4dc7991fe4c3`.
+
 ## Original evidence
 
 These are SHA-256 values of selected original files. The originals are
@@ -150,6 +187,9 @@ the maintainers with the record and digest.
 
 | Original | SHA-256 |
 | --- | --- |
+| Dedicated/embedded/shared cohorts | `2e401c939805a9fa9250828d1e534521276d561f8d589e1e6390f1728b03ac09` |
+| Dedicated two-window control | `b7db6499a8cf1fd2ec2d82900b61edcbc429b8e67191805017ccc9efad4ad3d1` |
+| Dedicated PTY steer and queue | `acfa77ac75b757295bff26fd3186f818a7a77d21ec0c0ce3d3b1582d76e31ad` |
 | Local pull pairs | `c089e1444a2bfdaaf25dbe3788617ecb2d5d03ba5d2abf31566726fc8508121c` |
 | Shared seat pairs | `431dd7c9608a162c7b3f930a9754a99ec83a5cfa5c212f736ec80d2c4bff0d60` |
 | Displayed title switch samples | `5885440f620ac0cbc1675c67fa0fa44901a17a6946dfc16318a75d41edb65824` |

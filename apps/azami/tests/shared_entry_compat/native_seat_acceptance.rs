@@ -93,7 +93,8 @@ fn worker(fixture: &Fixture, binary: &Path, herdr: bool) -> Child {
     command
         .args(["--json", "worker", "start"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(fixture_log(fixture.directory.path(), "worker.log"))
+        .stderr(fixture_log(fixture.directory.path(), "worker.stderr.log"))
         .kill_on_drop(true)
         .spawn()
         .unwrap()
@@ -244,6 +245,10 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
         REVIEW_SESSION,
         Some(observations),
     );
+    let config = fixture.directory.path().join("config");
+    herdr_registration::register(&config);
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap();
     register_worker(&fixture, &operator).await;
     let mut first = worker(&fixture, binary, true);
     let lead = observation(&operator, "fixture coordinator", |row| {
@@ -369,6 +374,110 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
     }
 
     stop(&mut second).await;
+    stop(&mut peer.process).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable controlling terminal"]
+async fn tty_seat_receives_its_first_task_after_herdr_recovers() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start(binary, false).await;
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let (mut peer, process) = start_peer(&fixture, true).await;
+    let hidden = fixture.socket.with_file_name("fixture-review-hidden");
+    std::fs::write(&hidden, b"").unwrap();
+    std::fs::write(
+        fixture.socket.with_file_name("native-delivery-windows"),
+        b"",
+    )
+    .unwrap();
+    let (foreground, observations) = tokio::sync::watch::channel(process.clone());
+    let herdr = start_fake_herdr_with_reviewer_and_process(
+        &fixture.socket,
+        "fixture",
+        REVIEW_SESSION,
+        Some(observations),
+    );
+    let config = fixture.directory.path().join("config");
+    herdr_registration::register(&config);
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap();
+    register_worker(&fixture, &operator).await;
+    let mut first = worker(&fixture, binary, true);
+    let lead = observation(&operator, "fixture coordinator", |row| {
+        row.pane.pane_id == PANE
+    })
+    .await;
+    let tty = observation(
+        &operator,
+        "ordinary Claude before Herdr is visible",
+        |row| row.pane.pane_id.starts_with("tty:"),
+    )
+    .await;
+    let native_team = team(
+        &operator,
+        "native-seat",
+        vec![
+            seat(&lead, "lead", "leader"),
+            seat(&tty, "review", "reviewer"),
+        ],
+    )
+    .await;
+
+    let probe = fixture
+        .socket
+        .with_file_name("fixture-observe-review-process");
+    std::fs::write(&probe, b"").unwrap();
+    std::fs::remove_file(&hidden).unwrap();
+    foreground.send_replace(process);
+    timeout(Duration::from_secs(10), async {
+        while probe.exists() {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Worker checks the recovered Herdr process");
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let marker = "First Task for the TTY seat after the Herdr address appears";
+    let command = "first-native-route-task";
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "create",
+            "--team",
+            &native_team,
+            "reviewer",
+            "--summary",
+            marker,
+            "--acceptance",
+            "confirm the assigned delivery",
+            "--command-id",
+            command,
+        ],
+        None,
+    )
+    .await;
+    input(&fixture, marker).await;
+    started_from(
+        &lifecycle,
+        &RunId(native_team.clone()),
+        &DeliveryId(format!("delivery:{command}")),
+        &tty,
+    )
+    .await;
+
+    stop(&mut first).await;
     stop(&mut peer.process).await;
     stop(&mut fixture.server).await;
     herdr.abort();

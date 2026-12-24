@@ -503,6 +503,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "nix",
+ "rcgen",
  "rustix",
  "rustls",
  "rustls-native-certs",
@@ -597,6 +598,7 @@ name = "azami-plugin"
 version = "0.0.3-dev"
 dependencies = [
  "interprocess",
+ "libc",
  "nix",
  "proc_pidinfo",
  "rustix",

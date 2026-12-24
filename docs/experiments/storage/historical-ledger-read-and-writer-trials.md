@@ -1,5 +1,15 @@
 +++
 [[trials]]
+date = "2026-12-22"
+topic = "storage"
+trial_kind = "diagnosis"
+anchor = "fresh-only-sqlite-wal"
+title = "Fresh-only SQLite WAL"
+status = "Declined"
+reason = "A current-schema rollback-journal Ledger was accepted and retained DELETE mode, leaving writer COMMIT exposed to SQLITE_BUSY."
+revisit_when = "Revisit only if admission changes so that no accepted SQLite Ledger can retain rollback mode. Test fresh startup, explicit migrate, and a current-schema reopen."
+
+[[trials]]
 date = "2026-12-20"
 topic = "storage"
 trial_kind = "cpu"
@@ -163,6 +173,26 @@ tested.
 
 **Revisit.** Measure indexed database reads first. Only test a resident
 view if the measured database work still misses the target.
+
+## Fresh-only SQLite WAL
+
+A Linux prototype on `e84a4a5b` restricted WAL configuration to empty
+Ledgers. Fresh explicit migration and startup both set WAL. A current
+schema created with the matching migration history, then put in DELETE
+mode, was accepted and stayed in DELETE mode on startup. A live reader
+then made an overlapping writer fail at COMMIT with SQLite code 5
+(`SQLITE_BUSY`). The targeted matrix passed its one expected-outcome
+test. The Server correctness run passed 155 tests, with 28 ignored.
+Both exited 0. No latency comparison was measured.
+
+**Decision.** Decline the fresh-only prototype. The accepted current
+schema can still use rollback journaling. Keep the bounded transition
+at Ledger admission from `e84a4a5b`. This trial is independent of the
+[older synchronous-mode comparison](../decisions/sqlite-wal-full.md).
+
+The original matrix log has SHA-256
+`a4f3498d7dac376f6f84c5dba0ce7957231bdbeef2adfaf0a040fd279f084929`.
+The maintainers can locate the restricted original using the digest.
 
 ## Original evidence
 

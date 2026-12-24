@@ -188,7 +188,7 @@ cli-delivery-pending-guidance =
     Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and the agent conversation open there. Check the Worker log to learn why input could not be sent.
-cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
+cli-delivery-check-observation = Check the Worker observation of the intended target with { $command }. If the observation is missing or stale, check the running agent and its Worker connection.
 cli-delivery-payload-size-guidance = The assignee can read the original Task with azami task list. Shorten the body for future handoffs.
 cli-delivery-payload-size-task-list = See { $command } for Task list usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
@@ -383,8 +383,8 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
-cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
-cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami node add SERVER with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
+cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check its settings and start it before retrying, or disable the optional integration.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the configured adapter could not verify the current target. Check the terminal session socket, then run azami node add SERVER with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
 
 
@@ -393,7 +393,7 @@ cli-command-worker-restart = Gracefully stop and restart the owned login service
 
 cli-service-plan = Worker login service plan:
 
-cli-service-verified = Herdr verified. This socket will be saved.
+cli-service-verified = The terminal adapter responded. This socket will be saved.
 
 cli-service-selected = Selected build
 
@@ -815,7 +815,7 @@ cli-service-admission-connecting = Delivery is paused while the Worker connects 
 cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
 cli-service-admission-server-incompatible = Delivery is paused because the Worker and server do not share the required delivery or pane monitoring features. Check their versions and the Worker logs below.
 cli-service-admission-preparing-observations = Delivery is paused while the Worker checks the available panes.
-cli-service-admission-observation-failed = The Worker could not check the available panes, so delivery remains paused. Check that Herdr is running and inspect the Worker logs below.
+cli-service-admission-observation-failed = The Worker could not refresh its observations, so delivery remains paused. Check the running agents, the terminal adapter if configured, and the Worker logs below.
 cli-service-admission-child-ready = Delivery is still paused while the service verifies Worker readiness.
 cli-service-admission-origin-mismatch = Delivery is paused because the running Worker and the service are configured for different server addresses. Check the saved Worker configuration and the logs below.
 cli-service-admission-retirement-unsupported = Delivery is paused. The server lacks the support needed for safe Worker replacement. Use the commands below to inspect the Worker logs.
