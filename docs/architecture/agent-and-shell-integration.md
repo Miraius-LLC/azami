@@ -310,8 +310,9 @@ left the settings file unchanged.
 
 ## Claude Code native input on macOS
 
-Herdr's Claude Code integration must report a native Claude session
-for the pane. The Worker and Claude Code must run as the same OS user.
+In an ordinary terminal, the Worker identifies the foreground Claude Code
+process. In a Herdr pane, Herdr's Claude Code integration must report the
+native session. The Worker and Claude Code must run as the same OS user.
 Claude Code must expose its PID-named session socket in the provider's
 default private socket directory, owned by that user. The Worker selects the
 one eligible socket in the foreground process group. Claude may share that
