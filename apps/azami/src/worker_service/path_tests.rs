@@ -380,7 +380,6 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                     |key| plan.environment.get(key).map(Into::into),
                     |_| panic!("adapter should keep its settings"),
                 )
-                .await
                 .unwrap()
                 .environment,
                 plan.environment
@@ -399,7 +398,6 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                     |key| plan.environment.get(key).map(Into::into),
                     |_| panic!("adapter should keep its settings"),
                 )
-                .await
                 .unwrap()
                 .environment,
                 plan.environment

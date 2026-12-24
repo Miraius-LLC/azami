@@ -574,7 +574,7 @@ fn read_manifest(paths: &Paths) -> Result<Option<Manifest>, Error> {
         .transpose()
 }
 
-pub(crate) async fn managed_plan(
+pub(crate) fn managed_plan(
     language: Language,
 ) -> Result<Option<crate::managed_worker::HostPlan>, Error> {
     let Some(state) = std::env::var_os("AZAMI_WORKER_SERVICE_STATE") else {
@@ -594,11 +594,10 @@ pub(crate) async fn managed_plan(
         |key| std::env::var_os(key),
         |key| eprintln!("{}", azami_cli::service_message(language, key)),
     )
-    .await
     .map(Some)
 }
 
-async fn load_host_plan(
+fn load_host_plan(
     paths: &Paths,
     environment: impl Fn(&str) -> Option<OsString>,
     pending: impl FnOnce(&'static str),
@@ -612,11 +611,8 @@ async fn load_host_plan(
     let mut plan = manifest.worker_plan();
     let approved =
         desired_plan(paths, &manifest.plan).is_ok_and(|desired| desired == manifest.plan);
-    let reachable = match plan.provider_socket.as_deref() {
-        Some(socket) if approved => provider_available(socket).await,
-        _ => approved,
-    };
-    if !reachable {
+    // The delivery child already retries observation of an approved endpoint.
+    if !approved {
         set_adapter(&mut plan, None, "pending")?;
         pending("adapter-start-pending");
     }
@@ -1439,13 +1435,6 @@ pub(crate) fn resolve_adapter(
         .map_err(|error| Failure::InvalidConfiguration {
             diagnostic: error.diagnostic,
         })
-}
-
-async fn provider_available(path: &Path) -> bool {
-    let Some(adapter) = crate::worker_service_adapter() else {
-        return false;
-    };
-    adapter.probe(path, None).await.is_ok()
 }
 
 async fn verify_install_provider(
