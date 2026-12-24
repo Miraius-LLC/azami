@@ -14,6 +14,7 @@
             let candidate = std::env::var_os("AZAMI_PAIR_CANDIDATE").unwrap();
             let rounds = std::env::var("AZAMI_PAIR_ROUNDS").unwrap().parse::<u32>().unwrap();
             let aa = std::env::var_os("AZAMI_PAIR_AA").is_some();
+            let stop_cases = std::env::var_os("AZAMI_PAIR_WORKER_STOP").is_some();
             for pair in 0..=rounds {
                 let arms = if pair % 2 == 0 { ["base", "candidate"] } else { ["candidate", "base"] };
                 for arm in arms {
@@ -34,7 +35,7 @@
                     let store = azami_config::CredentialStore::new(
                         Some(home.join("data/azami/credentials")), azami_config::OsKeyring,
                     );
-                    store.save_enrollment(&credential, Ok(bearer.into())).unwrap();
+                    store.save_enrollment(&credential, Ok(bearer.clone().into())).unwrap();
                     let load = || {
                         let output = std::process::Command::new("/usr/bin/uptime").output().unwrap();
                         String::from_utf8_lossy(&output.stdout).split_once("load averages:")
@@ -67,6 +68,7 @@
                             }
                         }
                         assert_eq!(code, 0, "{name}: {output:?}");
+                        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
                     };
                     let ready = async || {
                         timeout(Duration::from_secs(10), async {
@@ -89,6 +91,18 @@
                     tokio::time::sleep(Duration::from_secs(11)).await;
                     sample("worker-restart", &["worker", "restart"]).await;
                     assert_ne!(ready().await, old);
+                    if stop_cases {
+                        sample("node-delete", &["node", "delete"]).await;
+                        assert!(!inspect(), "deleted fixture Worker remained loaded");
+                        store.save_enrollment(&credential, Ok(bearer.into())).unwrap();
+                        let (installed, _) = run(&["node", "add", &fixture.origin]).await;
+                        assert!(installed.status.success(), "{installed:?}");
+                        ready().await;
+                        let stopped = sample("worker-stop", &["worker", "stop"]).await;
+                        assert_eq!(stopped["result"]["state"], "stopped");
+                        assert!(stopped["result"]["pid"].is_null());
+                        assert!(inspect(), "stopped fixture Worker was unloaded");
+                    }
                     let (removed, _) = run(&["node", "delete"]).await;
                     assert!(removed.status.success(), "{removed:?}");
                     assert!(!inspect(), "fixture Worker remained loaded");

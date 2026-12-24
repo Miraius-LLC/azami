@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "latency"
 title = "Worker service inspection and process exit latency"
 status = "On hold"
-reason = "The reviewed Node add forms reach 53 ms or less at p95. Worker restart reaches 208 ms and retains the stop confirmation interval."
+reason = "After exit notification, Worker restart reaches 92 ms at p95, Worker stop reaches 43 ms, and Node delete reaches 46 ms. Both Node add forms stay below 100 ms."
 revisit_when = "Repeat with the same alternating sequence after changing the macOS service path."
 +++
 
@@ -230,3 +230,58 @@ the raw [Worker](../fixtures/service-pair/evidence/review-worker.tsv) and
 the [paired differences](../fixtures/service-pair/evidence/review-paired.tsv),
 the [release fingerprints](../fixtures/service-pair/evidence/review-binaries.txt),
 and the [evidence checksums](../fixtures/service-pair/evidence/SHA256SUMS).
+
+## Worker exit notification follow-up
+
+Compare the reviewed revisions before and after adding a Worker exit
+watch. Use the same macOS release overlays, isolated launchd label and
+disposable PostgreSQL 19 database. Measure both Node add forms, Worker
+restart, Worker stop, and Node delete. Run ten warm pairs with alternating
+order after pair zero. Run separate baseline-only pairs to describe
+ordinary variation and retain each arm's load and manager spans.
+
+The hypothesis is that exit notification eliminates the first 100 ms
+wait after SIGTERM. Confirm that exit only wakes an ownership inspection
+and that the operation still requires a stopped job without a PID or an
+absent job. Recheck the process birth stamp after registering the watch.
+A missing watch or notification retains the existing bounded inspection
+schedule. Existing inspection and timeout rules stay in effect.
+
+The baseline was the reviewed revision, `44c31760e`. The candidate
+was `666762885`, with both arms built as instrumented releases. The
+macOS arm64 and disposable PostgreSQL 19.0 setup used one foreground
+sample at a time. One-minute load ranged from 1.01 to 3.77 across
+the ten warm pairs. There were zero failures. A/A has three warm
+pairs, using a separate container with the same fixture.
+
+| Command | Before p50 / p95 (ms) | After p50 / p95 (ms) | A/B median change (ms) | A/A observed range (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Node add, registered credential and no local service | 40.75 / 80.41 | 40.75 / 56.61 | −0.29 | −3.82 to +2.16 |
+| Node add, current service | 44.49 / 63.64 | 43.53 / 55.54 | −0.99 | −5.23 to +2.02 |
+| Worker restart, aged service | 192.18 / 202.83 | 85.50 / 92.04 | −106.06 | −7.84 to +2.13 |
+| Worker stop | 130.15 / 134.06 | 23.74 / 43.03 | −105.45 | −4.33 to +0.29 |
+| Node delete, running service | 138.39 / 146.06 | 30.79 / 45.53 | −107.80 | −9.23 to −1.31 |
+
+| Command | Launchctl calls per arm | After launchctl p50 / p95 (ms) | Remaining CLI p50 / p95 before (ms) | Remaining CLI p50 / p95 after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Worker restart | 10 | 45.33 / 49.19 | 133.54 / 142.83 | 39.71 / 42.85 |
+| Worker stop | 6 | 12.05 / 23.06 | 114.81 / 117.82 | 11.60 / 19.97 |
+| Node delete | 11 | 23.82 / 36.95 | 108.20 / 109.75 | 6.98 / 8.57 |
+
+All paired reductions for the three stop paths exceed their A/A
+variation. They retain the same number of launchctl calls, and the
+time outside those calls falls by roughly 100 ms at the median.
+Both Node add median differences are within A/A variation. The
+sample sizes make the p95 descriptive.
+
+The fixture confirmed Worker restart reached Ready with a new PID,
+Worker stop kept its registration with a stopped job and no PID,
+and Node delete removed its registration. The focused service tests
+passed 76 cases with 4 ignored, including rejection of a changed
+process birth stamp and exit notification from a real local child.
+Both cohorts released their launchd label and database containers.
+See the [summary](../fixtures/service-pair/evidence/stop-summary.tsv),
+[paired differences](../fixtures/service-pair/evidence/stop-paired.tsv),
+[A/A samples](../fixtures/service-pair/evidence/stop-aa.tsv),
+[A/B samples](../fixtures/service-pair/evidence/stop-ab.tsv),
+and [release fingerprints](../fixtures/service-pair/evidence/stop-binaries.txt).

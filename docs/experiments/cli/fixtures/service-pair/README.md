@@ -45,3 +45,10 @@ different Ready instance marker and stop with a successful exit.
 The raw private logs can contain fixture path and credential details.
 Preserve only the timing, phase, load, version, and exit rows in the
 public evidence. The summarizer prints paired differences to stderr.
+
+For the Worker exit follow-up, set `AZAMI_PAIR_WORKER_ONLY=1` and
+`AZAMI_PAIR_WORKER_STOP=1` for both A/A and A/B. The probe measures
+Node delete on the running service after the restart. It restores the
+same fixture enrollment, installs and waits for a new Ready Worker
+outside the timed window, then measures Worker stop and checks for a
+stopped job without a PID. The final unmeasured deletion removes that job.
