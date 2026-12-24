@@ -40,6 +40,7 @@ pub struct Provider {
     real: Option<Launch>,
     real_executable_override: &'static str,
     stage_real: Option<fn(&World, &Path) -> Result<()>>,
+    real_unprompted: Launch,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
@@ -80,6 +81,10 @@ impl Provider {
             .ok_or_else(|| io::Error::other("provider cannot defer a Receipt"))?;
         self.start_with(world, name, &[(gate.environment)(prefix)])
             .await
+    }
+
+    pub async fn start_unprompted(&self, world: &World, name: &str) -> Result<Member> {
+        (self.real_unprompted)(world, name, &[], None, None).await
     }
 
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {

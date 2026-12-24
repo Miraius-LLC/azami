@@ -12,10 +12,11 @@ use crate::{
     real::{Control, LocalModel, TerminalConversation, sandbox, terminal::Launch},
 };
 
-pub async fn start_claude(
+async fn start_claude(
     world: &World,
     name: &str,
     executable: &Path,
+    seed: bool,
 ) -> Result<TerminalConversation> {
     let executable = executable.canonicalize()?;
     let root = world.root().canonicalize()?;
@@ -54,7 +55,9 @@ pub async fn start_claude(
         control.tool(),
         &format!("'{}' claude-stop", world.peer.display()),
     )?;
-    command.arg("Prepare the disposable conversation.");
+    if seed {
+        command.arg("Prepare the disposable conversation.");
+    }
     let registration = profile.join("sessions");
     let socket = profile.join("message.sock");
     let submit = Box::new(move |prompt| {
@@ -122,7 +125,21 @@ pub(super) fn launch<'a>(
             .into());
         }
         let executable = super::PROVIDER.real_executable()?;
-        let window = start_claude(world, name, &executable).await?;
+        let window = start_claude(world, name, &executable, true).await?;
+        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+    })
+}
+
+pub(super) fn launch_unprompted<'a>(
+    world: &'a World,
+    name: &'a str,
+    _: &'a [(&'a str, &'a str)],
+    _: Option<crate::world::LaunchTerminal<'a>>,
+    _: Option<&'a str>,
+) -> crate::providers::LaunchResult<'a> {
+    Box::pin(async move {
+        let executable = super::PROVIDER.real_executable()?;
+        let window = start_claude(world, name, &executable, false).await?;
         crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
     })
 }

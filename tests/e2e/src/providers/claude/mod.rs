@@ -27,6 +27,7 @@ pub(super) const PROVIDER: Provider = Provider {
     real: Some(ordinary::launch),
     real_executable_override: "AZAMI_TEST_CLAUDE",
     stage_real: None,
+    real_unprompted: ordinary::launch_unprompted,
     peer,
     task_prompt: None,
     held_launch: None,

@@ -29,6 +29,7 @@ pub(super) const PROVIDER: Provider = Provider {
     real: Some(ordinary::launch),
     real_executable_override: "AZAMI_TEST_CODEX",
     stage_real: Some(ordinary::stage_codex),
+    real_unprompted: ordinary::launch,
     peer,
     task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
     held_launch: Some(|world, name, prefix| {
