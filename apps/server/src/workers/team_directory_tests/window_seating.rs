@@ -3190,7 +3190,30 @@ async fn postgres_member_add_rejects_a_second_seat_in_the_same_live_window() {
 async fn check_member_add_window_conflict(fixture: &mut Fixture) {
     use azami_formation::Run;
     use azami_protocol::azami::v1::{SeatReseat, SeatingWindowOccupied, seating_change::Action};
+    use azami_protocol::{
+        WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+        azami::v1::{
+            DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
+        },
+    };
+    use futures_util::StreamExt as _;
     let transport = &fixture.transport;
+    transport.connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        [
+            WORKER_OBSERVATIONS_CAPABILITY,
+            WORKER_DELIVERY_OFFERS_CAPABILITY,
+            WORKER_DIRECT_DELIVERY_CAPABILITY,
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    let mut deliveries = transport
+        .connections
+        .subscribe("node", "generation")
+        .unwrap();
     let run = RunId("run:scope-probe".into());
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
@@ -3265,6 +3288,13 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             pane("spare-pane", "other-window", "spare-session"),
         ];
         if sequence == 2 {
+            panes.push(pane(
+                "old-pane",
+                "original-window",
+                "unrelated-conversation",
+            ));
+        }
+        if sequence == 3 {
             panes.push(pane("alias-pane", window, "alias-session"));
         }
         fixture
@@ -3331,7 +3361,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             .await
             .unwrap()
     };
-    observe(1, "same-window", "old-conversation").await;
+    observe(1, "original-window", "old-conversation").await;
     assert!(
         submit(
             "first",
@@ -3344,6 +3374,9 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         .is_success()
     );
     let original = MemberId("first-member".into());
+    observe(2, "same-window", "old-conversation").await;
+    let before = transport.storage.direct_seats_for_team(&run).await.unwrap();
+    assert_eq!(before[&original.0].2.as_deref(), Some("original-window"));
     let reseat = SeatingChange::Reseat {
         source: RoleId("review".into()),
         destination: RoleId("test".into()),
@@ -3370,7 +3403,54 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
     .await
     .error_for_status()
     .unwrap();
-    observe(2, "same-window", "new-conversation").await;
+    let body = "The next Message must reach the current window";
+    let receipt = write_window_message(
+        fixture,
+        &run,
+        &original,
+        ("lead-pane", "lead-session"),
+        body,
+    )
+    .await;
+    let delivery_id = format!("delivery:{}", receipt.message_id);
+    let offer = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while let Some(delivery) = deliveries.next().await {
+            let delivery = delivery.unwrap();
+            if delivery.delivery_id == delivery_id {
+                return delivery;
+            }
+        }
+        panic!("Worker delivery subscription ended");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("Message was not offered: {}", receipt.notice_state));
+    assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
+    assert_eq!(offer.pane_id, "shared-pane");
+    assert_eq!(offer.window_id.as_deref(), Some("same-window"));
+    assert_eq!(offer.message.body, body);
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id,
+                connection_generation: "generation".into(),
+                window_id: offer.window_id.clone(),
+                direct_offer_reference: offer.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    observe(3, "same-window", "new-conversation").await;
     let fresh_revision =
         crate::run_commands::seating_revision_token(&project().await.seating_revision(&[]));
     assert_ne!(fresh_revision, initial_revision);
@@ -3381,7 +3461,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         None,
     )
     .await;
-    observe(3, "same-window", "another-conversation").await;
+    observe(4, "same-window", "another-conversation").await;
     let fresh_revision =
         crate::run_commands::seating_revision_token(&project().await.seating_revision(&[]));
     let fresh = submit(
@@ -3422,7 +3502,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         .status()
         .is_success()
     );
-    observe(4, "replacement-window", "replacement-conversation").await;
+    observe(5, "replacement-window", "replacement-conversation").await;
     assert!(
         submit(
             "replacement",
@@ -3449,7 +3529,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             .session_id,
         "replacement-conversation"
     );
-    observe(5, "replacement-window", "another-replacement").await;
+    observe(6, "replacement-window", "another-replacement").await;
     let replacement = MemberId("replacement-member".into());
     let removal = SeatingChange::Vacate {
         role: RoleId("review".into()),
