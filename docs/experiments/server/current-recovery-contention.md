@@ -58,6 +58,17 @@ reason = "None of the 15 statement variants met both the fivefold and 20 ms slow
 revisit_when = "Measure the enrolled directory separately if its latency is observed in normal Node-scoped reads."
 anchor = "related-plans"
 
+[[trials]]
+date = "2026-12-24"
+topic = "server"
+trial_kind = "latency"
+title = "Resolve Node directory Team starts once"
+status = "Adopted"
+reason = "On the analyzed copy, the median for the enrolled Team directory fell from 1,798.360 to 0.312 ms. The separate local Node inventory and revocation queries fell from about 9 ms to about 1 ms."
+revisit_when = "Repeat the three SQL probes on a representative Ledger if directory reads or revocation again hold up requests."
+anchor = "node-directory"
+
+
 +++
 
 # Recovery contention and cancellation discovery
@@ -619,6 +630,60 @@ delay in live cancellation or deadline processing is needed to justify
 adding roughly 50 lines of concurrency to recovery. Reopen when such
 processing on a real Ledger waits at least 100 ms behind this read.
 Unchanged scans had p95 below 2 ms in all measured layouts.
+
+<a id="node-directory"></a>
+
+### Node directory and local administration
+
+In `e32971fc3`, the 1.8 s measurement came from
+`READ_ENROLLED_DIRECTORY_HISTORIES`, the Team list for an unseated
+registered Node. `coordinator_teams_sql!`, shared by local Node
+inventory and the read inside Node revocation, used a different SQL
+statement. The read inside revocation runs under the writer. The
+1.8 s observation came from the read-only directory.
+
+On the same private PostgreSQL 19 copy after `ANALYZE`, the enrolled
+directory took 1,820.997 ms. Its inner run index scan probed for a
+matching Node and start type once per Event in the outer relation
+(3,753 loops, 9,112,284 shared buffer hits in that scan). There was
+no matching start for the sampled Node. Materializing the candidate
+Team IDs stops the repeat probing and preserves the active-Team filter.
+
+Local Node inventory took 11.829 ms and the revocation read took
+9.497 ms. In both plans the start join ran 17 index probes and
+discarded 3,752 non-start Events per probe. The recursive placement
+stage took 0.986 ms and 0.844 ms, respectively. The starts are now
+filtered and the coordinator Role is decoded once per matching Team.
+The new plan collected the one Team start in 0.443 ms for inventory and
+0.281 ms for revocation. Plan timing includes JSON conversions
+within each stage.
+
+The comparison used the same restored copy with 3,753 Events, six
+registrations and 13 projected seats. It used the same Node, origin,
+cursor, limit and clock value per pair and alternated execution order.
+The prepared statement for each arm used the normal plan policy.
+The benchmark times SQL execution only, including the revocation
+lookup but excluding the administrative transaction and commit.
+All 20 pairs per statement completed in 38.709 s, with equal ordered
+output for each statement. There were four inventory rows, one
+revocation row, and no enrolled directory rows for the sampled Node.
+
+| Statement | Before median / p95 / max (ms) | After median / p95 / max (ms) |
+| --- | ---: | ---: |
+| Local Node inventory | 9.320 / 10.483 / 10.607 | 1.227 / 1.390 / 1.648 |
+| Revocation's coordinator-seat lookup | 9.274 / 10.522 / 10.886 | 1.166 / 1.396 / 1.559 |
+| Enrolled Team directory | 1,798.360 / 1,897.809 / 1,985.174 | 0.312 / 1.388 / 1.742 |
+
+The product change uses existing history and placement columns. The
+shared fixture returned the same results with both query versions on
+SQLite and PostgreSQL 19. It checks unnamed Teams, the coordinator's
+rebound placement and omission of an ended Team.
+
+| Original | Contents |
+| --- | --- |
+| [Plan harness](fixtures/current-recovery-contention/node-directory-plan.ts) | Extracts the three production statements from the two source directories and compares their plans and rows. |
+| [Samples](fixtures/current-recovery-contention/node-directory-samples.tsv) | All 120 timed SQL executions. |
+| [Plan traces](fixtures/current-recovery-contention/node-directory-plans.tsv) | Plan nodes, loops, row counts, execution time and buffers. |
 
 ### Reproduction and originals
 

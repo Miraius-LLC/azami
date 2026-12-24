@@ -877,7 +877,7 @@ async fn team_directory_contract(storage: Storage) {
         3
     );
 
-    worker_enrollment_team_counts(&storage, &binding).await;
+    worker_enrollment_team_counts(&storage, &binding, origin).await;
 
     replace_discovery_payload(&storage, "a-0", "{").await;
     // A fresh Storage must reject corrupt persisted history before it can cache it.
@@ -894,7 +894,7 @@ async fn team_directory_contract(storage: Storage) {
     );
 }
 
-async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding) {
+async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding, origin: &str) {
     let team = RunId("b".into());
     let coordinator = MemberId("member".into());
     let reviewer = MemberId("reviewer".into());
@@ -1003,7 +1003,40 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding)
     .await;
     assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 1)]);
     assert_eq!(counts("node-b").await, [("c".into(), 1)]);
+    let inventory = storage.node_inventory(origin, "").await.unwrap();
+    let [node] = inventory.entries.as_slice() else {
+        panic!("expected the registered fixture Node");
+    };
+    let [first, rebound] = node.coordinator_teams.as_slice() else {
+        panic!("expected both active coordinator seats");
+    };
+    assert_eq!((&*first.run_id, &*rebound.run_id), ("a", "b"));
+    assert!(rebound.team_name.is_none());
+    assert_eq!(rebound.member_id, "member");
+
     append("enrollment-end", RunTransition::End).await;
+    register_directory_worker(storage, "node-b", origin, &[78; 32]).await;
+    let authority = [79; 32];
+    storage
+        .configure_enrollment_registry(Some(&authority), Some(&[80; 32]), false)
+        .await
+        .unwrap();
+    let remaining = storage
+        .revoke_worker_as_bootstrap("node-b", origin, &authority)
+        .await
+        .unwrap()
+        .unwrap();
+    let [remaining] = remaining.as_slice() else {
+        panic!("revocation must exclude the ended Team");
+    };
+    assert_eq!(
+        (
+            remaining.team_name.as_deref(),
+            remaining.run_id.as_str(),
+            remaining.member_id.as_str()
+        ),
+        (None, "c", "member")
+    );
     assert_eq!(counts("node-a").await, [("a".into(), 1)]);
     assert!(counts("missing-node").await.is_empty());
 }

@@ -1,0 +1,119 @@
+before
+fixture	6	13	3753
+inventory	0.815	11.829
+0	Sort	-	-	1	4	11.299	0	42609	25
+1	Append	-	CTE inventory_candidates	1	6	0.02	0	2	0
+2	Seq Scan	-	-	1	6	0.011	0	1	0
+2	Seq Scan	-	-	1	0	0.008	6	1	0
+1	Recursive Union	-	CTE placement	1	17	0.986	0	1314	0
+2	Hash Join	Semi	-	1	13	0.119	0	2	0
+3	Seq Scan	-	-	1	13	0.007	0	1	0
+3	Hash	-	-	1	6	0.027	0	1	0
+4	CTE Scan	-	-	1	6	0.015	0	1	0
+2	Hash Join	Inner	-	4	1	0.209	0	1312	0
+3	Seq Scan	-	-	4	4	0.184	3749	1312	0
+3	Hash	-	-	4	4.25	0.008	0	0	0
+4	WorkTable Scan	-	-	4	4.25	0.001	0	0	0
+1	Nested Loop	Left	CTE coordinator_teams	1	1	11.089	0	42608	25
+2	Nested Loop	Inner	-	1	1	11.082	0	42607	25
+3	Nested Loop	Inner	-	1	17	1.145	0	1355	1
+4	CTE Scan	-	-	1	17	0.994	0	1314	0
+4	Index Scan	-	-	17	1	0.007	0	41	1
+3	Index Scan	-	-	17	1	0.566	3752	41252	24
+2	Seq Scan	-	-	1	1	0.004	0	1	0
+1	Hash Join	Left	-	1	4	11.229	0	42609	25
+2	Limit	-	-	1	4	11.177	0	42609	25
+3	Sort	-	-	1	4	11.176	0	42609	25
+4	CTE Scan	-	-	1	4	11.123	2	42609	25
+5	CTE Scan	-	SubPlan exists_to_any_1	1	1	11.09	0	42608	25
+2	Hash	-	-	1	1	0.013	0	0	0
+3	CTE Scan	-	-	1	1	0.002	0	0	0
+revoked	0.686	9.497
+0	Sort	-	-	1	1	9.443	0	42632	0
+1	Recursive Union	-	CTE placement	1	17	0.844	0	1313	0
+2	Seq Scan	-	-	1	13	0.014	0	1	0
+2	Hash Join	Inner	-	4	1	0.199	0	1312	0
+3	Seq Scan	-	-	4	4	0.186	3749	1312	0
+3	Hash	-	-	4	4.25	0.002	0	0	0
+4	WorkTable Scan	-	-	4	4.25	0.001	0	0	0
+1	Nested Loop	Left	-	1	1	9.424	0	42632	0
+2	Nested Loop	Inner	-	1	1	9.419	0	42631	0
+3	Nested Loop	Inner	-	1	17	0.929	0	1355	0
+4	CTE Scan	-	-	1	17	0.852	0	1313	0
+4	Index Scan	-	-	17	1	0.003	0	42	0
+3	Index Scan	-	-	17	1	0.489	3752	41276	0
+2	Seq Scan	-	-	1	1	0.004	0	1	0
+directory	0.312	1820.997
+0	Sort	-	-	1	0	1820.965	0	9112940	0
+1	Nested Loop	Semi	-	1	0	1820.958	0	9112940	0
+2	Hash Join	Anti	-	1	3753	5.159	0	656	0
+3	Seq Scan	-	-	1	3753	1.057	0	328	0
+3	Hash	-	-	1	0	0.217	0	328	0
+4	Seq Scan	-	-	1	0	0.216	3753	328	0
+2	Index Scan	-	-	3753	0	0.483	3753	9112284	0
+after
+fixture	6	13	3753
+inventory	0.689	1.797
+0	Sort	-	-	1	4	1.747	0	1561	0
+1	Append	-	CTE inventory_candidates	1	6	0.018	0	2	0
+2	Seq Scan	-	-	1	6	0.009	0	1	0
+2	Seq Scan	-	-	1	0	0.007	6	1	0
+1	Recursive Union	-	CTE placement	1	17	0.954	0	1214	0
+2	Hash Join	Semi	-	1	13	0.103	0	2	0
+3	Seq Scan	-	-	1	13	0.004	0	1	0
+3	Hash	-	-	1	6	0.026	0	1	0
+4	CTE Scan	-	-	1	6	0.014	0	1	0
+2	Hash Join	Inner	-	4	1	0.209	0	1212	0
+3	Seq Scan	-	-	4	4	0.184	3749	1212	0
+3	Hash	-	-	4	4.25	0.007	0	0	0
+4	WorkTable Scan	-	-	4	4.25	0.001	0	0	0
+1	Nested Loop	Semi	CTE team_starts	1	1	0.443	0	303	0
+2	Seq Scan	-	-	1	1	0.376	3752	303	0
+2	CTE Scan	-	-	1	1	0	0	0	0
+1	Nested Loop	Left	CTE coordinator_teams	1	1	1.567	0	1560	0
+2	Nested Loop	Inner	-	1	1	1.562	0	1559	0
+3	Hash Join	Inner	-	1	17	1.483	0	1517	0
+4	CTE Scan	-	-	1	17	0.957	0	1214	0
+4	Hash	-	-	1	1	0.455	0	303	0
+5	CTE Scan	-	-	1	1	0.445	0	303	0
+3	Index Scan	-	-	17	1	0.003	0	42	0
+2	Seq Scan	-	-	1	1	0.003	0	1	0
+1	Hash Join	Left	-	1	4	1.738	0	1561	0
+2	Limit	-	-	1	4	1.659	0	1561	0
+3	Sort	-	-	1	4	1.658	0	1561	0
+4	CTE Scan	-	-	1	4	1.594	2	1561	0
+5	CTE Scan	-	SubPlan exists_to_any_1	1	1	1.567	0	1560	0
+2	Hash	-	-	1	1	0.012	0	0	0
+3	CTE Scan	-	-	1	1	0.001	0	0	0
+revoked	0.758	1.146
+0	Sort	-	-	1	1	1.112	0	1559	0
+1	Recursive Union	-	CTE placement	1	17	0.766	0	1213	0
+2	Seq Scan	-	-	1	13	0.008	0	1	0
+2	Hash Join	Inner	-	4	1	0.186	0	1212	0
+3	Seq Scan	-	-	4	4	0.179	3749	1212	0
+3	Hash	-	-	4	4.25	0.001	0	0	0
+4	WorkTable Scan	-	-	4	4.25	0	0	0	0
+1	Nested Loop	Semi	CTE team_starts	1	1	0.281	0	303	0
+2	Seq Scan	-	-	1	1	0.265	3752	303	0
+2	CTE Scan	-	-	1	1	0	0	0	0
+1	Nested Loop	Left	-	1	1	1.107	0	1559	0
+2	Nested Loop	Inner	-	1	1	1.104	0	1558	0
+3	Hash Join	Inner	-	1	17	1.059	0	1516	0
+4	CTE Scan	-	-	1	17	0.769	0	1213	0
+4	Hash	-	-	1	1	0.283	0	303	0
+5	CTE Scan	-	-	1	1	0.282	0	303	0
+3	Index Scan	-	-	17	1	0.001	0	42	0
+2	Seq Scan	-	-	1	1	0.001	0	1	0
+directory	0.205	0.354
+0	Incremental Sort	-	-	1	0	0.336	0	303	0
+1	Nested Loop	Inner	-	1	0	0.333	0	303	0
+2	Unique	-	-	1	0	0.332	0	303	0
+3	Sort	-	-	1	0	0.332	0	303	0
+4	CTE Scan	-	-	1	0	0.331	0	303	0
+5	Unique	-	CTE created_teams	1	0	0.33	0	303	0
+6	Sort	-	-	1	0	0.33	0	303	0
+7	Seq Scan	-	-	1	0	0.329	3753	303	0
+2	Hash Join	Anti	-	0	0	0	0	0	0
+3	Seq Scan	-	-	0	0	0	0	0	0
+3	Hash	-	-	0	0	0	0	0	0
+4	Seq Scan	-	-	0	0	0	0	0	0

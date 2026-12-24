@@ -5761,9 +5761,15 @@ const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
     "run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
 );
 
+// Select the Node's Team IDs once before scanning their Event histories.
 const READ_ENROLLED_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
-    "run_id IN (SELECT run_id FROM azami_ledger_events
-        WHERE node_id = $1 AND event_type = 'run_started_with_name')
+    "run_id IN (
+        WITH created_teams AS MATERIALIZED (
+            SELECT DISTINCT run_id FROM azami_ledger_events
+            WHERE node_id = $1 AND event_type = 'run_started_with_name'
+        )
+        SELECT run_id FROM created_teams
+     )
      AND run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
 );
 
