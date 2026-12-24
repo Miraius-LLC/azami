@@ -95,7 +95,10 @@ Every scene has the same shape:
   notice is not a second input. The same body entering twice always fails.
 - Wait for something observable, with one absolute deadline for the step.
   Do not add a sleep, raise a deadline or retry a write to make a scene
-  pass.
+  pass. When the time boundary is the behavior under test, hold the event
+  until the scheduled observation or use the grace period shown by the CLI.
+  A closure recovery check repeats the same Task and Command ID once after
+  that grace period.
 - Use the shared window inventory wait before seating a window. It may
   observe an initial refusal while the caller is still unpublished.
   `pane/list` separately judges the first inventory response from a newly
