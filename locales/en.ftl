@@ -332,6 +332,7 @@ cli-run-started = Started Team { $run } (command { $command }).
 cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-team-create-seats-without-formation = Use --formation with --seat, or create the Team first and add seats with member add --new-role.
+cli-error-team-create-window-seated = This window is already seated on { $seats }. Open a new, unseated window and use the command below.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. Use azami pane list from a registered Node to check labels.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.

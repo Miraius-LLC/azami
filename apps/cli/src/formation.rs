@@ -3449,11 +3449,16 @@ fn initial_formation(name: &str, file: Option<&std::path::Path>) -> Result<Strin
     })?;
     match file {
         Some(file) => std::fs::read_to_string(file).map_err(Failure::FormationFile),
-        None => Ok(format!(
-            "version = 1\nid = '{}'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
-            name.as_str()
-        )),
+        None => Ok(default_team_formation(&name)),
     }
+}
+
+/// The single-Role Formation used by CLI and Picker Team creation.
+pub fn default_team_formation(name: &azami_formation::TeamName) -> String {
+    format!(
+        "version = 1\nid = '{}'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+        name.as_str()
+    )
 }
 
 fn resolve_initial_seats(

@@ -27,5 +27,16 @@ The CLI SHALL accept `azami team create NAME` from a verified vacant window on a
 
 #### Scenario: Create from an already seated window
 
-- **WHEN** the verified caller already has a source seat
+- **WHEN** the caller gives only a name and seat discovery returns one or more active seats for the verified window
+- **THEN** the CLI refuses the invocation and identifies the Teams and Roles in the diagnostic
+- **AND** the diagnostic directs the caller to run the same command in a new, unseated window
+
+#### Scenario: Create after the window's only Team has closed
+
+- **WHEN** the caller gives only a name and the verified window has no remaining active seat
+- **THEN** the CLI can create a Team and seat that window as its coordinator
+
+#### Scenario: Create an explicit follow-on from an already seated window
+
+- **WHEN** the verified caller has a source seat and specifies the Formation and initial seats
 - **THEN** the existing follow-on authority and Formation checks still apply

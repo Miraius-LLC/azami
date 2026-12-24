@@ -744,6 +744,13 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
 }
 
 #[test]
+fn picker_catalogs_share_the_same_keys_and_variables() {
+    let english = include_str!("../../../../plugins/herdr/locales/en.ftl");
+    let japanese = include_str!("../../../../plugins/herdr/locales/ja.ftl");
+    azami_i18n::check_catalogs(english, japanese, &[]).unwrap();
+}
+
+#[test]
 fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
     for (failure, code, exit) in [
         (Failure::WorkerInputCancelled, "worker_input_cancelled", 130),

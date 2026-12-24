@@ -445,11 +445,15 @@ shows windows in the same workspace and repository, including linked
 worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
 response and is distinct from **idle**. Opening from a seated window
-shows its Team name and Role. If the invoking
-directory has a valid `formation.toml`, Picker loads it. Press F to choose
-another [Formation TOML](../formation-file.md#minimal-example) and N to name
-the Team. Use Up and Down to select a window and `e` to cycle through Roles
-(`E` cycles backward). Press Enter to review the seating and C to create. The result shows
+shows its Team name and Role. Press N to name the Team, Enter to review,
+and C to create. With no Formation file selected, the invoking window
+gets the single `lead` Role.
+
+If the invoking directory has a valid `formation.toml`, Picker preselects it.
+Press F to choose another [Formation TOML](../formation-file.md#minimal-example)
+or clear the path to use the lead-only Formation. With a file selected, use
+Up and Down to select a window and `e` to cycle through Roles (`E` cycles
+backward), then press Enter to review and C to create. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.

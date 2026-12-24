@@ -2869,7 +2869,31 @@ async fn create_from_enrolled_pane(
     } else {
         if binding.owned_generation.is_empty() {
             match configured_member_seats_with_binding(verified_binding).await {
-                Ok(seats) if !seats.is_empty() => return Ok(Some(seats)),
+                Ok(seats) if !seats.is_empty() => {
+                    if let azami_cli::RunSubcommand::Start {
+                        name,
+                        formation: None,
+                        ..
+                    } = action
+                    {
+                        let seats = seats
+                            .iter()
+                            .map(|seat| {
+                                format!(
+                                    "{} ({})",
+                                    seat.team_name.as_deref().unwrap_or(&seat.run_id),
+                                    seat.role,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Err(Failure::TeamCreateWindowSeated {
+                            seats,
+                            next: format!("azami team create {name}"),
+                        });
+                    }
+                    return Ok(Some(seats));
+                }
                 Ok(_) | Err(Failure::MemberConnection(ClientError::MemberCredentialRejected)) => {
                     // The enrolled creation path verifies the pinned foreground and
                     // its vacancy independently of the former Member placement.

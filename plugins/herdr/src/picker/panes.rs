@@ -47,20 +47,22 @@ pub struct PaneData {
     pub verified: bool,
 }
 
-pub struct UnobservedSeat {
-    pub node: String,
-    pub id: String,
-    pub label: String,
-    pub activity: Activity,
+pub struct UnobservedSeat<'a, Details> {
+    pub node: &'a str,
+    pub id: &'a str,
+    pub details: Details,
 }
 
 impl PaneData {
-    pub fn displayed(
+    pub fn displayed<'a, Details>(
         &self,
         node: Option<&str>,
         source: Option<&str>,
-        fallback: impl IntoIterator<Item = UnobservedSeat>,
-    ) -> Vec<Pane> {
+        fallback: impl IntoIterator<Item = UnobservedSeat<'a, Details>>,
+    ) -> Vec<Pane>
+    where
+        Details: FnOnce() -> (String, Activity),
+    {
         let mut panes = place_windows(
             self.windows.clone(),
             if self.verified {
@@ -78,18 +80,19 @@ impl PaneData {
             {
                 continue;
             }
-            let place = if node == Some(seat.node.as_str()) {
+            let place = if node == Some(seat.node) {
                 Place::Elsewhere
             } else {
                 Place::Remote
             };
+            let (label, activity) = (seat.details)();
             panes.push(Pane {
-                node: seat.node,
-                id: seat.id,
-                label: seat.label,
+                node: seat.node.into(),
+                id: seat.id.into(),
+                label,
                 state: PaneState::Unavailable,
                 binding: None,
-                activity: seat.activity,
+                activity,
                 agent: None,
                 group: None,
                 place,
@@ -304,4 +307,43 @@ pub fn move_focus(panes: &[Pane], place: Place, focus: usize, forward: bool) -> 
             .last()
     };
     next.map_or(focus, |(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displayed_builds_fallback_details_only_for_missing_seats() {
+        let data = PaneData {
+            windows: vec![PickerWindow {
+                id: "observed".into(),
+                name: "Observed pane".into(),
+                group: String::new(),
+                group_id: String::new(),
+                nearby: true,
+                activity: Activity::Unknown,
+                agent: None,
+                session: None,
+                window_id: None,
+                repo_unverified: false,
+            }],
+            ..Default::default()
+        };
+        let fallback = ["observed", "missing"]
+            .into_iter()
+            .map(|id| UnobservedSeat {
+                node: "node",
+                id,
+                details: move || {
+                    assert_eq!(id, "missing");
+                    ("Missing pane".into(), Activity::Unknown)
+                },
+            });
+
+        let panes = data.displayed(Some("node"), None, fallback);
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].label, "Observed pane");
+        assert_eq!(panes[1].label, "Missing pane");
+    }
 }

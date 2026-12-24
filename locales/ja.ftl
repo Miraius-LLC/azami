@@ -332,6 +332,7 @@ cli-run-started = Team { $run } を開始しました（コマンド { $command 
 cli-run-seated = Team { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
 cli-error-team-create-seats-without-formation = --seat には --formation を指定してください。名前だけで Team を作り、後から member add --new-role で席を追加することもできます。
+cli-error-team-create-window-seated = この窓にはすでに Team の席があります（{ $seats }）。まだ席のない新しい窓で、下のコマンドを実行してください。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。登録済みの Node で azami pane list を実行するとラベルを確認できます。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。

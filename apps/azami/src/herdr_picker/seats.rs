@@ -274,20 +274,24 @@ impl Team {
             return None;
         }
         let command = enrolled_create_id();
-        let mut labels = std::collections::HashSet::new();
+        let mut targets = std::collections::HashSet::new();
         let mut intent = Vec::new();
         let mut changes = Vec::new();
         let mut rows = Vec::new();
         for (index, (binding, role)) in self.choices.rows.iter().enumerate() {
-            let pane = panes
+            let (row, pane) = panes
                 .iter()
-                .find(|pane| pane.binding.as_ref() == Some(binding))?;
-            if !labels.insert(pane.label.as_str()) {
+                .enumerate()
+                .find(|(_, pane)| pane.binding.as_ref() == Some(binding))?;
+            if !targets.insert((&binding.node, &binding.pane)) {
                 return None;
             }
-            let option = format!("{role}@{}", pane.label)
-                .parse::<MemberAddition>()
-                .ok()?;
+            let label = if pane.label.trim().is_empty() {
+                &binding.pane
+            } else {
+                &pane.label
+            };
+            let option = format!("{role}@{label}").parse::<MemberAddition>().ok()?;
             intent.push(if self.choices.new_roles {
                 option.new_role()
             } else {
@@ -312,7 +316,14 @@ impl Team {
                 .into(),
                 ..Default::default()
             });
-            rows.push((member, role.clone(), pane.label.clone(), pane.activity));
+            rows.push(AdditionRow {
+                member,
+                role: role.clone(),
+                label: label.clone(),
+                activity: pane.activity,
+                binding: binding.clone(),
+                row,
+            });
         }
         Some(Addition {
             rows,
@@ -380,16 +391,9 @@ pub(super) struct ClosureReview {
 impl ClosureReview {
     pub(super) fn from_status(status: ReadRunStatusResponse, actor: &MemberArgs) -> Option<Self> {
         let overview = status.member_overview.as_option()?;
-        let tasks = overview
-            .members
-            .iter()
-            .flat_map(|member| &member.open_tasks);
+        status.closure_seating_revision?;
         if status.run_id != actor.run
             || status.ended
-            || status.open_assignments != u64::try_from(tasks.clone().count()).ok()?
-            || tasks
-                .into_iter()
-                .any(|task| task.summary.as_deref().is_none_or(str::is_empty))
             || !overview.members.iter().any(|member| {
                 member.member_id == actor.as_member && member.is_coordinator == Some(true)
             })
@@ -404,14 +408,21 @@ impl ClosureReview {
     }
 
     pub(super) fn can_close(&self) -> bool {
-        self.previous_correction.is_none()
-            && self.status.close_ready != Some(false)
-            && self.status.open_assignments == 0
+        self.previous_correction.is_none() && self.status.close_ready == Some(true)
     }
 }
 
+pub(super) struct AdditionRow {
+    pub(super) member: String,
+    pub(super) role: String,
+    pub(super) label: String,
+    pub(super) activity: azami_plugin_herdr::picker::Activity,
+    pub(super) binding: Binding,
+    pub(super) row: usize,
+}
+
 pub(super) struct Addition {
-    pub(super) rows: Vec<(String, String, String, azami_plugin_herdr::picker::Activity)>,
+    pub(super) rows: Vec<AdditionRow>,
     request: ApplySeatingPlanRequest,
     inputs: Vec<MemberAddition>,
     pub(super) attempted: bool,
@@ -434,9 +445,8 @@ mod tests {
     use azami_client::{RunMemberOverview, RunMemberStatus};
     use azami_plugin::{SessionId, TargetId};
 
-    #[test]
-    fn removing_the_last_new_role_allows_selecting_a_vacant_role() {
-        let mut team = Team {
+    fn team() -> Team {
+        Team {
             actor: MemberArgs {
                 run: "run:team".into(),
                 as_member: "lead".into(),
@@ -462,7 +472,10 @@ mod tests {
             },
             revision: Some("revision".into()),
             choices: RoleChoices::default(),
-        };
+        }
+    }
+
+    fn pane() -> Pane {
         let binding = Binding {
             node: "node".into(),
             pane: "pane".into(),
@@ -470,7 +483,7 @@ mod tests {
             revision: "pane-revision".into(),
             window_id: None,
         };
-        let pane = Pane {
+        Pane {
             node: binding.node.clone(),
             id: binding.pane.clone(),
             label: "Review window".into(),
@@ -481,14 +494,74 @@ mod tests {
             group: None,
             place: Default::default(),
             source: false,
-        };
+        }
+    }
+
+    #[test]
+    fn removing_the_last_new_role_allows_selecting_a_vacant_role() {
+        let mut team = team();
+        let pane = pane();
+        let binding = pane.binding.as_ref().unwrap();
 
         assert!(team.set_new_role(&pane, "temporary"));
-        assert_eq!(team.selected(&binding), Some("temporary"));
+        assert_eq!(team.selected(binding), Some("temporary"));
         assert!(!team.toggle(&pane));
-        assert_eq!(team.selected(&binding), None);
+        assert_eq!(team.selected(binding), None);
 
         assert!(!team.toggle(&pane));
-        assert_eq!(team.selected(&binding), Some("review"));
+        assert_eq!(team.selected(binding), Some("review"));
+    }
+    #[test]
+    fn closure_follows_server_readiness_when_task_details_are_missing() {
+        let team = team();
+        let mut status = team.status;
+        status.run_id.clone_from(&team.actor.run);
+        status.open_assignments = 1;
+        status.closure_seating_revision = Some(17);
+        status.close_ready = Some(false);
+        assert!(
+            !ClosureReview::from_status(status.clone(), &team.actor)
+                .unwrap()
+                .can_close()
+        );
+
+        status.close_ready = None;
+        assert!(
+            !ClosureReview::from_status(status.clone(), &team.actor)
+                .unwrap()
+                .can_close()
+        );
+
+        status.close_ready = Some(true);
+        let ready = ClosureReview::from_status(status.clone(), &team.actor).unwrap();
+        assert!(ready.can_close());
+        assert_eq!(ready.status.closure_seating_revision, Some(17));
+
+        status.closure_seating_revision = None;
+        assert!(ClosureReview::from_status(status, &team.actor).is_none());
+
+        let mut status = ready.status;
+        status.run_id = "run:other-team".into();
+        assert!(ClosureReview::from_status(status, &team.actor).is_none());
+    }
+
+    #[test]
+    fn addition_reviews_distinct_targets_with_the_same_label() {
+        let mut team = team();
+        let first = pane();
+        let mut second = first.clone();
+        second.id = "other-pane".into();
+        second.binding.as_mut().unwrap().pane.clone_from(&second.id);
+        assert!(team.set_new_role(&first, "first"));
+        assert!(team.set_new_role(&second, "second"));
+        let panes = [first, second];
+        let review = team.review(&panes, azami_cli::Language::English).unwrap();
+        assert_eq!(review.rows[0].label, review.rows[1].label);
+        assert_eq!(review.rows[0].row, 0);
+        assert_eq!(review.rows[1].row, 1);
+        assert_ne!(review.rows[0].binding.pane, review.rows[1].binding.pane);
+
+        team.choices.rows[1].0 = team.choices.rows[0].0.clone();
+        assert!(team.review(&panes, azami_cli::Language::English).is_none());
     }
 }

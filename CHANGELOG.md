@@ -15,7 +15,7 @@
 
 - **Restore the coordinator after Node revocation.** If the coordinator’s machine was lost permanently, a Server administrator can revoke that Node. In a verified window on another registered Node, use `member move` to recover the seat. See [seat recovery](docs/seated-run-commands.md#restore-the-coordinators-seat).
 
-- **Start a Team with its name.** Run `azami team create NAME` from a verified, unseated window to seat it as `lead`. Add Roles and seats with `member add --new-role`.
+- **Start a Team with its name.** Run `azami team create NAME` from a verified, unseated window to seat it as `lead`. If Azami finds active seats in the current window, it names their Teams and Roles and directs you to a new window. Add Roles and seats with `member add --new-role`.
 
 - **Set up a machine in one review flow.** `azami setup` lets you choose the display language, review local components and plugins, and see the registration command when needed. Cancel before confirming to leave the machine untouched. `--agent` limits the provider, and `--yes` applies the local plan and prints enrollment commands without starting registration. At a setup prompt, Ctrl+D on an empty line stops setup. Input closure reports `setup_input_closed` (exit 2) unless an earlier setup failure takes precedence.
 - **Install on Linux with mise.** The [getting-started guide](docs/getting-started.md#install-azami) uses an explicit version of the published x86-64 GNU/Linux build. Homebrew remains the macOS channel. Windows Worker and Member trials use a matching Windows 11 x64 candidate.
@@ -30,6 +30,9 @@
 
 ### Improvements
 
+- **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
+- **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
+- **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Stop or restart a local Server.** On Linux and macOS, use `server stop` or `server restart` with the running Server’s deployment configuration and local enrollment socket. Startup applies supported Ledger migrations. See [Server operations](docs/operations/server.md#stop-or-restart-a-local-server).

@@ -83,6 +83,10 @@ pub enum Failure {
         diagnostic: String,
     },
     TeamCreateSeatsWithoutFormation,
+    TeamCreateWindowSeated {
+        seats: String,
+        next: String,
+    },
     TeamNameInvalid {
         subcommand: &'static str,
     },
@@ -1059,6 +1063,10 @@ impl Failure {
 
     fn contextual_message(&self) -> Option<(&'static str, Vec<(&'static str, MessageValue<'_>)>)> {
         match self {
+            Self::TeamCreateWindowSeated { seats, .. } => Some((
+                "cli-error-team-create-window-seated",
+                vec![("seats", MessageValue::Text(seats))],
+            )),
             Self::SeatingIdentityPending { seats, .. } => Some((
                 "cli-error-selected-seat-identity-pending",
                 vec![("seats", MessageValue::Text(seats))],
