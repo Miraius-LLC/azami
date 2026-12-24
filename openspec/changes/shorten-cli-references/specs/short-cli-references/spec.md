@@ -153,9 +153,7 @@ SHALL remain accepted.
 
 ### Requirement: Complete Tasks using a short reference
 
-Seated Task close and cancel SHALL accept a unique eight-digit Task reference through the existing prepared-target lookup. Prepare SHALL pin the canonical Team and Task before execution. A collision SHALL leave the Ledger unchanged, and the CLI MAY show full selectors for candidates the caller is authorized to inspect. Recovery of an uncertain write SHALL retain the canonical target and original Command ID.
-
-Human-facing Task and Message lists SHALL show the eight-digit reference for generated IDs. Named Task selectors and canonical JSON identities SHALL retain their original spelling.
+Seated Task close and cancel SHALL resolve unique eight-digit Task references through the existing preparation path. Preparation SHALL pin the canonical Team and Task before execution. An ambiguous reference SHALL leave the Ledger unchanged.
 
 #### Scenario: Complete a Task from its short reference
 
@@ -168,3 +166,14 @@ Human-facing Task and Message lists SHALL show the eight-digit reference for gen
 - **WHEN** a short Task reference matches multiple retained Task IDs
 - **THEN** close and cancel reject it without appending an Event
 - **AND** a caller can disambiguate using an authorized full Task ID
+
+- **AND** an uncertain write is recovered with the original canonical Team, Task and Command ID
+
+### Requirement: Keep routine human references short
+
+Human-facing Task and Message lists SHALL show the eight-digit reference for generated IDs. Named Task selectors and canonical JSON identities SHALL retain their original spelling.
+
+#### Scenario: Read a Task in different output formats
+
+- **WHEN** a caller lists the same generated Task in text and JSON
+- **THEN** text shows its eight-digit reference and JSON carries the full ID
