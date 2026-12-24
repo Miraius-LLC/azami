@@ -1593,6 +1593,7 @@ async fn verify_owned_delivery_receipt(
                 azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY,
                 azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
                 azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY,
+                azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY,
             ])
             .map(str::to_owned)
             .collect(),
@@ -1605,6 +1606,7 @@ async fn verify_owned_delivery_receipt(
         .owned_launch
         .get_or_insert_default();
     launch.task_delivery_supported = true;
+    launch.message_delivery_supported = true;
     launch.ended_launch_id = Some(OLD_LAUNCH.into());
     observe(&transport, &ctx, snapshot(uploading, 1, vec![replacement])).await;
     let destination = SeatBinding {
