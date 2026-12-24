@@ -156,3 +156,15 @@ SHALL remain accepted.
 Seated Task close and cancel SHALL accept a unique eight-digit Task reference through the existing prepared-target lookup. Prepare SHALL pin the canonical Team and Task before execution. A collision SHALL leave the Ledger unchanged, and the CLI MAY show full selectors for candidates the caller is authorized to inspect. Recovery of an uncertain write SHALL retain the canonical target and original Command ID.
 
 Human-facing Task and Message lists SHALL show the eight-digit reference for generated IDs. Named Task selectors and canonical JSON identities SHALL retain their original spelling.
+
+#### Scenario: Complete a Task from its short reference
+
+- **WHEN** the verified coordinator supplies a unique eight-digit Task reference to close or cancel
+- **THEN** execution uses the prepared full Task ID
+- **AND** the corresponding JSON receipt includes the full Task ID
+
+#### Scenario: Two Tasks share a reference
+
+- **WHEN** a short Task reference matches multiple retained Task IDs
+- **THEN** close and cancel reject it without appending an Event
+- **AND** a caller can disambiguate using an authorized full Task ID
