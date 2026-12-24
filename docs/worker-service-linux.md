@@ -21,19 +21,20 @@ Enroll the Worker and start Herdr as described in [getting started](getting-star
 Before Ctrl+C, record the exact socket from the foreground invocation,
 including any invocation-only `AZAMI_WORKER_PROVIDER_SOCKET` value. Finish
 current work and stop that Worker yourself. In the same logged-in user's
-HOME, configuration and XDG runtime context, run:
+HOME, configuration and XDG runtime context, set the recorded socket in the
+[approved adapter settings](worker-service.md#install-and-inspect), then run:
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add SERVER
+azami node add SERVER
 azami node show
 ```
 
-Use your recorded socket, not the illustrative path. Install previews and
-verifies that endpoint before saving it. Default selection is unchanged:
-explicit Worker socket environment, deployment configuration, HERDR_SOCKET_PATH,
-then the documented default. A repeat install keeps a stopped registration
-stopped and leaves an already running Worker of the same build in place. Use restart
-deliberately to start a stopped registration.
+Install previews and verifies the selected endpoint. With the adapter enabled,
+a new service uses the approved adapter socket, the deployment file socket,
+or the discoverable default, in that order. A repeat install leaves a stopped
+service stopped and a running Worker of the same build in place. To change the
+saved socket, update the approved adapter settings and run
+`azami worker restart`.
 
 The unit is stored in `$XDG_CONFIG_HOME/systemd/user` (default
 `~/.config/systemd/user`). Private ownership, lock, recovery and running-build
@@ -138,9 +139,11 @@ cannot create those missing session resources.
 A unit installed before the explicit `azami worker start` command contains
 an incompatible invocation. Use the previous binary to run
 `azami node delete` before replacing it, then use the new binary for
-`azami node add SERVER` with the recorded socket. If the executable was already
-replaced, status reports a definition conflict with the same guidance as
-macOS. Keep the previous binary available to remove that registration.
+`azami node add SERVER` with the recorded socket in the approved adapter
+settings. Deleting the Node forgets the local registration, so a new approval
+is required. If the executable was already replaced, status reports a
+definition conflict with the same guidance as macOS. Keep the previous
+binary available to remove that registration.
 Do not edit the unit or manifest to bypass ownership checks. Retired files, receipts and journal remain available.
 
 ## Return to a foreground Worker

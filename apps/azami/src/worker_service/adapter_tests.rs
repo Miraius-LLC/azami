@@ -431,6 +431,13 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         let (_home, paths, plan) = fixture(platform);
         let old = plan.provider_socket.as_deref().unwrap();
         let new = paths.home.join("new.sock");
+        // The documented restart applies the approved socket even when the
+        // deployment file still points to the original socket.
+        fs::write(
+            plan.config.as_ref().unwrap(),
+            format!("[worker]\nprovider_socket = {old:?}\n"),
+        )
+        .unwrap();
         let old_endpoint = endpoint_fixture(old);
         let new_endpoint = endpoint_fixture(&new);
         let manager = FakeManager {
@@ -481,6 +488,16 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         let mut expected = plan.clone();
         set_adapter(&mut expected, Some(new.clone()), "plugin").unwrap();
         assert_eq!(applied.plan.unwrap(), expected);
+        let started = load_host_plan(
+            &paths,
+            |key| expected.environment.get(key).map(Into::into),
+            |_| panic!("the selected adapter must be available to the managed Worker"),
+        )
+        .unwrap();
+        assert_eq!(
+            started.environment[WORKER_PROVIDER_SOCKET_ENV],
+            new.to_str().unwrap()
+        );
         assert_eq!(
             manager.actions.borrow().as_slice(),
             match platform {
@@ -806,6 +823,15 @@ async fn initial_install_ignores_an_unreachable_automatic_endpoint() {
 }
 
 #[tokio::test]
+async fn initial_install_uses_the_approved_socket_from_the_guidance() {
+    install_adapter_fixture(
+        "initial_install_uses_the_approved_socket_from_the_guidance",
+        &["approved"],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn restart_of_a_saved_worker_defers_an_unavailable_adapter() {
     install_adapter_fixture(
         "restart_of_a_saved_worker_defers_an_unavailable_adapter",
@@ -833,7 +859,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
                 .env("XDG_DATA_HOME", paths.home.join("data"))
                 .env("XDG_RUNTIME_DIR", paths.home.join("runtime"))
                 .env(CASE, case);
-            if *case == "disabled" {
+            if matches!(*case, "approved" | "disabled") {
                 child.env(WORKER_PROVIDER_SOCKET_ENV, paths.home.join("override.sock"));
             }
             let output = child.output().unwrap();
@@ -843,7 +869,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
-            if *case != "unresolved" {
+            if !matches!(*case, "approved" | "unresolved") {
                 assert!(
                     String::from_utf8_lossy(&output.stderr)
                         .contains("\"provider_verification\":\"absent\"")
@@ -883,6 +909,33 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
         executable: Some("/bin/sh".into()),
         working_directory: None,
     };
+    if case == "approved" {
+        let deployment = paths.home.join("worker.toml");
+        fs::write(&deployment, "[worker]\nprovider_socket = 'unused.sock'\n").unwrap();
+        let endpoint = paths.home.join("approved.sock");
+        let listener = endpoint_fixture(&endpoint);
+        let config = origin_path.with_file_name("config.toml");
+        let source = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{source}\n[plugins.herdr.worker]\nenabled = true\nsocket = {endpoint:?}\n"),
+        )
+        .unwrap();
+        herdr_registration::register(&config_home);
+        let installed = apply_action(
+            &paths,
+            &manager,
+            Some(&deployment),
+            &install,
+            None,
+            Some(OsStr::new(MINIMAL_PATH)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed.plan.unwrap().provider_socket, Some(endpoint));
+        listener.abort();
+        return;
+    }
     if case == "disabled" {
         fs::write(
             origin_path.with_file_name("config.toml"),

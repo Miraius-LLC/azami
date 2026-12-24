@@ -211,8 +211,8 @@ With no explicit selection, Azami prefers a listener at `herdr/herdr.sock`.
 If that socket is definitively unavailable and a listener responds at
 `herdr/sessions/main/herdr.sock`, Azami selects `main`. If neither is
 listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
-Setup and node add SERVER verify the selected endpoint with a read-only
-Herdr request.
+For managed installation and socket changes, see the
+[service selection order](worker-service.md#install-and-inspect).
 
 ### Saved PATH and Codex delivery
 
