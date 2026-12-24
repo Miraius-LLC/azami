@@ -63,6 +63,40 @@ seats and Message bodies for changes. The native delivery probe uses an
 isolated home, local model, Worker and Server. The read probe discards
 response bodies and keeps only status, timing and output row counts.
 
+- Client host: arm64 macOS 27.3, 18 logical CPUs, 64 GiB of RAM. Live
+  reads travel to the deployed TLS endpoint. Transport controls use
+  anonymous requests to the same endpoint and count fresh connections.
+- The exact deployed CLI also drives both local fixtures. Its SHA-256
+  is `2cbc17c0bbe9eaf16971215d2724b7ce76424a459f153663e85ac1c31ea2429d`.
+  The synthetic delivery cohort runs Codex 0.180.0, SHA-256
+  `80203a1d83c9e8ec14ae4089f33adc3cd0d9df1007498cb129f14b2fe811316c`.
+  The SQL-counting Server is an in-process debug build of the same product
+  sources. Its checkout differs from the measured revision only in a
+  development guide and the xtask binary.
+- Backup SHA-256
+  `5c92d72147e3647c4c61128cacf41e415b8787f2c92a32461d6f974a0a51ec7a`.
+  The backup and private fixture logs are held by the project maintainers.
+  Keep the backup and every body and identifier out of public evidence.
+
+### Measured boundaries
+
+- CLI wall time includes process start, local identity resolution, any
+  network and service work, and output. The version command bounds only
+  a small CLI startup path. The anonymous TLS control gives context for
+  the remote network path and does not time the authorized RPC.
+- The in-process trace sums request-span wall time and SQLx execution
+  spans within the request. SQLx timing includes the database exchange,
+  and there can be overlap with asynchronously scheduled work. Report
+  the sums independently. The count estimates exchanges from logged
+  statements and both transaction boundaries. The SQL plan probe uses
+  the actual generated storage statements and reports PostgreSQL
+  execution and planning times separately on one connection per case.
+- Delivery request injection to model input includes the sender's PTY
+  and toy-model tool dispatch. Acceptance to model input removes that
+  leading path using the timestamp carried in the successful send.
+  Durable receipt recording on the owned route can set both outcome
+  and start together. Their equality cannot time the worker handoff.
+
 ## Results
 
 The preliminary readiness pilots are outside the timing window.

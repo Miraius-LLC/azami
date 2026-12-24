@@ -4,7 +4,7 @@ if [ "$#" -ne 2 ]; then
     echo 'Usage: transport.sh HTTPS_ORIGIN OUTPUT' >&2
     exit 2
 fi
-origin=$1 output=$2
+origin=${1%/} output=$2
 case "$origin" in https://*) ;; *) exit 2;; esac
 format='%{exitcode}\t%{http_code}\t%{num_connects}\t%{time_namelookup}\t%{time_connect}\t%{time_appconnect}\t%{time_starttransfer}\t%{time_total}\n'
 {

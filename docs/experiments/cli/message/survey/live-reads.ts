@@ -21,7 +21,15 @@ async function sample(label: string, args: string[]) {
     const {stdout, stderr, exit, ns, started} = await invoke(args);
     const value = exit === 0 && args.includes("--json") ? JSON.parse(stdout) : null;
     const contents = value?.messages ?? value?.result?.messages ?? value?.result?.contexts;
-    const diagnostic = exit !== 0 && args.includes("--json") ? JSON.parse(stderr).code : "-";
+    let diagnostic = "-";
+    if (exit !== 0 && args.includes("--json")) {
+      try {
+        const code = JSON.parse(stderr).code;
+        if (typeof code === "string" && /^[a-z0-9_]+$/.test(code)) diagnostic = code;
+      } catch {
+        diagnostic = "unstructured_failure";
+      }
+    }
     rows.push([cohort, label, index, exit, ns, started, Array.isArray(contents) ? contents.length : "-", diagnostic].join("\t"));
   }
 }
