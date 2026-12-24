@@ -713,6 +713,7 @@ pub enum DirectMessageOutcome<'a> {
     CodexAwaitingPickup,
     NotHandedOff(&'a str),
     ReportNotSubmitted(&'a str),
+    ReconcilingCodex(&'a str),
     InputUnknown(&'a str),
 }
 
@@ -737,7 +738,8 @@ pub(in crate::ledger) async fn state(
                     (m.body_swept = 1 OR m.expires_ms <= ({clock})), d.started_ms IS NOT NULL,
                     d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                         AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
-                    COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id,
+                    COALESCE(d.offer_route = 'direct', FALSE)
+                        AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id,
                     COALESCE(d.reason = 'codex_queued', FALSE)
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
@@ -774,9 +776,7 @@ pub(in crate::ledger) async fn state(
                 detail: (matches!(stage, "handed_off" | "waiting") && codex_queued)
                     .then_some(CODEX_QUEUED),
                 awaiting_outcome: node
-                    .filter(|_| {
-                        unresolved && !unknown && !expired && !started && state == "waiting"
-                    })
+                    .filter(|_| unresolved && !expired && !started && state == "waiting")
                     .map(|node| (node, delivery)),
             }
         },
@@ -1770,7 +1770,8 @@ impl Storage {
             }
             DirectMessageOutcome::NotHandedOff(reason)
             | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
-            DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
+            DirectMessageOutcome::InputUnknown(reason)
+            | DirectMessageOutcome::ReconcilingCodex(reason) => (Some(reason), None, true),
         };
         if let Some(reason) = failure {
             validate_message_body(reason.as_bytes())?;
@@ -1870,8 +1871,10 @@ impl Storage {
             let Some((kind, unoffered_notice)) = row else {
                 return Ok((false, None, false));
             };
-            if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
-                && let Some(reason) = failure
+            if !matches!(
+                outcome,
+                DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::ReconcilingCodex(_)
+            ) && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((

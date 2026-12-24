@@ -1396,18 +1396,22 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
             );
-        let codex_unknown = message
-            && request.outcome.as_known() == Some(DirectDeliveryOutcome::InputUnknown)
-            && matches!(
-                reported_route,
-                Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
-            );
-        let offer_outcome = if !failed {
-            DirectOfferOutcome::HandedOff
-        } else if codex_unknown && request.reconciliation_pending.unwrap_or(true) {
-            DirectOfferOutcome::ReconcilingCodex
-        } else {
-            DirectOfferOutcome::Failed
+        let (outcome, offer_outcome) = match outcome {
+            DirectMessageOutcome::InputUnknown(reason)
+                if message
+                    && request.reconciliation_pending == Some(true)
+                    && matches!(
+                        reported_route,
+                        Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
+                    ) =>
+            {
+                (
+                    DirectMessageOutcome::ReconcilingCodex(reason),
+                    DirectOfferOutcome::ReconcilingCodex,
+                )
+            }
+            _ if !failed => (outcome, DirectOfferOutcome::HandedOff),
+            _ => (outcome, DirectOfferOutcome::Failed),
         };
         let Some((_, gate)) = self.connections.direct_gate(&node) else {
             return Err(ConnectError::failed_precondition(

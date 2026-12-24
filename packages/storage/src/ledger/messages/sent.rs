@@ -143,7 +143,8 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason,
                    CASE WHEN d.state = 'waiting' AND d.offer_route = 'direct'
-                             AND d.input_unknown = 0 AND d.outcome_ms IS NULL
+                             AND (d.input_unknown = 1
+                                  OR (d.input_unknown = 0 AND d.outcome_ms IS NULL))
                              AND s.session_id <> ''
                         THEN s.node_id END AS unresolved_node,
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'

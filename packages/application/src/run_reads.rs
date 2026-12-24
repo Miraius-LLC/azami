@@ -638,11 +638,12 @@ impl RunLifecycle {
         let mut recovery = run.delivery_recovery_summaries();
         if coordinator {
             for summary in &mut recovery {
-                if summary.reason_code == "input_outcome_unknown"
-                    && run.delivery_has_current_assignment_report(&DeliveryId(
-                        summary.current_delivery_id.clone(),
-                    ))
-                {
+                if matches!(
+                    summary.reason_code.as_str(),
+                    "input_outcome_unknown" | "awaiting_input_confirmation"
+                ) && run.delivery_has_current_assignment_report(&DeliveryId(
+                    summary.current_delivery_id.clone(),
+                )) {
                     summary.reason_code = "report_recorded_input_unconfirmed".into();
                 }
             }

@@ -234,6 +234,7 @@ fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str>
     }
     Some(match stage {
         "waiting" => "cli-message-delivery-waiting",
+        "awaiting_confirmation" => "cli-message-delivery-awaiting-confirmation",
         "handed_off" => "cli-message-delivery-handed-off",
         "started" => "cli-message-delivery-started",
         "unknown" => "cli-message-delivery-unknown",
@@ -253,6 +254,9 @@ pub(super) fn render_message_notice(
         return render(language, &notice_label(state, reason, short), &[]);
     };
     let stage = render(language, label, &[]);
+    if label == "cli-message-delivery-awaiting-confirmation" {
+        return stage;
+    }
     if label == "cli-message-delivery-codex-queued" {
         let reason = render(language, "cli-message-delivery-codex-queued-reason", &[]);
         return format!("{stage} ({reason})");
