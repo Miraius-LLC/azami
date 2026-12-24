@@ -23,6 +23,7 @@ use crate::herdr_registration;
 
 pub(super) enum Scenario {
     Create(&'static str),
+    NameOnly(&'static str),
     ShortReview,
     ReadGuards,
     LegacyLanguage,
@@ -307,6 +308,81 @@ async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanes
         Some(Scenario::Create("ja")),
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_creates_a_team_by_name_in_english() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-name-only-en"),
+        Some(Scenario::NameOnly("en")),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_creates_a_team_by_name_in_japanese() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-name-only-ja"),
+        Some(Scenario::NameOnly("ja")),
+    )
+    .await;
+}
+
+pub(super) async fn exercise_name_only(
+    fixture: &ServerFixture,
+    socket: &Path,
+    operator: &Client,
+    language: &str,
+) {
+    let (ready, optional, review, created) = if language == "ja" {
+        (
+            "この窓",
+            "定義ファイル（任意）",
+            "最初の着席を確認",
+            "チームを作成しました",
+        )
+    } else {
+        (
+            "This window",
+            "Definition file (optional)",
+            "Review initial seating",
+            "Team created",
+        )
+    };
+    let teams = async || {
+        operator
+            .list_active_teams(ListActiveTeamsRequest::default())
+            .await
+            .unwrap()
+            .teams
+    };
+    let mut popup = Popup::open(fixture, socket, language);
+    let initial = tokio::task::block_in_place(|| popup.settled_frame(ready));
+    popup.press(b"ndemo\r\r");
+    let reviewed = tokio::task::block_in_place(|| popup.frame(review));
+    assert!(initial.contains(optional), "{initial}");
+    assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
+    assert!(!reviewed.contains("verify —"), "{reviewed}");
+    assert!(teams().await.is_empty());
+
+    popup.press(b"c");
+    tokio::task::block_in_place(|| popup.frame(created));
+    let listed = teams().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].team_name.as_deref(), Some("demo"));
+    let status = operator
+        .read_run_status(ReadRunStatusRequest {
+            run_id: listed[0].team_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(status.vacant_role_ids.is_empty());
+    let members = &status.member_overview.as_option().unwrap().members;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].role_id, "lead");
+    assert_eq!(members[0].is_coordinator, Some(true));
+    assert_eq!(members[0].seat.as_option().unwrap().pane_id, "lead-pane");
 }
 
 async fn verify_notice_capacity(

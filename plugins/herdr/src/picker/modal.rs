@@ -137,7 +137,11 @@ impl Modal<'_> {
                 };
                 (
                     vec![t(field), format!("› {}▏", edit.value)],
-                    t("herdr-picker-edit-help"),
+                    t(if matches!(edit.field, Edit::File) {
+                        "herdr-picker-file-help"
+                    } else {
+                        "herdr-picker-edit-help"
+                    }),
                 )
             }
             Self::Added(status) => (

@@ -35,6 +35,13 @@ impl<F: PartialEq> Draft<F> {
         Ok(())
     }
 
+    pub fn clear_file(&mut self) {
+        self.path.clear();
+        self.source.clear();
+        self.formation = None;
+        self.placements.clear();
+    }
+
     pub fn choice(&self, binding: &Binding) -> Option<usize> {
         self.placements
             .iter()

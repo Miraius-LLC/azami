@@ -28,6 +28,7 @@
 
 ### Improvements
 
+- **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
 - **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.

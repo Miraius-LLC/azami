@@ -44,6 +44,7 @@ struct Placement {
 #[derive(Debug)]
 struct Intent {
     formation: FormationDefinition,
+    formation_toml: String,
     name: String,
     seats: Vec<Placement>,
     communication: String,
@@ -55,6 +56,7 @@ enum DraftError {
     Name,
     Conflict,
     Coordinator,
+    Source,
 }
 
 type Draft = azami_plugin_herdr::picker::draft::Draft<FormationDefinition>;
@@ -115,6 +117,7 @@ impl FormationDraft for Draft {
         });
         Ok(Intent {
             formation: formation.clone(),
+            formation_toml: self.source.clone(),
             name: name.clone(),
             seats,
             communication: String::new(),
@@ -684,8 +687,40 @@ impl Popup {
         }
     }
 
+    fn review_intent(&self) -> Result<Intent, DraftError> {
+        if self.draft.formation.is_some() {
+            return self.draft.review();
+        }
+        let name = &self.draft.name;
+        if name.is_empty() {
+            return Err(DraftError::Inputs);
+        }
+        let team_name = azami_formation::TeamName::parse(name).map_err(|_| DraftError::Name)?;
+        let formation_toml = azami_cli::default_team_formation(&team_name);
+        let binding = self
+            .panes
+            .iter()
+            .find(|pane| pane.source)
+            .and_then(|pane| pane.binding.clone())
+            .ok_or(DraftError::Source)?;
+        let formation =
+            FormationDefinition::from_toml(&formation_toml).map_err(|_| DraftError::Name)?;
+        let seat = Placement {
+            role: formation.coordinator.0.clone(),
+            member: "member-1".into(),
+            binding,
+        };
+        Ok(Intent {
+            formation,
+            formation_toml,
+            name: name.clone(),
+            seats: vec![seat],
+            communication: String::new(),
+        })
+    }
+
     fn begin_review(&mut self) {
-        match self.draft.review() {
+        match self.review_intent() {
             Ok(mut intent) => {
                 if let Some(enrolled) = &self.enrolled
                     && !intent.seats.iter().any(|seat| {
@@ -696,7 +731,7 @@ impl Popup {
                     self.message = Some("herdr-picker-coordinator-local");
                     return;
                 }
-                intent.communication = if self.draft.source.is_empty() {
+                intent.communication = if intent.formation_toml.is_empty() {
                     self.language.tag().into()
                 } else {
                     match azami_cli::formation_communication_tag(
@@ -718,6 +753,7 @@ impl Popup {
                     DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
                     DraftError::Coordinator => "herdr-picker-coordinator-required",
+                    DraftError::Source => "herdr-picker-source-unavailable",
                 });
             }
         }
@@ -742,7 +778,7 @@ impl Popup {
             self.message = Some(message);
             return;
         }
-        match enrolled.confirm(intent, self.draft.source.clone()).await {
+        match enrolled.confirm(intent).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(create::refusal(error)),
         }
@@ -808,6 +844,7 @@ impl Popup {
                 }
             }
             Action::Apply(edit) => match edit.field {
+                Edit::File if edit.value.is_empty() => self.draft.clear_file(),
                 Edit::File => {
                     let path = self.directory.as_ref().map_or_else(
                         || PathBuf::from(&edit.value),

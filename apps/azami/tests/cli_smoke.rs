@@ -4475,7 +4475,9 @@ mod worker_connection {
                 "version = 1\n[language]\ncommunication = 'ja'\n",
             );
         }
-        fixture.directory.write("formation.toml", &formation);
+        if !matches!(popup, Some(picker::Scenario::NameOnly(_))) {
+            fixture.directory.write("formation.toml", &formation);
+        }
         let server = fixture.start().await;
         let operator =
             Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
@@ -4698,6 +4700,9 @@ mod worker_connection {
                         ),
                     )
                     .await;
+                }
+                picker::Scenario::NameOnly(language) => {
+                    picker::exercise_name_only(&fixture, &socket, &operator, language).await;
                 }
                 picker::Scenario::ShortReview => {
                     picker::exercise_short(&fixture, &socket, &operator).await;

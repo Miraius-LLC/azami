@@ -315,6 +315,27 @@ fn teams_marks_available_but_stale_activity_as_stale() {
     assert!(!rendered.contains("old activity"));
 }
 
+#[tokio::test]
+async fn clearing_the_definition_keeps_the_team_name() {
+    let mut popup = popup();
+    popup.draft.path = "formation.toml".into();
+    popup.draft.source = FORMATION.into();
+    popup.draft.name = "demo".into();
+    popup.draft.cycle(&popup.panes, true);
+
+    popup.key(KeyCode::Char('f')).await;
+    let edit = popup.edit.as_mut().unwrap();
+    assert!(matches!(edit.field, Edit::File));
+    assert_eq!(edit.value, "formation.toml");
+    edit.value.clear();
+    popup.key(KeyCode::Enter).await;
+    assert!(popup.draft.formation.is_none());
+    assert!(popup.draft.path.is_empty());
+    assert!(popup.draft.source.is_empty());
+    assert!(popup.draft.placements.is_empty());
+    assert_eq!(popup.draft.name, "demo");
+}
+
 #[test]
 fn invalid_team_name_cannot_be_confirmed() {
     let mut popup = popup();

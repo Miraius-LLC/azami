@@ -141,14 +141,10 @@ impl Enrolled {
         self.node == binding.node && binding.pane == self.pane && binding.session == self.session
     }
 
-    pub(super) async fn confirm(
-        &self,
-        intent: Intent,
-        formation_toml: String,
-    ) -> Result<Outcome, ClientError> {
+    pub(super) async fn confirm(&self, intent: Intent) -> Result<Outcome, ClientError> {
         let source = enrolled_create_source(
             (&self.pane, &self.session),
-            &(&intent.name, &formation_toml, &intent.seats, true),
+            &(&intent.name, &intent.formation_toml, &intent.seats, true),
         )
         .map_err(|_| ClientError::InvalidConfiguration)?;
         let command = enrolled_create_id();
@@ -175,7 +171,7 @@ impl Enrolled {
             source.clone(),
             &command,
             &intent.name,
-            formation_toml,
+            intent.formation_toml,
             seats,
             &intent.communication,
         )
