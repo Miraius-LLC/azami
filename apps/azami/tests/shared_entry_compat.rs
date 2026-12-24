@@ -11593,7 +11593,7 @@ async fn generated_team_reference_resolves_only_in_the_verified_window() {
     let team = format!("run:{command_id}");
     let full = successful_member(&fixture, binary, PANE, &["team", "show", &team], None).await;
     let short =
-        successful_member(&fixture, binary, PANE, &["team", "show", "4567ABCD"], None).await;
+        successful_member(&fixture, binary, PANE, &["team", "show", "4567abcd"], None).await;
     assert_eq!(full["result"]["contexts"][0]["result"]["team_id"], team);
     assert_eq!(short["result"]["contexts"][0]["result"]["team_id"], team);
     let (status, diagnostic) = fixture
