@@ -440,7 +440,6 @@ impl WorkerTransport {
         let pending = match self.storage.observed_window_seats(node).await {
             Ok(pending) => pending,
             Err(error) => {
-                self.connections.mark_window_seating_retry(node, generation);
                 tracing::debug!(
                     code = error.code(),
                     "Could not read pending window sessions"
@@ -520,7 +519,6 @@ impl WorkerTransport {
                     code = error.code(),
                     "Could not attach the session to a pending seat"
                 );
-                self.connections.mark_window_seating_retry(node, generation);
                 return;
             }
         };
@@ -1438,6 +1436,14 @@ impl DirectDeliveryService for WorkerTransport {
             }
             Err(error) => return Err(error),
         };
+        let original_handoff = message
+            && matches!(outcome, DirectMessageOutcome::HandedOff)
+            && request.direct_offer_reference.is_some();
+        let outcome = if original_handoff {
+            DirectMessageOutcome::HandedOffWithOfferReference
+        } else {
+            outcome
+        };
         let outcome = self
             .storage
             .record_direct_message_outcome(
@@ -1465,7 +1471,13 @@ impl DirectDeliveryService for WorkerTransport {
                 // the original offer is still under this dispatch gate.
                 if let Ok(Some(withdraw_notice)) = self
                     .storage
-                    .confirmed_direct_message_offer(delivery, &node, window, &placement)
+                    .confirmed_direct_message_offer(
+                        delivery,
+                        &node,
+                        window,
+                        &placement,
+                        original_handoff,
+                    )
                     .await
                 {
                     if outcome.is_err() {

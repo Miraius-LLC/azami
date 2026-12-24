@@ -342,8 +342,84 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 store.direct_seats_for_team(&run).await.unwrap()["leader"],
                 placement
             );
+            azami_storage::test_fixtures::with_fixture_writer_lock(store, async {
+                use azami_protocol::azami::v1::{
+                    ReportObservationsRequestOwnedView, WorkerService as _,
+                };
+                use connectrpc::{RequestContext, ServiceRequest};
+
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    "Bearer directory-worker".parse().unwrap(),
+                );
+                let mut extensions = axum::http::Extensions::new();
+                extensions.insert(super::super::RequestOrigin(fixture.origin.clone()));
+                let ctx = RequestContext::new(headers).with_extensions(extensions);
+                let wire =
+                    ReportObservationsRequestOwnedView::from_owned(&ReportObservationsRequest {
+                        connection_generation: "after-reboot".into(),
+                        sequence: 1,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: snapshot.clone(),
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let report = transport.report_observations(
+                    ctx,
+                    ServiceRequest::from_parts(wire.view(), wire.bytes()),
+                );
+                let mut report = std::pin::pin!(report);
+                let published = async {
+                    while !transport
+                        .connections
+                        .direct_windows("node")
+                        .is_some_and(|windows| {
+                            windows
+                                .get("rebooted")
+                                .is_some_and(|pane| pane.window_id.as_deref() == Some("new-window"))
+                        })
+                    {
+                        tokio::task::yield_now().await;
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    tokio::select! {
+                        () = published => {}
+                        _ = &mut report => panic!("the observation must wait for the held writer"),
+                    }
+                })
+                .await
+                .expect("the observation is published before the writer is acquired");
+                assert!(futures_util::poll!(&mut report).is_pending());
+                // Drop the RPC while the writer is still held.
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                store.direct_seats_for_team(&run).await.unwrap()["leader"],
+                placement
+            );
             observe("after-reboot", 1, snapshot.clone())
                 .await
+                .error_for_status()
+                .unwrap();
+            fixture
+                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: "after-reboot".into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
                 .error_for_status()
                 .unwrap();
 
@@ -404,8 +480,8 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 .load(std::sync::atomic::Ordering::Relaxed)
                 - before;
             assert_eq!(
-                reads, 0,
-                "an unchanged layout must not reread the window seats"
+                reads, 3,
+                "each heartbeat checks the seats once to recover interrupted reports"
             );
             // The replacement has not changed. Removing the old window
             // elsewhere is what now makes its restoration eligible.
@@ -435,7 +511,7 @@ async fn sqlite_reseat_preserves_inflight_message_evidence() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    exercise_reseat_inflight(database.url()).await;
+    exercise_reseat_inflight(database.url(), true).await;
     database.close().unwrap();
 }
 
@@ -443,10 +519,26 @@ async fn sqlite_reseat_preserves_inflight_message_evidence() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_reseat_preserves_inflight_message_evidence() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    exercise_reseat_inflight(database.url()).await;
+    exercise_reseat_inflight(database.url(), true).await;
 }
 
-async fn exercise_reseat_inflight(url: &str) {
+#[tokio::test]
+async fn sqlite_reseat_accepts_late_handoff_from_the_original_offer() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_reseat_inflight(database.url(), false).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_reseat_accepts_late_handoff_from_the_original_offer() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_reseat_inflight(database.url(), false).await;
+}
+
+async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
     use azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES;
     use azami_storage::messages::DirectMessageOutcome;
     use futures_util::{FutureExt as _, StreamExt as _};
@@ -614,10 +706,16 @@ async fn exercise_reseat_inflight(url: &str) {
 
             // Discard the live dispatch state without recording any outcome for
             // the consumed offer, as after a lost connection or Server restart.
-            drop(old_offers);
-            connect("new");
-            let mut offers = transport.connections.subscribe("node", "new").unwrap();
-            observe("new", 1, "new-window").await;
+            let mut offers = if reconnect {
+                drop(old_offers);
+                connect("new");
+                let offers = transport.connections.subscribe("node", "new").unwrap();
+                observe("new", 1, "new-window").await;
+                offers
+            } else {
+                observe("old", 2, "new-window").await;
+                old_offers
+            };
 
             let waiting = storage.waiting_direct_messages("node", None).await.unwrap();
             let missing_notices: Vec<_> = [&crashed, &lost]
@@ -656,6 +754,83 @@ async fn exercise_reseat_inflight(url: &str) {
                 );
                 assert!(seen.contains(&format!("non-delivery:{unknown}")));
             }
+            if !reconnect {
+                use azami_protocol::azami::v1::{
+                    DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
+                };
+                let outcome = async |reference: Option<String>, result, reason: &str| {
+                    fixture
+                        .rpc(
+                            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                            "directory-worker",
+                        )
+                        .body(
+                            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                                delivery_id: lost.clone(),
+                                connection_generation: "old".into(),
+                                window_id: old_offer.window_id.clone(),
+                                direct_offer_reference: reference,
+                                outcome: result,
+                                route: DirectDeliveryRoute::SessionSocket.into(),
+                                reason: reason.into(),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                };
+                outcome(
+                    Some("unrecognized".into()),
+                    DirectDeliveryOutcome::HandedOff.into(),
+                    "",
+                )
+                .await;
+                outcome(None, DirectDeliveryOutcome::HandedOff.into(), "").await;
+                outcome(
+                    old_offer.direct_offer_reference.clone(),
+                    DirectDeliveryOutcome::InputUnknown.into(),
+                    "Late unknown",
+                )
+                .await;
+                assert!(
+                    storage
+                        .waiting_direct_messages("node", None)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .any(|row| row.delivery_id == lost)
+                );
+                outcome(
+                    old_offer.direct_offer_reference.clone(),
+                    DirectDeliveryOutcome::HandedOff.into(),
+                    "",
+                )
+                .await;
+                let waiting = storage.waiting_direct_messages("node", None).await.unwrap();
+                let notice = format!("non-delivery:{lost}");
+                assert!(
+                    waiting
+                        .iter()
+                        .all(|row| row.delivery_id != lost && row.delivery_id != notice),
+                    "the original Message must be settled and its notice must stop"
+                );
+                let withdrawal = tokio::time::timeout(Duration::from_secs(2), offers.next())
+                    .await
+                    .expect("the offered notice is withdrawn")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    withdrawal.action.as_known(),
+                    Some(DeliveryAction::WithdrawDirect)
+                );
+                assert_eq!(withdrawal.delivery_id, notice);
+                return;
+            }
+
             // The original reference can still settle the uncertain outcome
             // when genuine evidence from that conversation finally arrives.
             let original_reference = &old_offer.short_reference;
