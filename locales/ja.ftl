@@ -796,7 +796,7 @@ cli-details-task =
       azami task list
       azami task read TASK
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
-cli-details-pane = 確認済みの席や登録済みの Node から見える窓を表示します。--node で不変の Node ID を指定して絞り込めます。
+cli-details-pane = 対象と権限: 確認済みの席や登録済みの Node から見える窓を表示します。--node で不変の Node ID を指定して絞り込めます。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
