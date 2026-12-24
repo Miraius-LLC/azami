@@ -147,11 +147,17 @@ pub(crate) async fn register_node(
             paths: &paths,
             origin,
         };
+        let needs_credential = replace || local.active()?.is_none();
+        #[cfg(windows)]
+        if needs_credential {
+            // A new credential requires a terminal before opening protected files.
+            require_terminal(json)?;
+        }
         let pending = parse_pending(store.pending_enrollment(origin)?)?;
         if !pending.as_ref().is_some_and(Pending::may_have_completed) {
             local.check_origin()?;
         }
-        let needs_enrollment = replace || local.active()?.is_none() || pending.is_some();
+        let needs_enrollment = needs_credential || pending.is_some();
         drop(pending);
         if needs_enrollment {
             require_terminal(json)?;

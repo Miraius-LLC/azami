@@ -2303,7 +2303,14 @@ fn narrowed_skills_do_not_read_the_other_provider_config() {
             .unwrap(),
     );
     assert_eq!(report["steps"][0]["outcome"], "ready");
-    assert_eq!(report["steps"][1]["outcome"], "ready");
+    let hooks = &report["steps"][1];
+    assert_eq!(hooks["component"], "hooks");
+    if cfg!(windows) {
+        assert_eq!(hooks["outcome"], "not_applicable");
+        assert_eq!(hooks["diagnostic"]["code"], "hook_install_unsupported");
+    } else {
+        assert_eq!(hooks["outcome"], "ready");
+    }
     assert_eq!(
         fs::read_to_string(codex.join("config.toml")).unwrap(),
         "[broken"
