@@ -55,7 +55,7 @@ To read Task reports before accepting a result, run
 The command uses the Member identity verified by the local Worker.
 Reports appear in ledger order. In JSON, a missing report body is
 `null`. Use the returned `next_page_token` as `--page-token` to read
-the next page. Omit `--page-size` to use the server default.
+the next page at the server's default size.
 
 ### CLI presentation language
 
@@ -401,8 +401,8 @@ for the time available for recovery.
 `azami task read` returns the latest Progress or Result by Ledger sequence
 within one Task. Omit the Task ID if the verified Member holds exactly one
 open Task. If the seat or Task is ambiguous, choose from the listed candidates
-with `--team` or `--task`. Use `--history` for ascending Report history.
-`--page-size` and `--page-token` also select history.
+with `--team` or a positional Task ID. Use `--history` for ascending
+Report history. A page token also selects history.
 
 The Task assignee and Team coordinator can read its Reports from their
 verified seats. The same rule applies to reviewer Roles. If `task read`
@@ -565,12 +565,13 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors include `--team`, `--member`, `--task` and `--node`. Team names are available on the v0.0.3 Team surface. Machine names,
+Use positional Member and Task targets. The `--team` and `--node`
+options select Team scope and filter Node lists. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
 Member authority is the default. The Worker verifies the acting pane;
-`--member` is the target, never an actor override. Writes require exactly one
+A positional Member is the target. The verified caller supplies the authority. Writes require exactly one
 verified seat; use `--team` to disambiguate. Read-only own-context operations
 can return multiple explicitly scoped results; `member show` with no selectors
 returns all verified own seats, including an empty list. The Node’s

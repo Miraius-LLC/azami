@@ -44,8 +44,6 @@ cli-command-close = Accept the result and close a Task.
 cli-command-cancel = Cancel an open Task and schedule a notice. This does not stop tools or guarantee immediate attention.
 cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
-cli-option-page-size = Set the maximum reports per page. Zero uses the server default.
-cli-option-team-page-size = Entries per page (1–100, default 50).
 cli-task-reports-empty = No reports recorded.
 cli-task-report-kind-progress = progress
 cli-task-report-kind-result = result
@@ -879,7 +877,6 @@ cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-read-history = Browse received Messages in newest-first order.
-cli-option-message-page-size = Return 1 to 50 Messages per history page. The default history page size is 20.
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
 cli-option-message-member = Choose a recipient by Role or Member ID. Use id=MEMBER_ID to require an exact Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.

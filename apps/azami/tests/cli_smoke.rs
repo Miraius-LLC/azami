@@ -2653,7 +2653,7 @@ fn malformed_report_page_tokens_explain_first_page_recovery() {
         "xdg/azami/config.toml",
         "version = 1\nserver_url = 'http://127.0.0.1:1'\n",
     );
-    let restart = "azami task read 'task:fixture' --team='run:fixture' --history --page-size=3";
+    let restart = "azami task read 'task:fixture' --team='run:fixture' --history";
     for (token, language) in [("not-a-token", "en"), ("-1", "ja")] {
         let flag = format!("--page-token={token}");
         let args = [
@@ -2664,8 +2664,6 @@ fn malformed_report_page_tokens_explain_first_page_recovery() {
             "task:fixture",
             "--team",
             "run:fixture",
-            "--page-size",
-            "3",
             &flag,
         ];
         let command = || {
@@ -10762,8 +10760,7 @@ mod worker_connection {
             "task:assign-fixture",
             "--team",
             run,
-            "--page-size",
-            "1",
+            "--history",
         ];
         let before_read = source_history().await;
         if let Some(resume) = resume_result_wait {
@@ -10837,17 +10834,15 @@ mod worker_connection {
         ] {
             assert!(first.contains(field), "{first}");
         }
-        assert!(!first.contains("Review complete"), "{first}");
-        let token = first
-            .split_once(r#""next_page_token":""#)
-            .unwrap()
-            .1
-            .split('"')
-            .next()
-            .unwrap();
-        assert!(!token.is_empty());
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let reports = first["result"]["reports"].as_array().unwrap();
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0]["report_id"], "report:progress-fixture");
+        assert_eq!(reports[1]["report_id"], "report:report-fixture");
+        assert!(first["result"]["next_page_token"].is_null());
+        let token = reports[0]["sequence"].as_i64().unwrap().to_string();
         let mut second_page = history.to_vec();
-        second_page.extend(["--page-token", token]);
+        second_page.extend(["--page-token", &token]);
         let second = invoke("lead-pane", &second_page, None).await.unwrap();
         assert!(second.status.success(), "{second:?}");
         let second = String::from_utf8(second.stdout).unwrap();
@@ -11433,14 +11428,7 @@ mod worker_connection {
         if addition == Addition::Vacant {
             let rejected = invoke(
                 "lead-pane",
-                &[
-                    "team",
-                    "list",
-                    "--page-size",
-                    "3",
-                    "--page-token",
-                    "private-cursor",
-                ],
+                &["team", "list", "--page-token", "private-cursor"],
                 None,
             )
             .await
@@ -11451,7 +11439,7 @@ mod worker_connection {
             assert!(diagnostic.get("actor").is_none(), "{diagnostic}");
             assert_eq!(
                 diagnostic["next_commands"],
-                serde_json::json!(["azami team list --page-size=3"])
+                serde_json::json!(["azami team list"])
             );
             assert!(!diagnostic.to_string().contains("private-cursor"));
 

@@ -1326,7 +1326,6 @@ async fn run_command(
             write_member_contexts(
                 args.team.as_deref(),
                 Some(args.member.as_deref().unwrap_or("self")),
-                args.equivalent.as_deref(),
                 &mut *output,
                 json,
                 language,
@@ -1334,15 +1333,7 @@ async fn run_command(
             .await
         }
         Command::Member(azami_cli::member_current::MemberCommand::List(args)) => {
-            write_member_contexts(
-                args.team.as_deref(),
-                None,
-                None,
-                &mut *output,
-                json,
-                language,
-            )
-            .await
+            write_member_contexts(args.team.as_deref(), None, &mut *output, json, language).await
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Member(azami_cli::member_current::MemberCommand::Move(args))
@@ -1902,7 +1893,6 @@ fn append_scoped_context(
 async fn write_member_contexts(
     team: Option<&str>,
     target: Option<&str>,
-    equivalent: Option<&str>,
     output: &mut dyn io::Write,
     json: bool,
     language: Language,
@@ -1941,7 +1931,6 @@ async fn write_member_contexts(
     #[cfg(any(unix, windows))]
     if let Some(team) = team
         && target != Some("self")
-        && equivalent != Some("self")
         && matches!(
             &prepared,
             Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
@@ -1970,12 +1959,6 @@ async fn write_member_contexts(
             let member = select(target).ok_or(Failure::MemberSelection(
                 azami_cli::member_selection::SelectionError::NoMatch,
             ))?;
-            if equivalent.is_some_and(|other| select(other) != Some(member)) {
-                return Err(Failure::ConflictingTarget {
-                    flag: "--member",
-                    help: "azami member show --help".into(),
-                });
-            }
             let member = member.to_owned();
             summary
                 .roles
@@ -2154,21 +2137,6 @@ async fn write_member_contexts(
         let own = Some(actor.as_member.as_str());
         let overview =
             azami_cli::member_current::select_overview(&status, own, target).map_err(classify)?;
-        if let Some(other) = equivalent {
-            let other = azami_cli::member_current::select_overview(&status, own, Some(other))
-                .map_err(classify)?;
-            if overview
-                .members
-                .iter()
-                .map(|row| &row.member_id)
-                .ne(other.members.iter().map(|row| &row.member_id))
-            {
-                return Err(classify(Failure::ConflictingTarget {
-                    flag: "--member",
-                    help: "azami member show --help".into(),
-                }));
-            }
-        }
         let mut bytes = Vec::new();
         azami_cli::member_current::write_overview(
             &overview, &status, own, &origin, &mut bytes, json, language,

@@ -20,7 +20,6 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-command-help", &[]),
     ("cli-command-reports", &[]),
     ("cli-option-page-token", &[]),
-    ("cli-option-page-size", &[]),
     ("cli-task-reports-empty", &[]),
     ("cli-task-report-kind-progress", &[]),
     ("cli-task-report-kind-result", &[]),

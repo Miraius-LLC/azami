@@ -1840,9 +1840,6 @@ pub struct TaskReportsArgs {
     /// Continue Report history with the token from the previous page.
     #[arg(long)]
     page_token: Option<String>,
-    /// Read Report history with this page size. Zero uses the server default.
-    #[arg(long)]
-    page_size: Option<u32>,
 }
 
 impl TaskReportsArgs {
@@ -1852,8 +1849,7 @@ impl TaskReportsArgs {
             assignment_id: self.task.clone(),
             run_id: self.actor.run.clone(),
             page_token: self.page_token.clone().unwrap_or_default(),
-            page_size: self.page_size.unwrap_or_default(),
-            latest: !self.history && self.page_token.is_none() && self.page_size.is_none(),
+            latest: !self.history && self.page_token.is_none(),
             ..Default::default()
         }
     }
@@ -1869,9 +1865,6 @@ impl TaskReportsArgs {
         }
         if !request.latest {
             command.push_str(" --history");
-        }
-        if request.page_size != 0 {
-            command.push_str(&format!(" --page-size={}", request.page_size));
         }
         command
     }

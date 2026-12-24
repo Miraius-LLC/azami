@@ -1368,8 +1368,7 @@ const READ: &[&str] = &[
     "--team",
     TEAM,
     "task:matrix-task",
-    "--page-size",
-    "50",
+    "--history",
 ];
 
 fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
@@ -6002,7 +6001,9 @@ async fn check_message_reads(database: Option<&str>) {
 
 async fn check_latest_message(fixture: &Fixture, binary: &Path) {
     let (oldest, _) = seed_message(fixture, binary).await;
-    let (middle, _) = seed_message(fixture, binary).await;
+    for _ in 0..19 {
+        seed_message(fixture, binary).await;
+    }
     let (latest, _) = seed_message(fixture, binary).await;
     let read = ["message", "read"];
     let exact = ["message", "read", &oldest, "--team", TEAM];
@@ -6039,14 +6040,18 @@ async fn check_latest_message(fixture: &Fixture, binary: &Path) {
             .exists()
     );
 
-    let history = ["message", "read", "--history", "--page-size", "2"];
+    let history = ["message", "read", "--history"];
     let first = successful_member(fixture, binary, REVIEW_PANE, &history, None).await;
     let messages = first["result"]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
+    assert_eq!(messages.len(), 20);
     assert_eq!(messages[0]["message_id"], latest);
-    assert_eq!(messages[1]["message_id"], middle);
+    assert!(
+        messages
+            .iter()
+            .all(|message| message["message_id"] != oldest)
+    );
     let token = first["result"]["next_page_token"].as_str().unwrap();
-    let next = ["message", "read", "--page-size", "2", "--page-token", token];
+    let next = ["message", "read", "--page-token", token];
     let older = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;
     assert_eq!(older["result"]["messages"][0]["message_id"], oldest);
     let repeated = successful_member(fixture, binary, REVIEW_PANE, &next, None).await;

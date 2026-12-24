@@ -43,7 +43,6 @@ pub enum Role {
 #[derive(Subcommand)]
 pub enum SkillsCommand {
     /// Install or update both role skills in standard personal folders.
-    #[command(aliases = ["add", "update"])]
     Install {
         #[arg(long, value_enum)]
         agent: Option<Agent>,
@@ -51,7 +50,6 @@ pub enum SkillsCommand {
     /// Inspect bundled and installed skill revisions without changes.
     Show,
     /// Remove unchanged owned skills, preserving local edits.
-    #[command(alias = "remove")]
     Uninstall {
         #[arg(long, value_enum)]
         agent: Option<Agent>,

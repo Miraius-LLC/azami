@@ -119,27 +119,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                         template.push_str(&format!("  {name:<12} {verbs}\n"));
                     }
                 }
-            } else if matches!(name.as_str(), "hooks" | "skills" | "plugin") {
-                template.push_str(&format!("\n\n{commands}:\n"));
-                let mut children: Vec<_> = command
-                    .get_subcommands()
-                    .filter(|child| !child.is_hide_set())
-                    .collect();
-                children.sort_by_key(|child| (child.get_display_order(), child.get_name()));
-                for child in children {
-                    let aliases = child.get_all_aliases().collect::<Vec<_>>();
-                    let name = child.get_name();
-                    let title = if aliases.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{name} ({})", aliases.join(", "))
-                    };
-                    if let Some(about) = child.get_about() {
-                        template.push_str(&format!("  {title:<24} {about}\n"));
-                    } else {
-                        template.push_str(&format!("  {title}\n"));
-                    }
-                }
             } else {
                 template.push_str(&format!("\n\n{commands}:\n{{subcommands}}"));
             }
@@ -284,8 +263,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             Some("MESSAGE") if parent == Some("message") && name == "read" => "message-id",
             Some("ROLE[@LABEL]") if id == "entries" => "add",
-            _ if id == "page_size" && parent == Some("team") => "team-page-size",
-            _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if parent == Some("member") && name == "move" && id == "command_id" => {
                 "member-move-command-id"
             }
@@ -352,42 +329,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installation_aliases_share_canonical_actions_and_help_rows() {
+    fn installation_help_lists_canonical_actions() {
         for language in [Language::English, Language::Japanese] {
             let cli = command(language);
             for object in ["hooks", "skills", "plugin"] {
-                for (alias, canonical) in [
-                    ("add", "install"),
-                    ("update", "install"),
-                    ("remove", "uninstall"),
-                ] {
-                    let parsed = cli
-                        .clone()
-                        .try_get_matches_from(
-                            ["azami", object, alias]
-                                .into_iter()
-                                .chain((object == "plugin").then_some("fixture")),
-                        )
-                        .unwrap();
-                    assert_eq!(
-                        parsed.subcommand_matches(object).unwrap().subcommand_name(),
-                        Some(canonical)
-                    );
-                }
-                assert!(
-                    cli.clone()
-                        .try_get_matches_from(
-                            ["azami", object, "delete"]
-                                .into_iter()
-                                .chain((object == "plugin").then_some("fixture")),
-                        )
-                        .is_err()
-                );
                 let help = topic(language, Some(object));
-                for row in ["install (add, update)", "uninstall (remove)"] {
+                for row in ["install", "uninstall"] {
                     assert_eq!(
                         help.lines()
-                            .filter(|line| line.trim_start().starts_with(row))
+                            .filter(|line| line.split_whitespace().next() == Some(row))
                             .count(),
                         1,
                         "{help}"

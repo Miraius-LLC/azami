@@ -245,7 +245,7 @@ fn wait_body<'a>(
     });
     let read_command = oversized.then(|| {
         format!(
-            "azami task read {} --team={} --page-size=1 --page-token={}",
+            "azami task read {} --team={} --page-token={}",
             quote_shell_word(&matched.task_id),
             quote_shell_word(team),
             matched.previous_sequence
