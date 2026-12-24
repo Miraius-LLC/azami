@@ -2,7 +2,6 @@
 
 #[path = "../../../../support/mock_model/codex.rs"]
 mod responses;
-pub use responses::trust_fixture_hook;
 
 use crate::real::{ConversationInput, ModelState, completed_lines, rollout_files};
 use axum::{
@@ -91,6 +90,86 @@ supports_websockets = false
         .env("CODEX_HOME", profile)
         .env("OPENAI_API_KEY", "local-fixture")
         .current_dir(project);
+    Ok(())
+}
+
+pub async fn trust_fixture_hook(
+    mut command: tokio::process::Command,
+    cwd: &std::path::Path,
+    profile: &std::path::Path,
+    deadline: tokio::time::Instant,
+) -> std::io::Result<()> {
+    use std::{fs, io, io::Write as _, process::Stdio};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::timeout_at;
+
+    let mut server = command
+        .args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = server
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing App Server stdin"))?;
+    let mut lines = BufReader::new(
+        server
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("missing App Server stdout"))?,
+    )
+    .lines();
+    let requests = [
+        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"fixture","version":"1"},"capabilities":{"experimentalApi":true}}}),
+        json!({"method":"initialized"}),
+        json!({"id":2,"method":"hooks/list","params":{"cwds":[cwd.canonicalize()?]}}),
+    ];
+    timeout_at(deadline, async {
+        for request in requests {
+            input.write_all(format!("{request}\n").as_bytes()).await?;
+            let Some(id) = request.get("id") else {
+                continue;
+            };
+            let reply = loop {
+                let line = lines
+                    .next_line()
+                    .await?
+                    .ok_or_else(|| io::Error::other("fixture App Server closed"))?;
+                let reply: Value = serde_json::from_str(&line)?;
+                if reply["id"] == *id {
+                    break reply;
+                }
+            };
+            if reply.get("error").is_some() {
+                return Err(io::Error::other(format!(
+                    "fixture hook request failed: {reply}"
+                )));
+            }
+            if *id == 2 {
+                let Some([hook]) = reply["result"]["data"][0]["hooks"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                else {
+                    return Err(io::Error::other(
+                        "expected one hook in the disposable profile",
+                    ));
+                };
+                let mut config = fs::OpenOptions::new()
+                    .append(true)
+                    .open(profile.join("config.toml"))?;
+                writeln!(
+                    config,
+                    "\n[hooks.state.{}]\ntrusted_hash = {}",
+                    hook["key"], hook["currentHash"]
+                )?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)??;
+    server.kill().await?;
     Ok(())
 }
 
