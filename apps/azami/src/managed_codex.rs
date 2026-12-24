@@ -3,28 +3,28 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::{DirBuilder, File},
-    io::{self, Read as _, Seek as _, SeekFrom, Write as _},
+    io::{self, Write as _},
     os::{
         fd::OwnedFd,
         unix::{
             ffi::OsStrExt as _,
             fs::{DirBuilderExt as _, OpenOptionsExt as _},
             net::UnixStream,
-            process::CommandExt as _,
+            process::{CommandExt as _, ExitStatusExt as _},
         },
     },
     path::{Path, PathBuf},
-    process::{ExitCode, Stdio},
+    process::{ExitCode, ExitStatus, Stdio},
 };
 
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::AsyncReadExt as _,
     process::Command,
     signal::unix::{SignalKind, signal},
-    time::{Instant, timeout_at},
+    time::{Instant, sleep_until},
 };
 
 use crate::managed_claude::{LaunchError, Terminal};
@@ -33,7 +33,8 @@ const OWNER: &str = "--azami-codex-owner";
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 const SERVER_LOG: &str = "app-server.stderr.log";
-const DIAGNOSTIC_BYTES: u64 = 4096;
+const STARTUP_LOG: &str = "app-server-startup.stderr.log";
+const RUNNING_LOG: &str = "app-server-running.stderr.log";
 
 pub(crate) async fn run(
     arguments: Vec<OsString>,
@@ -132,23 +133,25 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
     })();
     let _ = kill_process_group(group, Signal::KILL);
     let status = guardian.wait();
-    let mut diagnostic = String::new();
-    if status.as_ref().is_ok_and(|status| !status.success()) {
-        let _ = owner.take(DIAGNOSTIC_BYTES).read_to_string(&mut diagnostic);
-    }
+    let restored = terminal.restore();
+    let diagnostic = owns_directory
+        .then(|| retain_diagnostic(directory))
+        .flatten();
     if owns_directory {
         remove_listener(directory);
     }
-    let restored = terminal.restore();
     result?;
     restored?;
     let status = status?;
-    if !status.success() {
+    if !status.success() || diagnostic.is_some() {
         restore_tui_modes();
-        if diagnostic.is_empty() {
-            diagnostic = format!("The dedicated Codex launch exited with {status}");
-        }
-        return Err(io::Error::other(diagnostic).into());
+        let message = match diagnostic {
+            Some((stage, path)) => format!(
+                "Codex App Server failed {stage} ({status}). Check the Codex configuration, then run the launch command again. Diagnostic: {path:?}"
+            ),
+            None => format!("The dedicated Codex launch exited with {status}"),
+        };
+        return Err(io::Error::other(message).into());
     }
     Ok(())
 }
@@ -200,7 +203,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
         .build()
         .and_then(|runtime| runtime.block_on(guard(&directory, &input, args)));
     Some(match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(_) => ExitCode::FAILURE,
     })
 }
@@ -209,11 +212,11 @@ async fn guard(
     directory: &Path,
     input: &Path,
     arguments: impl Iterator<Item = OsString>,
-) -> io::Result<()> {
+) -> io::Result<ExitCode> {
     let mut closed = signal(SignalKind::hangup())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut child_changed = signal(SignalKind::child())?;
-    let control = UnixStream::from(rustix::io::dup(io::stdin())?);
+    let control = UnixStream::from(rustix::io::fcntl_dupfd_cloexec(io::stdin(), 3)?);
     control.set_nonblocking(true)?;
     let mut owner = tokio::net::UnixStream::from_std(control)?;
     match owner.read_u8().await {
@@ -226,7 +229,7 @@ async fn guard(
             {
                 let _ = std::fs::remove_dir(directory);
             }
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
         _ => return Err(io::ErrorKind::InvalidData.into()),
     }
@@ -248,32 +251,25 @@ async fn guard(
             .create_new(true)
             .mode(0o600)
             .open(directory.join(SERVER_LOG))?;
-        let child = server.insert(
-            Command::new("codex")
-                .args(["app-server", "--listen", &address])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(diagnostics)
-                .kill_on_drop(true)
-                .spawn()
-                .map_err(|error| {
-                    app_server_failure(directory, format!("could not start: {error}"))
-                })?,
-        );
-        timeout_at(deadline, async {
-            while !socket.exists() {
-                if let Some(status) = child.try_wait()? {
-                    return Err(app_server_failure(
-                        directory,
-                        format!("exited with {status}"),
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(15)).await;
+        let Ok(child) = Command::new("codex")
+            .args(["app-server", "--listen", &address])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(diagnostics)
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            return app_server_exit(directory, STARTUP_LOG, None);
+        };
+        let child = server.insert(child);
+        while !socket.exists() {
+            let status = child.try_wait()?;
+            let now = Instant::now();
+            if status.is_some() || now >= deadline {
+                return app_server_exit(directory, STARTUP_LOG, status);
             }
-            Ok(())
-        })
-        .await
-        .map_err(|_| app_server_failure(directory, "did not publish its listener"))??;
+            sleep_until((now + Duration::from_millis(15)).min(deadline)).await;
+        }
         let display = tui.insert(
             Command::new("codex")
                 .args(["--remote", &address])
@@ -296,8 +292,8 @@ async fn guard(
         loop {
             tokio::select! {
                 biased;
-                status = child.wait() => return Err(app_server_failure(directory, format!("exited with {}", status?))),
-                status = display.wait() => return status?.success().then_some(()).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
+                status = child.wait() => return app_server_exit(directory, RUNNING_LOG, Some(status?)),
+                status = display.wait() => return status?.success().then_some(ExitCode::SUCCESS).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
                 _ = child_changed.recv() => {
                     let status = rustix::io::retry_on_intr(|| {
                         waitid(WaitId::Pid(display_pid), WaitIdOptions::STOPPED | WaitIdOptions::NOHANG)
@@ -314,9 +310,9 @@ async fn guard(
     };
     let (result, owner_lost) = tokio::select! {
         biased;
-        _ = owner.read_u8() => (Ok(()), true),
-        _ = closed.recv() => (Ok(()), true),
-        _ = terminated.recv() => (Ok(()), true),
+        _ = owner.read_u8() => (Ok(ExitCode::SUCCESS), true),
+        _ = closed.recv() => (Ok(ExitCode::SUCCESS), true),
+        _ = terminated.recv() => (Ok(ExitCode::SUCCESS), true),
         result = run => (result, false),
     };
     for child in [&mut tui, &mut server]
@@ -337,42 +333,45 @@ async fn guard(
         // Only the private launch group is affected. The outer command may
         // already be gone, so the guardian also handles remaining descendants.
         let _ = kill_process_group(getpgrp(), Signal::KILL);
-    } else if let Err(error) = &result {
-        // Only the owner prints the diagnostic, after reclaiming the terminal.
-        let _ = owner.write_all(error.to_string().as_bytes()).await;
     }
     result
 }
 
-fn app_server_failure(directory: &Path, status: impl std::fmt::Display) -> io::Error {
-    let mut message = format!("Codex App Server {status}.");
-    if let Ok(detail) = app_server_detail(directory)
-        && !detail.is_empty()
-    {
-        message.push(' ');
-        message.push_str(&detail);
-    }
-    message.push_str(" Check the Codex configuration, then run the launch command again.");
-    io::Error::other(message)
+fn app_server_exit(
+    directory: &Path,
+    log: &str,
+    status: Option<ExitStatus>,
+) -> io::Result<ExitCode> {
+    std::fs::rename(directory.join(SERVER_LOG), directory.join(log))?;
+    let code = status
+        .and_then(|status| {
+            status
+                .code()
+                .or_else(|| status.signal().map(|signal| 128 + signal))
+        })
+        .and_then(|code| u8::try_from(code).ok());
+    Ok(ExitCode::from(code.unwrap_or(1)))
 }
 
-fn app_server_detail(directory: &Path) -> io::Result<String> {
-    let mut log = File::open(directory.join(SERVER_LOG))?;
-    let offset = log.metadata()?.len().saturating_sub(DIAGNOSTIC_BYTES);
-    log.seek(SeekFrom::Start(offset))?;
-    let mut bytes = Vec::new();
-    log.take(DIAGNOSTIC_BYTES).read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(240)
-        .collect())
+fn retain_diagnostic(directory: &Path) -> Option<(&'static str, PathBuf)> {
+    [
+        (STARTUP_LOG, "during startup"),
+        (RUNNING_LOG, "while Codex was running"),
+    ]
+    .into_iter()
+    .find_map(|(name, stage)| {
+        let path = directory.join(name);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return None;
+        }
+        // The Herdr launch directory is reused for this pane.
+        let saved =
+            directory.with_extension(format!("{}.stderr.log", uuid::Uuid::new_v4().simple()));
+        Some((
+            stage,
+            std::fs::rename(&path, &saved).map_or(path, |()| saved),
+        ))
+    })
 }
 
 fn restore_tui_modes() {

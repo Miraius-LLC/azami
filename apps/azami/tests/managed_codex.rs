@@ -3,7 +3,7 @@
 use std::{
     fs,
     io::{self, Read as _},
-    os::unix::{net::UnixListener, process::CommandExt as _},
+    os::unix::{fs::PermissionsExt as _, net::UnixListener, process::CommandExt as _},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -24,6 +24,8 @@ use tokio::signal::unix::{Signal as ChildChanges, SignalKind, signal};
 #[allow(dead_code)]
 mod pairing_terminal;
 
+const FIXTURE_SECRET: &str = "fixture-only credential = pretend-app-server-secret";
+
 #[test]
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for stop in ["group", "cooperative", "tui"] {
@@ -33,6 +35,8 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
         terminal.wait_output(&mut supervisor, "Fixture launcher resumed");
         terminal.send(b"x");
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
+        let listener = fs::read_to_string(directory.path().join("listener")).unwrap();
+        assert!(!Path::new(listener.trim()).parent().unwrap().exists());
         assert!(
             pairing_terminal::finish_with(supervisor, |until| {
                 terminal.read_output(&mut Vec::new(), until);
@@ -51,21 +55,28 @@ fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
         let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_FAILURE", failure);
         if failure == "resume" {
             let before = terminal.wait_output(&mut supervisor, "Fixture failing TUI ready");
-            assert!(
-                !before.contains("invalid fixture configuration"),
-                "{before}"
-            );
+            assert!(!before.contains(FIXTURE_SECRET), "{before}");
             fs::write(directory.path().join("fail"), []).unwrap();
         }
         let output = terminal.wait_output(&mut supervisor, "Fixture launcher failed and restored");
         assert!(output.contains("exit status: 43"), "{output}");
-        assert!(output.contains("invalid fixture configuration"), "{output}");
+        assert!(!output.contains(FIXTURE_SECRET), "{output}");
         assert!(output.contains("Check the Codex configuration"), "{output}");
+        let diagnostic = output
+            .split_once("Diagnostic: \"")
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .map(|(file, _)| Path::new(file))
+            .unwrap_or_else(|| panic!("missing diagnostic path: {output}"));
         assert_eq!(
-            output.matches("invalid fixture configuration").count(),
-            1,
-            "{output}"
+            fs::metadata(diagnostic).unwrap().permissions().mode() & 0o777,
+            0o600
         );
+        assert!(
+            fs::read_to_string(diagnostic)
+                .unwrap()
+                .contains(FIXTURE_SECRET)
+        );
+        fs::remove_file(diagnostic).unwrap();
         assert!(pairing_terminal::finish(supervisor).status.success());
     }
 }
@@ -145,10 +156,17 @@ async fn codex_fixture_supervisor() {
                 Path::new("ready").exists().then_some(())
             });
             job.codex = Some(tcgetpgrp(&tty).unwrap());
+            job.descendant = Some(wait_for("separate TUI descendant", || {
+                Pid::from_raw(fs::read_to_string("descendant").ok()?.parse().ok()?)
+            }));
             println!("Fixture failing TUI ready");
         }
         assert!(!job.exit_status().success());
         assert_eq!(modes(), original);
+        if let Some(pid) = job.descendant {
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.as_raw_nonzero().get()), None)
+                .expect("the TUI descendant must still exist after the launcher returns");
+        }
         println!("Fixture launcher failed and restored");
         return;
     }
@@ -199,11 +217,13 @@ fn codex_fixture_process() {
     match std::env::var("FIXTURE_MODE").as_deref() {
         Ok("app-server") => {
             let failure = std::env::var("FIXTURE_FAILURE").ok();
+            let address = std::env::var("FIXTURE_ADDRESS").unwrap();
+            let path = address.strip_prefix("unix://").unwrap();
+            fs::write("listener", path).unwrap();
             if failure.as_deref() == Some("fresh") {
                 fail_app_server();
             }
-            let address = std::env::var("FIXTURE_ADDRESS").unwrap();
-            let _listener = UnixListener::bind(address.strip_prefix("unix://").unwrap()).unwrap();
+            let _listener = UnixListener::bind(path).unwrap();
             if failure.as_deref() == Some("resume") {
                 wait_for("App Server failure request", || {
                     Path::new("fail").exists().then_some(())
@@ -220,6 +240,20 @@ fn codex_fixture_process() {
             let mut raw = original.clone();
             raw.make_raw();
             tcsetattr(&tty, OptionalActions::Now, &raw).unwrap();
+            let descendant = if std::env::var("FIXTURE_FAILURE").as_deref() == Ok("resume") {
+                let child = Command::new("/bin/sleep")
+                    .arg("30")
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                fs::write("descendant", child.id().to_string()).unwrap();
+                Some(child)
+            } else {
+                None
+            };
             fs::write("ready", std::process::id().to_string()).unwrap();
 
             if std::env::var("FIXTURE_STOP").as_deref() == Ok("cooperative") {
@@ -234,13 +268,16 @@ fn codex_fixture_process() {
             tty.read_exact(&mut key).unwrap();
             assert_eq!(key, *b"x");
             tcsetattr(&tty, OptionalActions::Now, &original).unwrap();
+            if let Some(mut child) = descendant {
+                child.wait().unwrap();
+            }
         }
         _ => {}
     }
 }
 
 fn fail_app_server() -> ! {
-    eprintln!("invalid fixture configuration");
+    eprintln!("{FIXTURE_SECRET}");
     std::process::exit(43)
 }
 
@@ -271,6 +308,7 @@ struct FixtureJob {
     child: Child,
     launcher: Pid,
     codex: Option<Pid>,
+    descendant: Option<Pid>,
     exited: bool,
 }
 
@@ -281,6 +319,7 @@ impl FixtureJob {
             child,
             launcher,
             codex: None,
+            descendant: None,
             exited: false,
         }
     }
@@ -326,6 +365,9 @@ impl FixtureJob {
 
 impl Drop for FixtureJob {
     fn drop(&mut self) {
+        if let Some(descendant) = self.descendant {
+            let _ = kill_process(descendant, Signal::KILL);
+        }
         if !self.exited {
             if let Some(group) = self.codex {
                 let _ = kill_process_group(group, Signal::KILL);
