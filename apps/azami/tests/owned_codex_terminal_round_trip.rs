@@ -1,6 +1,8 @@
 //! Opt-in macOS acceptance using the real Codex CLI and a local Responses endpoint.
 #![cfg(target_os = "macos")]
 
+#[path = "../../../tests/support/mock_model/codex.rs"]
+mod codex_model;
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
@@ -167,7 +169,6 @@ async fn response(
         *busy.first_task_tool_call.lock().unwrap() = Some(id.clone());
         eprintln!("The model requested the first Task inbox command");
     }
-    let mut response = json!({"id": id, "object": "response", "model": "gpt-6-sol", "output": []});
     let item = match command {
         _ if list_reopened_task => {
             json!({
@@ -178,32 +179,10 @@ async fn response(
                 "arguments":"{}"
             })
         }
-        Some(cmd) => json!({"type":"function_call", "name":"exec_command", "call_id":id,
-            "arguments":json!({"cmd":cmd, "login":false, "yield_time_ms":1000}).to_string()}),
-        None => json!({"type":"message", "role":"assistant", "id":id,
-            "content":[{"type":"output_text", "text":"Fixture complete."}]}),
+        Some(cmd) => codex_model::tool(&id, &cmd, 1000),
+        None => codex_model::text(&id, "Fixture complete."),
     };
-    let created = json!({"type":"response.created", "response":response});
-    response["status"] = json!("completed");
-    response["usage"] = json!({"input_tokens":1, "output_tokens":2, "total_tokens":3});
-    let events = [
-        created,
-        json!({"type":"response.output_item.done", "item":item}),
-        json!({"type":"response.completed", "response":response}),
-    ];
-    let body = events
-        .iter()
-        .map(|event| {
-            format!(
-                "event: {}\ndata: {event}\n\n",
-                event["type"].as_str().unwrap()
-            )
-        })
-        .collect::<String>();
-    Response::builder()
-        .header("content-type", "text/event-stream")
-        .body(Body::from(body))
-        .unwrap()
+    codex_model::response(&id, "gpt-6-sol", item)
 }
 
 async fn until<T>(label: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
