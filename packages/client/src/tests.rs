@@ -1050,11 +1050,8 @@ async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() 
 }
 
 #[tokio::test]
-async fn role_addition_stops_before_dispatch_on_an_old_server() {
-    use super::{ApplySeatingPlanRequest, ReadPickerViewRequest};
-    use azami_protocol::azami::v1::{
-        FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
-    };
+async fn role_addition_stops_if_the_server_cannot_prepare_seating() {
+    use super::formation_entry::{Intent, PrepareFormationEntryRequest};
 
     let calls = Arc::new(AtomicUsize::default());
     let unexpected = |State(calls): State<Arc<AtomicUsize>>| async move {
@@ -1064,58 +1061,51 @@ async fn role_addition_stops_before_dispatch_on_an_old_server() {
     let server = TestServer::start(
         Router::new()
             .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                "/azami.v1.WorkerService/PrepareFormationEntry",
                 post(|| async {
-                    protobuf(&HandshakeResponse {
-                        peer: PeerCompatibility {
-                            minimum_supported_version: 1,
-                            version: 1,
-                            capabilities: vec![azami_protocol::PICKER_VIEW_CAPABILITY.into()],
-                            ..Default::default()
-                        }
-                        .into(),
-                        outcome: Some(Outcome::NegotiatedVersion(1)),
-                        ..Default::default()
-                    })
+                    (
+                        StatusCode::NOT_IMPLEMENTED,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"code":"unimplemented","message":"Preparation unavailable"}"#,
+                    )
                 }),
             )
-            .route(
-                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-                post(unexpected),
-            )
-            .route(
-                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
-                post(unexpected),
-            )
+            .fallback(post(unexpected))
             .with_state(Arc::clone(&calls)),
     )
     .await;
-    let client = client(&server.origin);
-    let intent = Some(br#"[3,"member-add","team",[]]"#.to_vec());
-    assert_eq!(
-        client
-            .read_picker_view(ReadPickerViewRequest {
-                seating_intent: intent.clone(),
-                ..Default::default()
-            })
-            .await,
-        Err(ClientError::RoleAdditionUnsupported)
-    );
-    assert_eq!(
-        client
-            .apply_seating_plan(ApplySeatingPlanRequest {
-                seating_intent: intent,
-                ..Default::default()
-            })
-            .await,
-        Err(ClientError::RoleAdditionUnsupported)
-    );
+    let intent = Intent::MemberSeating(br#"[3,"member-add","team",[]]"#);
+    let worker = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Worker("fixture-credential".into()),
+    )
+    .unwrap();
+    let result = worker
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: "team".into(),
+            pane_id: "lead-pane".into(),
+            session_id: "lead-session".into(),
+            command_id: "add-role".into(),
+            payload_digest: intent.payload_digest().to_vec(),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(result, Err(ClientError::ProtocolIncompatible)));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
 async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
-    use azami_protocol::azami::v1::FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
+    use super::formation_entry::{
+        ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, Intent,
+        PrepareFormationEntryRequest, PrepareFormationEntryResponse,
+        execute_formation_entry_request::Command,
+        execute_formation_entry_response::Result as Reply,
+    };
+    use azami_protocol::{FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER};
 
     use super::{
         ApplySeatingPlanRequest, ApplySeatingPlanResponse, SeatAdd, SeatTarget, SeatingChange,
@@ -1142,23 +1132,58 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
             .into(),
             ..Default::default()
         }],
+        seating_intent: Some(
+            br#"[2,[["reviewer","reviewer-member","pane-fixture"]],[],[]]"#.to_vec(),
+        ),
+        ..Default::default()
+    };
+    let intent = Intent::MemberSeating(request.seating_intent.as_deref().unwrap());
+    let preparation = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: request.run_id.clone(),
+        pane_id: "lead-pane".into(),
+        session_id: "lead-session".into(),
+        command_id: request.command_id.clone(),
+        payload_digest: intent.payload_digest().to_vec(),
         ..Default::default()
     };
     let calls = Arc::new(AtomicUsize::default());
     let server = TestServer::start(
         Router::new()
             .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|| async { handshake_response(1, 1, 1) }),
+                "/azami.v1.WorkerService/PrepareFormationEntry",
+                post({
+                    let expected = preparation.clone();
+                    move |headers: HeaderMap, body: Bytes| {
+                        let expected = expected.clone();
+                        async move {
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                            assert_eq!(PrepareFormationEntryRequest::decode(&mut body.as_ref()).unwrap(), expected);
+                            let mut response = protobuf(&PrepareFormationEntryResponse {
+                                version: 1,
+                                capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                                ..Default::default()
+                            });
+                            response.headers_mut().insert(FORMATION_PREPARATION_HEADER, "fixture-proof".parse().unwrap());
+                            response
+                        }
+                    }
+                }),
             )
             .route(
-                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+                "/azami.v1.WorkerService/ExecuteFormationEntry",
                 post({
                     let expected = request.clone();
                     let calls = Arc::clone(&calls);
                     move |headers: HeaderMap, bytes: Bytes| async move {
                         assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
-                        let request = ApplySeatingPlanRequest::decode(&mut bytes.as_ref()).unwrap();
+                        assert_eq!(headers[FORMATION_PREPARATION_HEADER], "fixture-proof");
+                        let request = ExecuteFormationEntryRequest::decode(&mut bytes.as_ref()).unwrap();
+                        let Some(Command::ApplySeating(request)) = request.command else {
+                            panic!("expected prepared seating");
+                        };
+                        let request = *request;
                         calls.fetch_add(1, Ordering::Relaxed);
                         if request.seating_plan_revision != expected.seating_plan_revision {
                             assert_eq!(request.command_id, expected.command_id);
@@ -1170,8 +1195,11 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
                                 .into_response();
                         }
                         assert_eq!(request, expected);
-                        protobuf(&ApplySeatingPlanResponse {
-                            run_id: request.run_id,
+                        protobuf(&ExecuteFormationEntryResponse {
+                            result: Some(Reply::AppliedSeating(Box::new(ApplySeatingPlanResponse {
+                                run_id: request.run_id,
+                                ..Default::default()
+                            }))),
                             ..Default::default()
                         })
                     }
@@ -1180,18 +1208,33 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
     )
     .await;
 
-    let client = client(&server.origin);
-    let result = client.apply_seating_plan(request.clone()).await.unwrap();
+    let apply = async |request: ApplySeatingPlanRequest| {
+        Client::new(
+            &server.origin,
+            5_000,
+            Credential::Worker("fixture-credential".into()),
+        )
+        .unwrap()
+        .prepare_formation_entry(preparation.clone())
+        .await
+        .unwrap()
+        .unwrap()
+        .execute(request.into())
+        .await
+    };
+    let result = apply(request.clone()).await.unwrap();
+    let Reply::AppliedSeating(result) = result else {
+        panic!("expected seating result");
+    };
     assert_eq!(result.run_id, "run-fixture");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-    let conflict = client
-        .apply_seating_plan(ApplySeatingPlanRequest {
-            seating_plan_revision: "different-seating-revision".into(),
-            ..request
-        })
-        .await
-        .unwrap_err();
+    let conflict = apply(ApplySeatingPlanRequest {
+        seating_plan_revision: "different-seating-revision".into(),
+        ..request
+    })
+    .await
+    .unwrap_err();
     assert_eq!(conflict.code(), "ledger_command_conflict");
     assert_eq!(conflict.exit_code(), 5);
     assert!(!conflict.retry_safe());
