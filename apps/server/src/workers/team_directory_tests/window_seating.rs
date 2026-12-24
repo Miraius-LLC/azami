@@ -904,6 +904,7 @@ async fn exercise_observed_rebind(url: &str) {
 
     Fixture::with_database(url).await.run(async |fixture| {
     let transport = &fixture.transport;
+    let sweep_at = tokio::time::Instant::now() + transport.connections.lease_timeout;
     transport.connections.connect(
         "node",
         "generation",
@@ -1305,7 +1306,8 @@ async fn exercise_observed_rebind(url: &str) {
     assert_eq!(store.record_direct_start(
         &digest("10000012"), "node", "cleared", (&fixture.origin, &worker_digest), |_| Some(cleared.into()),
     ).await.unwrap(), Some((waiting_delivery.clone(), true)));
-    let sweep = || fixture.transport.sweep_disconnected_messages(tokio::time::Instant::now());
+    assert_eq!(transport.connections.workers_with_direct_lease(sweep_at), Some(vec!["node".into()]));
+    let sweep = || transport.sweep_disconnected_messages(sweep_at);
     let notices = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
     sweep().await;
     assert_eq!(notices(&stalled_delivery).await.unwrap(), 0);
