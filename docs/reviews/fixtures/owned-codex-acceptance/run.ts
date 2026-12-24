@@ -67,7 +67,6 @@ function init(base: string): string {
       'database_url = "sqlite://ledger.db?mode=rwc"',
       'tls_cert = "cert.pem"',
       'tls_key = "key.pem"',
-      'tls_ca = "ca.pem"',
       "[enrollment_admin]",
       `runtime_directory = ${JSON.stringify(join(root, "admin"))}`,
       `https_origin = "https://localhost:${api.port}"`,
@@ -121,7 +120,7 @@ async function checkServer(root: string, binary: string) {
   try {
     const deadline = performance.now() + 15_000;
     while (performance.now() < deadline && server.exitCode === null) {
-      const ready = await Bun.spawn([binary, "server", "check-ready", "--config", "server.toml"], {
+      const ready = await Bun.spawn([binary, "server", "show", "--config", "server.toml"], {
         cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore",
       }).exited;
       if (ready === 0 && existsSync(join(root, "ledger.db"))) {

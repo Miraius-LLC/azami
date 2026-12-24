@@ -382,41 +382,14 @@ impl WorkerTransport {
         self
     }
 
-    pub(crate) async fn enrolled_operator(
-        &self,
-        headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
-    ) -> Result<RunPrincipal, MemberAuthFailure> {
-        let origin = extensions
-            .get::<RequestOrigin>()
-            .ok_or(MemberAuthFailure::Rejected)?;
-        let token = crate::bearer_token(headers).ok_or(MemberAuthFailure::Rejected)?;
-        let credential = digest(token);
-        if self
-            .storage
-            .authenticate_enrolled_client(&origin.0, &credential)
-            .await
-            == Ok(true)
-        {
-            Ok(RunPrincipal::deployment_operator())
-        } else {
-            Err(MemberAuthFailure::Rejected)
-        }
-    }
-
     pub(crate) async fn context_principal(
         &self,
         headers: &HeaderMap,
-        extensions: &axum::http::Extensions,
         allow_ended: bool,
     ) -> Result<RunPrincipal, MemberAuthFailure> {
         match self.authenticate_member(headers, allow_ended).await {
-            Err(MemberAuthFailure::Rejected) => {
-                match crate::bearer_principal(self.hashes, headers) {
-                    Ok(principal) => Ok(principal),
-                    Err(_) => self.enrolled_operator(headers, extensions).await,
-                }
-            }
+            Err(MemberAuthFailure::Rejected) => crate::bearer_principal(self.hashes, headers)
+                .map_err(|_| MemberAuthFailure::Rejected),
             outcome => outcome,
         }
     }
@@ -460,13 +433,13 @@ impl WorkerTransport {
         origin: &str,
         node: &str,
         authority: &[u8; 32],
-    ) -> Result<bool, azami_storage::LedgerError> {
+    ) -> Result<Option<Vec<azami_storage::CoordinatorTeam>>, azami_storage::LedgerError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
             .revoke_worker_as_bootstrap(node, origin, authority)
             .await?;
-        if changed {
+        if changed.is_some() {
             let _observations = self.connections.create_observations.write().await;
             let gate = self.connections.authorization_gate(node);
             let _gate = gate.lock().await;
@@ -776,7 +749,7 @@ impl HandshakeService for WorkerTransport {
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.
-                self.context_principal(ctx.headers(), ctx.extensions(), true)
+                self.context_principal(ctx.headers(), true)
                     .await
                     .map_err(MemberAuthFailure::rpc_error)?;
             }

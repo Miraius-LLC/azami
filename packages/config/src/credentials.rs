@@ -95,32 +95,10 @@ pub enum RemovalStatus {
     Unconfirmed,
 }
 
-impl RemovalStatus {
-    fn from_result<T, E>(result: Result<T, E>) -> Self {
-        if result.is_ok() {
-            Self::Cleared
-        } else {
-            Self::Unconfirmed
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct ClientCredentialSave {
     pub source: CredentialSource,
     pub protected_file_cleanup: Option<RemovalStatus>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct CredentialRemoval {
-    pub keyring: RemovalStatus,
-    pub protected_file: RemovalStatus,
-}
-
-impl CredentialRemoval {
-    pub fn confirmed(self) -> bool {
-        self.keyring == RemovalStatus::Cleared && self.protected_file == RemovalStatus::Cleared
-    }
 }
 
 impl CredentialSource {
@@ -864,20 +842,6 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         Ok(ClientCredentialSave {
             source,
             protected_file_cleanup,
-        })
-    }
-
-    /// Forget both stored forms of the Client credential without reading its value.
-    pub fn forget_client(&self, origin: &str) -> Result<CredentialRemoval, CredentialError> {
-        require_protected_storage()?;
-        let target = CredentialTarget::new(origin, CredentialScope::Client)?;
-        let keyring = self.keyring.forget(&target);
-        let protected_file = self
-            .forget_file(&target, None)
-            .unwrap_or(RemovalStatus::Unconfirmed);
-        Ok(CredentialRemoval {
-            keyring: RemovalStatus::from_result(keyring),
-            protected_file,
         })
     }
 

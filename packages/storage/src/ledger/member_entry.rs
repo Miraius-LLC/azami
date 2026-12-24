@@ -229,23 +229,6 @@ impl Storage {
     }
 }
 
-impl Storage {
-    /// Resolve an Operator's target after the caller authorizes its Team.
-    ///
-    /// # Errors
-    /// Rejects unavailable or ambiguous references and Ledger read failures.
-    pub async fn resolve_task_reference(
-        &self,
-        team: &RunId,
-        task: String,
-    ) -> Result<String, LedgerError> {
-        let mut read = self.begin_ledger_read().await?;
-        let resolved = resolve_task_targets(&mut read.0, team, &[task]).await;
-        read.finish(resolved.map(|mut resolved| resolved.targets.remove(0)))
-            .await
-    }
-}
-
 struct ResolvedTaskTargets {
     targets: Vec<String>,
     abbreviated: Vec<String>,
@@ -401,7 +384,6 @@ async fn read_placements(
         for role in run.effective_roles() {
             if run.is_ended()
                 && !(query.allow_ended_coordinator
-                    && run.has_late_delivery_receipts()
                     && role.id == run.start_facts().definition.coordinator)
             {
                 continue;
@@ -832,7 +814,6 @@ fn check_member_read_placement(
     if scope.proof_access.is_some()
         && if projection.is_ended() {
             seat.role != projection.start_facts().definition.coordinator
-                || !projection.has_late_delivery_receipts()
         } else {
             projection.effective_roles().any(|role| {
                 role.id != seat.role

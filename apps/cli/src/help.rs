@@ -45,7 +45,6 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("hooks"),
         PossibleValue::new("config"),
         PossibleValue::new("plugin"),
-        PossibleValue::new("operator"),
         PossibleValue::new("setup"),
     ])
 }
@@ -57,7 +56,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             format!("cli-command-{}-{name}", parent.unwrap())
         }
         (Some("agent"), "create") => "cli-command-agent-create".to_owned(),
-        (Some("skills" | "operator" | "plugin"), _) => {
+        (Some("skills" | "plugin"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
         (None, "azami") => "cli-about".to_owned(),
@@ -290,9 +289,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("member") && name == "move" && id == "command_id" => {
                 "member-move-command-id"
             }
-            _ if parent == Some("member") && name == "move" && id == "operator" => {
-                "member-move-operator"
-            }
             _ if parent == Some("member") && name == "move" && id == "role" => "member-move-role",
             _ if id == "command_id" && parent == Some("task") && name == "create" => {
                 "task-create-command-id"
@@ -332,7 +328,6 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
             &["hooks"],
             &["config"],
             &["plugin"],
-            &["operator"],
             &["skills"],
         ] {
             let command = path

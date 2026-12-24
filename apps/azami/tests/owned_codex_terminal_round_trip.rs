@@ -858,6 +858,13 @@ async fn terminal_round_trip(
     let home = fixture.root.join("h");
     // Enroll through the registry so this delivery fixture can use loopback HTTP.
     let worker = enrolled_worker::register(&database_url, &origin, BOOTSTRAP).await;
+    #[cfg(feature = "bundled-herdr")]
+    let worker_inventory = azami_client::Client::new(
+        &origin,
+        4_000,
+        azami_client::Credential::Worker(worker.credential.clone()),
+    )
+    .unwrap();
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(worker.credential))
@@ -949,34 +956,17 @@ async fn terminal_round_trip(
     #[cfg(feature = "bundled-herdr")]
     let target_listing = if let Some(herdr) = &herdr {
         let reviewer = herdr.empty_pane(&fixture).await;
-        let lead = until("coordinator and empty recipient window", async || {
-            let mut operator = fixture.command(&fixture.azami);
-            operator.env("AZAMI_SERVER_URL", &origin);
-            let output = fixture
-                .cli_from(operator, &["pane", "list", "--operator"], None)
-                .await;
-            assert!(output.status.success(), "{output:?}");
-            let listing: Value = serde_json::from_slice(&output.stdout).ok()?;
-            let panes = listing["result"]["targets"].as_array()?;
-            panes
-                .iter()
-                .any(|pane| {
-                    pane["target_id"] == reviewer
-                        && pane["label"] == "fixture-reviewer"
-                        && pane["binding_revision"].is_string()
-                })
-                .then(|| {
-                    panes.iter().find(|pane| {
-                        pane["target_id"]
-                            .as_str()
-                            .is_some_and(|id| id.starts_with("tty:"))
-                            && pane["seating"]["status"] == "ready"
-                    })
-                })??["target_id"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .await;
+        let inventory = fixture
+            .step(&mut lead, "NATIVE-LEAD-TARGET", &["pane", "list"], None)
+            .await;
+        let lead = inventory["result"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pane| pane["is_self"] == true)
+            .and_then(|pane| pane["target_id"].as_str())
+            .expect("the verified native lead window")
+            .to_owned();
         Some((lead, reviewer))
     } else {
         None
@@ -1096,6 +1086,24 @@ async fn terminal_round_trip(
     };
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
     check_seat(&fixture, &mut lead, "lead", "lead", &lead_target).await;
+
+    #[cfg(feature = "bundled-herdr")]
+    let closure_inventory = async || {
+        let lifecycle = azami_application::RunLifecycle::new(Arc::clone(&storage));
+        let team = lifecycle.load_run(&team_id).await.ok()??;
+        let lead = team.seat_binding(&azami_formation::MemberId("lead".into()))?;
+        let source =
+            azami_cli::enrolled_create_source((&lead.pane_id, &lead.session_id), &()).ok()?;
+        worker_inventory
+            .read_picker_view(azami_client::ReadPickerViewRequest {
+                worker_create: source.into(),
+                enrolled_current_panes: true,
+                ..Default::default()
+            })
+            .await
+            .ok()
+    };
+
     let target_inventory = fixture
         .step(&mut lead, "SEATED-TARGETS", &["pane", "list"], None)
         .await;
@@ -1307,19 +1315,15 @@ async fn terminal_round_trip(
                 .await,
         );
         until("Worker observed the closed original pane", async || {
-            let mut operator = fixture.command(&fixture.azami);
-            operator.env("AZAMI_SERVER_URL", &origin);
-            let output = fixture
-                .cli_from(operator, &["pane", "list", "--operator"], None)
-                .await;
-            let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
-            let panes = rows["result"]["targets"].as_array()?;
-            (!panes
+            let view = closure_inventory().await?;
+            (!view
+                .panes
                 .iter()
-                .any(|pane| pane["target_id"] == reviewer_target)
-                && panes.iter().any(|pane| {
-                    pane["target_id"] == replacement && pane["binding_revision"].is_string()
-                }))
+                .any(|pane| pane.pane.pane_id == reviewer_target)
+                && view
+                    .panes
+                    .iter()
+                    .any(|pane| pane.pane.pane_id == replacement && pane.pane.session.is_set()))
             .then_some(())
         })
         .await;
@@ -1413,19 +1417,13 @@ async fn terminal_round_trip(
         until(
             "replacement Worker observes both surviving owned Codex launchers",
             async || {
-                let mut operator = fixture.command(&fixture.azami);
-                operator.env("AZAMI_SERVER_URL", &origin);
-                let output = fixture
-                    .cli_from(operator, &["pane", "list", "--operator"], None)
-                    .await;
-                let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
-                let panes = rows["result"]["targets"].as_array()?;
+                let view = closure_inventory().await?;
                 [lead_target.as_str(), replacement.as_str()]
                     .into_iter()
                     .all(|target| {
-                        panes.iter().any(|pane| {
-                            pane["target_id"] == target && pane["seating"]["status"] == "ready"
-                        })
+                        view.panes
+                            .iter()
+                            .any(|pane| pane.pane.pane_id == target && pane.pane.session.is_set())
                     })
                     .then_some(())
             },

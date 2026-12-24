@@ -17,9 +17,9 @@ use thiserror::Error;
 use crate::catalog::cached_product_catalog;
 use crate::output::product_message;
 
-/// The Operator form that a seat-dependent read can offer.
+/// Help for a read that needs a verified window.
 #[derive(Clone, Copy, Debug)]
-pub enum OperatorRead {
+pub enum WindowRead {
     TeamList,
     PaneList,
     TeamShow,
@@ -27,22 +27,14 @@ pub enum OperatorRead {
     MemberShow,
 }
 
-impl OperatorRead {
+impl WindowRead {
     const fn next_command(self) -> &'static str {
         match self {
-            Self::TeamList => "azami team list --operator",
-            Self::PaneList => "azami pane list --operator",
+            Self::TeamList => "azami team list --help",
+            Self::PaneList => "azami pane list --help",
             Self::TeamShow => "azami team show --help",
             Self::MemberList => "azami member list --help",
             Self::MemberShow => "azami member show --help",
-        }
-    }
-
-    const fn message_key(self) -> &'static str {
-        match self {
-            Self::TeamList | Self::PaneList => "cli-read-unseated-operator",
-            Self::TeamShow | Self::MemberList => "cli-read-unseated-operator-team",
-            Self::MemberShow => "cli-read-unseated-operator-member",
         }
     }
 }
@@ -142,7 +134,7 @@ pub enum Failure {
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
-        operator_read: OperatorRead,
+        window_read: WindowRead,
     },
     SelectedMember {
         run: String,
@@ -214,13 +206,11 @@ pub enum Failure {
     MissingOperatorCredential,
     LegacyOperatorTokenConfigured,
     #[error("Could not save the Operator credential.")]
-    OperatorCredentialSave {
+    NodeCredentialSave {
         #[source]
         error: azami_config::CredentialError,
         resume: Option<String>,
     },
-    #[error("Could not confirm removal of the Operator credential.")]
-    OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -536,8 +526,6 @@ pub struct FailureReport<'a> {
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_removal: Option<azami_config::CredentialRemoval>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<&'a str>,
@@ -561,16 +549,6 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
-    ///
-    /// # Errors
-    /// Returns a CLI failure if the variable exists, even when empty.
-    pub fn reject_legacy_operator_token() -> Result<(), Self> {
-        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_some() {
-            return Err(Self::LegacyOperatorTokenConfigured);
-        }
-        Ok(())
-    }
-
     /// Refuse a protected operation before it reads input or contacts the Server.
     ///
     /// # Errors
@@ -610,41 +588,6 @@ impl Failure {
             error: Box::new(self),
             command,
             original_stdin,
-        }
-    }
-
-    /// Keep explicit Operator authority in recovery commands for Team operations.
-    pub fn for_operator(mut self) -> Self {
-        match &mut self {
-            Self::RunWrite {
-                inspect_command: Some(command),
-                ..
-            }
-            | Self::RunStatus { command, .. }
-            | Self::SeatingWindowOccupied {
-                delete_command: command,
-                ..
-            }
-            | Self::TaskInputUnresolved {
-                inspect_command: command,
-                ..
-            }
-            | Self::MemberDeleteTargetNotFound {
-                inspect: command, ..
-            } => command.push_str(" --operator"),
-            Self::RunEnd {
-                inspect_command,
-                retry_command,
-                ..
-            } => {
-                inspect_command.push_str(" --operator");
-                retry_command.push_str(" --operator");
-            }
-            _ => {}
-        }
-        Self::SelectedActor {
-            mode: "operator",
-            error: Box::new(self),
         }
     }
 
@@ -688,9 +631,9 @@ impl Failure {
         self.terminal_report(Language::English)
     }
 
-    /// Offer explicit Operator guidance for an absent seat on a supported read.
+    /// Explain how to recover a verified seat for a read.
     #[must_use]
-    pub fn for_operator_read(self, operator_read: OperatorRead) -> Self {
+    pub fn for_window_read(self, window_read: WindowRead) -> Self {
         let missing_pane = match self {
             Self::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
@@ -700,7 +643,7 @@ impl Failure {
         };
         Self::UnseatedRead {
             missing_pane,
-            operator_read,
+            window_read,
         }
     }
 
@@ -893,10 +836,6 @@ impl Failure {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
                 _ => None,
             },
-            credential_removal: match self {
-                Self::OperatorCredentialForget(status) => Some(*status),
-                _ => None,
-            },
             origin: None,
             credential_id: None,
             command_id: match self {
@@ -1022,7 +961,7 @@ impl Failure {
             } if code == "delivery_input_lease_active" => {
                 "cli-error-task-close-input-active".to_owned()
             }
-            Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
+            Self::UnseatedRead { .. } => "cli-read-unseated-window".into(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()
             }
@@ -1275,7 +1214,7 @@ impl Failure {
 
     fn macos_keychain_save(&self) -> Option<azami_config::MacKeychainDiagnostic> {
         match self {
-            Self::OperatorCredentialSave {
+            Self::NodeCredentialSave {
                 error: azami_config::CredentialError::Keyring(error),
                 ..
             } => error.macos_diagnostic(),
@@ -1299,7 +1238,7 @@ impl Failure {
             )
             .unwrap_or_else(|| error.to_string());
         }
-        if let Self::OperatorCredentialSave { resume, .. } = self
+        if let Self::NodeCredentialSave { resume, .. } = self
             && let Some(keychain) = self.macos_keychain_save()
         {
             return crate::team_messages::render(
@@ -1908,8 +1847,6 @@ pub enum EnrollmentFailure {
     Origin,
     #[error("Code registration requires HTTPS.")]
     HttpsRequired,
-    #[error("An explicit Operator credential overrides registration.")]
-    Override,
     #[error("The registration could not be saved or selected.")]
     Store,
     #[error("Could not confirm the Worker credential in Credential Manager.")]
@@ -1938,7 +1875,6 @@ impl EnrollmentFailure {
             Self::Terminal => ("enrollment_terminal_required", false, 2),
             Self::Origin => ("enrollment_origin_mismatch", false, 2),
             Self::HttpsRequired => ("enrollment_https_required", false, 2),
-            Self::Override => ("enrollment_credential_override", false, 2),
             Self::Store => ("enrollment_store_unconfirmed", true, 5),
             Self::WorkerCredentialSave => {
                 ("enrollment_worker_credential_save_unconfirmed", true, 5)

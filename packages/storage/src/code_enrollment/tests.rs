@@ -53,6 +53,134 @@ fn attempt(response: Verdict) -> Attempt {
     }
 }
 
+async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
+    use crate::{LedgerActor, MemberRebind, NewLedgerEvent, RebindAuthority, TeamRename};
+    use azami_formation::{
+        FormationDefinition, MemberId, RoleId, RunEvent, RunId, RunStart, RunTransition,
+        SeatBinding, SeatingActor, SeatingChange, TeamName,
+    };
+
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let owner = "inventory-owner";
+    let actor = SeatingActor::Operator {
+        operator_id: owner.into(),
+    };
+    for (team, lead_node, closed) in [
+        ("renamed", node, false),
+        ("closed", node, true),
+        ("member-only", "another-node", false),
+    ] {
+        let run = RunId(format!("run:{team}"));
+        let event = |stage: &str, command: &str, transition| NewLedgerEvent {
+            event_id: format!("{team}-{stage}"),
+            occurred_at: 1,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: None,
+            command_id: Some(command.into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition,
+            },
+        };
+        let binding = |node: &str, pane: &str| SeatBinding {
+            node_id: node.into(),
+            pane_id: pane.into(),
+            session_id: pane.into(),
+            window_id: None,
+        };
+        let seating = |role: &str, member: &str, node: &str| {
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId(role.into()),
+                member: MemberId(member.into()),
+                binding: binding(node, member),
+            })
+        };
+        let start = RunTransition::StartWithSeating {
+            start: Box::new(RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'chair'\n[[roles]]\nid = 'chair'\n[[roles]]\nid = 'reviewer'\n",
+                ).unwrap(),
+                definition_digest: "fixture".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+                enrolled_create: None,
+            }),
+            operator_id: owner.into(),
+            communication_tag: None,
+            source_run: None,
+            seats: 2,
+            name: Some(TeamName::parse(team).unwrap()),
+        };
+        storage
+            .append_seating_command(
+                &[
+                    event("start", team, start),
+                    event(
+                        "chair",
+                        team,
+                        seating("chair", "coordinator-member", lead_node),
+                    ),
+                    event(
+                        "reviewer",
+                        team,
+                        seating("reviewer", "ordinary-member", node),
+                    ),
+                ],
+                &actor,
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        if closed {
+            storage
+                .append_run_end(
+                    &event("end", "close-inventory-team", RunTransition::End),
+                    &actor,
+                    None,
+                )
+                .await
+                .unwrap();
+        } else if team == "renamed" {
+            storage
+                .rebind_member(
+                    MemberRebind {
+                        run: &run,
+                        member: &MemberId("coordinator-member".into()),
+                        previous_placement: &format!("{team}-chair"),
+                        destination: &SeatBinding {
+                            session_id: "new-session".into(),
+                            ..binding(node, "coordinator-member")
+                        },
+                        binding_revision: "new-revision",
+                        command_id: "rebind-inventory-team",
+                        occurred_at: 2,
+                    },
+                    RebindAuthority::Owner(owner),
+                    async |_| Ok(((), Ok(()))),
+                )
+                .await
+                .unwrap();
+            storage
+                .rename_team(
+                    TeamRename {
+                        run: &run,
+                        command_id: "rename-inventory-team",
+                        occurred_at: 3,
+                        name: &TeamName::parse("current-name").unwrap(),
+                        actor: &actor,
+                        member: None,
+                    },
+                    || Ok(()),
+                )
+                .await
+                .unwrap();
+        }
+    }
+}
+
 async fn approve(storage: &Storage, started: &Started) {
     let code = started.code.as_deref().unwrap();
     let phrase = started.phrase.as_deref().unwrap();
@@ -334,17 +462,51 @@ async fn check_local_authority(storage: &Storage, current_id: &str) {
             .as_deref(),
         Some(OTHER_NODE)
     );
+    seed_coordinator_inventory(storage, node).await;
+    storage
+        .set_worker_display_name(node, ORIGIN, &[78; 32], Some("Test workstation"))
+        .await
+        .unwrap();
+    let inventory = storage.node_inventory(ORIGIN, "").await.unwrap();
+    assert!(inventory.entries.iter().all(|entry| entry.id != OTHER_NODE));
+    let listed = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.id == node)
+        .unwrap();
+    assert_eq!(listed.display_name.as_deref(), Some("Test workstation"));
+    let [listed_team] = listed.coordinator_teams.as_slice() else {
+        panic!("expected only the active Team this Node coordinates");
+    };
+    assert_eq!(listed_team.team_name.as_deref(), Some("current-name"));
+    assert_eq!(listed_team.run_id, "run:renamed");
+    assert_eq!(listed_team.member_id, "coordinator-member");
+    let affected = storage
+        .revoke_worker_as_bootstrap(node, ORIGIN, &OPERATOR)
+        .await
+        .unwrap()
+        .unwrap();
+    let [affected_team] = affected.as_slice() else {
+        panic!("expected only the affected coordinator");
+    };
+    assert_eq!(affected_team.team_name, listed_team.team_name);
+    assert_eq!(affected_team.run_id, listed_team.run_id);
+    assert_eq!(affected_team.member_id, listed_team.member_id);
+    let after = storage.node_inventory(ORIGIN, "").await.unwrap();
+    let revoked = after.entries.iter().find(|entry| entry.id == node).unwrap();
+    assert_eq!(revoked.state, "revoked_recovery_pending");
+    assert_eq!(revoked.display_name, listed.display_name);
+    let [team] = revoked.coordinator_teams.as_slice() else {
+        panic!("expected only the coordinator still awaiting recovery");
+    };
+    assert_eq!(team.run_id, affected_team.run_id);
+    assert_eq!(team.member_id, affected_team.member_id);
     assert!(
         storage
             .revoke_worker_as_bootstrap(node, ORIGIN, &OPERATOR)
             .await
             .unwrap()
-    );
-    assert!(
-        !storage
-            .revoke_worker_as_bootstrap(node, ORIGIN, &OPERATOR)
-            .await
-            .unwrap()
+            .is_none()
     );
     assert_eq!(
         storage

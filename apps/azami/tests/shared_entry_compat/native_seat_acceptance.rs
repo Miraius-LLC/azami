@@ -243,8 +243,6 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
 
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     let (mut peer, process) = start_peer(&fixture, true).await;
     std::fs::write(
         fixture.socket.with_file_name("native-delivery-windows"),
@@ -262,7 +260,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     herdr_registration::register(&config);
     azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
         .unwrap();
-    let enrollment = register_worker(&fixture, &operator).await;
+    let enrollment = register_worker(&fixture).await;
 
     // Resolve only the window. Seed the prior Ledger with the established
     // binding spelling independently of the new Worker's observation codec.
@@ -487,7 +485,7 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
     herdr_registration::register(&config);
     azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
         .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let mut first = worker(&fixture, binary, true);
     let lead = observation(&operator, "fixture coordinator", |row| {
         row.pane.pane_id == PANE
@@ -643,7 +641,7 @@ async fn tty_seat_receives_its_first_task_after_herdr_recovers() {
     herdr_registration::register(&config);
     azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
         .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let mut first = worker(&fixture, binary, true);
     let lead = observation(&operator, "fixture coordinator", |row| {
         row.pane.pane_id == PANE

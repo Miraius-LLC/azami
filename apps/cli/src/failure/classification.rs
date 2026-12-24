@@ -50,7 +50,7 @@ impl Failure {
                 "team_name_not_found",
                 false,
                 if *operator {
-                    "azami team list --operator"
+                    "azami team list"
                 } else {
                     "azami member show"
                 },
@@ -97,20 +97,20 @@ impl Failure {
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {
                 missing_pane: true,
-                operator_read,
+                window_read,
             } => (
                 "client_member_credential_rejected",
                 false,
-                operator_read.next_command(),
+                window_read.next_command(),
                 15,
             ),
             Self::UnseatedRead {
                 missing_pane: false,
-                operator_read,
+                window_read,
             } => (
                 "member_selection_no_match",
                 false,
-                operator_read.next_command(),
+                window_read.next_command(),
                 2,
             ),
             Self::ExplicitTeamSeatUnavailable { inspect } => {
@@ -461,34 +461,21 @@ impl Failure {
                 "azami config show",
                 12,
             ),
-            Self::OperatorCredentialSave { error, resume } => {
+            Self::NodeCredentialSave { error, resume } => {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
                     CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami setup --help", 2)
+                        ("node_credential_invalid", "azami setup --help", 2)
                     }
-                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
-                        "operator_credential_save_unconfirmed",
-                        "azami config show",
-                        78,
-                    ),
-                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
-                        "operator_credential_save_unconfirmed",
-                        "azami operator --help",
-                        78,
-                    ),
-                    _ => ("operator_credential_save_failed", "azami setup --help", 78),
+                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => {
+                        ("node_credential_save_unconfirmed", "azami config show", 78)
+                    }
+                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => {
+                        ("node_credential_save_unconfirmed", "azami node show", 78)
+                    }
+                    _ => ("node_credential_save_failed", "azami setup --help", 78),
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
-            }
-            Self::OperatorCredentialForget(status) => {
-                use azami_config::RemovalStatus::Unconfirmed;
-                let code = match (status.keyring, status.protected_file) {
-                    (Unconfirmed, Unconfirmed) => "operator_credential_forget_unconfirmed",
-                    (Unconfirmed, _) => "operator_keyring_removal_unconfirmed",
-                    _ => "operator_file_removal_unconfirmed",
-                };
-                (code, false, "azami operator forget", 78)
             }
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {

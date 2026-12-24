@@ -1,27 +1,25 @@
 //! Active credential and origin stores used by the registration workflow.
 
 use std::{
-    ffi::OsString,
-    io::{self, Write as _},
+    io,
     path::{Path, PathBuf},
 };
 
 use azami_cli::Failure;
-use azami_client::{Client, ClientError, Credential, code_enrollment::EnrollmentScope};
+use azami_client::{Client, ClientError, Credential};
 use azami_config::{
-    CLIENT_TOKEN_ENV, CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget,
-    Environment, Invocation, load_worker_origin, resolve, save_worker_origin, user_config_path,
+    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
+    load_worker_origin, resolve, save_worker_origin, user_config_path,
 };
 use secrecy::ExposeSecret as _;
 
-use super::{Error, LocalError, Pending, Result, Scopes, local_scope};
+use super::{Error, LocalError, Pending, Result};
 
 pub(super) struct Paths {
     pub(super) config: PathBuf,
     pub(super) worker: Option<PathBuf>,
     pub(super) environment: Environment,
     pub(super) budget: u64,
-    pub(super) token: Option<OsString>,
 }
 
 impl Paths {
@@ -45,7 +43,6 @@ impl Paths {
             config,
             environment,
             budget: settings.non_replayable_unary_deadline_ms().get(),
-            token: std::env::var_os(CLIENT_TOKEN_ENV),
         })
     }
 
@@ -59,21 +56,14 @@ impl Paths {
         self.resolve_origin(&self.environment)
     }
 
-    pub(super) fn check_registration_origin(
-        &self,
-        origin: Option<&str>,
-        scopes: Scopes,
-    ) -> Result<Option<String>> {
+    pub(super) fn check_registration_origin(&self, origin: Option<&str>) -> Result<Option<String>> {
         if let Some(origin) = origin {
-            self.check_worker_origin(origin, scopes)?;
+            self.check_worker_origin(origin)?;
         }
-        self.check_scope_origin(origin, scopes)
+        self.check_scope_origin(origin)
     }
 
-    fn check_scope_origin(&self, origin: Option<&str>, scopes: Scopes) -> Result<Option<String>> {
-        if scopes.operator() && self.token.is_some() {
-            return Err(LocalError::Override.into());
-        }
+    fn check_scope_origin(&self, origin: Option<&str>) -> Result<Option<String>> {
         let configured = self.configured()?;
         let saved = self.resolve_origin(&Environment::default())?;
         if let Some(origin) = origin
@@ -87,10 +77,7 @@ impl Paths {
         Ok(saved)
     }
 
-    fn check_worker_origin(&self, origin: &str, scopes: Scopes) -> Result<()> {
-        if !scopes.worker() {
-            return Ok(());
-        }
+    fn check_worker_origin(&self, origin: &str) -> Result<()> {
         match load_worker_origin(self.worker()?) {
             Ok(saved) if saved != origin => Err(LocalError::WorkerOrigin.into()),
             Ok(_) => Ok(()),
@@ -119,32 +106,24 @@ pub(super) struct LocalStores<'a, K> {
     pub(super) store: &'a CredentialStore<K>,
     pub(super) paths: &'a Paths,
     pub(super) origin: &'a str,
-    pub(super) scopes: Scopes,
 }
 
 impl<K: CredentialKeyring> LocalStores<'_, K> {
     pub(super) fn check_origin(&self) -> Result<Option<String>> {
-        self.paths
-            .check_registration_origin(Some(self.origin), self.scopes)
+        self.paths.check_registration_origin(Some(self.origin))
     }
 
-    pub(super) fn active(
-        &self,
-        scope: CredentialScope,
-    ) -> Result<Option<azami_config::ResolvedCredential>> {
-        let target = CredentialTarget::new(self.origin, scope)?;
+    pub(super) fn active(&self) -> Result<Option<azami_config::ResolvedCredential>> {
+        let target = CredentialTarget::new(self.origin, CredentialScope::Worker)?;
         Ok(self.store.resolve(&target)?)
     }
 
     fn check_worker_origin(&self) -> Result<()> {
-        self.paths.check_worker_origin(self.origin, self.scopes)
+        self.paths.check_worker_origin(self.origin)
     }
 
     pub(super) async fn replacement(&self, replace: bool) -> Result<Option<String>> {
-        if !self.scopes.worker() {
-            return Ok(None);
-        }
-        let Some(previous) = self.active(CredentialScope::Worker)? else {
+        let Some(previous) = self.active()? else {
             return if replace {
                 Err(LocalError::WorkerIdentity.into())
             } else {
@@ -169,7 +148,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
     }
 
     pub(super) async fn reuse_worker(&self) -> Result<bool> {
-        let Some(previous) = self.active(CredentialScope::Worker)? else {
+        let Some(previous) = self.active()? else {
             return Ok(false);
         };
         let worker = trusted_client(
@@ -192,111 +171,74 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
 
     pub(super) fn prepare(&self, pending: &Pending) -> Result<()> {
         let configured = self.check_origin()?;
-        let origins =
-            OriginSave::stage(self.paths, self.origin, self.scopes, configured.is_none())?;
-        for (scope, secret) in pending.bearers() {
-            let scope = local_scope(scope);
-            if !self.selects(scope, &secret)? {
-                let target = CredentialTarget::new(self.origin, scope)?;
-                self.check_promotion(&target, &secret, scope)?;
-            }
+        let worker = self.paths.worker()?;
+        #[cfg(windows)]
+        azami_config::prepare_worker_origin(worker)?;
+        #[cfg(not(windows))]
+        {
+            let parent = worker.parent().ok_or(LocalError::Store)?;
+            std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
+            tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
+        }
+        let secret = pending.bearer()?;
+        if !self.selects(&secret)? {
+            let target = CredentialTarget::new(self.origin, CredentialScope::Worker)?;
+            self.check_promotion(&target, &secret)?;
         }
         if self.check_origin()? != configured {
             return Err(LocalError::Origin.into());
         }
-        origins.check_current()?;
-        #[cfg(windows)]
-        if let Some((path, old, _)) = &origins.operator {
-            azami_config::publish_user_config_if_current(path, old.as_deref(), || Ok(()))
-                .map_err(origin_publish_error)?;
-        }
-        self.check_worker_origin()
+        Ok(())
     }
 
     fn check_promotion(
         &self,
         target: &CredentialTarget,
         secret: &secrecy::SecretString,
-        scope: CredentialScope,
     ) -> Result<()> {
         self.store
             .check_enrollment_promotion(target, secret)
-            .map_err(|error| enrollment_save_error(error, scope))
+            .map_err(enrollment_save_error)
     }
 
-    fn selects(&self, scope: CredentialScope, secret: &secrecy::SecretString) -> Result<bool> {
+    fn selects(&self, secret: &secrecy::SecretString) -> Result<bool> {
         Ok(self
-            .active(scope)?
+            .active()?
             .is_some_and(|value| value.secret.expose_secret() == secret.expose_secret()))
     }
 
-    pub(super) fn promote(
-        &self,
-        scope: CredentialScope,
-        secret: secrecy::SecretString,
-    ) -> Result<()> {
-        let scopes = match scope {
-            CredentialScope::Client => Scopes::Operator,
-            CredentialScope::Worker => Scopes::Worker,
-        };
-        let configured = self
-            .paths
-            .check_registration_origin(Some(self.origin), scopes)?;
-        let origins = OriginSave::stage(self.paths, self.origin, scopes, configured.is_none())?;
-        origins.check_current()?;
-        if !self.selects(scope, &secret)? {
-            let target = CredentialTarget::new(self.origin, scope)?;
+    pub(super) fn promote(&self, secret: secrecy::SecretString) -> Result<()> {
+        self.check_origin()?;
+        if !self.selects(&secret)? {
+            let target = CredentialTarget::new(self.origin, CredentialScope::Worker)?;
             #[cfg(not(windows))]
-            self.check_promotion(&target, &secret, scope)?;
-            if cfg!(not(windows)) && scope == CredentialScope::Client {
-                self.store.save_client(self.origin, secret.clone())?;
-            } else {
-                self.store
-                    .save_enrollment(&target, Ok(secret.clone()))
-                    .map_err(|error| enrollment_save_error(error, scope))?;
-            }
-            if !self.selects(scope, &secret)? {
+            self.check_promotion(&target, &secret)?;
+            self.store
+                .save_enrollment(&target, Ok(secret.clone()))
+                .map_err(enrollment_save_error)?;
+            if !self.selects(&secret)? {
                 return Err(LocalError::Store.into());
             }
         }
-        if scopes.worker() {
-            self.check_worker_origin()?;
-        }
-        origins.publish()?;
-        let configured = self.paths.check_scope_origin(Some(self.origin), scopes)?;
-        #[cfg(windows)]
-        if scope == CredentialScope::Worker {
-            let saved = load_worker_origin(self.paths.worker()?).map_err(|_| LocalError::Store)?;
-            if !self.selects(scope, &secret)? {
-                return Err(LocalError::Store.into());
-            }
-            if saved != self.origin {
-                return Err(LocalError::Origin.into());
-            }
-            return Ok(());
-        }
-        let effective = match scope {
-            CredentialScope::Client => configured,
-            CredentialScope::Worker => match configured {
-                Some(origin) => Some(origin),
-                None => {
-                    Some(load_worker_origin(self.paths.worker()?).map_err(|_| LocalError::Store)?)
-                }
-            },
+        self.check_worker_origin()?;
+        let worker = self.paths.worker()?;
+        save_worker_origin(worker, self.origin).map_err(|_| LocalError::Store)?;
+        let configured = self.paths.check_scope_origin(Some(self.origin))?;
+        let saved = load_worker_origin(worker).map_err(|_| LocalError::Store)?;
+        let effective = if cfg!(windows) {
+            &saved
+        } else {
+            configured.as_ref().unwrap_or(&saved)
         };
-        if effective.as_deref() != Some(self.origin) || !self.selects(scope, &secret)? {
+        if effective != self.origin || !self.selects(&secret)? {
             return Err(LocalError::Origin.into());
         }
         Ok(())
     }
 }
 
-fn enrollment_save_error(
-    error: azami_config::CredentialError,
-    scope: CredentialScope,
-) -> super::Error {
+fn enrollment_save_error(error: azami_config::CredentialError) -> super::Error {
     if cfg!(windows)
-        && scope == CredentialScope::Worker
         && matches!(
             error,
             azami_config::CredentialError::Keyring(azami_config::KeyringError::WriteUnconfirmed)
@@ -314,116 +256,15 @@ fn trusted_client(origin: &str, budget: u64, credential: Credential) -> Result<C
 pub(super) async fn verify_credential(
     origin: &str,
     budget: u64,
-    scope: EnrollmentScope,
     secret: secrecy::SecretString,
     expected_node: Option<&str>,
 ) -> Result<()> {
-    match scope {
-        EnrollmentScope::Client => {
-            trusted_client(origin, budget, Credential::Client(secret))?
-                .connect()
-                .await?;
-        }
-        EnrollmentScope::Worker => {
-            let actual = trusted_client(origin, budget, Credential::Worker(secret))?
-                .inspect_worker_enrollment()
-                .await?
-                .node_id;
-            if expected_node != Some(actual.as_str()) {
-                return Err(LocalError::WorkerIdentity.into());
-            }
-        }
-        EnrollmentScope::Unspecified => return Err(ClientError::ProtocolIncompatible.into()),
+    let actual = trusted_client(origin, budget, Credential::Worker(secret))?
+        .inspect_worker_enrollment()
+        .await?
+        .node_id;
+    if expected_node != Some(actual.as_str()) {
+        return Err(LocalError::WorkerIdentity.into());
     }
     Ok(())
-}
-
-// Keep origin writes staged until activation. Preserve the user's existing TOML verbatim.
-pub(super) struct OriginSave {
-    operator: Option<(PathBuf, Option<String>, tempfile::NamedTempFile)>,
-    worker: Option<(PathBuf, String)>,
-}
-
-impl OriginSave {
-    fn stage(paths: &Paths, origin: &str, scopes: Scopes, origin_unset: bool) -> Result<Self> {
-        let operator = if scopes.operator() && origin_unset {
-            let parent = paths.config.parent().ok_or(LocalError::Store)?;
-            std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
-            let old = read_config(&paths.config)?;
-            // The shared resolver has already established that the file has no origin.
-            let source = old.as_deref().unwrap_or("version = 1\n");
-            let proposed = format!("server_url = {origin:?}\n{source}");
-            toml::from_str::<azami_config::UserConfig>(&proposed)
-                .map_err(|_| LocalError::Origin)?;
-            let mut stage =
-                tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
-            stage
-                .write_all(proposed.as_bytes())
-                .map_err(|_| LocalError::Store)?;
-            stage.as_file().sync_all().map_err(|_| LocalError::Store)?;
-            Some((paths.config.clone(), old, stage))
-        } else {
-            None
-        };
-        let worker = if scopes.worker() {
-            let worker = paths.worker()?;
-            #[cfg(windows)]
-            azami_config::prepare_worker_origin(worker)?;
-            #[cfg(not(windows))]
-            {
-                let parent = worker.parent().ok_or(LocalError::Store)?;
-                std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
-                tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
-            }
-            Some((worker.to_owned(), origin.to_owned()))
-        } else {
-            None
-        };
-        Ok(Self { operator, worker })
-    }
-
-    fn check_current(&self) -> Result<()> {
-        if let Some((path, old, _)) = &self.operator
-            && read_config(path)? != *old
-        {
-            return Err(LocalError::Origin.into());
-        }
-        Ok(())
-    }
-
-    fn publish(self) -> Result<()> {
-        self.check_current()?;
-        if let Some((path, old, stage)) = self.operator {
-            azami_config::publish_user_config_if_current(&path, old.as_deref(), || {
-                stage
-                    .persist(&path)
-                    .map(|_| ())
-                    .map_err(|error| error.error)
-            })
-            .map_err(origin_publish_error)?;
-        }
-        if let Some((path, origin)) = self.worker {
-            save_worker_origin(&path, &origin).map_err(|_| LocalError::Store)?;
-        }
-        Ok(())
-    }
-}
-
-fn origin_publish_error(error: io::Error) -> LocalError {
-    if error.kind() == io::ErrorKind::WouldBlock {
-        LocalError::Origin
-    } else {
-        LocalError::Store
-    }
-}
-
-fn read_config(path: &Path) -> Result<Option<String>> {
-    if std::fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
-        return Err(LocalError::Store.into());
-    }
-    match std::fs::read_to_string(path) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(LocalError::Store.into()),
-    }
 }

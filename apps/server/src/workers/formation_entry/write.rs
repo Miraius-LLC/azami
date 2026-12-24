@@ -174,9 +174,6 @@ impl WorkerTransport {
                     None,
                     Intent::MemberSeating(intent),
                 )?;
-                if request.formation_notice_language.is_some() {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                }
                 request.seating_intent =
                     Some(crate::run_commands::canonical_member_seating_intent(
                         intent,
@@ -190,7 +187,7 @@ impl WorkerTransport {
                     &principal,
                     *request,
                     Some(self),
-                    Some(admission),
+                    admission,
                     confirm_live,
                 )
                 .await?;
@@ -318,15 +315,12 @@ impl WorkerTransport {
                         reason: &request.reason,
                     },
                 )?;
-                if request.team_name.is_some() {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                }
                 let response = cancel_task_with_authority(
                     &self.lifecycle,
                     &self.connections,
                     principal,
                     *request,
-                    Some(admission),
+                    admission,
                 )
                 .await?;
                 Ok(WireResult::CanceledTask(Box::new(response.body)))

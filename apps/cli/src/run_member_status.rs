@@ -47,7 +47,7 @@ pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>)
         ids.sort_unstable(); ids.dedup();
         let prefix = format!("AZAMI_SERVER_URL={} azami", quote_shell_word(context.origin));
         let mut commands: Vec<String> = context.member.map_or_else(Vec::new, |_member| ids.iter().map(|task| format!("{prefix} task read {} --team={}", quote_shell_word(task), quote_shell_word(context.run))).collect());
-        commands.push(format!("{prefix} {}", if context.member.is_some() { "member show" } else { "pane list --operator" }));
+        commands.push(format!("{prefix} {}", if context.member.is_some() { "member show" } else { "pane list" }));
         json!({
             "member_id":row.member_id,"role_id":row.role_id,
             "seat":row.seat.as_option().map(|seat| {
@@ -284,7 +284,7 @@ pub(super) fn write(
         if context.member.is_some() {
             "azami member show"
         } else {
-            "azami pane list --operator"
+            "azami pane list"
         }
     )
     .map_err(Failure::OutputFailed)
@@ -547,7 +547,7 @@ mod tests {
         };
         assert_eq!(
             overview(Some(&fixture), &operator)["members"][0]["next_commands"],
-            json!(["AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list --operator"])
+            json!(["AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list"])
         );
     }
 }

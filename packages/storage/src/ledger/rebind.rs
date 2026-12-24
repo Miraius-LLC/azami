@@ -457,7 +457,7 @@ impl Storage {
             request,
             authority,
             RebindDelivery::Native,
-            async |binding| {
+            async |binding, _| {
                 let (guard, checked) = confirm(binding).await?;
                 Ok((guard, checked.map(|()| None)))
             },
@@ -475,6 +475,7 @@ impl Storage {
         delivery: RebindDelivery,
         confirm: impl AsyncFnOnce(
             SeatBinding,
+            bool,
         )
             -> Result<(G, Result<Option<String>, LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
@@ -591,6 +592,13 @@ impl Storage {
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
+            let source_revoked =
+                if let RebindAuthority::EnrolledCoordinator { origin, .. } = &authority {
+                    crate::workers::explicitly_revoked_node(tx.connection(), origin, &old.node_id)
+                        .await?
+                } else {
+                    false
+                };
             let placement = format!("member-rebind:{}", request.command_id);
             let entry = NewLedgerEvent {
                 event_id: placement.clone(),
@@ -622,7 +630,7 @@ impl Storage {
                 ),
             )
             .await?;
-            let (guard, checked) = confirm(old).await?;
+            let (guard, checked) = confirm(old, source_revoked).await?;
             let finalize = async {
                 let window = checked?;
                 authority.confirm_live()?;

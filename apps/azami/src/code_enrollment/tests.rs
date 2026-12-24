@@ -1,8 +1,5 @@
 #[cfg(unix)]
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::cell::{Cell, RefCell};
 
 #[cfg(unix)]
 use azami_client::code_enrollment::CodeEnrollmentEffect;
@@ -196,7 +193,6 @@ impl Registry for FakeRegistry {
     async fn verify_credential(
         &self,
         _: u64,
-        scope: EnrollmentScope,
         secret: SecretString,
         expected_node: Option<&str>,
     ) -> Result<()> {
@@ -210,16 +206,14 @@ impl Registry for FakeRegistry {
             .unwrap()
             .candidates
             .iter()
-            .find(|candidate| candidate.scope.as_known() == Some(scope))
+            .find(|candidate| candidate.scope.as_known() == Some(EnrollmentScope::Worker))
             .unwrap();
         assert_eq!(
             &Sha256::digest(secret.expose_secret())[..],
             expected.bearer_digest
         );
-        if scope == EnrollmentScope::Worker {
-            assert_eq!(expected_node, Some("node:fixture"));
-        }
-        if self.revoked.get() == Some(scope) {
+        assert_eq!(expected_node, Some("node:fixture"));
+        if self.revoked.get() == Some(EnrollmentScope::Worker) {
             return Err(ClientError::RemoteAuthenticationRejected.into());
         }
         Ok(())
@@ -306,10 +300,7 @@ impl EnrollmentTerminal for TestTerminal {
 
 #[cfg(unix)]
 #[derive(Clone, Default)]
-struct Keyring {
-    shadow: Rc<Cell<bool>>,
-    missing_default: Rc<Cell<bool>>,
-}
+struct Keyring;
 
 #[cfg(unix)]
 impl CredentialKeyring for Keyring {
@@ -317,13 +308,7 @@ impl CredentialKeyring for Keyring {
         &self,
         _: &CredentialTarget,
     ) -> std::result::Result<Option<SecretString>, KeyringError> {
-        if self.missing_default.get() {
-            return Err(KeyringError::Unavailable);
-        }
-        Ok(self
-            .shadow
-            .get()
-            .then(|| "existing-operator-fixture".into()))
+        Err(KeyringError::Unavailable)
     }
 
     fn write(
@@ -331,106 +316,112 @@ impl CredentialKeyring for Keyring {
         _: &CredentialTarget,
         _: &SecretString,
     ) -> std::result::Result<(), KeyringError> {
-        if self.missing_default.get() {
-            return Err(KeyringError::MacWrite {
-                stage: azami_config::MacKeychainStage::Open,
-                status: -25307,
-            });
-        }
-        // The existing item must not be silently bypassed by a protected file.
         Err(KeyringError::Unavailable)
     }
 }
 
 #[cfg(unix)]
-fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>, Keyring) {
+fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>) {
     let config = directory.join("config/azami/config.toml");
     let paths = Paths {
         worker: Some(config.with_file_name("worker-origin")),
         config,
         environment: Environment::default(),
         budget: 1_000,
-        token: None,
     };
-    let keyring = Keyring::default();
     (
         paths,
-        CredentialStore::new(Some(directory.join("credentials")), keyring.clone()),
-        keyring,
+        CredentialStore::new(Some(directory.join("credentials")), Keyring),
     )
 }
 
 #[tokio::test(start_paused = true)]
 #[cfg(unix)]
-async fn single_and_combined_enrollment_stage_and_select_the_original_credentials() {
-    for scopes in [Scopes::Operator, Scopes::Worker, Scopes::Both] {
-        let directory = tempfile::tempdir().unwrap();
-        let (paths, store, _) = fixture(directory.path());
-        let local = LocalStores {
-            store: &store,
-            paths: &paths,
-            origin: ORIGIN,
-            scopes,
-        };
-        let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-        let mut pending = Pending::new(scopes, false, None).unwrap();
-        pending.save(&slot).unwrap();
-        let terminal = TestTerminal::default();
-        let registry = FakeRegistry::default();
-        registry.lose_decision.set(true);
-        let approve = async {
-            while !terminal.requester_display.get() {
-                tokio::task::yield_now().await;
-            }
-            assert!(matches!(
-                review_approval(&registry, ORIGIN, &TestTerminal::default()).await,
-                Err(Error::Local(LocalError::ApprovalPending))
-            ));
-            assert_eq!(registry.decisions.get(), 0);
-            assert!(!paths.config.exists() && !paths.worker().unwrap().exists());
-            review_approval(
-                &registry,
-                ORIGIN,
-                &TestTerminal {
-                    approve: true,
-                    ..TestTerminal::default()
-                },
-            )
-            .await
-            .unwrap();
-        };
-        let (active, ()) = tokio::join!(
-            activate(&registry, &local, &slot, &mut pending, None, &terminal),
-            approve
-        );
-        assert!(state_of(&active.unwrap(), State::Active));
-        assert_eq!(
-            (
-                registry.starts.get(),
-                registry.decisions.get(),
-                registry.status.get(),
-                registry.complete.get()
-            ),
-            (1, 1, 1, 1)
-        );
-        for (scope, candidate) in pending.bearers() {
-            let selected = local.active(local_scope(scope)).unwrap().unwrap();
-            assert_eq!(selected.secret.expose_secret(), candidate.expose_secret());
-            assert_eq!(
-                selected.source,
-                azami_config::CredentialSource::ProtectedFile
-            );
+async fn node_enrollment_stages_and_selects_the_original_credential() {
+    let directory = tempfile::tempdir().unwrap();
+    let (paths, store) = fixture(directory.path());
+    let local = LocalStores {
+        store: &store,
+        paths: &paths,
+        origin: ORIGIN,
+    };
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    let mut pending = Pending::new(false, None).unwrap();
+    pending.save(&slot).unwrap();
+    let terminal = TestTerminal::default();
+    let registry = FakeRegistry::default();
+    assert_eq!(
+        pending.start().unwrap().candidates[0].scope.as_known(),
+        Some(EnrollmentScope::Worker)
+    );
+    let mut mixed = CodeEnrollmentAttempt {
+        attempt_id: "mixed-scope".into(),
+        origin: ORIGIN.into(),
+        state: State::Pending.into(),
+        effects: vec![
+            CodeEnrollmentEffect {
+                scope: EnrollmentScope::Worker.into(),
+                ..Default::default()
+            },
+            CodeEnrollmentEffect {
+                scope: EnrollmentScope::Client.into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert!(pending.record(&mixed, ORIGIN).is_err());
+    mixed.effects.remove(0);
+    assert!(pending.record(&mixed, ORIGIN).is_err());
+    assert!(pending.attempt_id.is_none());
+    registry.lose_decision.set(true);
+    let approve = async {
+        while !terminal.requester_display.get() {
+            tokio::task::yield_now().await;
         }
-        assert_eq!(
-            paths.configured().unwrap().as_deref(),
-            scopes.operator().then_some(ORIGIN)
-        );
-        assert_eq!(
-            load_worker_origin(paths.worker().unwrap()).ok().as_deref(),
-            scopes.worker().then_some(ORIGIN)
-        );
-        assert!(load_pending(&slot).unwrap().unwrap().proof.is_none());
-    }
+        assert!(matches!(
+            review_approval(&registry, ORIGIN, &TestTerminal::default()).await,
+            Err(Error::Local(LocalError::ApprovalPending))
+        ));
+        assert_eq!(registry.decisions.get(), 0);
+        assert!(!paths.config.exists() && !paths.worker().unwrap().exists());
+        review_approval(
+            &registry,
+            ORIGIN,
+            &TestTerminal {
+                approve: true,
+                ..TestTerminal::default()
+            },
+        )
+        .await
+        .unwrap();
+    };
+    let (active, ()) = tokio::join!(
+        activate(&registry, &local, &slot, &mut pending, None, &terminal),
+        approve
+    );
+    assert!(state_of(&active.unwrap(), State::Active));
+    assert_eq!(
+        (
+            registry.starts.get(),
+            registry.decisions.get(),
+            registry.status.get(),
+            registry.complete.get()
+        ),
+        (1, 1, 1, 1)
+    );
+    let selected = local.active().unwrap().unwrap();
+    assert_eq!(
+        selected.secret.expose_secret(),
+        pending.bearer().unwrap().expose_secret()
+    );
+    assert_eq!(
+        selected.source,
+        azami_config::CredentialSource::ProtectedFile
+    );
+    assert!(!paths.config.exists());
+    assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), ORIGIN);
+    assert!(load_pending(&slot).unwrap().unwrap().proof.is_none());
 }
 
 #[test]
@@ -479,52 +470,48 @@ fn registration_authority_refusal_guides_the_requester_back_to_registration() {
 #[tokio::test(start_paused = true)]
 #[cfg(unix)]
 async fn expired_pending_code_clears_staging_and_offers_the_registration_command() {
-    for scopes in [Scopes::Operator, Scopes::Worker] {
-        let directory = tempfile::tempdir().unwrap();
-        let (paths, store, _) = fixture(directory.path());
-        let local = LocalStores {
-            store: &store,
-            paths: &paths,
-            origin: ORIGIN,
-            scopes,
-        };
-        let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-        let mut pending = Pending::new(scopes, false, None).unwrap();
-        pending.save(&slot).unwrap();
-        let registry = FakeRegistry::default();
-        registry.expire_on_poll.set(true);
-        let terminal = TestTerminal::default();
+    let directory = tempfile::tempdir().unwrap();
+    let (paths, store) = fixture(directory.path());
+    let local = LocalStores {
+        store: &store,
+        paths: &paths,
+        origin: ORIGIN,
+    };
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    let mut pending = Pending::new(false, None).unwrap();
+    pending.save(&slot).unwrap();
+    let registry = FakeRegistry::default();
+    registry.expire_on_poll.set(true);
+    let terminal = TestTerminal::default();
 
-        let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
-            .await
-            .unwrap_err();
-        assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
-        assert!(load_pending(&slot).unwrap().is_none());
+    let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
+    assert!(load_pending(&slot).unwrap().is_none());
 
-        let failure = error.failure(azami_cli::node_registration_command(ORIGIN, false));
-        let advice = failure.terminal_report(Language::Japanese);
-        assert_eq!(advice.code, "enrollment_code_expired");
-        assert!(advice.message.contains("コードの期限が切れました。"));
-        assert_eq!(
-            advice.next_commands,
-            ["azami node add 'https://registration.example:8443'"]
-        );
-    }
+    let failure = error.failure(azami_cli::node_registration_command(ORIGIN, false));
+    let advice = failure.terminal_report(Language::Japanese);
+    assert_eq!(advice.code, "enrollment_code_expired");
+    assert!(advice.message.contains("コードの期限が切れました。"));
+    assert_eq!(
+        advice.next_commands,
+        ["azami node add 'https://registration.example:8443'"]
+    );
 }
 
 #[tokio::test(start_paused = true)]
 #[cfg(unix)]
 async fn displayed_code_can_resume_after_its_approval_expires() {
     let directory = tempfile::tempdir().unwrap();
-    let (paths, store, _) = fixture(directory.path());
+    let (paths, store) = fixture(directory.path());
     let local = LocalStores {
         store: &store,
         paths: &paths,
         origin: ORIGIN,
-        scopes: Scopes::Operator,
     };
     let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-    let mut pending = Pending::new(local.scopes, false, None).unwrap();
+    let mut pending = Pending::new(false, None).unwrap();
     pending.save(&slot).unwrap();
     let registry = FakeRegistry::default();
     let terminal = TestTerminal::default();
@@ -571,15 +558,14 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
 async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
     const OTHER: &str = "https://other.example";
     let directory = tempfile::tempdir().unwrap();
-    let (paths, store, _) = fixture(directory.path());
+    let (paths, store) = fixture(directory.path());
     let local = LocalStores {
         store: &store,
         paths: &paths,
         origin: ORIGIN,
-        scopes: Scopes::Worker,
     };
     let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-    let mut pending = Pending::new(local.scopes, false, None).unwrap();
+    let mut pending = Pending::new(false, None).unwrap();
     let registry = FakeRegistry::default();
     registry.state.set(State::Approved);
     let approved = registry
@@ -602,10 +588,7 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
     ));
     assert_eq!(registry.complete.get(), 0);
     assert!(matches!(
-        local.promote(
-            CredentialScope::Worker,
-            pending.worker.clone().unwrap().into()
-        ),
+        local.promote(pending.bearer().unwrap()),
         Err(Error::Local(LocalError::WorkerOrigin))
     ));
     assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), OTHER);
@@ -618,7 +601,7 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
             .expose_secret(),
         "other-worker-fixture"
     );
-    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+    assert!(local.active().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -626,15 +609,14 @@ async fn worker_resume_and_promotion_preserve_a_newly_selected_origin() {
 async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it() {
     for complete_started in [false, true] {
         let directory = tempfile::tempdir().unwrap();
-        let (paths, store, _) = fixture(directory.path());
+        let (paths, store) = fixture(directory.path());
         let local = LocalStores {
             store: &store,
             paths: &paths,
             origin: ORIGIN,
-            scopes: Scopes::Both,
         };
         let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-        let mut pending = Pending::new(local.scopes, false, None).unwrap();
+        let mut pending = Pending::new(false, None).unwrap();
         let registry = FakeRegistry::default();
         registry.state.set(State::Approved);
         let approved = registry
@@ -653,7 +635,7 @@ async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it()
                 .is_err()
         );
         let mut pending = load_pending(&slot).unwrap().unwrap();
-        assert!(pending.proof.is_some() && pending.operator.is_some() && pending.worker.is_some());
+        assert!(pending.proof.is_some() && pending.worker.is_some());
         assert!(!pending.active);
 
         registry.reject_resume.set(false);
@@ -678,20 +660,7 @@ async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it()
 #[cfg(unix)]
 async fn refused_selection_preserves_active_store_and_lost_replies_resume_once() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut paths, store, keyring) = fixture(directory.path());
-    let scopes = Scopes::Both;
-    paths.token = Some("override-fixture".into());
-    assert!(matches!(
-        LocalStores {
-            store: &store,
-            paths: &paths,
-            origin: ORIGIN,
-            scopes
-        }
-        .check_origin(),
-        Err(Error::Local(LocalError::Override))
-    ));
-    paths.token = None;
+    let (mut paths, store) = fixture(directory.path());
     paths.environment = Environment::capture(|key| {
         (key == "AZAMI_SERVER_URL").then(|| "https://different.example:8443".into())
     });
@@ -700,7 +669,6 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
             store: &store,
             paths: &paths,
             origin: ORIGIN,
-            scopes
         }
         .check_origin(),
         Err(Error::Local(LocalError::Origin))
@@ -710,10 +678,9 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
         store: &store,
         paths: &paths,
         origin: ORIGIN,
-        scopes,
     };
     let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-    let mut pending = Pending::new(scopes, false, None).unwrap();
+    let mut pending = Pending::new(false, None).unwrap();
     pending.save(&slot).unwrap();
     let terminal = TestTerminal::default();
     let registry = FakeRegistry::default();
@@ -739,40 +706,6 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     assert_eq!(registry.complete.get(), 0);
     std::fs::remove_file(&paths.config).unwrap();
 
-    keyring.missing_default.set(true);
-    let mut pending = load_pending(&slot).unwrap().unwrap();
-    let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
-        .await
-        .unwrap_err();
-    let command = azami_cli::node_registration_command(ORIGIN, false);
-    let failure = error.failure(command.clone());
-    let report = failure.report();
-    assert_eq!(report.code, "operator_credential_save_unconfirmed");
-    assert_eq!(report.next_commands, [command]);
-    assert!(report.message.contains("-25307"));
-    assert_eq!(registry.complete.get(), 0);
-    assert!(local.active(CredentialScope::Client).unwrap().is_none());
-    keyring.missing_default.set(false);
-
-    keyring.shadow.set(true);
-    let mut pending = load_pending(&slot).unwrap().unwrap();
-    assert!(matches!(
-        activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
-        Err(Error::Local(LocalError::Store))
-    ));
-    assert_eq!(registry.complete.get(), 0);
-    assert_eq!(
-        local
-            .active(CredentialScope::Client)
-            .unwrap()
-            .unwrap()
-            .secret
-            .expose_secret(),
-        "existing-operator-fixture"
-    );
-    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
-    assert!(!paths.config.exists() && !paths.worker().unwrap().exists());
-    keyring.shadow.set(false);
     registry.lose_complete.set(true);
     // Lose the read-only lookup too, then simulate a fresh invocation.
     let mut pending = load_pending(&slot).unwrap().unwrap();
@@ -782,7 +715,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
             .is_err()
     );
     assert_eq!(registry.complete.get(), 1);
-    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
+    assert!(local.active().unwrap().is_none());
     let mut pending = load_pending(&slot).unwrap().unwrap();
     registry.revoked.set(Some(EnrollmentScope::Worker));
     assert!(matches!(
@@ -792,13 +725,8 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
         )))
     ));
     assert_eq!(registry.complete.get(), 1);
-    assert!(local.active(CredentialScope::Worker).unwrap().is_none());
-    let locally_selected = local.active(CredentialScope::Client).unwrap().unwrap();
-    assert_eq!(
-        locally_selected.secret.expose_secret(),
-        pending.operator.as_deref().unwrap()
-    );
-    assert_eq!(paths.configured().unwrap().as_deref(), Some(ORIGIN));
+    assert!(local.active().unwrap().is_none());
+    assert!(!paths.config.exists());
     assert!(!paths.worker().unwrap().exists());
     assert!(load_pending(&slot).unwrap().unwrap().worker.is_some());
     registry.revoked.set(None);
@@ -816,28 +744,21 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
 
 #[cfg(windows)]
 #[test]
-fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
+fn windows_native_node_enrollment_selects_credential_manager() {
     use azami_config::OsKeyring;
     use core::mem::DropGuard;
 
-    const CHILD: &str = "AZAMI_TEST_NATIVE_CLIENT_PHASE";
-    const ORIGIN_ENV: &str = "AZAMI_TEST_NATIVE_CLIENT_ORIGIN";
-    const BOTH: &str = "AZAMI_TEST_NATIVE_CLIENT_BOTH";
+    const CHILD: &str = "AZAMI_TEST_NATIVE_NODE_PHASE";
+    const ORIGIN_ENV: &str = "AZAMI_TEST_NATIVE_NODE_ORIGIN";
 
     if let Ok(phase) = std::env::var(CHILD) {
         let origin = std::env::var(ORIGIN_ENV).unwrap();
-        let scopes = if std::env::var_os(BOTH).is_some() {
-            Scopes::Both
-        } else {
-            Scopes::Operator
-        };
         let user_profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
         let paths = Paths {
             worker: crate::worker_origin_path(None, None),
             config: user_profile.join(".config/azami/config.toml"),
             environment: azami_config::Environment::default(),
             budget: 1_000,
-            token: None,
         };
         let store = CredentialStore::from_environment();
         let slot = store.lock_pending_enrollment(&origin).unwrap();
@@ -845,50 +766,29 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
             store: &store,
             paths: &paths,
             origin: &origin,
-            scopes,
         };
         match phase.as_str() {
             "save" => {
-                let pending = Pending::new(scopes, false, None).unwrap();
+                let pending = Pending::new(false, None).unwrap();
                 pending.save(&slot).unwrap();
                 local.prepare(&pending).unwrap();
-                for (scope, _) in pending.bearers() {
-                    assert!(local.active(local_scope(scope)).unwrap().is_none());
-                }
-                let client = pending.bearers().next().unwrap().1;
-                local.promote(CredentialScope::Client, client).unwrap();
+                assert!(local.active().unwrap().is_none());
+                local.promote(pending.bearer().unwrap()).unwrap();
             }
             "resume" => {
                 let resumed = load_pending(&slot).unwrap().unwrap();
-                let client = local.active(CredentialScope::Client).unwrap().unwrap();
-                assert_eq!(client.source, azami_config::CredentialSource::Keyring);
+                let active = local.active().unwrap().unwrap();
+                assert_eq!(active.source, azami_config::CredentialSource::Keyring);
                 assert_eq!(
-                    client.secret.expose_secret(),
-                    resumed.bearers().next().unwrap().1.expose_secret()
+                    active.secret.expose_secret(),
+                    resumed.bearer().unwrap().expose_secret()
                 );
-                for (scope, secret) in resumed.bearers() {
-                    let scope = local_scope(scope);
-                    local.promote(scope, secret.clone()).unwrap();
-                    let active = local.active(scope).unwrap().unwrap();
-                    assert_eq!(active.source, azami_config::CredentialSource::Keyring);
-                    assert_eq!(active.secret.expose_secret(), secret.expose_secret());
-                }
+                local.promote(resumed.bearer().unwrap()).unwrap();
                 assert_eq!(
-                    paths.configured().unwrap().as_deref(),
-                    Some(origin.as_str())
+                    azami_config::load_worker_origin(paths.worker().unwrap()).unwrap(),
+                    origin
                 );
-                if scopes.worker() {
-                    assert_eq!(
-                        azami_config::load_worker_origin(paths.worker().unwrap()).unwrap(),
-                        origin
-                    );
-                }
-                let mismatch =
-                    azami_config::publish_user_config_if_current(&paths.config, None, || {
-                        panic!("configuration changed before publication");
-                    })
-                    .unwrap_err();
-                assert_eq!(mismatch.kind(), io::ErrorKind::WouldBlock);
+                assert!(!paths.config.exists());
                 let mut explanation = Vec::new();
                 azami_cli::explain_config(true, None, None, &mut explanation).unwrap();
                 let report: serde_json::Value = serde_json::from_slice(&explanation).unwrap();
@@ -896,12 +796,7 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                     report["result"]["settings"]["server_url"]["value"],
                     format!("{origin}/")
                 );
-                if scopes.worker() {
-                    assert_eq!(report["result"]["credential_source"], "keyring");
-                } else {
-                    assert!(report["result"].get("credential_source").is_none());
-                }
-                assert!(crate::configured_operator_client().is_ok());
+                assert_eq!(report["result"]["credential_source"], "keyring");
                 slot.clear().unwrap();
                 assert!(load_pending(&slot).unwrap().is_none());
             }
@@ -910,54 +805,43 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
         return;
     }
 
-    for scopes in [Scopes::Operator, Scopes::Both] {
-        let fixture = azami_config::test_fixtures::windows_profile().unwrap();
-        let origin = format!(
-            "https://{}.example.test",
-            hex::encode(&random().unwrap()[..16])
+    let fixture = azami_config::test_fixtures::windows_profile().unwrap();
+    let origin = format!(
+        "https://{}.example.test",
+        hex::encode(&random().unwrap()[..16])
+    );
+    let target = DropGuard::new(
+        CredentialTarget::new(&origin, CredentialScope::Worker).unwrap(),
+        |target| {
+            let _ = OsKeyring.forget(target);
+        },
+    );
+    assert!(OsKeyring.read(&target).unwrap().is_none());
+    for phase in ["save", "resume"] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "code_enrollment::tests::windows_native_node_enrollment_selects_credential_manager",
+                "--test-threads=1",
+            ])
+            .env(CHILD, phase)
+            .env(ORIGIN_ENV, &origin)
+            .env("LOCALAPPDATA", fixture.path())
+            .env("USERPROFILE", fixture.path().join("profile"))
+            .env_remove("HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove("AZAMI_TOKEN");
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{phase}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
-        let pending = Pending::new(scopes, false, None).unwrap();
-        let targets = DropGuard::new(
-            pending
-                .bearers()
-                .map(|(scope, _)| CredentialTarget::new(&origin, local_scope(scope)).unwrap())
-                .collect::<Vec<_>>(),
-            |targets| {
-                for target in &targets {
-                    let _ = OsKeyring.forget(target);
-                }
-            },
-        );
-        for target in targets.iter() {
-            assert!(OsKeyring.read(target).unwrap().is_none());
-        }
-        for phase in ["save", "resume"] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child.args(["--exact", "code_enrollment::tests::windows_native_client_and_combined_enrollment_selects_credential_manager", "--test-threads=1"])
-                .env(CHILD, phase)
-                .env(ORIGIN_ENV, &origin)
-                .env("LOCALAPPDATA", fixture.path())
-                .env("USERPROFILE", fixture.path().join("profile"))
-                .env_remove("HOME")
-                .env_remove("XDG_CONFIG_HOME")
-                .env_remove("AZAMI_SERVER_URL")
-                .env_remove("AZAMI_TOKEN")
-                .env_remove(BOTH);
-            if scopes.worker() {
-                child.env(BOTH, "1");
-            }
-            let output = child.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{phase} {scopes:?}: {}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        for target in targets.iter() {
-            OsKeyring.forget(target).unwrap();
-            assert!(OsKeyring.read(target).unwrap().is_none());
-        }
-        fixture.close().unwrap();
     }
+    OsKeyring.forget(&target).unwrap();
+    assert!(OsKeyring.read(&target).unwrap().is_none());
+    fixture.close().unwrap();
 }

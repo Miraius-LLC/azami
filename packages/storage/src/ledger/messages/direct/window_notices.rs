@@ -34,11 +34,11 @@ async fn address(
 ) -> Result<Option<MessageEndpoint>, MessageError> {
     let member = MemberId(notice.member_id.clone());
     let tasks: Vec<_> = serde_json::from_str::<Vec<String>>(&notice.task_ids)
-        .map_err(|_| MessageError::Storage)?
+        .map_err(|_| MessageError::InvalidRecord)?
         .into_iter()
         .map(azami_formation::TaskId)
         .collect();
-    let task_count = usize::try_from(notice.task_count).map_err(|_| MessageError::Storage)?;
+    let task_count = usize::try_from(notice.task_count).map_err(|_| MessageError::InvalidRecord)?;
     let Some(owner) = run.operator_id() else {
         return Ok(None);
     };
@@ -189,11 +189,11 @@ impl Storage {
                     command_id,
                     member_id: member.0,
                     observed_ms: now,
-                    task_count: i64::try_from(tasks.len()).map_err(|_| MessageError::Storage)?,
+                    task_count: i64::try_from(tasks.len()).map_err(|_| MessageError::InvalidRecord)?,
                     task_ids: serde_json::to_string(
                         &tasks.iter().take(5).map(|task| &task.0).collect::<Vec<_>>(),
                     )
-                    .map_err(|_| MessageError::Storage)?,
+                    .map_err(|_| MessageError::InvalidRecord)?,
                 };
                 if let Some(coordinator) = seated_coordinator(&run) {
                     if let Some(recipient) =
@@ -250,7 +250,7 @@ impl Storage {
         render: WindowTaskNoticeRenderer,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
         let cutoff =
-            crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
+            crate::ledger::report_content::retention_cutoff().ok_or(MessageError::InvalidRecord)?;
         let mut read = self.begin_ledger_read().await?;
         let teams = query!(&mut read, |conn| {
             sqlx::query_scalar::<_, String>(
@@ -326,7 +326,16 @@ impl Storage {
             Ok(recipients)
         }
         .await;
-        finish(tx, result, true).await
+        match result {
+            Ok(recipients) => match finish(tx, Ok(()), true).await {
+                Ok(()) => Ok(recipients),
+                Err(MessageError::CommitUnknown) => {
+                    Err(MessageError::DeliveryCommitUnknown(recipients))
+                }
+                Err(error) => Err(error),
+            },
+            Err(error) => finish(tx, Err(error), false).await,
+        }
     }
 }
 

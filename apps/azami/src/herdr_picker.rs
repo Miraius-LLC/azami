@@ -439,7 +439,7 @@ impl Popup {
         addition.failure = None;
         if addition.attempted {
             // A committed addition is independent of the selected windows' current bindings.
-            match team.recorded(enrolled, addition).await {
+            match team.recorded(addition).await {
                 Ok(true) => {
                     if let Some(addition) = self.addition.take() {
                         self.addition_result = Some((addition, None));
@@ -478,7 +478,7 @@ impl Popup {
         }
 
         addition.attempted = true;
-        match team.confirm(enrolled, addition).await {
+        match team.confirm(addition).await {
             Ok(notice) => {
                 if let Some(addition) = self.addition.take() {
                     self.addition_result = Some((addition, notice));
@@ -898,9 +898,9 @@ impl Popup {
                 }
             }
             Action::RefreshAddition => {
-                if let (Some(team), Some(enrolled), Some((addition, status))) =
-                    (&self.team, &self.enrolled, &mut self.addition_result)
-                    && let Ok(notice) = team.confirm(enrolled, addition).await
+                if let (Some(team), Some((addition, status))) =
+                    (&self.team, &mut self.addition_result)
+                    && let Ok(notice) = team.confirm(addition).await
                 {
                     *status = notice;
                 }

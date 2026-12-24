@@ -70,7 +70,7 @@ async fn exercise_closure_handoffs(url: &str) {
 }
 
 async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
-    use azami_protocol::azami::v1::{EndRunRequest, EndRunResponse};
+    use azami_protocol::azami::v1::EndRunRequest;
     let suffix = format!("{handoff:?}").to_ascii_lowercase();
     let team = format!("run:close-{suffix}");
     let run = RunId(team.clone());
@@ -176,26 +176,27 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         None
     };
     let close = async {
-        let response = fixture
-            .rpc("FormationService/EndRun", "directory-operator")
-            .timeout(Duration::from_secs(3))
-            .body(
-                encode_proto(&EndRunRequest {
-                    command_id: command.clone(),
-                    run_id: team,
-                    closure_notice_language: Some("en".into()),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        decode_proto::<EndRunResponse>(&response.bytes().await.unwrap()).unwrap()
+        let result = crate::run_commands::end_run_with_authority(
+            &transport.lifecycle,
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+            EndRunRequest {
+                command_id: command.clone(),
+                run_id: team,
+                closure_notice_language: Some("en".into()),
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap();
+        result.body
     };
-    let result = close.await;
+    let result = tokio::time::timeout(Duration::from_secs(3), close)
+        .await
+        .expect("an unrelated dispatch gate must not delay Close");
     assert_eq!(result.closure_notices_reported, Some(true));
     assert_eq!(result.unconfirmed_notice_roles, ["lead"]);
     assert!(
@@ -671,7 +672,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -2852,7 +2853,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -3773,7 +3774,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -3816,7 +3817,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     // Keep the wake blocked and occupy the other delivery slots. A reader can
     // still obtain and spend a proof through the same production router.
     let mut occupied = Vec::new();
-    while let Ok(slot) = transport.legacy_delivery_slot() {
+    while let Ok(slot) = transport.test_delivery_slot() {
         occupied.push(slot);
     }
     let intent = Intent::TaskRead {
@@ -3998,7 +3999,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
             },
             authority,
             azami_storage::RebindDelivery::Native,
-            async |_| Ok(((), Ok(Some("window-successor".into())))),
+            async |_, _| Ok(((), Ok(Some("window-successor".into())))),
         )
         .await
         .unwrap();
@@ -4797,7 +4798,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                         },
                         authority,
                         RebindDelivery::Native,
-                        async |_| Ok(((), Ok(Some(expected_window.into())))),
+                        async |_, _| Ok(((), Ok(Some(expected_window.into())))),
                     )
                     .await
                     .unwrap();
@@ -4990,6 +4991,11 @@ async fn verify_committed_closure_replies(url: &str) {
             );
             let _subscribed = transport.connections.subscribe("unrelated-node", "unrelated-generation").unwrap();
             let (_, gate) = transport.connections.direct_gate("unrelated-node").unwrap();
+            transport.connections.connect(
+                "node", "gate-generation", WorkerResources::default(),
+                vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+            );
+            observe_closure_window(fixture, "lead", "gate-generation").await;
             assert!(start.projection.seat_binding(&MemberId("review".into())).unwrap().node_id != "unrelated-node");
             let change = SeatingChange::Vacate {
                 role: RoleId("review".into()),
@@ -4998,10 +5004,12 @@ async fn verify_committed_closure_replies(url: &str) {
             let revision = crate::run_commands::seating_revision_token(
                 &start.projection.seating_revision(&[change]),
             );
+            let selection = br#"[2,[],["review"],[]]"#.to_vec();
             let remove = ApplySeatingPlanRequest {
                 run_id: team.0.clone(),
                 command_id: "gate-remove".into(),
                 seating_plan_revision: revision,
+                seating_intent: Some(selection.clone()),
                 changes: vec![WireSeatingChange {
                     action: SeatVacate {
                         role_id: "review".into(),
@@ -5018,15 +5026,19 @@ async fn verify_committed_closure_replies(url: &str) {
                 closure_notice_language: Some("en".into()),
                 ..Default::default()
             };
-            for (method, body, id, ended) in [
-                ("FormationService/ApplySeatingPlan", encode_proto(&remove).unwrap(), "gate-remove", false),
-                ("FormationService/EndRun", encode_proto(&close).unwrap(), "gate-close", true),
-            ] {
+            for (id, ended) in [("gate-remove", false), ("gate-close", true)] {
                 let held = gate.lock().await;
-                let request = || fixture.rpc(method, "directory-operator")
-                    .timeout(Duration::from_secs(2))
-                    .body(body.clone())
-                    .send();
+                let request = || async {
+                    let (intent, command) = if ended {
+                        (Intent::TeamClose, close.clone().into())
+                    } else {
+                        (Intent::MemberSeating(&selection), remove.clone().into())
+                    };
+                    let reply = super::window_seating::write_for_window(
+                        fixture, &team, ("lead", "lead"), intent, None, id, command,
+                    ).await;
+                    assert!(reply.status().is_success(), "{id}: {} {:?}", reply.status(), reply.text().await);
+                };
                 let committed = async {
                     tokio::time::timeout(Duration::from_secs(1), async {
                         loop {
@@ -5038,11 +5050,11 @@ async fn verify_committed_closure_replies(url: &str) {
                         }
                     }).await.expect("the Ledger must commit while the unrelated gate is held");
                 };
-                let (response, ()) = tokio::join!(request(), committed);
-                response.unwrap_or_else(|error| panic!("{id}: {error}")).error_for_status().unwrap();
+                let (response, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(2), request()), committed);
+                response.unwrap_or_else(|error| panic!("{id}: {error}"));
                 let committed_rows = transport.storage.read_run_events(&team).await.unwrap();
                 drop(held);
-                request().await.unwrap().error_for_status().unwrap();
+                request().await;
                 assert_eq!(transport.storage.read_run_events(&team).await.unwrap(), committed_rows);
             }
         })
@@ -5233,18 +5245,22 @@ async fn verify_committed_seating_cleanup(url: &str) {
         let after_dispatch = tokio::time::timeout(Duration::from_secs(1), gate.lock())
             .await.expect("window notices must not hold the dispatch gate");
         drop(after_dispatch);
-        release_notice.send(()).unwrap();
+        release_notice.resume.send(()).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
 
         pending_at_restart = send(&replacement).await;
         let held = gate.lock().await;
-        fixture.rpc("FormationService/EndRun", "directory-operator")
-            .body(encode_proto(&EndRunRequest {
+        crate::run_commands::end_run_with_authority(
+            &transport.lifecycle,
+            &RunPrincipal::Operator { operator_id: "operator".into() },
+            EndRunRequest {
                 run_id: team.0.clone(),
                 command_id: "cleanup-end".into(),
                 ..Default::default()
-            }).unwrap())
-            .send().await.unwrap().error_for_status().unwrap();
+            },
+            None,
+            Some(transport),
+        ).await.unwrap();
         assert!(claim(&pending_at_restart, &replacement).await.is_none());
         drop(stream);
         transport.connections.connect(

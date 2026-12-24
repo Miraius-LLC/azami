@@ -125,7 +125,6 @@ pub fn explain_config(
     codex_socket: Option<&Path>,
     mut output: impl Write,
 ) -> Result<(), Failure> {
-    Failure::reject_legacy_operator_token()?;
     let directory = env::current_dir().map_err(|error| Failure::InvalidConfiguration {
         diagnostic: format!("Cannot locate the working directory ({}).", error.kind()),
     })?;

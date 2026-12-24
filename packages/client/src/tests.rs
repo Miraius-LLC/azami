@@ -154,63 +154,6 @@ fn handshake_response(
 }
 
 #[tokio::test]
-async fn report_without_recorded_lookup_retries_gate_but_stops_after_generic_503() {
-    use azami_protocol::azami::v1::SubmitReportRequest;
-    use std::{
-        sync::atomic::{AtomicUsize, Ordering},
-        time::Duration,
-    };
-
-    let requests = std::sync::Arc::new(AtomicUsize::new(0));
-    let router = Router::new()
-        .route(
-            "/azami.v1.HandshakeService/Handshake",
-            post(|| async { handshake_response(1, 1, 1) }),
-        )
-        .route(
-            "/azami.v1.FormationService/SubmitReport",
-            post({
-                let requests = std::sync::Arc::clone(&requests);
-                move || async move {
-                    let message = match requests.fetch_add(1, Ordering::Relaxed) {
-                        0 => azami_protocol::LEDGER_READER_UNAVAILABLE,
-                        _ => "unclassified failure",
-                    };
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        [(header::CONTENT_TYPE, "application/json")],
-                        connectrpc::ConnectError::unavailable(message).to_json(),
-                    )
-                }
-            }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let running = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let result = Client::submit_report_with_member(
-        SubmitReportRequest {
-            command_id: "original-report".into(),
-            ..Default::default()
-        },
-        Duration::from_secs(2),
-        Duration::from_secs(2),
-        async || {
-            Client::new(
-                &origin,
-                2_000,
-                Credential::Member(SecretString::from("fixture-member")),
-            )
-        },
-        |error| *error,
-        |error| error,
-    )
-    .await;
-    assert!(matches!(result, Err(ClientError::OutcomeUnknown)));
-    assert_eq!(requests.load(Ordering::Relaxed), 2);
-    running.abort();
-}
-
-#[tokio::test]
 async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
     use crate::WorkerHandshake;
     use azami_protocol::{
@@ -564,112 +507,6 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
     let failure = client.classify_rpc_error(rejection);
     assert_eq!(failure.to_string(), "client_server_error_unknown");
     assert!(!format!("{failure:?}").contains("fixture-credential"));
-}
-
-#[tokio::test]
-async fn rejected_member_run_control_points_to_the_worker_without_replaying() {
-    use std::sync::Mutex;
-
-    use azami_protocol::azami::v1::{
-        EndRunRequest, EndRunResponse, FORMATION_SERVICE_END_RUN_SPEC,
-    };
-
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let router =
-        Router::new()
-            .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(
-                    |State(requests): State<Arc<Mutex<Vec<&'static str>>>>, headers: HeaderMap| async move {
-                        let event = match headers[header::AUTHORIZATION].to_str().unwrap() {
-                            "Bearer fixture-member" => "old handshake",
-                            "Bearer renewed-member" => "renewed handshake",
-                            other => panic!("unexpected credential {other:?}"),
-                        };
-                        requests.lock().unwrap().push(event);
-                        handshake_response(1, 1, 1)
-                    },
-                ),
-            )
-            .route(
-                FORMATION_SERVICE_END_RUN_SPEC.procedure,
-                post(
-                    |State(requests): State<Arc<Mutex<Vec<&'static str>>>>,
-                     headers: HeaderMap,
-                     body: Bytes| async move {
-                        let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
-                        assert_eq!(request.command_id, "fixture-command");
-                        assert_eq!(request.run_id, "fixture-run");
-                        match headers[header::AUTHORIZATION].to_str().unwrap() {
-                            "Bearer fixture-member" => {
-                                requests.lock().unwrap().push("rejected end");
-                                (
-                                    StatusCode::UNAUTHORIZED,
-                                    [(header::CONTENT_TYPE, "application/json")],
-                                    r#"{"code":"unauthenticated","message":"Member credential rejected"}"#,
-                                )
-                                    .into_response()
-                            }
-                            "Bearer renewed-member" => {
-                                requests.lock().unwrap().push("renewed end");
-                                (
-                                    [(header::CONTENT_TYPE, "application/proto")],
-                                    EndRunResponse {
-                                        run_id: request.run_id,
-                                        ..Default::default()
-                                    }
-                                    .encode_to_vec(),
-                                )
-                                    .into_response()
-                            }
-                            other => panic!("unexpected credential {other:?}"),
-                        }
-                    },
-                ),
-            )
-            .fallback(|State(requests): State<Arc<Mutex<Vec<&'static str>>>>| async move {
-                requests.lock().unwrap().push("unexpected RPC");
-                StatusCode::NOT_FOUND
-            })
-            .with_state(requests.clone());
-    let server = TestServer::start(router).await;
-    let client = Client::new(
-        &server.origin,
-        5_000,
-        Credential::Member(SecretString::from("fixture-member")),
-    )
-    .unwrap();
-
-    let command = EndRunRequest {
-        command_id: "fixture-command".into(),
-        run_id: "fixture-run".into(),
-        ..Default::default()
-    };
-    let failure = client.end_run(command.clone()).await.unwrap_err();
-    assert_eq!(failure, ClientError::MemberCredentialRejected);
-    assert_eq!(failure.next_action(), super::RecoveryAction::RestoreMember);
-    assert!(!failure.retry_safe());
-    assert_eq!(*requests.lock().unwrap(), ["old handshake", "rejected end"]);
-
-    let recovered = Client::new(
-        &server.origin,
-        5_000,
-        Credential::Member(SecretString::from("renewed-member")),
-    )
-    .unwrap();
-    assert_eq!(
-        recovered.end_run(command).await.unwrap().run_id,
-        "fixture-run"
-    );
-    assert_eq!(
-        *requests.lock().unwrap(),
-        [
-            "old handshake",
-            "rejected end",
-            "renewed handshake",
-            "renewed end"
-        ]
-    );
 }
 
 #[tokio::test]
@@ -1107,11 +944,8 @@ async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() 
 }
 
 #[tokio::test]
-async fn role_addition_stops_before_dispatch_on_an_old_server() {
-    use super::{ApplySeatingPlanRequest, ReadPickerViewRequest};
-    use azami_protocol::azami::v1::{
-        FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
-    };
+async fn role_addition_stops_if_the_server_cannot_prepare_seating() {
+    use super::formation_entry::{Intent, PrepareFormationEntryRequest};
 
     let calls = Arc::new(AtomicUsize::default());
     let unexpected = |State(calls): State<Arc<AtomicUsize>>| async move {
@@ -1121,58 +955,51 @@ async fn role_addition_stops_before_dispatch_on_an_old_server() {
     let server = TestServer::start(
         Router::new()
             .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                "/azami.v1.WorkerService/PrepareFormationEntry",
                 post(|| async {
-                    protobuf(&HandshakeResponse {
-                        peer: PeerCompatibility {
-                            minimum_supported_version: 1,
-                            version: 1,
-                            capabilities: vec![azami_protocol::PICKER_VIEW_CAPABILITY.into()],
-                            ..Default::default()
-                        }
-                        .into(),
-                        outcome: Some(Outcome::NegotiatedVersion(1)),
-                        ..Default::default()
-                    })
+                    (
+                        StatusCode::NOT_IMPLEMENTED,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"code":"unimplemented","message":"Preparation unavailable"}"#,
+                    )
                 }),
             )
-            .route(
-                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
-                post(unexpected),
-            )
-            .route(
-                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
-                post(unexpected),
-            )
+            .fallback(post(unexpected))
             .with_state(Arc::clone(&calls)),
     )
     .await;
-    let client = client(&server.origin);
-    let intent = Some(br#"[3,"member-add","team",[]]"#.to_vec());
-    assert_eq!(
-        client
-            .read_picker_view(ReadPickerViewRequest {
-                seating_intent: intent.clone(),
-                ..Default::default()
-            })
-            .await,
-        Err(ClientError::RoleAdditionUnsupported)
-    );
-    assert_eq!(
-        client
-            .apply_seating_plan(ApplySeatingPlanRequest {
-                seating_intent: intent,
-                ..Default::default()
-            })
-            .await,
-        Err(ClientError::RoleAdditionUnsupported)
-    );
+    let intent = Intent::MemberSeating(br#"[3,"member-add","team",[]]"#);
+    let worker = Client::new(
+        &server.origin,
+        5_000,
+        Credential::Worker("fixture-credential".into()),
+    )
+    .unwrap();
+    let result = worker
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: "team".into(),
+            pane_id: "lead-pane".into(),
+            session_id: "lead-session".into(),
+            command_id: "add-role".into(),
+            payload_digest: intent.payload_digest().to_vec(),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(result, Err(ClientError::ProtocolIncompatible)));
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
 async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
-    use azami_protocol::azami::v1::FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
+    use super::formation_entry::{
+        ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, Intent,
+        PrepareFormationEntryRequest, PrepareFormationEntryResponse,
+        execute_formation_entry_request::Command,
+        execute_formation_entry_response::Result as Reply,
+    };
+    use azami_protocol::{FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER};
 
     use super::{
         ApplySeatingPlanRequest, ApplySeatingPlanResponse, SeatAdd, SeatTarget, SeatingChange,
@@ -1199,23 +1026,58 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
             .into(),
             ..Default::default()
         }],
+        seating_intent: Some(
+            br#"[2,[["reviewer","reviewer-member","pane-fixture"]],[],[]]"#.to_vec(),
+        ),
+        ..Default::default()
+    };
+    let intent = Intent::MemberSeating(request.seating_intent.as_deref().unwrap());
+    let preparation = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: request.run_id.clone(),
+        pane_id: "lead-pane".into(),
+        session_id: "lead-session".into(),
+        command_id: request.command_id.clone(),
+        payload_digest: intent.payload_digest().to_vec(),
         ..Default::default()
     };
     let calls = Arc::new(AtomicUsize::default());
     let server = TestServer::start(
         Router::new()
             .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|| async { handshake_response(1, 1, 1) }),
+                "/azami.v1.WorkerService/PrepareFormationEntry",
+                post({
+                    let expected = preparation.clone();
+                    move |headers: HeaderMap, body: Bytes| {
+                        let expected = expected.clone();
+                        async move {
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
+                            assert_eq!(PrepareFormationEntryRequest::decode(&mut body.as_ref()).unwrap(), expected);
+                            let mut response = protobuf(&PrepareFormationEntryResponse {
+                                version: 1,
+                                capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                                ..Default::default()
+                            });
+                            response.headers_mut().insert(FORMATION_PREPARATION_HEADER, "fixture-proof".parse().unwrap());
+                            response
+                        }
+                    }
+                }),
             )
             .route(
-                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC.procedure,
+                "/azami.v1.WorkerService/ExecuteFormationEntry",
                 post({
                     let expected = request.clone();
                     let calls = Arc::clone(&calls);
                     move |headers: HeaderMap, bytes: Bytes| async move {
                         assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
-                        let request = ApplySeatingPlanRequest::decode(&mut bytes.as_ref()).unwrap();
+                        assert_eq!(headers[FORMATION_PREPARATION_HEADER], "fixture-proof");
+                        let request = ExecuteFormationEntryRequest::decode(&mut bytes.as_ref()).unwrap();
+                        let Some(Command::ApplySeating(request)) = request.command else {
+                            panic!("expected prepared seating");
+                        };
+                        let request = *request;
                         calls.fetch_add(1, Ordering::Relaxed);
                         if request.seating_plan_revision != expected.seating_plan_revision {
                             assert_eq!(request.command_id, expected.command_id);
@@ -1227,8 +1089,11 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
                                 .into_response();
                         }
                         assert_eq!(request, expected);
-                        protobuf(&ApplySeatingPlanResponse {
-                            run_id: request.run_id,
+                        protobuf(&ExecuteFormationEntryResponse {
+                            result: Some(Reply::AppliedSeating(Box::new(ApplySeatingPlanResponse {
+                                run_id: request.run_id,
+                                ..Default::default()
+                            }))),
                             ..Default::default()
                         })
                     }
@@ -1237,76 +1102,42 @@ async fn sends_seating_preconditions_and_does_not_retry_a_command_conflict() {
     )
     .await;
 
-    let client = client(&server.origin);
-    let result = client.apply_seating_plan(request.clone()).await.unwrap();
+    let apply = async |request: ApplySeatingPlanRequest| {
+        Client::new(
+            &server.origin,
+            5_000,
+            Credential::Worker("fixture-credential".into()),
+        )
+        .unwrap()
+        .prepare_formation_entry(preparation.clone())
+        .await
+        .unwrap()
+        .unwrap()
+        .execute(request.into())
+        .await
+    };
+    let result = apply(request.clone()).await.unwrap();
+    let Reply::AppliedSeating(result) = result else {
+        panic!("expected seating result");
+    };
     assert_eq!(result.run_id, "run-fixture");
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
-    let conflict = client
-        .apply_seating_plan(ApplySeatingPlanRequest {
-            seating_plan_revision: "different-seating-revision".into(),
-            ..request
-        })
-        .await
-        .unwrap_err();
+    let conflict = apply(ApplySeatingPlanRequest {
+        seating_plan_revision: "different-seating-revision".into(),
+        ..request
+    })
+    .await
+    .unwrap_err();
     assert_eq!(conflict.code(), "ledger_command_conflict");
     assert_eq!(conflict.exit_code(), 5);
     assert!(!conflict.retry_safe());
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
-#[tokio::test]
-async fn classifies_only_known_run_rejections_as_actionable() {
-    use axum::response::Response as AxumResponse;
-    use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
-
-    use super::EndRunRequest;
-
-    let server = TestServer::start(
-        Router::new()
-            .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|| async { handshake_response(1, 1, 1) }),
-            )
-            .route(
-                FORMATION_SERVICE_END_RUN_SPEC.procedure,
-                post(|body: Bytes| async move {
-                    let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
-                    let (status, code, message) = match request.run_id.as_str() {
-                        "missing" => (
-                            StatusCode::NOT_FOUND,
-                            "not_found",
-                            "unapproved server prose",
-                        ),
-                        "denied" => (
-                            StatusCode::FORBIDDEN,
-                            "permission_denied",
-                            "unapproved server prose",
-                        ),
-                        "invalid" => (
-                            StatusCode::BAD_REQUEST,
-                            "invalid_argument",
-                            "unapproved server prose",
-                        ),
-                        "unknown" => (
-                            StatusCode::BAD_REQUEST,
-                            "failed_precondition",
-                            "unapproved server prose",
-                        ),
-                        rejection => (StatusCode::BAD_REQUEST, "failed_precondition", rejection),
-                    };
-                    AxumResponse::builder()
-                        .status(status)
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(format!(
-                            "{{\"code\":\"{code}\",\"message\":\"{message}\"}}"
-                        )))
-                        .unwrap()
-                }),
-            ),
-    )
-    .await;
-    let client = client(&server.origin);
+#[test]
+fn classifies_only_known_run_rejections_as_actionable() {
+    let client = client("http://127.0.0.1:1");
     for (run, code, exit) in [
         ("missing", "run_not_found", 5),
         ("denied", "run_actor_required", 6),
@@ -1335,14 +1166,14 @@ async fn classifies_only_known_run_rejections_as_actionable() {
         .into_iter()
         .map(|code| (code, code, 5)),
     ) {
-        let error = client
-            .end_run(EndRunRequest {
-                run_id: run.into(),
-                command_id: "end-fixture".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
+        let response = match run {
+            "missing" => ConnectError::not_found("unapproved server prose"),
+            "denied" => ConnectError::permission_denied("unapproved server prose"),
+            "invalid" => ConnectError::invalid_argument("unapproved server prose"),
+            "unknown" => ConnectError::failed_precondition("unapproved server prose"),
+            rejection => ConnectError::failed_precondition(rejection),
+        };
+        let error = client.classify_ledger_write_rpc_error(response, false);
         assert_eq!(error.code(), code);
         assert_eq!(error.exit_code(), exit);
         assert!(!error.retry_safe());
@@ -1432,162 +1263,6 @@ fn run_rejection_reads_recovery_from_a_known_seating_detail() {
         assert_eq!(rejection.next_action(), recovery);
         assert!(!rejection.retry_safe());
     }
-}
-
-#[tokio::test]
-async fn writes_assignments_and_reports_with_the_original_member_credential() {
-    use azami_protocol::azami::v1::{
-        CreateAssignmentRequest, CreateAssignmentResponse,
-        FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC, ReportKind,
-        SubmitReportRequest, SubmitReportResponse,
-    };
-
-    let task = CreateAssignmentRequest {
-        command_id: "assign-fixture".into(),
-        run_id: "run-fixture".into(),
-        member_id: "assignee".into(),
-        summary: "Review the change".into(),
-        editable_paths: vec!["README.md".into()],
-        acceptance_criteria: vec!["Verify the outcome".into()],
-        ..Default::default()
-    };
-    let report = SubmitReportRequest {
-        command_id: "report-fixture".into(),
-        assignment_id: "assignment-fixture".into(),
-        kind: ReportKind::Result.into(),
-        body: "The outcome is verified.".into(),
-        ..Default::default()
-    };
-    let lost_report = SubmitReportRequest {
-        command_id: "lost-report-reply".into(),
-        ..report.clone()
-    };
-    let lost_report_attempts = Arc::new(AtomicUsize::new(0));
-    let router = Router::new()
-        .route(
-            HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-            post(|headers: HeaderMap| async move {
-                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                handshake_response(1, 1, 1)
-            }),
-        )
-        .route(
-            FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC.procedure,
-            post({
-                let expected = task.clone();
-                move |headers: HeaderMap, body: Bytes| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                    assert_eq!(
-                        CreateAssignmentRequest::decode(&mut body.as_ref()).unwrap(),
-                        expected
-                    );
-                    protobuf(&CreateAssignmentResponse {
-                        assignment_id: "assignment-fixture".into(),
-                        ..Default::default()
-                    })
-                }
-            }),
-        )
-        .route(
-            FORMATION_SERVICE_SUBMIT_REPORT_SPEC.procedure,
-            post({
-                let expected = report.clone();
-                let lost_report = lost_report.clone();
-                let attempts = Arc::clone(&lost_report_attempts);
-                move |headers: HeaderMap, body: Bytes| {
-                    let expected = expected.clone();
-                    let lost_report = lost_report.clone();
-                    let attempts = Arc::clone(&attempts);
-                    async move {
-                        assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                        let request = SubmitReportRequest::decode(&mut body.as_ref()).unwrap();
-                        if request.command_id == lost_report.command_id {
-                            assert_eq!(request, lost_report);
-                            if attempts.fetch_add(1, Ordering::Relaxed) < 2 {
-                                // The first submission reached the peer before its reply was lost.
-                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                            }
-                            return protobuf(&SubmitReportResponse {
-                                report_id: "recorded-before-restart".into(),
-                                ..Default::default()
-                            });
-                        }
-                        assert_eq!(request, expected);
-                        protobuf(&SubmitReportResponse {
-                            report_id: "report-fixture".into(),
-                            ..Default::default()
-                        })
-                    }
-                }
-            }),
-        );
-    let server = TestServer::start(router).await;
-    let client = Client::new(
-        &server.origin,
-        1_000,
-        Credential::Member(SecretString::from("fixture-member")),
-    )
-    .unwrap();
-
-    assert_eq!(
-        client.create_task(task).await.unwrap().assignment_id,
-        "assignment-fixture"
-    );
-    assert_eq!(
-        client.submit_report(report).await.unwrap().report_id,
-        "report-fixture"
-    );
-    let recovered = client.submit_report(lost_report).await.unwrap();
-    assert_eq!(recovered.report_id, "recorded-before-restart");
-    assert_eq!(lost_report_attempts.load(Ordering::Relaxed), 3);
-}
-
-#[tokio::test]
-async fn ends_the_requested_run_with_the_operator_credential() {
-    use azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
-
-    use super::{EndRunRequest, EndRunResponse};
-
-    let server = TestServer::start(
-        Router::new()
-            .route(
-                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
-                post(|headers: HeaderMap| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-operator");
-                    handshake_response(1, 1, 1)
-                }),
-            )
-            .route(
-                FORMATION_SERVICE_END_RUN_SPEC.procedure,
-                post(|headers: HeaderMap, body: Bytes| async move {
-                    assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-operator");
-                    let request = EndRunRequest::decode(&mut body.as_ref()).unwrap();
-                    assert_eq!(request.command_id, "end-fixture");
-                    assert_eq!(request.run_id, "run-fixture");
-                    protobuf(&EndRunResponse {
-                        run_id: request.run_id,
-                        ..Default::default()
-                    })
-                }),
-            ),
-    )
-    .await;
-    let client = Client::new(
-        &server.origin,
-        5_000,
-        Credential::Client(SecretString::from("fixture-operator")),
-    )
-    .unwrap();
-
-    let result = client
-        .end_run(EndRunRequest {
-            command_id: "end-fixture".into(),
-            run_id: "run-fixture".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(result.run_id, "run-fixture");
 }
 
 #[tokio::test]
@@ -1684,10 +1359,6 @@ fn uses_the_extended_deadline_only_for_replayable_calls() {
             Duration::from_secs(seconds)
         );
     }
-    assert_eq!(
-        client.unary_budget_for(ReplayPolicy::Mutation),
-        Duration::from_secs(10)
-    );
 }
 
 #[tokio::test(start_paused = true)]

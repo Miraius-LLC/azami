@@ -215,7 +215,7 @@ impl CredentialKeyring for FileOnly {
 }
 
 #[tokio::test]
-async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
+async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tls() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("operator");
     fs::create_dir(&home).unwrap();
@@ -228,29 +228,12 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
         command.env("AZAMI_SERVER_URL", origin).stdin(Stdio::null());
         command
     };
-    let missing = cli()
-        .args(["team", "list", "--operator"])
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(missing.status.code(), Some(12));
-    let report: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
-    assert_eq!(report["diagnostic"]["reason"], "missing_local_credential");
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
     import(&home, &bundle, origin);
-
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
         .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
         .unwrap();
-    let denied = azami(&home)
-        .env("AZAMI_SERVER_URL", origin)
-        .env("AZAMI_TOKEN", super::BOOTSTRAP)
-        .args(["team", "list", "--operator"])
-        .output()
-        .await
-        .unwrap();
-    assert!(!denied.status.success());
     let candidate = "fixture-enrolled-operator-bearer";
     let storage = azami_storage::Storage::connect(&server.database)
         .await
@@ -275,26 +258,12 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     let report: serde_json::Value = serde_json::from_slice(&member.stderr).unwrap();
     assert_eq!(report["code"], "client_member_credential_rejected");
 
-    let other = Server::start(&scratch.path().join("other"), &FixtureCa::new(), false).await;
-    store.save_client(&other.origin, candidate.into()).unwrap();
-    let tls_refusal = cli()
-        .env("AZAMI_SERVER_URL", &other.origin)
+    let removed = cli()
         .args(["team", "list", "--operator"])
         .output()
         .await
         .unwrap();
-    assert_eq!(tls_refusal.status.code(), Some(11));
-    let report: serde_json::Value = serde_json::from_slice(&tls_refusal.stderr).unwrap();
-    assert_eq!(report["code"], "client_tls_failed");
-
-    let read = success(
-        cli()
-            .args(["team", "list", "--operator"])
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(read["result"]["teams"], serde_json::json!([]));
+    assert_eq!(removed.status.code(), Some(2), "{removed:?}");
     let worker_bearer = "fixture-enrolled-member-exchange-worker";
     let worker = activate_enrollment(
         &client,
@@ -311,6 +280,12 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     };
     assert_eq!(
         trusted(Credential::Client(super::BOOTSTRAP.into()))
+            .connect()
+            .await,
+        Err(ClientError::RemoteAuthenticationRejected)
+    );
+    assert_eq!(
+        trusted(Credential::Client(candidate.into()))
             .connect()
             .await,
         Err(ClientError::RemoteAuthenticationRejected)
@@ -349,37 +324,6 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
             .unwrap();
         assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
     }
-    storage
-        .revoke_enrolled_client(origin, id, &Sha256::digest(super::BOOTSTRAP).into())
-        .await
-        .unwrap();
-    let denied = cli()
-        .args(["team", "list", "--operator"])
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(denied.status.code(), Some(12));
-    let report: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
-    assert_eq!(report["diagnostic"]["reason"], "remote_credential_rejected");
-
-    let replacement = "fixture-recovered-operator-bearer";
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &storage,
-        "credential:retained-alternate",
-        origin,
-        &Sha256::digest(replacement).into(),
-    )
-    .await
-    .unwrap();
-    store.save_client(origin, replacement.into()).unwrap();
-    let read = success(
-        cli()
-            .args(["team", "list", "--operator"])
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(read["result"]["teams"], serde_json::json!([]));
 }
 
 pub(super) async fn activate_enrollment(

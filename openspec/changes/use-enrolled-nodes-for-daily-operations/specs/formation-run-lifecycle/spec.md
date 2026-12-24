@@ -45,6 +45,13 @@ seat and role that permit the requested operation.
 - **THEN** the current scoped recovery is available without Operator authority
 - **AND** presenting a different window on the Node alone does not confer the coordinator role
 
+#### Scenario: Inspect an ended Team from its final coordinator seat
+
+- **WHEN** a caller specifies the immutable Team ID to `team show` from the final coordinator's verified Node and conversation
+- **THEN** the response reports the Team as ended even when there are no late Delivery Receipts
+- **AND** other placements receive `team_not_found` for the ended Team
+- **AND** name lookup, lists, and write authority remain scoped as before
+
 ## MODIFIED Requirements
 
 ### Requirement: Recover unresolved Delivery input from the coordinator seat

@@ -6,7 +6,7 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
-use azami_storage::messages::{DirectMessage, DirectWindowKind};
+use azami_storage::messages::{DirectMessage, DirectWindowKind, MessageError};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -417,13 +417,20 @@ impl WorkerTransport {
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
         let dispatcher = self.direct_dispatcher();
+        let subscription = dispatcher.window_notice_renderer.and_then(|_| {
+            let (generation, dispatch) = self.connections.direct_gate(node)?;
+            let retry =
+                self.connections
+                    .direct_retry_for_dispatch(node, &generation, Some(&dispatch))?;
+            Some((generation, retry))
+        });
         dispatcher.push_node(node, pane, None).await;
-        if self.window_task_notice_renderer.is_some() {
+        if let Some((generation, retry)) = subscription {
             let node = node.to_owned();
             let pane = pane.map(str::to_owned);
             tokio::spawn(async move {
                 dispatcher
-                    .address_window_notices(&node, pane.as_deref())
+                    .try_window_notices(&node, &generation, &retry, pane.as_deref())
                     .await;
             });
         }
@@ -455,6 +462,12 @@ struct DirectDispatcher {
     state: Arc<DirectDispatchState>,
 }
 
+#[cfg(test)]
+pub(super) struct PendingWindowNoticeAttempt {
+    pub(super) resume: tokio::sync::oneshot::Sender<()>,
+    pub(super) finished: tokio::sync::oneshot::Receiver<(tokio::time::Instant, bool)>,
+}
+
 #[derive(Default)]
 pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
@@ -462,7 +475,9 @@ pub(super) struct DirectDispatchState {
     pub(super) logged_malformed: AtomicBool,
     #[cfg(test)]
     pub(super) before_pending_window_notice:
-        Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
+        Mutex<Option<tokio::sync::oneshot::Sender<PendingWindowNoticeAttempt>>>,
+    #[cfg(test)]
+    pub(super) node_dispatches: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) fail_pending_window_notice: AtomicBool,
     #[cfg(test)]
@@ -479,6 +494,7 @@ const MAX_RETRY: Duration = Duration::from_secs(5);
 pub(super) struct DirectRetry {
     pub(super) running: bool,
     requested: bool,
+    window_notices: bool,
     seating_change: Option<i64>,
     admission: Option<crate::AdmittedRequest>,
 }
@@ -584,19 +600,40 @@ impl DirectDispatcher {
         let Some(retry) = self.connections.direct_retry(node, generation) else {
             return;
         };
-        // Keep one retry per subscription. An admitted wake can join a retry
-        // already scheduled by untracked subscription traffic.
-        {
-            let mut state = retry.lock().expect("direct subscription retry");
+        self.request_retry(node, generation, &retry, |state| {
             if state.admission.is_none() {
                 state.admission = admission;
             }
             state.requested = true;
+        });
+    }
+
+    fn current_retry(&self, node: &str, generation: &str, retry: &Arc<Mutex<DirectRetry>>) -> bool {
+        self.connections
+            .direct_retry(node, generation)
+            .is_some_and(|current| Arc::ptr_eq(&current, retry))
+    }
+
+    fn request_retry(
+        &self,
+        node: &str,
+        generation: &str,
+        retry: &Arc<Mutex<DirectRetry>>,
+        request: impl FnOnce(&mut DirectRetry),
+    ) {
+        if !self.current_retry(node, generation, retry) {
+            return;
+        }
+        // A single runner handles ordinary dispatch and pending notices.
+        {
+            let mut state = retry.lock().expect("direct subscription retry");
+            request(&mut state);
             if state.running {
                 return;
             }
             state.running = true;
         }
+        let retry = Arc::clone(retry);
         let dispatcher = self.clone();
         let node = node.to_owned();
         let generation = generation.to_owned();
@@ -607,32 +644,39 @@ impl DirectDispatcher {
                 let Some((current, dispatch)) = dispatcher.connections.direct_gate(&node) else {
                     break;
                 };
-                if current != generation
-                    || dispatcher
-                        .connections
-                        .direct_retry(&node, &generation)
-                        .is_none_or(|current| !Arc::ptr_eq(&current, &retry))
-                {
+                if current != generation || !dispatcher.current_retry(&node, &generation, &retry) {
                     break;
                 }
-                let admission = {
+                let (requested, address, admission) = {
                     let mut state = retry.lock().expect("direct subscription retry");
-                    state.requested = false;
-                    state.admission.clone()
+                    (
+                        std::mem::take(&mut state.requested),
+                        state.window_notices,
+                        state.admission.clone(),
+                    )
                 };
-                if dispatcher
-                    .push_node_once(&node, None, &generation, dispatch, admission.as_ref())
-                    .await
-                {
-                    let mut state = retry.lock().expect("direct subscription retry");
-                    if !state.requested {
-                        *state = DirectRetry::default();
-                        return;
-                    }
-                    delay = FIRST_RETRY;
-                } else {
-                    delay = (delay * 2).min(MAX_RETRY);
+                let dispatch_failed = requested
+                    && !dispatcher
+                        .push_node_once(&node, None, &generation, dispatch, admission.as_ref())
+                        .await;
+                let notice_failed = address
+                    && dispatcher
+                        .address_window_notices(&node, &generation, &retry, None)
+                        .await;
+                let mut state = retry.lock().expect("direct subscription retry");
+                state.requested |= dispatch_failed;
+                if address {
+                    state.window_notices = notice_failed;
                 }
+                if !state.requested && !state.window_notices {
+                    *state = DirectRetry::default();
+                    return;
+                }
+                delay = if dispatch_failed || notice_failed {
+                    (delay * 2).min(MAX_RETRY)
+                } else {
+                    FIRST_RETRY
+                };
             }
             *retry.lock().expect("direct subscription retry") = DirectRetry::default();
         });
@@ -646,8 +690,13 @@ impl DirectDispatcher {
         dispatch: Arc<tokio::sync::Mutex<()>>,
         admission: Option<&crate::AdmittedRequest>,
     ) -> bool {
+        #[cfg(test)]
+        self.state.node_dispatches.fetch_add(1, Ordering::Relaxed);
         let guard = dispatch.lock().await;
-        let Some(retry) = self.connections.direct_retry(node, generation) else {
+        let Some(retry) =
+            self.connections
+                .direct_retry_for_dispatch(node, generation, Some(&dispatch))
+        else {
             return true;
         };
         let seating_change = retry
@@ -679,50 +728,110 @@ impl DirectDispatcher {
             .push_waiting_deliveries(node, pane, generation, guard, admission)
             .await;
         if seating_change.is_some() {
-            self.address_window_notices(node, None).await;
+            self.try_window_notices(node, generation, &retry, None)
+                .await;
         }
         dispatched
     }
 
-    async fn address_window_notices(&self, node: &str, pane: Option<&str>) {
-        let Some(render) = self.window_notice_renderer else {
+    async fn try_window_notices(
+        &self,
+        node: &str,
+        generation: &str,
+        retry: &Arc<Mutex<DirectRetry>>,
+        pane: Option<&str>,
+    ) {
+        if retry
+            .lock()
+            .expect("direct subscription retry")
+            .window_notices
+        {
             return;
+        }
+        if self
+            .address_window_notices(node, generation, retry, pane)
+            .await
+        {
+            self.request_retry(node, generation, retry, |state| state.window_notices = true);
+        }
+    }
+
+    async fn address_window_notices(
+        &self,
+        node: &str,
+        generation: &str,
+        retry: &Arc<Mutex<DirectRetry>>,
+        pane: Option<&str>,
+    ) -> bool {
+        let Some(render) = self.window_notice_renderer else {
+            return false;
         };
+        if !self.current_retry(node, generation, retry) {
+            return false;
+        }
+        #[cfg(test)]
+        let finished = {
+            let gate = self
+                .state
+                .before_pending_window_notice
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(gate) = gate {
+                let (resume, wait) = tokio::sync::oneshot::channel();
+                let (finished, result) = tokio::sync::oneshot::channel();
+                if gate
+                    .send(PendingWindowNoticeAttempt {
+                        resume,
+                        finished: result,
+                    })
+                    .is_ok()
+                {
+                    let _ = wait.await;
+                }
+                Some(finished)
+            } else {
+                None
+            }
+        };
+        #[cfg(test)]
+        let started = tokio::time::Instant::now();
         let result = async {
             #[cfg(test)]
+            if self
+                .state
+                .fail_pending_window_notice
+                .load(Ordering::Relaxed)
             {
-                let gate = self
-                    .state
-                    .before_pending_window_notice
-                    .lock()
-                    .unwrap()
-                    .take();
-                if let Some(gate) = gate {
-                    let (release, wait) = tokio::sync::oneshot::channel();
-                    if gate.send(release).is_ok() {
-                        let _ = wait.await;
-                    }
-                }
-                if self
-                    .state
-                    .fail_pending_window_notice
-                    .load(Ordering::Relaxed)
-                {
-                    return Err(azami_storage::messages::MessageError::Storage);
-                }
+                return Err(MessageError::Storage);
             }
             self.storage
                 .address_pending_window_notices(node, pane, render)
                 .await
         }
         .await;
+        #[cfg(test)]
+        if let Some(finished) = finished {
+            let _ = finished.send((started, result.is_ok()));
+        }
         match result {
             Ok(recipients) => {
                 for recipient in recipients {
                     self.push_to(&recipient, None).await;
                 }
+                false
             }
-            Err(error) => tracing::warn!(%error, "Could not address pending window loss notices"),
+            Err(MessageError::DeliveryCommitUnknown(recipients)) => {
+                tracing::warn!("Could not confirm the pending window loss notice commit");
+                for recipient in recipients {
+                    self.push_to(&recipient, None).await;
+                }
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not address pending window loss notices");
+                error == MessageError::Storage
+            }
         }
     }
 

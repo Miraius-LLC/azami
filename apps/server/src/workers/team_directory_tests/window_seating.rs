@@ -4,7 +4,7 @@ use azami_protocol::{
     FORMATION_PREPARATION_HEADER, WORKER_DIRECT_DELIVERY_CAPABILITY,
     WORKER_SEATING_NOTICE_CAPABILITY,
     azami::v1::{
-        ApplySeatingPlanRequest, CreateAssignmentRequest, CreateAssignmentResponse, DeliveryAction,
+        ApplySeatingPlanRequest, CreateAssignmentRequest, DeliveryAction,
         DeliveryDeferralReason as WireDeferralReason, ExecuteFormationEntryRequest,
         ExecuteFormationEntryResponse, ObservationContinuityLost, ObservationContinuityReason,
         PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage, SeatAdd,
@@ -1400,27 +1400,29 @@ async fn exercise_observed_rebind(url: &str) {
         .credential_for("kept-window", "leader", "kept-window", &kept)
         .await;
     assert!(inbox(&current).await.status().is_success());
-    let report = |token: &str| {
-        fixture.rpc("FormationService/SubmitReport", token).body(
-            encode_proto(&SubmitReportRequest {
-                command_id: "report-after-window-change".into(),
-                assignment_id: task.0.clone(),
-                kind: ReportKind::Result.into(),
-                body: "Read from the original window".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
+    let body = "Read from the original window";
+    let report = SubmitReportRequest {
+        command_id: "report-after-window-change".into(),
+        assignment_id: task.0.clone(),
+        kind: ReportKind::Result.into(),
+        body: body.into(),
+        ..Default::default()
     };
-    assert!(
-        report(&old)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_client_error()
-    );
-    assert!(report(&current).send().await.unwrap().status().is_success());
+    let intent = Intent::TaskWrite {
+        task: Some(&task.0),
+        kind: ReportKind::Result,
+        body: body.as_bytes(),
+    };
+    let previous = write_for_window(
+        fixture, &RunId("kept-window".into()), ("kept-window", &next),
+        intent, Some(&task.0), &report.command_id, report.clone().into(),
+    ).await;
+    assert!(!previous.status().is_success());
+    let current = write_for_window(
+        fixture, &RunId("kept-window".into()), ("kept-window", &kept),
+        intent, Some(&task.0), &report.command_id, report.clone().into(),
+    ).await;
+    assert!(current.status().is_success());
     }).await;
 }
 
@@ -1943,16 +1945,39 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
 #[tokio::test]
 async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinator() {
+    sqlite_pending_window_notice(false).await;
+}
+
+#[tokio::test]
+async fn pending_window_notice_recovers_after_writer_contention() {
+    sqlite_pending_window_notice(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_pending_window_notice_retries_only_addressing() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_pending_window_notice(database.url(), Some(false)).await;
+}
+
+async fn sqlite_pending_window_notice(contended: bool) {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
+    check_pending_window_notice(sqlite_fixture.url(), contended.then_some(true)).await;
+    sqlite_fixture
+        .close()
+        .expect("remove the closed SQLite fixture");
+}
+
+async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use futures_util::StreamExt as _;
 
     let render: crate::WindowTaskNoticeRenderer =
         |_, _, _, _, tasks| Some(format!("Window closed during {}", tasks[0].0));
-    Fixture::with_notice_renderer(sqlite_fixture.url(), Some(render)).await.run(async |fixture| {
+    Fixture::with_notice_renderer(url, Some(render)).await.run(async |fixture| {
     let transport = &fixture.transport;
     let lifecycle = &transport.lifecycle;
     let run = RunId("run:pending-window-notice".into());
@@ -2196,7 +2221,56 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
         },
     )
     .await;
-    observe("replacement", 2, vec![pane("other"), pane("lead")]).await;
+    let observer = observe("replacement", 2, vec![pane("other"), pane("lead")]);
+    if let Some(contended) = retry {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dispatch = &transport.direct_dispatch;
+        let pause_attempt = || {
+            let (seen, waiting) = tokio::sync::oneshot::channel();
+            *dispatch.before_pending_window_notice.lock().unwrap() = Some(seen);
+            waiting
+        };
+        let first = pause_attempt();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let ((), first) = tokio::time::timeout_at(deadline, async {
+            tokio::join!(observer, async { first.await.unwrap() })
+        }).await.unwrap();
+        let ordinary_dispatches = dispatch.node_dispatches.load(Relaxed);
+        let second = pause_attempt();
+        let first_failure = async {
+            first.resume.send(()).unwrap();
+            let (started, succeeded) = tokio::time::timeout_at(deadline, first.finished).await.unwrap().unwrap();
+            assert!(!succeeded);
+            started
+        };
+        use azami_storage::test_fixtures::{reject_pending_window_notice, with_fixture_writer_lock};
+        let first_start = if contended {
+            let started = with_fixture_writer_lock(&transport.storage, first_failure).await.unwrap();
+            reject_pending_window_notice(&transport.storage, true).await.unwrap();
+            started
+        } else {
+            reject_pending_window_notice(&transport.storage, true).await.unwrap();
+            first_failure.await
+        };
+        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        let second = tokio::time::timeout_at(deadline, second).await.unwrap().unwrap();
+        let third = pause_attempt();
+        second.resume.send(()).unwrap();
+        let (second_start, succeeded) = tokio::time::timeout_at(deadline, second.finished).await.unwrap().unwrap();
+        assert!(!succeeded);
+        assert!(second_start.duration_since(first_start) >= Duration::from_millis(200));
+
+        let third = tokio::time::timeout_at(deadline, third).await.unwrap().unwrap();
+        assert_eq!(dispatch.node_dispatches.load(Relaxed), ordinary_dispatches);
+        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        reject_pending_window_notice(&transport.storage, false).await.unwrap();
+        third.resume.send(()).unwrap();
+        let (third_start, succeeded) = tokio::time::timeout_at(deadline, third.finished).await.unwrap().unwrap();
+        assert!(succeeded);
+        assert!(third_start.duration_since(second_start) >= Duration::from_millis(400));
+    } else {
+        observer.await;
+    }
     let notice = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
         .await
         .expect("seating the coordinator wakes the original notice")
@@ -2208,7 +2282,8 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
     );
     assert_eq!(notice.member_id, "returned-lead");
     assert_eq!(notice.message.body, "Window closed during task:work");
-    release.send(()).unwrap();
+    release.resume.send(()).unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(2), release.finished).await.unwrap().unwrap().1);
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
         .read_status(&operator, &run)
@@ -2226,9 +2301,6 @@ async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinat
         1
     );
     }).await;
-    sqlite_fixture
-        .close()
-        .expect("remove the closed SQLite fixture");
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2440,6 +2512,43 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .awaiting_session()
             );
 
+            let apply = async |command: &str, change: SeatingChange, action| {
+                let selection = match &change {
+                    SeatingChange::Add {
+                        role,
+                        member,
+                        binding,
+                    } => serde_json::json!([2, [[role.0, member.0, binding.pane_id]], [], []]),
+                    SeatingChange::Vacate { member, .. } => {
+                        serde_json::json!([2, [], [member.0], []])
+                    }
+                    _ => panic!("fixture only adds or vacates a seat"),
+                };
+                let selection = serde_json::to_vec(&selection).unwrap();
+                write_for_window(
+                    fixture,
+                    &run,
+                    ("lead", "lead-session"),
+                    Intent::MemberSeating(&selection),
+                    None,
+                    command,
+                    ApplySeatingPlanRequest {
+                        command_id: command.into(),
+                        run_id: run.0.clone(),
+                        seating_plan_revision: crate::run_commands::seating_revision_token(
+                            &read().await.seating_revision(&[change]),
+                        ),
+                        changes: vec![WireChange {
+                            action,
+                            ..Default::default()
+                        }],
+                        seating_intent: Some(selection.clone()),
+                        ..Default::default()
+                    }
+                    .into(),
+                )
+                .await
+            };
             let add = async |command: &str, role: &str, target: SeatTarget| {
                 let change = SeatingChange::Add {
                     role: RoleId(role.into()),
@@ -2451,26 +2560,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                         window_id: target.window_id.clone(),
                     },
                 };
-                fixture
-                    .rpc("FormationService/ApplySeatingPlan", "directory-operator")
-                    .body(
-                        encode_proto(&ApplySeatingPlanRequest {
-                            command_id: command.into(),
-                            run_id: run.0.clone(),
-                            seating_plan_revision: crate::run_commands::seating_revision_token(
-                                &read().await.seating_revision(&[change]),
-                            ),
-                            changes: vec![WireChange {
-                                action: seat(role, target).into(),
-                                ..Default::default()
-                            }],
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .send()
-                    .await
-                    .unwrap()
+                apply(command, change, seat(role, target).into()).await
             };
             let prior_tester = target("tester");
             add("seat-reviewer-window", "reviewer", target("reviewer"))
@@ -2545,26 +2635,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     ),
                 ];
                 for (command, change, action) in changes {
-                    let response = fixture
-                        .rpc("FormationService/ApplySeatingPlan", "directory-operator")
-                        .body(
-                            encode_proto(&ApplySeatingPlanRequest {
-                                command_id: command.into(),
-                                run_id: run.0.clone(),
-                                seating_plan_revision: crate::run_commands::seating_revision_token(
-                                    &read().await.seating_revision(&[change]),
-                                ),
-                                changes: vec![WireChange {
-                                    action: Some(action),
-                                    ..Default::default()
-                                }],
-                                ..Default::default()
-                            })
-                            .unwrap(),
-                        )
-                        .send()
-                        .await
-                        .unwrap();
+                    let response = apply(command, change, Some(action)).await;
                     assert!(
                         response.status().is_success(),
                         "{command}: {}",
@@ -2624,12 +2695,15 @@ async fn exercise(url: &str, arrival: Arrival) {
                 )),
             )
             .await;
+            let before_stale = store.read_run_events(&run).await.unwrap();
+            let stale = add("stale-window", "tester", current_tester).await;
+            assert_eq!(stale.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+            let diagnostic = stale.text().await.unwrap();
             assert!(
-                add("stale-window", "tester", current_tester)
-                    .await
-                    .status()
-                    .is_client_error()
+                diagnostic.contains("member_observation_unavailable"),
+                "{diagnostic}"
             );
+            assert_eq!(store.read_run_events(&run).await.unwrap(), before_stale);
             let mut active_tester = fresh();
             active_tester[3] = pane("tester", "w-tester", Some("tester-session"));
             observe(5, snapshot(active_tester)).await;
@@ -2640,29 +2714,37 @@ async fn exercise(url: &str, arrival: Arrival) {
             let seats = store.direct_seats_for_team(&run).await.unwrap();
             assert_eq!(seats["tester-member"].2.as_deref(), Some("w-tester"));
 
-            let credential = fixture
-                .credential_for(&run.0, "lead-member", "lead", "lead-session")
-                .await;
-            let task = fixture
-                .rpc("FormationService/CreateAssignment", &credential)
-                .body(
-                    encode_proto(&CreateAssignmentRequest {
-                        command_id: "waiting-task".into(),
-                        run_id: run.0.clone(),
-                        member_id: original_reader.0.clone(),
-                        summary: "Wait for the first turn".into(),
-                        acceptance_criteria: vec!["Read the task".into()],
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            let task: CreateAssignmentResponse =
-                decode_proto(&task.bytes().await.unwrap()).unwrap();
+            let request = CreateAssignmentRequest {
+                command_id: "waiting-task".into(),
+                run_id: run.0.clone(),
+                member_id: original_reader.0.clone(),
+                summary: "Wait for the first turn".into(),
+                acceptance_criteria: vec!["Read the task".into()],
+                ..Default::default()
+            };
+            let response = write_for_window(
+                fixture,
+                &run,
+                ("lead", "lead-session"),
+                Intent::TaskCreate {
+                    recipient: &request.member_id,
+                    summary: &request.summary,
+                    editable_paths: &request.editable_paths,
+                    acceptance: &request.acceptance_criteria,
+                },
+                Some(&request.member_id),
+                &request.command_id,
+                request.clone().into(),
+            )
+            .await
+            .error_for_status()
+            .unwrap();
+            let response: ExecuteFormationEntryResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            let Some(execute_formation_entry_response::Result::CreatedTask(task)) = response.result
+            else {
+                panic!("expected recorded Task");
+            };
             assert_eq!(
                 task.delivery_deferral_reason.as_known(),
                 Some(WireDeferralReason::AwaitingFirstTurn)
@@ -2854,6 +2936,55 @@ async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> S
     .await;
     assert_eq!(receipt.notice_state, "awaiting_first_turn");
     receipt.message_id
+}
+
+pub(super) async fn write_for_window(
+    fixture: &Fixture,
+    run: &RunId,
+    (pane, session): (&str, &str),
+    intent: Intent<'_>,
+    target: Option<&str>,
+    command_id: &str,
+    command: Command,
+) -> reqwest::Response {
+    let prepared = fixture
+        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+        .body(
+            encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: run.0.clone(),
+                pane_id: pane.into(),
+                session_id: session.into(),
+                target_ids: target.into_iter().map(str::to_owned).collect(),
+                command_id: command_id.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    if !prepared.status().is_success() {
+        return prepared;
+    }
+    fixture
+        .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(command),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
 }
 
 async fn write_window_message(

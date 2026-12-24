@@ -115,27 +115,16 @@ moving the separate v0.0.1 working-directory deployment file.
 
 ### Keep credentials separate
 
-Keep Client and Worker token values out of both configuration files.
-Configured Operator commands can use the login Keychain on macOS or Secret
-Service on Linux. Workers use owner-only files, independent of a desktop session.
-A Client without a usable keyring can use an existing owner-only
-file for the configured origin. These files are under
-`$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
-or `$HOME/.local/share/azami/credentials` otherwise. There is no
-credential path to configure. The protected store binds saved credentials
-to the server origin and the Client or Worker scope.
-
-On Linux, a session bus can run without Secret Service. With either a
-missing bus or a bus without Secret Service, a Client save can use the
-protected directory with mode `0700` and files with mode `0600`.
+Keep the Node credential out of both configuration files. The protected
+store binds it to the Server origin. On macOS and Linux, owner-only files
+use mode `0600` under an owner-only directory. On Windows, Azami uses
+Credential Manager. There is no credential path to configure.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
 Run `azami node add SERVER` to register the Node at the exact HTTPS origin.
 Ask the Server administrator to approve the request. Running the registration command again
-verifies the saved Node. Explicit Operator commands use any existing
-Client credential even with redirected input. Use separate OS accounts
-when isolating access to a retained Client credential.
+verifies the saved Node.
 
 `azami --json config show` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
@@ -143,7 +132,11 @@ On headless Linux, `protected_file` identifies the user-owned file fallback.
 If a Keychain save fails, read the reported operation and OSStatus. Restore
 access to the Keychain or Secret Service and resume the same enrollment.
 
-`azami operator forget` removes the saved Client for the effective origin.
+Use `azami node delete` to remove this machine's local Worker service and
+saved Node credential. To revoke the registration, an administrator runs
+`azami server node delete NODE` on the Server host.
+
+To clean up a retired Client credential, remove the `azami` keyring entry for `client:ORIGIN` or the old `client-*` file under `$XDG_DATA_HOME/azami/credentials` (default `~/.local/share/azami/credentials`).
 
 Workers have their own saved credentials from
 `azami node add SERVER`. Start the Worker with the same account
