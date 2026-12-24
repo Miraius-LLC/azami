@@ -500,8 +500,6 @@ pub struct FailureReport<'a> {
     pub next_cursor: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_task_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skipped_unseated_teams: Option<&'a [String]>,
     pub code: &'static str,
     pub message: String,
     /// A redacted reason within the public failure code, when available.
@@ -744,12 +742,6 @@ impl Failure {
             observed_progress: None,
             next_cursor: None,
             failed_task_id: None,
-            skipped_unseated_teams: match self {
-                Self::Message(error) if !error.skipped_unseated_teams.is_empty() => {
-                    Some(&error.skipped_unseated_teams)
-                }
-                _ => None,
-            },
             code,
             log_code,
             message,

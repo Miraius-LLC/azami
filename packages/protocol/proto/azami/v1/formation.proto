@@ -243,13 +243,13 @@ message SentTeamMessage {
 }
 
 message TeamMessageResponse {
-  reserved 1;
+  reserved 1, 19;
+  reserved "announcement";
   oneof result {
     TeamMessageReceipt recorded = 2;
     TeamMessagePending pending = 3;
     TeamMessagePage page = 4;
     SentTeamMessagePage sent = 5;
-    CoordinatorAnnouncementReceipt announcement = 19;
   }
 }
 
@@ -264,20 +264,6 @@ message TeamMessageReceipt {
   optional string notice_reason = 8;
   optional string delivery_stage = 9;
   bool operator_sender = 20;
-}
-
-message CoordinatorAnnouncementReceipt {
-  repeated CoordinatorAnnouncementRecipient recipients = 1;
-  optional string command_id = 2;
-  repeated string skipped_unseated_teams = 3;
-}
-
-message CoordinatorAnnouncementRecipient {
-  string team_id = 1;
-  string member_id = 2;
-  string notice_state = 3;
-  optional string notice_reason = 4;
-  optional string delivery_stage = 5;
 }
 
 message TeamMessagePending { uint64 remaining_ms = 1; }

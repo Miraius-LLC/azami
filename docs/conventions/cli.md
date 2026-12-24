@@ -702,7 +702,10 @@ Reply commands use this form so a reply fails if its original sender no
 longer has a seat on the Team. This form requires an updated Server.
 
 Use `azami message list` to see the latest 20 recipients of Messages
-sent from your current Member seat. An announcement has one row per recipient.
+sent from your current Member seat. A historical announcement has one row per
+recipient. Use `message read` with a Message ID to inspect an individual Message.
+The retired announcement Command ID returns `message_not_found` from
+`message write -c`.
 Each row shows when the delivery last changed and whether it is waiting,
 awaiting confirmation, handed off to the window, started, or unknown.
 While the Worker checks the original offer, the list and lookup show

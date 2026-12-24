@@ -137,7 +137,6 @@ pub struct MessageFailure {
     /// Whether the command rejected the destination spelling.
     pub invalid_destination: bool,
     pub candidates: Vec<(String, String)>,
-    pub skipped_unseated_teams: Box<[String]>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -155,7 +154,6 @@ impl MessageFailure {
             team_address: false,
             invalid_destination: false,
             candidates: Vec::new(),
-            skipped_unseated_teams: Box::default(),
         }
     }
 
@@ -175,12 +173,6 @@ impl MessageFailure {
                 ("message_cross_team_coordinator_required", false, 5)
             }
             Error::DestinationChanged => ("message_destination_changed", false, 5),
-            Error::AudienceLimit => ("message_audience_limit", false, 5),
-            Error::EmptyAudience => ("message_audience_empty", false, 5),
-            Error::AnnouncementExpired => ("message_announcement_expired", false, 5),
-            Error::AnnouncementResponseTooLarge => {
-                ("message_announcement_response_too_large", false, 5)
-            }
             Error::Conflict => ("ledger_command_conflict", false, 5),
             Error::Unknown => ("client_outcome_unknown", false, 9),
             Error::OutcomeUnavailable => ("message_outcome_unavailable", false, 9),
@@ -222,10 +214,6 @@ impl MessageFailure {
             Error::DestinationUnavailable => "cli-message-destination-unavailable",
             Error::CrossTeamCoordinatorRequired => "cli-message-cross-team-coordinator-required",
             Error::DestinationChanged => "cli-message-destination-changed",
-            Error::AudienceLimit => "cli-message-audience-limit",
-            Error::EmptyAudience => "cli-message-audience-empty",
-            Error::AnnouncementExpired => "cli-message-announcement-expired",
-            Error::AnnouncementResponseTooLarge => "cli-message-announcement-response-too-large",
             Error::Conflict => "cli-message-conflict",
             Error::Unknown => "cli-message-unknown",
             Error::OutcomeUnavailable => "cli-message-unavailable-outcome",
@@ -251,22 +239,7 @@ impl MessageFailure {
             Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
             Error::Connection(_) => "cli-message-connection",
         };
-        let advice = if matches!(
-            self.error,
-            Error::AudienceLimit | Error::AnnouncementResponseTooLarge
-        ) {
-            render(language, "cli-message-announcement-individual", &[])
-        } else {
-            String::new()
-        };
-        let message = render(
-            language,
-            key,
-            &[
-                ("seconds", MessageValue::Text(&seconds)),
-                ("advice", MessageValue::Text(&advice)),
-            ],
-        );
+        let message = render(language, key, &[("seconds", MessageValue::Text(&seconds))]);
         if self.team_address
             && matches!(
                 self.error,
@@ -275,9 +248,6 @@ impl MessageFailure {
         {
             let advice = render(language, "cli-message-team-address-advice", &[]);
             return format!("{message} {advice}");
-        }
-        if let Some(skipped) = announcement_skipped_line(language, &self.skipped_unseated_teams) {
-            return format!("{message}\n{skipped}");
         }
         if self.candidates.is_empty() {
             return message;
@@ -291,21 +261,6 @@ impl MessageFailure {
             .join("\n");
         format!("{message}\n{heading}\n{rows}")
     }
-}
-
-pub fn announcement_skipped_line(language: Language, teams: &[String]) -> Option<String> {
-    (!teams.is_empty()).then(|| {
-        let teams = teams
-            .iter()
-            .map(|team| team.escape_debug().to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        render(
-            language,
-            "cli-message-announcement-skipped-unseated",
-            &[("teams", MessageValue::Text(&teams))],
-        )
-    })
 }
 
 pub fn render(language: Language, key: &str, values: &[(&str, MessageValue<'_>)]) -> String {

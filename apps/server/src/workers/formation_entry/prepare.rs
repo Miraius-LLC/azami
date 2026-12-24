@@ -279,12 +279,7 @@ impl WorkerTransport {
                         observe(scope.route)?;
                         Ok((placement.clone(), ()))
                     },
-                    |placement, (), command_id, announcement| {
-                        if announcement {
-                            return Err(ConnectError::failed_precondition(
-                                "message_destination_unavailable",
-                            ));
-                        }
+                    |placement, (), command_id| {
                         #[cfg(test)]
                         if let Some(update) = self
                             .before_message_observation_recheck

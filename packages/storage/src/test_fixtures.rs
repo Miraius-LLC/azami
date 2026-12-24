@@ -419,6 +419,69 @@ pub async fn fixture_message_body_count(storage: &Storage, body: &str) -> Result
     tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
+/// Restore the envelope shape of a historical Member announcement in a disposable Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if either Message is missing or the envelopes cannot be written.
+pub async fn restore_fixture_announcement(
+    storage: &Storage,
+    root: &str,
+    child: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = storage
+        .begin_named_ledger_write("restore_fixture_announcement")
+        .await?;
+    macro_rules! restore {
+        ($conn:expr) => {{
+            let conn = $conn;
+            let mut intents = Vec::new();
+            for command in [root, child] {
+                let intent = sqlx::query_scalar::<_, String>(
+                    "SELECT intent FROM azami_messages WHERE command_id = $1",
+                )
+                .bind(command)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+                intents.push(
+                    serde_json::from_str::<serde_json::Value>(&intent)
+                        .map_err(|_| LedgerError::InvalidEvent)?,
+                );
+            }
+            let intent = serde_json::json!({
+                "sender": {"Member": intents[0]["source"]},
+                "digest": intents[0]["digest"],
+                "recipients": [intents[0]["recipient"], intents[1]["recipient"]],
+                "children": [child],
+            });
+            for (command, kind, intent) in [(root, 1, intent.to_string()), (child, 2, "{}".into())] {
+                sqlx::query("UPDATE azami_messages SET announcement = $2, intent = $3 WHERE command_id = $1")
+                    .bind(command)
+                    .bind(kind)
+                    .bind(intent)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|_| LedgerError::Write)?;
+            }
+            sqlx::query("UPDATE azami_ledger_events SET causation_id = $2 WHERE command_id = $1")
+                .bind(child)
+                .bind(format!("message:{root}"))
+                .execute(conn)
+                .await
+                .map_err(|_| LedgerError::Write)
+                .map(|_| ())
+        }};
+    }
+    let result = async {
+        match tx.connection() {
+            LedgerConnection::Sqlite(conn) => restore!(conn),
+            LedgerConnection::Postgres(conn) => restore!(conn),
+        }
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Count Events and recorded Command results in a disposable Ledger.
 ///
 /// # Errors

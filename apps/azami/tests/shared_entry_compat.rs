@@ -6065,6 +6065,145 @@ async fn compare_message_reads(baseline: &Path, baseline_url: &str, candidate_ur
 
 const MESSAGE_BODY: &str = "Synthetic Message for the reader";
 
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn sqlite_retired_announcement_keeps_message_history() {
+    retired_announcement_keeps_message_history(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_retired_announcement_keeps_message_history() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    retired_announcement_keeps_message_history(Some(database.url())).await;
+}
+
+async fn retired_announcement_keeps_message_history(database: Option<&str>) {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let pane = fixture_seating_view(&fixture)
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|entry| entry.pane.pane_id == REVIEW_PANE)
+        .unwrap();
+    let mut history = Vec::new();
+    for name in ["announcement-first", "announcement-second"] {
+        let team = fixture_operator::seed_retained_team(
+            &fixture.database_url,
+            StartRunRequest {
+                team_name: name.into(),
+                command_id: name.into(),
+                formation_toml:
+                    "version = 1\nid = 'peer'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                        .into(),
+                initial_seats: vec![SeatAdd {
+                    role_id: "lead".into(),
+                    member_id: "peer".into(),
+                    target: SeatTarget {
+                        node_id: pane.node_id.clone(),
+                        pane_id: REVIEW_PANE.into(),
+                        session_id: pane.pane.session.session_id.clone(),
+                        window_id: pane.pane.window_id.clone(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await;
+        let sent = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["message", "write", name, "--team", TEAM],
+            Some(MESSAGE_BODY),
+        )
+        .await;
+        let command = sent["result"]["command_id"].as_str().unwrap().to_owned();
+        history.push((team.0, command));
+    }
+    let [(root_team, root_command), (child_team, child_command)] = history.try_into().unwrap();
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    azami_storage::test_fixtures::restore_fixture_announcement(
+        &storage,
+        &root_command,
+        &child_command,
+    )
+    .await
+    .unwrap();
+    drop(storage);
+    fixture.start_server(binary).await;
+    let operator = Client::new(
+        &fixture.origin,
+        4_000,
+        Credential::Client(SecretString::from(OPERATOR)),
+    )
+    .unwrap();
+    let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
+    let local_runtime = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local_runtime.path().into());
+    let _local_worker = fixture.publish_local_terminal();
+
+    for (team, command) in [(&root_team, &root_command), (&child_team, &child_command)] {
+        let message = format!("message:{command}");
+        let read = successful_member(
+            &fixture,
+            binary,
+            REVIEW_PANE,
+            &["message", "read", &message, "--team", team],
+            None,
+        )
+        .await;
+        let messages = read["result"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1, "{read}");
+        assert_eq!(messages[0]["message_id"], message);
+        assert_eq!(messages[0]["body"], MESSAGE_BODY);
+        assert_eq!(messages[0]["source_team_id"], TEAM);
+        assert_eq!(messages[0]["recipient_team_id"], team.as_str());
+        let reference = &command.strip_prefix("message-write-").unwrap()[..8];
+        for id in [command.as_str(), reference] {
+            let (status, failure) = fixture
+                .invoke_from(
+                    binary,
+                    PANE,
+                    &["message", "write", "--team", TEAM, "-c", id],
+                    None,
+                    false,
+                )
+                .await;
+            assert_eq!(status.code(), Some(5), "{failure}");
+            assert_eq!(failure["code"], "message_not_found", "{failure}");
+        }
+    }
+    let sent = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["message", "list", "--team", TEAM],
+        None,
+    )
+    .await;
+    let messages = sent["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{sent}");
+    assert_eq!(
+        messages[0]["message_id"],
+        format!("message:{child_command}")
+    );
+    assert_eq!(messages[1]["message_id"], format!("message:{root_command}"));
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
 async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
     let sent = successful_member(
         fixture,

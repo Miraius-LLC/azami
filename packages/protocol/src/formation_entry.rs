@@ -469,16 +469,9 @@ mod tests {
     }
 
     #[test]
-    fn announcement_extensions_keep_their_assigned_wire_tags() {
-        use crate::azami::v1::{
-            CoordinatorAnnouncementReceipt, Message, TeamMessageReceipt, TeamMessageResponse,
-            team_message_response::Result,
-        };
+    fn historical_message_flags_keep_their_assigned_wire_tags() {
+        use crate::azami::v1::{Message, TeamMessageReceipt};
 
-        let reply = TeamMessageResponse {
-            result: Some(Result::from(CoordinatorAnnouncementReceipt::default())),
-            ..Default::default()
-        };
         let receipt = TeamMessageReceipt {
             operator_sender: true,
             ..Default::default()
@@ -488,7 +481,6 @@ mod tests {
             announcement: true,
             ..Default::default()
         };
-        assert_eq!(reply.encode_to_vec(), [0x9a, 0x01, 0]);
         assert_eq!(receipt.encode_to_vec(), [0xa0, 0x01, 1]);
         assert_eq!(notice.encode_to_vec(), [0xa8, 0x01, 1, 0xb0, 0x01, 1]);
     }

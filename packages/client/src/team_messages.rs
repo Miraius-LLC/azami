@@ -3,10 +3,10 @@
 use super::*;
 use azami_protocol::azami::v1::TeamMessageRefusal;
 pub use azami_protocol::azami::v1::{
-    CoordinatorAnnouncementReceipt, ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage,
-    ReadTeamMessage, SentTeamMessage, SentTeamMessagePage, SubmitTeamMessage, TeamMessagePage,
-    TeamMessageReceipt, TeamMessageRequest, TeamMessageResponse, prepare_team_message,
-    team_message_request, team_message_response,
+    ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage, SentTeamMessage,
+    SentTeamMessagePage, SubmitTeamMessage, TeamMessagePage, TeamMessageReceipt,
+    TeamMessageRequest, TeamMessageResponse, prepare_team_message, team_message_request,
+    team_message_response,
 };
 
 /// Redacted failures from a Message call.
@@ -32,14 +32,6 @@ pub enum MessageCallError {
     CrossTeamCoordinatorRequired,
     #[error("the Message destination changed")]
     DestinationChanged,
-    #[error("the announcement audience exceeds the limit")]
-    AudienceLimit,
-    #[error("no eligible coordinator can receive the announcement")]
-    EmptyAudience,
-    #[error("the announcement preparation expired and was closed")]
-    AnnouncementExpired,
-    #[error("the announcement receipt is too large for the transport")]
-    AnnouncementResponseTooLarge,
     #[error("the Command ID conflicts with the recorded intent")]
     Conflict,
     #[error("the Message write outcome is unknown")]
@@ -113,12 +105,6 @@ const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
         ),
         (
             FailedPrecondition,
-            "message_announcement_response_too_large",
-            5,
-            Failure::AnnouncementResponseTooLarge,
-        ),
-        (
-            FailedPrecondition,
             "message_not_recorded",
             5,
             Failure::NotRecorded,
@@ -167,24 +153,6 @@ const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
             "message_destination_changed",
             5,
             Failure::DestinationChanged,
-        ),
-        (
-            FailedPrecondition,
-            "message_audience_limit",
-            5,
-            Failure::AudienceLimit,
-        ),
-        (
-            FailedPrecondition,
-            "message_audience_empty",
-            5,
-            Failure::EmptyAudience,
-        ),
-        (
-            FailedPrecondition,
-            "message_announcement_expired",
-            5,
-            Failure::AnnouncementExpired,
         ),
         (
             FailedPrecondition,

@@ -958,7 +958,6 @@ cli-message-notice-short-received = 引き渡し済み
 cli-message-notice-short-turn-started = ターン開始済み
 cli-message-notice-short-unknown = 未確認
 cli-message-notice-short-unavailable = 記録なし
-cli-message-announcement-read = 受信者は確認済みの席で azami message read を実行できます。
 cli-message-notice-binding-changed = 保留中です。観測された窓またはセッションが宛先の席と一致しません。
 cli-message-notice-observation-unavailable = 保留中です。宛先の窓とセッションを観測できません。
 cli-message-notice-retrying = 保留中です。Worker が通知を再試行できるのを待っています。
@@ -966,7 +965,6 @@ cli-message-notice-short-binding-changed = 保留（席と不一致）
 cli-message-notice-short-observation-unavailable = 保留（観測なし）
 cli-message-notice-short-retrying = 保留（再試行待ち）
 cli-message-notice-follow-up = 別の手段で連絡するか、相手の司令塔に azami team show { $team } で席を確かめてもらってください。
-cli-message-announcement-follow-up = 別の手段で対象の宛先に連絡するか、相手の Operator に席を確認してもらってください。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
 cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
 cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
@@ -1021,18 +1019,10 @@ worker-picker-coordinator-guide =
     登録済み Worker がチーム { $run } を作成しました。あなたはコーディネーターです。
     まず `azami skills read coordinator` を読んでください。
 
-cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みのコーディネーターが32人を超えています。{ $advice }
-cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
-cli-message-announcement-skipped-unseated = 司令塔の席が無いので送らなかった Team: { $teams }
-cli-message-announcement-no-separate-notice = Message 記録済み。個別通知なし（この Team で読めます）。
 cli-message-operator = Operator
-cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
 worker-team-message-operator = Operator
 worker-team-announcement = お知らせ · { $address }
     { $command }
-cli-message-audience-empty = 記録は0件です。お知らせを受け取れるコーディネーターがいません。
-cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
-cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
 
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task

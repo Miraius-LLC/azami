@@ -958,7 +958,6 @@ cli-message-notice-short-received = Handed off
 cli-message-notice-short-turn-started = Turn started
 cli-message-notice-short-unknown = Unconfirmed
 cli-message-notice-short-unavailable = No record
-cli-message-announcement-read = Recipients can use azami message read from their verified seat.
 cli-message-notice-binding-changed = Held because the observed pane or session differs from the recipient’s seat.
 cli-message-notice-observation-unavailable = Held while the recipient’s pane and session observation is unavailable.
 cli-message-notice-retrying = Held until the Worker can retry the notice.
@@ -966,7 +965,6 @@ cli-message-notice-short-binding-changed = Held: seat changed
 cli-message-notice-short-observation-unavailable = Held: observation unavailable
 cli-message-notice-short-retrying = Held: retry pending
 cli-message-notice-follow-up = Contact the recipient another way or ask their coordinator to check the seat with azami team show { $team }.
-cli-message-announcement-follow-up = Contact affected recipients another way or ask their Operators to check their seats.
 cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
 cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.
 cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
@@ -1021,18 +1019,10 @@ worker-picker-coordinator-guide =
     An enrolled Worker created Team { $run }. You are the coordinator.
     First, read `azami skills read coordinator`.
 
-cli-message-audience-limit = No Messages recorded. The audience exceeds 64 active Teams or 32 eligible coordinators. { $advice }
-cli-message-announcement-recorded = Messages recorded: { $count }
-cli-message-announcement-skipped-unseated = Teams skipped because no coordinator was seated: { $teams }
-cli-message-announcement-no-separate-notice = Message recorded. No separate notice. Read it in this Team.
 cli-message-operator = Operator
-cli-message-announcement-individual = Send to individual Teams after checking the list.
 worker-team-message-operator = Operator
 worker-team-announcement = Announcement · { $address }
     { $command }
-cli-message-audience-empty = No Messages recorded. No eligible coordinator is available.
-cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
-cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending

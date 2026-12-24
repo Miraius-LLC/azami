@@ -111,8 +111,9 @@ SHALL remain available under their existing authorization.
 
 #### Scenario: An earlier announcement was recorded
 
-- **WHEN** an authorized caller reads a recorded announcement or looks up its Command ID
-- **THEN** the original result remains readable without adding a Message
+- **WHEN** an authorized caller reads a recorded announcement through the Message read or list operations
+- **THEN** the individual Messages remain readable under the existing authorization and retention rules
+- **AND** looking up the retired announcement's Command ID returns Message not found
 
 ### Requirement: Remove privileged Operator coordinator rebind
 
