@@ -347,3 +347,21 @@ adds a supported authority for that context. Use a read-only invocation
 on the deployed administrative host to complete the observed inventory
 map when that access is available. Keep local service removal on an
 isolated OS login.
+
+## Installed 0e1ec79da follow-up
+
+### Preregistration
+
+Repeat the 48 forms from the earlier live and local cohorts, using the
+same invocation, arguments, seat, private local home and exit grouping.
+Take 20 warm samples after two warm-ups, serially under the shared
+heavy-check runner. Record load and tests or compilers at both boundaries.
+Flag a slowdown when either the median or p95 grows by both 20% and 10 ms
+relative to the matched 4e47e7368 form and exit. Also retain the existing
+100 ms p95 and 500 ms p50 or p95 lines. A changed exit has its own row.
+
+Measure Message output and sent-list reads, Node enrollment through the
+approval prompt, and Task guidance separately. Keep deployed operations
+read-only and exercise Message writes and Node enrollment against
+analyzed PostgreSQL 19 copies of the same stopped dump. Supplemental
+forms without a matching 4e47e7368 sample have no paired result.
