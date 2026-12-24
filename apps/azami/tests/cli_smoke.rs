@@ -7795,18 +7795,19 @@ mod worker_connection {
             );
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
             let lookup_line = sent.lines().last().unwrap();
-            let sent_command = lookup_line
-                .strip_prefix(&format!("azami message write --team='{run}' -c '"))
+            let sent_reference = lookup_line
+                .strip_prefix("azami message write --team='member-cli' -c '")
                 .and_then(|command| command.strip_suffix("' </dev/null"))
-                .expect("successful send prints the sender's exact lookup command");
+                .expect("successful send prints a short lookup scoped to the sender");
+            let reference = azami_formation::ShortReference::parse(sent_reference).unwrap();
             println!("send ({language_flag}): {}", sent.trim());
             let lookup_args = [
                 "message",
                 "write",
                 "--team",
-                run,
+                "member-cli",
                 "--command-id",
-                sent_command,
+                sent_reference,
             ];
             let notice_lookup = async || {
                 let held = invoke_seated("lead-pane", &lookup_args).await.unwrap();
@@ -8159,7 +8160,10 @@ mod worker_connection {
                 );
                 println!("read ({language_flag}): {}", text.trim());
                 let command = message.message_id.strip_prefix("message:").unwrap();
-                assert_eq!(sent_command, command);
+                assert_eq!(
+                    azami_formation::ShortReference::from_message_id(&message.message_id),
+                    Some(reference)
+                );
                 let mut lookup = fixture.directory.azami();
                 lookup
                     .env("HERDR_PANE_ID", "lead-pane")
