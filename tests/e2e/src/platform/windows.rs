@@ -1,10 +1,12 @@
 //! Hidden Windows pseudoconsole and isolated process support.
 
 use std::{
+    env,
     ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
@@ -39,6 +41,74 @@ pub fn background_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
     command
+}
+
+/// Run the Windows peer request inside the caller's isolated environment.
+/// Only the launcher supplies the request and evidence paths.
+pub async fn run_relay() -> crate::Result<()> {
+    let mut args = env::args_os().skip(1);
+    let (Some(mode), Some(request), Some(evidence), Some(expires), None) = (
+        args.next(),
+        args.next(),
+        args.next(),
+        args.next(),
+        args.next(),
+    ) else {
+        return Err(io::Error::other("Expected: execute REQUEST EVIDENCE DEADLINE_MS").into());
+    };
+    if mode != "execute" {
+        return Err(io::Error::other("Expected the Windows execute request").into());
+    }
+    let expires: u64 = expires
+        .to_str()
+        .ok_or_else(|| io::Error::other("Invalid relay deadline"))?
+        .parse()?;
+    let time_left =
+        (UNIX_EPOCH + Duration::from_millis(expires)).duration_since(SystemTime::now())?;
+    let deadline = Instant::now() + time_left;
+    let request: Value = serde_json::from_slice(&fs::read(request)?)?;
+    let program: PathBuf = serde_json::from_value(request["program"].clone())?;
+    let arguments: Vec<String> = serde_json::from_value(request["arguments"].clone())?;
+    let body: Option<String> = serde_json::from_value(request["body"].clone())?;
+    if !program.is_absolute() {
+        return Err(io::Error::other("The Windows relay requires an absolute executable").into());
+    }
+
+    let mut command = background_command(&program);
+    command
+        .args(arguments)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if body.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    let output = timeout_at(deadline, async {
+        let mut child = command.spawn()?;
+        let input = child.stdin.take();
+        let write = async {
+            if let Some((mut input, body)) = input.zip(body) {
+                input.write_all(body.as_bytes()).await?;
+            }
+            Ok::<_, io::Error>(())
+        };
+        let (output, ()) = tokio::try_join!(child.wait_with_output(), write)?;
+        Ok::<_, io::Error>(output)
+    })
+    .await
+    .map_err(|_| io::Error::other("The Windows relay deadline elapsed"))??;
+
+    let evidence = PathBuf::from(evidence);
+    fs::create_dir(&evidence)?;
+    fs::write(evidence.join("stdout"), output.stdout)?;
+    fs::write(evidence.join("stderr"), output.stderr)?;
+    let code = output
+        .status
+        .code()
+        .ok_or_else(|| io::Error::other("The Windows relay did not record a CLI exit code"))?;
+    fs::write(evidence.join("exit"), code.to_string())?;
+    Ok(())
 }
 
 /// A temporary root with an inheritable ACL for the calling user only.
