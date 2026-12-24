@@ -292,6 +292,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Survey Message and Member latency after the command cutover | In progress | The survey will separate routine command time and the time until the destination starts reading. | [Record](../cli/message/message-and-member-latency-survey.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
