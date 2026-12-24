@@ -9429,17 +9429,41 @@ mod worker_connection {
                     ..Default::default()
                 });
             }
-            coordinator
-                .apply_seating_plan(azami_client::ApplySeatingPlanRequest {
+            let recorded_intent = legacy["intent"].as_str().unwrap().as_bytes();
+            let intent = Intent::MemberSeating(recorded_intent);
+            let prepared = worker_client
+                .clone()
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run.into(),
+                    pane_id: "lead-pane".into(),
+                    session_id: r#"["fixture","codex","lead-session"]"#.into(),
                     command_id: "add-four".into(),
-                    run_id: run.into(),
-                    changes,
-                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
-                    seating_intent: Some(legacy["intent"].as_str().unwrap().as_bytes().to_vec()),
+                    payload_digest: intent.payload_digest().to_vec(),
                     ..Default::default()
                 })
                 .await
+                .unwrap()
                 .unwrap();
+            let result = prepared
+                .execute_task_completion(
+                    azami_client::ApplySeatingPlanRequest {
+                        command_id: "add-four".into(),
+                        run_id: run.into(),
+                        changes,
+                        seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                        seating_intent: Some(recorded_intent.to_vec()),
+                        ..Default::default()
+                    }
+                    .into(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                result,
+                azami_client::formation_entry::execute_formation_entry_response::Result::AppliedSeating(_)
+            ));
             Some(
                 coordinator
                     .read_picker_view(azami_client::ReadPickerViewRequest {

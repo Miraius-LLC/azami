@@ -1913,23 +1913,61 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
     // Assignment creation and closure have changed the confirmed seating revision.
     let settled = transport.storage.read_run_events(&run).await.unwrap();
-    let stale_plan = unary("FormationService/ApplySeatingPlan", token)
+    let intent =
+        azami_protocol::formation_entry::Intent::MemberSeating(br#"[2,[],["other-member"],[]]"#);
+    let prepared = unary("WorkerService/PrepareFormationEntry", worker)
         .body(
-            connectrpc::codec::encode_proto(&ApplySeatingPlanRequest {
-                command_id: "seat-before-assignment".into(),
-                run_id: run.0.clone(),
-                seating_plan_revision: crate::run_commands::seating_revision_token(&stale_revision),
-                changes: vec![WireSeatingChange {
-                    action: SeatVacate {
-                        role_id: "reviewer".into(),
-                        member_id: "other-member".into(),
-                        ..Default::default()
-                    }
-                    .into(),
+            connectrpc::codec::encode_proto(
+                &azami_protocol::azami::v1::PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: run.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    command_id: "seat-before-assignment".into(),
+                    payload_digest: intent.payload_digest().to_vec(),
                     ..Default::default()
-                }],
-                ..Default::default()
-            })
+                },
+            )
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let stale_plan = unary("WorkerService/ExecuteFormationEntry", worker)
+        .header(
+            azami_protocol::FORMATION_PREPARATION_HEADER,
+            prepared.headers()[azami_protocol::FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            connectrpc::codec::encode_proto(
+                &azami_protocol::azami::v1::ExecuteFormationEntryRequest {
+                    command: Some(
+                        ApplySeatingPlanRequest {
+                            command_id: "seat-before-assignment".into(),
+                            run_id: run.0.clone(),
+                            seating_plan_revision: crate::run_commands::seating_revision_token(
+                                &stale_revision,
+                            ),
+                            changes: vec![WireSeatingChange {
+                                action: SeatVacate {
+                                    role_id: "reviewer".into(),
+                                    member_id: "other-member".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            seating_intent: Some(br#"[2,[],["other-member"],[]]"#.to_vec()),
+                            ..Default::default()
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            )
             .unwrap(),
         )
         .send()
