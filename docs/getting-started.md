@@ -200,6 +200,11 @@ On macOS and Linux, this opens the standard Codex interface with a dedicated
 App Server. An enrolled Worker can publish the fresh conversation before its
 first prompt. Use the current window in `azami pane list` to confirm that
 it is ready for seating.
+
+On macOS and Linux, when you start a fresh conversation with `/new` in a
+seated Codex window, the seat stays with the previous conversation.
+The window can be absent from `azami pane list` for about a minute after the switch.
+
 A plain `codex` launch alone does not register a seating candidate. On
 Windows, a seated conversation receives Messages and can list Tasks and
 submit Results. Pick up Tasks manually there.
