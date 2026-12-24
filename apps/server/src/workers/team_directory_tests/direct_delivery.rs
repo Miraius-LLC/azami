@@ -2933,16 +2933,32 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     let message = send("run:c", "Native input succeeds before the hook arrives").await;
     let offered = next(&mut unrelated).await;
     assert_eq!(offered.message.message_id, message);
-    report(
-        "unrelated",
-        &offered.delivery_id,
-        "independent-window",
-        DirectDeliveryOutcome::HandedOff,
-        "",
-    )
-    .await
-    .error_for_status()
-    .unwrap();
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: offered.delivery_id.clone(),
+                connection_generation: "unrelated".into(),
+                window_id: offered.window_id.clone(),
+                direct_offer_reference: offered.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        lookup(&message).await.delivery_stage.as_deref(),
+        Some("handed_off")
+    );
     let response = hook("unrelated", &offered, "run:c")
         .await
         .error_for_status()
