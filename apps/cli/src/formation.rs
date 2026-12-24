@@ -1377,35 +1377,6 @@ impl CreateTaskArgs {
         }
         command
     }
-
-    pub async fn execute(
-        self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let id = self.command_id.unwrap_or_else(|| new_command_id("assign"));
-        let next = self.actor.status_command();
-        let result = client
-            .create_task(CreateAssignmentRequest {
-                command_id: id.clone(),
-                run_id: self.actor.run,
-                member_id: self.member,
-                summary: self.summary.unwrap_or_default(),
-                editable_paths: self.touching,
-                acceptance_criteria: self.acceptance,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| Failure::RunWrite {
-                error,
-                subcommand: "assign",
-                command_id: Some(id.clone()),
-                inspect_command: Some(next.clone()),
-            })?;
-        write_task_create_result(output, result, id, &next, json, language)
-    }
 }
 
 /// Render the recorded Task and its separately observed Delivery outcome.
@@ -1583,100 +1554,6 @@ impl ReportArgs {
             error,
             retry_command: report_retry_command(&self.actor.run, &self.task, kind, id),
         }
-    }
-
-    pub async fn execute(
-        self,
-        client: &Client,
-        input: impl Read,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        self.execute_with(
-            async |request| {
-                client
-                    .submit_report(request)
-                    .await
-                    .map_err(Failure::MemberConnection)
-            },
-            input,
-            output,
-            json,
-            language,
-        )
-        .await
-    }
-
-    /// Read Report input once and submit the resolved command.
-    pub async fn execute_with(
-        self,
-        submit: impl AsyncFnOnce(SubmitReportRequest) -> Result<SubmitReportResponse, Failure>,
-        input: impl Read,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<RecordedWrite, Failure> {
-        let body = read_report_input(input)?;
-        let bytes = body.len();
-        let id = self.command_id.unwrap_or_else(|| new_command_id("report"));
-        let (kind, kind_arg) = match self.kind {
-            ReportType::Progress => (ReportKind::Progress, "progress"),
-            ReportType::Result => (ReportKind::Result, "result"),
-        };
-        let retry_command = || report_retry_command(&self.actor.run, &self.task, kind_arg, &id);
-        let result = submit(SubmitReportRequest {
-            command_id: id.clone(),
-            assignment_id: self.task.clone(),
-            kind: kind.into(),
-            body,
-            ..Default::default()
-        })
-        .await
-        .map_err(|failure| match failure {
-            Failure::MemberConnection(error) if error.code() == "report_body_too_large" => {
-                Failure::ReportTooLarge {
-                    bytes,
-                    retry_command: retry_command(),
-                }
-            }
-            Failure::MemberConnection(error) if !id.trim().is_empty() && error.retry_safe() => {
-                Failure::ReportRetry {
-                    error,
-                    retry_command: retry_command(),
-                }
-            }
-            Failure::MemberConnection(error) => Failure::RunWrite {
-                error,
-                subcommand: "report",
-                command_id: Some(id.clone()),
-                inspect_command: Some(if error == ClientError::OutcomeUnknown {
-                    format!(
-                        "azami task read {} --team={} --history",
-                        quote_shell_word(&self.task),
-                        quote_shell_word(&self.actor.run)
-                    )
-                } else if error.code() == "assignment_already_closed" {
-                    format!(
-                        "azami task list --team={} --all",
-                        quote_shell_word(&self.actor.run)
-                    )
-                } else {
-                    self.actor.status_command()
-                }),
-            }
-            .with_same_command_retry(retry_command(), true),
-            failure => failure,
-        })?;
-        write_task_report_result(
-            output,
-            result,
-            kind,
-            id,
-            &self.actor.run,
-            &self.task,
-            (json, language),
-        )
     }
 }
 

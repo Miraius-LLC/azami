@@ -1108,7 +1108,6 @@ pub(super) async fn dispatch_team_mutation(
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
-    saved_input: &mut Option<String>,
     json: bool,
     language: Language,
 ) -> Result<bool, Failure> {
@@ -1223,7 +1222,7 @@ pub(super) async fn dispatch_single_task(
                 if reconcile_only {
                     return Err(create_outcome_unknown(&request.command_id, selected_team));
                 }
-                return Ok(false);
+                return Err(incompatible());
             };
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
@@ -1310,7 +1309,6 @@ pub(super) async fn dispatch_single_task(
                         .or(configured_origin);
                     preserve_report_retry(error, origin, request, retry)
                 };
-            // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
@@ -1365,11 +1363,7 @@ pub(super) async fn dispatch_single_task(
                 if reconcile_only {
                     return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
                 }
-                if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
-                    return Err(Failure::task_full_id_required(&args.actor.run));
-                }
-                *saved_input = Some(request.body);
-                return Ok(false);
+                return Err(incompatible());
             };
             let selected = actor(&prepared)?;
             let [target] = prepared.scope.target_ids.as_slice() else {

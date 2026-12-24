@@ -2061,18 +2061,6 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             Some(DeliveryAction::FencedHandOff)
         );
 
-        let member = replacement_fixture_member(&client, &origin, &binding).await;
-        let report = member
-            .submit_report(SubmitReportRequest {
-                command_id: command_id("report"),
-                assignment_id: assignment.assignment_id.clone(),
-                kind: ReportKind::Result.into(),
-                body: "Worker reconnected".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert!(!report.report_id.is_empty());
         let execute = async |intent: Intent<'_>, id: String, command: EntryCommand| {
             client
                 .clone()
@@ -2083,7 +2071,12 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
                     session_id: binding.session_id.clone(),
                     team_id: run.0.clone(),
                     target_ids: match intent {
-                        Intent::TaskClose { task } => vec![task.to_owned()],
+                        Intent::TaskWrite {
+                            task: Some(task), ..
+                        }
+                        | Intent::TaskClose { task } => {
+                            vec![task.to_owned()]
+                        }
                         _ => Vec::new(),
                     },
                     command_id: id,
@@ -2097,6 +2090,29 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
                 .await
                 .unwrap()
         };
+        let report_id = command_id("report");
+        let body = "Worker reconnected";
+        let report = execute(
+            Intent::TaskWrite {
+                task: Some(&assignment.assignment_id),
+                kind: ReportKind::Result,
+                body: body.as_bytes(),
+            },
+            report_id.clone(),
+            SubmitReportRequest {
+                command_id: report_id,
+                assignment_id: assignment.assignment_id.clone(),
+                kind: ReportKind::Result.into(),
+                body: body.into(),
+                ..Default::default()
+            }
+            .into(),
+        )
+        .await;
+        let EntryResult::WrittenTask(report) = report else {
+            panic!("expected the recorded Report");
+        };
+        assert!(!report.report_id.is_empty());
         let close_id = command_id("close");
         let closed = execute(
             Intent::TaskClose {
