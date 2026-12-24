@@ -17,6 +17,7 @@ path = "src/bin/peer.rs"
 test = false
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+axum.workspace = true
 futures-util = { version = "0.3", features = ["sink"] }
 rcgen = "0.14"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }

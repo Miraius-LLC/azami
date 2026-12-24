@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{fs, io, net::SocketAddr, os::unix::fs::DirBuilderExt as _, path::Path, sync::Arc};
 use tokio::process::Command;
 
-pub(crate) fn router(state: Arc<ModelState>) -> Router {
+pub fn router(state: Arc<ModelState>) -> Router {
     Router::new()
         .route("/v1/messages", post(respond))
         .route(
@@ -32,7 +32,14 @@ async fn respond(
         .into_iter()
         .flat_map(|item| text(&item["content"]))
         .collect();
-    let reply = state.next(&latest).await;
+    let reply = if body["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "Bash"))
+    {
+        state.next(&latest).await
+    } else {
+        None
+    };
     messages::response(
         &body["model"],
         reply
@@ -53,7 +60,7 @@ fn text(content: &Value) -> Vec<&str> {
     }
 }
 
-pub(crate) fn configure(
+pub fn configure(
     launch: &mut Command,
     profile: &Path,
     project: &Path,
@@ -108,7 +115,7 @@ pub(crate) fn configure(
     Ok(())
 }
 
-pub(crate) fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
+pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
     let mut inputs = Vec::new();
     for path in rollout_files(&profile.join("projects"))? {
         for entry in completed_lines(&fs::read_to_string(&path)?) {

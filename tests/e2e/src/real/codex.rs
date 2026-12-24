@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use std::{fs, io, net::SocketAddr, path::Path, sync::Arc};
 use tokio::process::Command;
 
-pub(crate) fn router(state: Arc<ModelState>) -> Router {
+pub const COMPACT_PROMPT: &str = "fixture-compact-summary";
+
+pub fn router(state: Arc<ModelState>) -> Router {
     Router::new()
         .route("/v1/responses", post(respond))
         .route(
@@ -45,7 +47,7 @@ async fn respond(
     responses::response(&id, "fixture", item)
 }
 
-pub(crate) fn configure(
+pub fn configure(
     launch: &mut Command,
     profile: &Path,
     project: &Path,
@@ -62,6 +64,7 @@ pub(crate) fn configure(
             r#"
 model = "fixture"
 model_provider = "fixture"
+compact_prompt = "{COMPACT_PROMPT}"
 cli_auth_credentials_store = "file"
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
@@ -86,12 +89,11 @@ supports_websockets = false
     launch
         .env("CODEX_HOME", profile)
         .env("OPENAI_API_KEY", "local-fixture")
-        .current_dir(project)
-        .args(["agent", "create", "codex"]);
+        .current_dir(project);
     Ok(())
 }
 
-pub(crate) fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
+pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
     let mut inputs = Vec::new();
     for path in rollout_files(&profile.join("sessions"))? {
         let mut turn = None;

@@ -20,3 +20,5 @@ pub mod team;
 mod peer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use peer::run as run_peer;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod real;

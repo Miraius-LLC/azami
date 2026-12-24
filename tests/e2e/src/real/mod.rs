@@ -1,7 +1,7 @@
 //! Local models and launch isolation for real provider adapters.
 
-pub(crate) mod claude;
-pub(crate) mod codex;
+pub mod claude;
+pub mod codex;
 
 use std::{
     collections::BTreeMap,
@@ -11,19 +11,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-    net::UnixListener,
+    io::BufReader,
+    net::{UnixListener, UnixStream},
     time::{Instant, timeout_at},
 };
 use tokio::{net::TcpListener, sync::Notify, task::JoinHandle};
 
-pub(crate) struct Control {
+pub struct Control {
     socket: UnixListener,
     tool: String,
 }
 
 impl Control {
-    pub(crate) fn new(path: &Path, peer: &Path, binary: &Path) -> io::Result<Self> {
+    pub fn new(path: &Path, peer: &Path, binary: &Path) -> io::Result<Self> {
         let quote = |path: &Path| {
             path.to_str()
                 .map(|text| format!("'{}'", text.replace('\'', "'\\''")))
@@ -41,35 +41,26 @@ impl Control {
         })
     }
 
-    pub(crate) fn tool(&self) -> &str {
+    pub fn tool(&self) -> &str {
         &self.tool
     }
 
-    pub(crate) async fn invoke(
+    pub async fn accept(&self, deadline: Instant) -> io::Result<BufReader<UnixStream>> {
+        let (stream, _) = timeout_at(deadline, self.socket.accept())
+            .await
+            .map_err(|_| io::Error::other("the provider did not open its CLI"))??;
+        Ok(BufReader::new(stream))
+    }
+
+    pub async fn invoke(
         &self,
         args: &[&str],
         stdin: Option<&str>,
         deadline: Instant,
-    ) -> io::Result<serde_json::Value> {
-        timeout_at(deadline, async {
-            let (stream, _) = self.socket.accept().await?;
-            let mut stream = BufReader::new(stream);
-            let request = serde_json::json!({"args": args, "stdin": stdin});
-            stream
-                .get_mut()
-                .write_all(format!("{request}\n").as_bytes())
-                .await?;
-            let mut reply = String::new();
-            if stream.read_line(&mut reply).await? == 0 {
-                return Err(io::Error::other("the provider tool closed before replying"));
-            }
-            // The tool exits when its only request stream closes, so the
-            // provider is free to return to an idle turn after every CLI call.
-            stream.get_mut().shutdown().await?;
-            serde_json::from_str(&reply).map_err(io::Error::other)
-        })
-        .await
-        .map_err(|_| io::Error::other(format!("provider tool did not finish CLI {args:?}")))?
+    ) -> crate::Result<serde_json::Value> {
+        let mut stream = self.accept(deadline).await?;
+        // Dropping the stream lets the tool exit and the provider finish its turn.
+        crate::world::invoke_peer(&mut stream, deadline, args, stdin).await
     }
 }
 
@@ -80,20 +71,20 @@ struct Commands {
 }
 
 #[derive(Default)]
-pub(crate) struct TurnHold {
-    pub(crate) entered: Notify,
-    pub(crate) release: Notify,
+pub struct TurnHold {
+    pub entered: Notify,
+    pub release: Notify,
 }
 
 #[derive(Default)]
-pub(crate) struct ModelState {
+pub struct ModelState {
     commands: Mutex<Commands>,
     seen: Mutex<Vec<String>>,
-    pub(crate) input_changed: Notify,
+    pub input_changed: Notify,
 }
 
 impl ModelState {
-    pub(crate) fn command(&self, marker: String, command: String) {
+    pub fn command(&self, marker: String, command: String) {
         let previous = self
             .commands
             .lock()
@@ -103,7 +94,7 @@ impl ModelState {
         assert!(previous.is_none(), "fixture prompt reused");
     }
 
-    pub(crate) fn hold(&self, marker: String) -> Arc<TurnHold> {
+    pub fn hold(&self, marker: String) -> Arc<TurnHold> {
         let hold = Arc::new(TurnHold::default());
         let previous = self
             .commands
@@ -115,7 +106,7 @@ impl ModelState {
         hold
     }
 
-    pub(crate) fn has_read(&self, body: &str) -> bool {
+    pub fn has_read(&self, body: &str) -> bool {
         self.seen
             .lock()
             .unwrap()
@@ -156,16 +147,14 @@ impl ModelState {
     }
 }
 
-pub(crate) struct LocalModel {
-    pub(crate) state: Arc<ModelState>,
-    pub(crate) address: SocketAddr,
+pub struct LocalModel {
+    pub state: Arc<ModelState>,
+    pub address: SocketAddr,
     server: JoinHandle<io::Result<()>>,
 }
 
 impl LocalModel {
-    pub(crate) async fn start(
-        router: impl FnOnce(Arc<ModelState>) -> axum::Router,
-    ) -> io::Result<Self> {
+    pub async fn start(router: impl FnOnce(Arc<ModelState>) -> axum::Router) -> io::Result<Self> {
         let state = Arc::new(ModelState::default());
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
@@ -186,10 +175,10 @@ impl Drop for LocalModel {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ConversationInput {
-    pub(crate) conversation: PathBuf,
-    pub(crate) turn: Option<String>,
-    pub(crate) text: String,
+pub struct ConversationInput {
+    pub conversation: PathBuf,
+    pub turn: Option<String>,
+    pub text: String,
 }
 
 fn rollout_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
@@ -217,7 +206,7 @@ fn completed_lines(contents: &str) -> impl Iterator<Item = io::Result<serde_json
         .map(|line| serde_json::from_str(line).map_err(io::Error::other))
 }
 
-pub(crate) fn sandbox(
+pub fn sandbox(
     directory: &Path,
     disposable: &Path,
     model: SocketAddr,
@@ -271,7 +260,7 @@ pub(crate) fn sandbox(
 (deny file-read* (subpath {real_home}))
 {runtime_read}
 (deny file-write*)
-(allow file-write* (subpath {disposable}) (literal "/dev/null") (regex #"^/dev/ttys[0-9]+$"))
+(allow file-write* (subpath {disposable}) (literal "/dev/null") (literal "/dev/tty") (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))
 (deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
 "#,
             model.port(),

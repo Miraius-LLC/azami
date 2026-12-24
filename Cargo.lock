@@ -549,6 +549,7 @@ dependencies = [
 name = "azami-e2e"
 version = "0.0.3-dev"
 dependencies = [
+ "axum",
  "futures-util",
  "rcgen",
  "rustix",
