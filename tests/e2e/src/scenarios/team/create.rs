@@ -92,12 +92,27 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
             let id = task["result"]["task_id"]
                 .as_str()
                 .ok_or_else(|| io::Error::other(format!("missing Task ID: {task}")))?;
-            reviewer.conversation_shows_once(summary).await?;
+            reviewer.await_input_line(summary).await?;
             reject_second_create(&team, lead, "rebuilding", "second-team", id).await?;
             Some(id.to_owned())
         } else {
             None
         };
+        if let Some(task) = pending {
+            let [lead, reviewer, ..] = &mut windows;
+            let result = "The task survived the rejected Team creation.";
+            reviewer
+                .invoke(
+                    &[
+                        "task", "write", &task, "--kind", "result", "--team", &team.id,
+                    ],
+                    Some(result),
+                )
+                .await?;
+            lead.await_input_line(result).await?;
+            lead.invoke(&["task", "close", &task, "--team", &team.id], None)
+                .await?;
+        }
         team.check_alive(
             &mut windows,
             &neighboring,
@@ -106,19 +121,6 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
             &[],
         )
         .await?;
-        if let Some(task) = pending {
-            let [lead, reviewer, ..] = &mut windows;
-            reviewer
-                .invoke(
-                    &[
-                        "task", "write", &task, "--kind", "result", "--team", &team.id,
-                    ],
-                    Some("The task survived the rejected Team creation."),
-                )
-                .await?;
-            lead.invoke(&["task", "close", &task, "--team", &team.id], None)
-                .await?;
-        }
         if round == REBUILD_ROUNDS {
             let [lead, reviewer, ..] = &mut windows;
             reviewer.sends_to("lead", PRE_REOPEN_INPUT).await?;
