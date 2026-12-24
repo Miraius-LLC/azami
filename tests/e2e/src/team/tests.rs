@@ -18,6 +18,12 @@ enum Fault {
     Outcome,
     Separation,
     PreviousTeam,
+    WrongRoles,
+    OpenInHistory,
+    WrongSentMessage,
+    DoubleBody,
+    UnauthorizedRead,
+    WrongAssignment,
 }
 
 const PREVIOUS_BODY: &str = "Message from the earlier Team.";
@@ -45,7 +51,9 @@ impl Conversation for Window {
             .enumerate()
             .map(|(index, id)| {
                 json!({
-                    "member_id": id, "role_id": id,
+                    "member_id": id,
+                    "role_id": if self.fault == Fault::WrongRoles { "reviewer" } else { *id },
+                    "is_coordinator": index == 0 && self.fault != Fault::WrongRoles,
                     "seat": {"node_id": "node", "pane_id": format!("pane-{index}")},
                 })
             })
@@ -74,7 +82,11 @@ impl Conversation for Window {
                 let body = stdin.unwrap();
                 let id = format!("message:{}", replay.messages.len());
                 if self.fault != Fault::Messages {
-                    replay.input[to].push(body.into());
+                    replay.input[to].push(if self.fault == Fault::DoubleBody {
+                        format!("{body}\n{body}")
+                    } else {
+                        body.into()
+                    });
                 }
                 if self.fault == Fault::DuplicateMessage {
                     replay.input[to].push(body.into());
@@ -83,7 +95,7 @@ impl Conversation for Window {
                     replay.input[3].push(body.into());
                 }
                 replay.messages.push(json!({
-                    "message_id": id, "body": body, "recipient_member_id": recipient,
+                    "message_id": id, "body": body, "preview": body, "recipient_member_id": recipient,
                     "source_member_id": member, "recipient_team_id": TEAM, "source_team_id": TEAM,
                     "delivery_stage": if self.fault == Fault::Outcome { "unknown" } else { "started" }
                 }));
@@ -91,10 +103,23 @@ impl Conversation for Window {
             }
             ["message", "read", id, "--team", TEAM] => {
                 let row = one(&replay.messages, "message_id", id)?;
-                check(row["recipient_member_id"] == member, "wrong reader")?;
+                check(
+                    row["recipient_member_id"] == member || self.fault == Fault::UnauthorizedRead,
+                    "wrong reader",
+                )?;
                 json!({"result": {"messages": [row]}})
             }
-            ["message", "list", "--team", TEAM] => json!({"messages": replay.messages}),
+            ["message", "list", "--team", TEAM] => {
+                let mut rows = replay.messages.clone();
+                if self.fault == Fault::WrongSentMessage {
+                    for row in &mut rows {
+                        row["recipient_team_id"] = json!("run:other");
+                        row["recipient_member_id"] = json!("outside");
+                        row["preview"] = json!("An unrelated body.");
+                    }
+                }
+                json!({"messages": rows})
+            }
             [
                 "task",
                 "create",
@@ -109,6 +134,8 @@ impl Conversation for Window {
                 let id = format!("task:{command}");
                 replay.input[1].push(format!("Task {id}\n{summary}"));
                 replay.task = json!({"task_id": id, "command_id": command,
+                    "summary": if self.fault == Fault::WrongAssignment { "Wrong Task" } else { *summary },
+                    "assignee_member_id": "one", "status": "open",
                     "delivery_receipts": [{"stage_code": "turn_started"}]});
                 replay.reports.clear();
                 replay.closed = false;
@@ -129,11 +156,15 @@ impl Conversation for Window {
                     "kind": kind, "body": body, "member_id": member}));
                 json!({"result": {"report_id": report}})
             }
-            ["task", "read", _, "--history", "--team", TEAM] => {
+            ["task", "read", _, "--team", TEAM]
+            | ["task", "read", _, "--history", "--team", TEAM] => {
                 json!({"result": {"reports": replay.reports}})
             }
             ["task", "close", _, "--team", TEAM] => {
                 replay.closed = self.fault != Fault::Tasks;
+                if self.fault != Fault::OpenInHistory {
+                    replay.task["status"] = json!("closed");
+                }
                 json!({"result": {}})
             }
             ["task", "list", "--team", TEAM] if replay.closed => {
@@ -175,16 +206,43 @@ impl Window {
 #[tokio::test]
 #[ignore = "Run the shared E2E assertion checks explicitly"]
 async fn diagnoses_each_broken_property() {
-    for (fault, stage) in [
-        (Fault::None, ""),
-        (Fault::Membership, "membership"),
-        (Fault::Messages, "messages"),
-        (Fault::DuplicateMessage, "messages"),
-        (Fault::Tasks, "tasks"),
-        (Fault::MissingResult, "tasks"),
-        (Fault::Outcome, "clear outcome"),
-        (Fault::Separation, "separation"),
-        (Fault::PreviousTeam, "separation"),
+    let mut missed = Vec::new();
+    for (fault, stage, label) in [
+        (Fault::None, "", "None"),
+        (Fault::Membership, "membership", "Membership"),
+        (Fault::Messages, "messages", "Messages"),
+        (Fault::DuplicateMessage, "messages", "DuplicateMessage"),
+        (Fault::Tasks, "tasks", "Tasks"),
+        (Fault::MissingResult, "tasks", "MissingResult"),
+        (Fault::Outcome, "clear outcome", "Outcome"),
+        (Fault::Separation, "separation", "Separation"),
+        (Fault::PreviousTeam, "separation", "PreviousTeam"),
+        (
+            Fault::WrongRoles,
+            "membership",
+            "wrong Roles and no coordinator",
+        ),
+        (
+            Fault::OpenInHistory,
+            "clear outcome",
+            "Task open in history",
+        ),
+        (
+            Fault::WrongSentMessage,
+            "clear outcome",
+            "wrong sender view",
+        ),
+        (Fault::DoubleBody, "separation", "two bodies in one input"),
+        (
+            Fault::UnauthorizedRead,
+            "separation",
+            "unrelated Member read",
+        ),
+        (
+            Fault::WrongAssignment,
+            "tasks",
+            "wrong assignment for the assignee",
+        ),
     ] {
         let replay = Rc::new(RefCell::new(Replay::default()));
         if fault == Fault::PreviousTeam {
@@ -226,12 +284,18 @@ async fn diagnoses_each_broken_property() {
             .unwrap();
             assert_eq!(replay.borrow().messages.len(), 8);
         } else {
-            let error = result.unwrap_err().to_string();
+            let Err(error) = result else {
+                println!("MISSED {label}: Ok(())");
+                missed.push(label);
+                continue;
+            };
+            let error = error.to_string();
             assert!(
                 error.starts_with(&format!("Team liveness / {stage}:")),
                 "{error}"
             );
-            println!("{error}");
+            println!("DETECTED {label}: {error}");
         }
     }
+    assert!(missed.is_empty(), "missed {missed:?}");
 }
