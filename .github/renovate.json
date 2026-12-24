@@ -7,14 +7,6 @@
   "platformAutomerge": false,
   "packageRules": [
     {
-      "description": "Automerge patch and minor PRs after CI passes.",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": false,
-      "ignoreTests": false
-    },
-    {
       "description": "Update Cargo dependencies within the declared ranges.",
       "matchManagers": ["cargo"],
       "rangeStrategy": "update-lockfile"

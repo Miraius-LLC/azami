@@ -31,7 +31,10 @@ workspace check with `mise run check` in your checkout before pushing. The
 [standalone check](docs/development.md#set-up-and-check-a-checkout) needs no shared service.
 For changes that affect the Ledger, test with SQLite and
 [PostgreSQL 19](docs/development.md#continuous-integration) and report the
-number of passing tests separately for each backend.
+number of passing tests separately for each backend. Pull requests rely on
+local verification. The maintainer runs checks on macOS, Windows, and Linux
+for integration candidates. GitHub Actions runs the full platform
+checks [before a release is tagged](docs/release-candidates.md#prepare-before-tagging).
 
 Stage the files you changed before committing. Begin the commit subject with exactly one
 emoji from the [gitmoji list](https://gitmoji.dev/), followed by one ASCII

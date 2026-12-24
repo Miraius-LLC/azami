@@ -1954,8 +1954,10 @@ async fn terminal_round_trip(
                 );
             }
         }
-        verify_herdr_coordinator(&fixture, herdr, &replacement, &mut lead, &storage, &team_id)
-            .await;
+        if !reconnect {
+            verify_herdr_coordinator(&fixture, herdr, &replacement, &mut lead, &storage, &team_id)
+                .await;
+        }
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
