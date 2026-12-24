@@ -236,7 +236,14 @@ async fn read_from_worker(
     }
     timeout_at(
         deadline,
-        picker_snapshot(&socket, deadline, seats, &preview),
+        picker_snapshot(
+            &socket,
+            deadline,
+            seats,
+            &preview,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            host.claude_session,
+        ),
     )
     .await
     .map_err(|_| PickerSnapshotError::TimedOut)?
@@ -254,6 +261,9 @@ async fn picker_snapshot(
     deadline: Instant,
     seats: Option<&[SelectedSeat<'_>]>,
     preview: &impl Fn(&Snapshot),
+    #[cfg(any(target_os = "linux", target_os = "macos"))] claude_session: Option<
+        crate::worker::ClaudeSessionProbe,
+    >,
 ) -> Result<Snapshot, azami_plugin::ContinuityLost> {
     let mut lifecycle = subscribe_lifecycle(socket).await?;
     read_during_continuity(&mut lifecycle, || async {
@@ -276,7 +286,14 @@ async fn picker_snapshot(
             }
         }
         preview(&snapshot);
-        snapshot.resolve_native_sessions(socket, deadline).await;
+        snapshot
+            .resolve_native_sessions(
+                socket,
+                deadline,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                claude_session,
+            )
+            .await;
         Ok(snapshot)
     })
     .await
@@ -425,13 +442,22 @@ struct Workspace {
 }
 
 impl Snapshot {
-    async fn resolve_native_sessions(&mut self, socket: &Path, deadline: Instant) {
+    async fn resolve_native_sessions(
+        &mut self,
+        socket: &Path,
+        deadline: Instant,
+        #[cfg(any(target_os = "linux", target_os = "macos"))] claude_session: Option<
+            crate::worker::ClaudeSessionProbe,
+        >,
+    ) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.resolve_native_sessions_with(
             socket,
             deadline,
-            |socket, target, expected| async move {
-                let observed = crate::worker::resolve_claude(&socket, &target).await.ok()?;
+            move |socket, target, expected| async move {
+                let observed = crate::worker::resolve_claude(&socket, &target, claude_session)
+                    .await
+                    .ok()?;
                 (!observed.continuity_only || expected.as_ref() == Some(&observed.identity.binding))
                     .then_some(observed.identity.binding)
             },

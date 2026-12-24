@@ -3589,12 +3589,8 @@ async fn observe_member_connection(
                         any(target_os = "linux", target_os = "macos")
                     ))]
                     {
-                        let terminal = member_host()?;
-                        let host: Arc<dyn WorkerHost> = Arc::new(
-                            azami_worker::claude::ClaudeHost::with_terminal(Arc::new(terminal)),
-                        );
-                        let expected =
-                            caller.map(azami_plugin_herdr::HerdrWorkerHost::claude_member_binding);
+                        let host = composition::member_host()?;
+                        let expected = caller.map(azami_worker::claude::member_binding);
                         let session = host
                             .member_binding_at(pane, expected.as_ref())
                             .await
@@ -3647,24 +3643,14 @@ async fn observe_member_connection(
     feature = "bundled-herdr",
     any(target_os = "linux", target_os = "macos")
 ))]
-fn member_host() -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
-    let socket = composition::active_terminal_endpoint().ok_or(Failure::MemberConnection(
-        ClientError::MemberBinding(MemberBindingFailure::ObservationMissing),
-    ))?;
-    azami_plugin_herdr::HerdrWorkerProvider::new(socket)
-        .host(None)
-        .map(configure_herdr_host)
-        .map_err(formation_configuration_failure)
-}
-
-#[cfg(all(
-    feature = "bundled-herdr",
-    any(target_os = "linux", target_os = "macos")
-))]
 fn configure_herdr_host(
     host: azami_plugin_herdr::HerdrWorkerHost,
 ) -> azami_plugin_herdr::HerdrWorkerHost {
-    host.with_codex_thread_probe(azami_worker::native_input::codex_loaded_conversation)
+    host.with_session_probes(
+        azami_worker::native_input::codex_loaded_conversation,
+        azami_worker::foreground_conversation,
+        azami_worker::claude::qualify_adapter_foreground,
+    )
 }
 
 #[cfg(not(unix))]
@@ -3913,64 +3899,15 @@ async fn run_worker(
             use std::io::IsTerminal as _;
 
             let timing = timing()?;
-            #[cfg(feature = "bundled-herdr")]
-            let registration = composition::registered_terminal().map_err(worker_config_failure)?;
-            #[cfg(feature = "bundled-herdr")]
-            let herdr_socket = registration.as_ref().and_then(|registration| {
-                socket_environment
+            let (host, endpoint) = composition::windows_worker_host(
+                socket_environment.as_deref().map(std::path::Path::new),
+                settings
+                    .worker_provider_socket
                     .as_ref()
-                    .filter(|path| !path.is_empty())
-                    .map(PathBuf::from)
-                    .or_else(|| registration.socket.clone())
-                    .or_else(|| {
-                        settings
-                            .worker_provider_socket
-                            .as_ref()
-                            .map(|value| value.value.clone())
-                    })
-                    .or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from))
-            });
-            #[cfg(feature = "bundled-herdr")]
-            let host = herdr_socket.as_ref().and_then(|socket| {
-                let executable = std::env::var_os("HERDR_BIN_PATH")
-                    .map(PathBuf::from)
-                    .or_else(|| azami_cli::skills::executable_on_path("herdr.exe"))?;
-                use azami_plugin_herdr::windows_foreground::{
-                    FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
-                };
-                let terminal =
-                    std::sync::Arc::new(WindowsTerminalHost::new(socket, &executable).ok()?);
-                let labels = terminal.clone();
-                owned_worker::windows::WindowsOwnedHost::new(
-                    move |pane| {
-                        let terminal = terminal.open()?;
-                        let instance = terminal.instance();
-                        let (foreground, running) = terminal.observe(pane);
-                        Ok(owned_worker::windows::WindowsTerminal {
-                            instance,
-                            foreground: Box::pin(foreground),
-                            running: Box::new(running),
-                        })
-                    },
-                    Box::new(move |pane, instance| {
-                        let terminal = labels.clone();
-                        Box::pin(async move { terminal.pane_label(pane, instance).await })
-                    }),
-                    FOREGROUND_CACHE_INTERVAL,
-                )
-                .ok()
-                .map(std::sync::Arc::new)
-            });
-            #[cfg(not(feature = "bundled-herdr"))]
-            let host: Option<std::sync::Arc<owned_worker::windows::WindowsOwnedHost>> = None;
-            #[cfg(feature = "bundled-herdr")]
-            if herdr_socket.is_some() && host.is_none() {
-                return Err(worker_failure(ClientError::InvalidConfiguration));
-            }
+                    .map(|value| value.value.as_path()),
+            )?;
             if let Some(managed) = managed {
-                #[cfg(not(feature = "bundled-herdr"))]
-                let herdr_socket = None;
-                managed.report_adapter(herdr_socket);
+                managed.report_adapter(endpoint);
             }
             apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
             let origin = settings
