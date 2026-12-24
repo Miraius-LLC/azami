@@ -215,8 +215,8 @@ keep its logs when it fails.
    decision. The scene stays as it was.
 
 Before trusting a new check, break the behavior it guards and see it fail.
-A run that selects no scene fails. Report passed, failed and skipped scenes
-separately.
+A run that selects no scene fails. A required scene that cannot run is a
+failure with a reason.
 
 ## Keep the basic workflow passing
 
@@ -259,11 +259,19 @@ retrying a failure.
 
 Increase a count only when the scene names the defect that requires it.
 
+The `quick` stage uses substitutes and SQLite once. The `confidence` stage
+uses the same setup five times. The `release` stage adds the real-agent
+runs above and one PostgreSQL 19 run with substitutes. Use `--runs N`
+to set the count for a single Ledger and agent combination.
+
 ## Run it
 
 ```sh
 cargo xtask e2e --list            # names every scene
-cargo xtask e2e                   # runs all of them
+cargo xtask e2e                   # runs all of them once
+cargo xtask e2e --stage confidence
+cargo xtask e2e --stage release
+cargo xtask e2e team/create --runs 20
 cargo xtask e2e member            # runs one noun
 cargo xtask e2e member/add        # runs one scene
 cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --agents real

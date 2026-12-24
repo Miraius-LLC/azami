@@ -7,7 +7,13 @@ use std::{
 
 use serde::Deserialize;
 
-const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents substitute|real]";
+#[path = "../../tests/e2e/src/counts.rs"]
+#[allow(dead_code, reason = "the scenario sizes are used by the E2E crate")]
+mod counts;
+
+use counts::{CONFIDENCE_RUNS, QUICK_RUNS, REAL_RUNS};
+
+const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents substitute|real] [--runs N | --stage quick|confidence|release]";
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     match Options::parse(args).and_then(|options| check(&options)) {
@@ -23,8 +29,31 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
 struct Options {
     selector: Option<String>,
     azami: Option<PathBuf>,
+    plans: Vec<Plan>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Plan {
     ledger: String,
     agents: String,
+    runs: usize,
+    repeat_core_only: bool,
+}
+
+impl Plan {
+    fn runs_for(&self, scene: &str) -> usize {
+        if self.repeat_core_only
+            && !(scene == "team/create"
+                || scene.starts_with("message/")
+                || scene.starts_with("task/")
+                || scene.ends_with("/restart")
+                || scene.ends_with("/replace"))
+        {
+            QUICK_RUNS
+        } else {
+            self.runs
+        }
+    }
 }
 
 impl Options {
@@ -32,24 +61,39 @@ impl Options {
         let mut options = Self {
             selector: None,
             azami: None,
-            ledger: "sqlite".into(),
-            agents: "substitute".into(),
+            plans: Vec::new(),
         };
+        let (mut ledger, mut agents, mut runs, mut stage) = (None, None, None, None);
         let invalid = || io::Error::other(USAGE);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--azami" => options.azami = Some(PathBuf::from(args.next().ok_or_else(invalid)?)),
                 "--ledger" => {
-                    options.ledger = args
-                        .next()
-                        .filter(|value| matches!(value.as_str(), "sqlite" | "postgres"))
-                        .ok_or_else(invalid)?;
+                    ledger = Some(
+                        args.next()
+                            .filter(|value| matches!(value.as_str(), "sqlite" | "postgres"))
+                            .ok_or_else(invalid)?,
+                    );
                 }
                 "--agents" => {
-                    options.agents = args
-                        .next()
-                        .filter(|value| matches!(value.as_str(), "substitute" | "real"))
-                        .ok_or_else(invalid)?;
+                    agents = Some(
+                        args.next()
+                            .filter(|value| matches!(value.as_str(), "substitute" | "real"))
+                            .ok_or_else(invalid)?,
+                    );
+                }
+                "--runs" if runs.is_none() => {
+                    runs = Some(
+                        args.next()
+                            .and_then(|value| value.parse::<usize>().ok())
+                            .filter(|&count| count > 0)
+                            .ok_or_else(|| {
+                                io::Error::other("--runs requires a positive integer")
+                            })?,
+                    );
+                }
+                "--stage" if stage.is_none() => {
+                    stage = Some(args.next().ok_or_else(invalid)?);
                 }
                 value
                     if options.selector.is_none()
@@ -60,6 +104,33 @@ impl Options {
                 _ => return Err(invalid()),
             }
         }
+        if stage.is_some() && (runs.is_some() || ledger.is_some() || agents.is_some()) {
+            return Err(io::Error::other(
+                "--stage defines --runs, --ledger and --agents",
+            ));
+        }
+        let plan = |ledger: &str, agents: &str, runs, repeat_core_only| Plan {
+            ledger: ledger.into(),
+            agents: agents.into(),
+            runs,
+            repeat_core_only,
+        };
+        options.plans = match stage.as_deref() {
+            None => vec![Plan {
+                ledger: ledger.unwrap_or_else(|| "sqlite".into()),
+                agents: agents.unwrap_or_else(|| "substitute".into()),
+                runs: runs.unwrap_or(QUICK_RUNS),
+                repeat_core_only: false,
+            }],
+            Some("quick") => vec![plan("sqlite", "substitute", QUICK_RUNS, false)],
+            Some("confidence") => vec![plan("sqlite", "substitute", CONFIDENCE_RUNS, false)],
+            Some("release") => vec![
+                plan("sqlite", "substitute", CONFIDENCE_RUNS, false),
+                plan("sqlite", "real", REAL_RUNS, true),
+                plan("postgres", "substitute", QUICK_RUNS, false),
+            ],
+            Some(_) => return Err(invalid()),
+        };
         Ok(options)
     }
 }
@@ -89,7 +160,7 @@ enum Suite {
 }
 
 impl Suite {
-    fn command(&self, azami: &Path, selection: &str, options: &Options) -> Command {
+    fn command(&self, azami: &Path, selection: &str, plan: &Plan) -> Command {
         let mut command = match self {
             Self::Plain(executable) => Command::new(executable),
             Self::Plugin(package) => {
@@ -110,8 +181,8 @@ impl Suite {
         command
             .arg(azami)
             .arg(selection)
-            .env("AZAMI_E2E_LEDGER", &options.ledger)
-            .env("AZAMI_E2E_AGENTS", &options.agents);
+            .env("AZAMI_E2E_LEDGER", &plan.ledger)
+            .env("AZAMI_E2E_AGENTS", &plan.agents);
         command
     }
 
@@ -181,7 +252,7 @@ fn check(options: &Options) -> io::Result<bool> {
     let mut discovery_failed = false;
     for suite in &suites {
         let output = suite
-            .command(&azami, "--list", options)
+            .command(&azami, "--list", &options.plans[0])
             .stderr(Stdio::inherit())
             .output()?;
         if !output.status.success() {
@@ -227,96 +298,137 @@ fn check(options: &Options) -> io::Result<bool> {
         ));
     }
     let version = String::from_utf8(version.stdout).map_err(io::Error::other)?;
-    let ledger = if options.ledger == "postgres" {
-        "PostgreSQL 19"
-    } else {
-        "SQLite"
-    };
-    println!(
-        "Azami: {} ({}) | Ledger: {ledger} | Agents: {}",
-        version.trim(),
-        azami.display(),
-        options.agents
-    );
-    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
     let running = Instant::now();
-    for (suite, name) in selected {
-        let context = format!(
-            "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
+    let mut all_passed = !discovery_failed;
+    for plan in &options.plans {
+        let ledger = if plan.ledger == "postgres" {
+            "PostgreSQL 19"
+        } else {
+            "SQLite"
+        };
+        println!(
+            "Azami: {} ({}) | Ledger: {ledger} | Agents: {}",
             version.trim(),
-            options.agents,
-            suite.label(),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
+            azami.display(),
+            plan.agents
         );
-        println!("RUN {context}");
-        let scene = Instant::now();
-        let output = suite.command(&azami, &name, options).output();
-        let seconds = scene.elapsed().as_secs_f64();
-        let (mut calls, mut healthy) = (0, 0);
-        if let Ok(output) = &output {
-            io::stdout().write_all(&output.stdout)?;
-            io::stderr().write_all(&output.stderr)?;
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                match line {
-                    "CHECK team_alive BEGIN" => calls += 1,
-                    "CHECK team_alive PASS" => healthy += 1,
-                    _ => {}
-                }
-            }
-        }
-        let checks = format!("team_alive {healthy}/{calls}");
-        match output {
-            Ok(output) if output.status.success() && calls > 0 && calls == healthy => {
-                println!("PASS {context} | {seconds:.3} s | {checks}");
-                passed += 1;
-            }
-            Ok(output) if output.status.code() == Some(77) => {
-                println!("SKIP {context} | {seconds:.3} s | {checks}");
-                skipped += 1;
-            }
-            outcome => {
-                eprintln!("FAIL {context} | {seconds:.3} s | {checks}");
-                if let Ok(output) = outcome {
-                    let log = tempfile::Builder::new()
-                        .prefix("azami-e2e-failed-")
-                        .suffix(".log")
-                        .tempfile();
-                    let saved = log.and_then(|mut log| {
-                        writeln!(log, "{context}\nExit status: {}", output.status)?;
-                        log.write_all(&output.stdout)?;
-                        log.write_all(&output.stderr)?;
-                        log.keep()
-                            .map(|(_, path)| path)
-                            .map_err(|error| error.error)
-                    });
-                    match saved {
-                        Ok(path) => eprintln!("  Log: {}", path.display()),
-                        Err(error) => eprintln!("  Could not preserve the scene log: {error}"),
+        let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+        for (suite, name) in &selected {
+            let context = format!(
+                "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
+                version.trim(),
+                plan.agents,
+                suite.label(),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            );
+            let runs = plan.runs_for(name);
+            let mut scene_passes = 0;
+            let mut scene_skips = 0;
+            for run in 1..=runs {
+                let attempt = format!("{context} | run {run}/{runs}");
+                match run_scene(suite.command(&azami, name, plan), &attempt)? {
+                    SceneResult::Passed => scene_passes += 1,
+                    SceneResult::Skipped => scene_skips += 1,
+                    SceneResult::Failed => {
+                        let executable = azami.display().to_string().replace('\'', "'\\''");
+                        eprintln!(
+                            "  cargo xtask e2e {name} --azami '{executable}' --ledger {} --agents {}",
+                            plan.ledger, plan.agents,
+                        );
                     }
-                } else if let Err(error) = outcome {
-                    eprintln!("  Could not start the scene: {error}");
                 }
-                let path = options.azami.as_ref().map_or_else(String::new, |_| {
-                    format!(
-                        " --azami '{}'",
-                        azami.display().to_string().replace('\'', "'\\''")
-                    )
-                });
-                eprintln!(
-                    "  cargo xtask e2e {name}{path} --ledger {} --agents {}",
-                    options.ledger, options.agents
-                );
-                failed += 1;
             }
+            println!(
+                "SCENE {name} | {} | {ledger} | {} | {scene_passes}/{} passed",
+                suite.label(),
+                plan.agents,
+                runs
+            );
+            passed += scene_passes;
+            failed += runs - scene_passes - scene_skips;
+            skipped += scene_skips;
         }
+        println!(
+            "{passed} passed, {failed} failed, {skipped} skipped | {ledger} | {}.",
+            plan.agents
+        );
+        all_passed &= passed > 0 && failed == 0 && skipped == 0;
     }
     println!(
-        "{passed} passed, {failed} failed, {skipped} skipped | scenes {:.3} s | total {:.3} s.",
+        "Scenes {:.3} s | total {:.3} s.",
         running.elapsed().as_secs_f64(),
         started.elapsed().as_secs_f64()
     );
-    Ok(passed != 0 && failed == 0 && !discovery_failed)
+    Ok(all_passed)
+}
+
+enum SceneResult {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+fn run_scene(mut command: Command, context: &str) -> io::Result<SceneResult> {
+    println!("RUN {context}");
+    let started = Instant::now();
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("FAIL {context} | Could not start the scene: {error}");
+            return Ok(SceneResult::Failed);
+        }
+    };
+    io::stdout().write_all(&output.stdout)?;
+    io::stderr().write_all(&output.stderr)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let calls = stdout
+        .lines()
+        .filter(|line| *line == "CHECK team_alive BEGIN")
+        .count();
+    let healthy = stdout
+        .lines()
+        .filter(|line| *line == "CHECK team_alive PASS")
+        .count();
+    let seconds = started.elapsed().as_secs_f64();
+    let omitted = stdout
+        .lines()
+        .chain(stderr.lines())
+        .find(|line| line.starts_with("SKIP "));
+    if output.status.code() == Some(77) {
+        println!("SKIP {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
+        return Ok(SceneResult::Skipped);
+    }
+    if output.status.success() && calls > 0 && calls == healthy && omitted.is_none() {
+        println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
+        return Ok(SceneResult::Passed);
+    }
+    let reason = omitted.unwrap_or_else(|| {
+        if !output.status.success() {
+            "scene exited unsuccessfully"
+        } else {
+            "scene did not finish every working Team check"
+        }
+    });
+    eprintln!("FAIL {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
+    let log = tempfile::Builder::new()
+        .prefix("azami-e2e-failed-")
+        .suffix(".log")
+        .tempfile();
+    let saved = log.and_then(|mut log| {
+        writeln!(log, "{context}\nExit status: {}", output.status)?;
+        log.write_all(&output.stdout)?;
+        log.write_all(&output.stderr)?;
+        log.keep()
+            .map(|(_, path)| path)
+            .map_err(|error| error.error)
+    });
+    match saved {
+        Ok(path) => eprintln!("  Log: {}", path.display()),
+        Err(error) => eprintln!("  Could not preserve the scene log: {error}"),
+    }
+    Ok(SceneResult::Failed)
 }
 
 fn valid_selector(value: &str) -> bool {
@@ -333,4 +445,41 @@ fn matches_selector(name: &str, selector: &str) -> bool {
         || name
             .split_once('/')
             .is_some_and(|(family, _)| family == selector)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_counts_and_stage_matrix() -> io::Result<()> {
+        let parse = |args: &[&str]| Options::parse(args.iter().map(ToString::to_string));
+        assert_eq!(parse(&[])?.plans[0].runs, QUICK_RUNS);
+        assert_eq!(
+            parse(&["--runs", &counts::FIX_VERIFICATION_RUNS.to_string()])?.plans[0].runs,
+            counts::FIX_VERIFICATION_RUNS
+        );
+        assert_eq!(
+            parse(&["--stage", "confidence"])?.plans[0].runs,
+            CONFIDENCE_RUNS
+        );
+        let release = parse(&["--stage", "release"])?;
+        assert_eq!(
+            release
+                .plans
+                .iter()
+                .map(|plan| (plan.ledger.as_str(), plan.agents.as_str(), plan.runs))
+                .collect::<Vec<_>>(),
+            [
+                ("sqlite", "substitute", CONFIDENCE_RUNS),
+                ("sqlite", "real", REAL_RUNS),
+                ("postgres", "substitute", QUICK_RUNS),
+            ]
+        );
+        assert_eq!(release.plans[1].runs_for("message/write"), REAL_RUNS);
+        assert_eq!(release.plans[1].runs_for("member/show"), QUICK_RUNS);
+        assert!(parse(&["--runs", "0"]).is_err());
+        assert!(parse(&["--stage", "quick", "--runs", "1"]).is_err());
+        Ok(())
+    }
 }

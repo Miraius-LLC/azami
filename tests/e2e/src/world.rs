@@ -870,16 +870,7 @@ impl Member {
 
     pub async fn invoke_failure(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
-        if output["status"] == 0 {
-            return Err(io::Error::other(format!(
-                "{args:?} unexpectedly succeeded: {}",
-                output["stdout"]
-            ))
-            .into());
-        }
-        let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
-        assert_eq!(output["status"], report["exit_code"], "{output}");
-        Ok(report)
+        failed_cli_output(args, &output)
     }
 
     pub(crate) async fn expect_failure(&mut self, args: &[&str], code: &str) -> Result<Value> {
@@ -1043,13 +1034,13 @@ impl Member {
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
-        check_transcript(&self.transcript, |input| input.contains(body))
+        check_transcript(&self.transcript, |input| usize::from(input.contains(body)))
     }
 
     /// Check a one-line payload without counting excerpts in delivery notices.
     pub fn has_input_line(&self, body: &str) -> Result<bool> {
         check_transcript(&self.transcript, |input| {
-            input.lines().any(|line| line == body)
+            input.lines().filter(|line| *line == body).count()
         })
     }
 
@@ -1094,16 +1085,13 @@ fn conversation_inputs(path: &Path) -> Result<Vec<String>> {
         .collect()
 }
 
-fn check_transcript(path: &Path, matches: impl Fn(&str) -> bool) -> Result<bool> {
-    let count = conversation_inputs(path)?
-        .iter()
-        .filter(|input| matches(input))
-        .count();
-    match count {
-        0 => Ok(false),
-        1 => Ok(true),
-        count => Err(io::Error::other(format!("conversation received {count} copies")).into()),
-    }
+fn check_transcript(path: &Path, matches: impl Fn(&str) -> usize) -> Result<bool> {
+    crate::team::one_input(
+        conversation_inputs(path)?
+            .iter()
+            .map(|input| matches(input))
+            .sum(),
+    )
 }
 
 pub async fn invoke_peer(
@@ -1115,7 +1103,20 @@ pub async fn invoke_peer(
     exchange_with_peer(stream, deadline, json!({"args":args,"stdin":stdin}), args).await
 }
 
-fn successful_cli_output(args: &[&str], output: &Value) -> Result<Value> {
+pub(crate) fn failed_cli_output(args: &[&str], output: &Value) -> Result<Value> {
+    if output["status"] == 0 {
+        return Err(io::Error::other(format!(
+            "{args:?} unexpectedly succeeded: {}",
+            output["stdout"]
+        ))
+        .into());
+    }
+    let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
+    assert_eq!(output["status"], report["exit_code"], "{output}");
+    Ok(report)
+}
+
+pub(crate) fn successful_cli_output(args: &[&str], output: &Value) -> Result<Value> {
     if output["status"] != 0 {
         return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
     }
@@ -1165,7 +1166,7 @@ mod transcript_tests {
         let directory = tempfile::tempdir()?;
         let transcript = directory.path().join("conversation.jsonl");
         let body = "Expected input.";
-        let matches = |input: &str| input.contains(body);
+        let matches = |input: &str| input.lines().filter(|line| *line == body).count();
         assert!(!check_transcript(&transcript, matches)?);
         let unrelated = json!("Another Message.");
         let expected = json!(body);
@@ -1177,6 +1178,9 @@ mod transcript_tests {
         )?;
         let error = check_transcript(&transcript, matches).expect_err("duplicate input accepted");
         assert_eq!(error.to_string(), "conversation received 2 copies");
+        let doubled = json!(format!("{body}\n{body}"));
+        fs::write(&transcript, format!("{doubled}\n"))?;
+        assert!(check_transcript(&transcript, matches).is_err());
         Ok(())
     }
 }

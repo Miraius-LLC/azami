@@ -1,5 +1,7 @@
 //! Black-box process harness for the Azami end-to-end scenarios.
 
+pub mod counts;
+
 #[cfg(windows)]
 pub mod platform;
 

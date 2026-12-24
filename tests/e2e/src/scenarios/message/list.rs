@@ -233,9 +233,9 @@ pub(super) async fn scenario(
     let team_health = assert_team_alive(
         after_departure,
         [
-            Seat::new(source.member, lead),
-            Seat::new(&spare_id, spare),
-            Seat::new(&new_author, removed),
+            Seat::new(source.member, "lead", lead),
+            Seat::new(&spare_id, "reviewer", spare),
+            Seat::new(&new_author, "author", removed),
         ],
     )
     .await;

@@ -17,14 +17,18 @@ pub struct SeatedTeam {
 }
 
 impl SeatedTeam {
-    pub async fn create(world: &World, windows: &mut [Member; 3], name: &str) -> Result<Self> {
+    pub async fn create(
+        world: &World,
+        windows: &mut [Member; crate::counts::TEAM_WINDOWS],
+        name: &str,
+    ) -> Result<Self> {
         let [lead, reviewer, verifier] = windows;
         Self::seat(world, [lead, reviewer, verifier], name).await
     }
 
     pub(crate) async fn seat(
         world: &World,
-        [lead, reviewer, verifier]: [&mut Member; 3],
+        [lead, reviewer, verifier]: [&mut Member; crate::counts::TEAM_WINDOWS],
         name: &str,
     ) -> Result<Self> {
         ready_target(world, lead).await?;
@@ -59,7 +63,7 @@ impl SeatedTeam {
 
     pub async fn check_alive(
         &self,
-        windows: &mut [Member; 3],
+        windows: &mut [Member; crate::counts::TEAM_WINDOWS],
         others: &[Member],
         other_teams: &[&str],
         previous: &[String],
@@ -75,17 +79,18 @@ impl SeatedTeam {
                 other_teams,
                 previous_teams: &previous_teams,
                 foreign_inputs,
+                check_private_read: false,
             },
             [
-                Seat::new("lead", lead),
-                Seat::new(&self.reviewer_id, reviewer),
-                Seat::new(&self.verifier_id, verifier),
+                Seat::new("lead", "lead", lead),
+                Seat::new(&self.reviewer_id, "reviewer", reviewer),
+                Seat::new(&self.verifier_id, "verifier", verifier),
             ],
         )
         .await
     }
 
-    pub async fn close(&self, windows: &mut [Member; 3]) -> Result<()> {
+    pub async fn close(&self, windows: &mut [Member; crate::counts::TEAM_WINDOWS]) -> Result<()> {
         let [lead, ..] = windows;
         lead.invoke(&["team", "close", &self.id], None).await?;
         let history = lead.invoke(&["team", "show", &self.id], None).await?;

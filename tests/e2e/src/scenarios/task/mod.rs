@@ -46,9 +46,9 @@ impl Team {
         assert_team_alive(
             TeamCheck::new(&self.id),
             [
-                Seat::new("lead", lead),
-                Seat::new(&self.reviewer, reviewer),
-                Seat::new(&self.observer_id, &mut self.observer),
+                Seat::new("lead", "lead", lead),
+                Seat::new(&self.reviewer, "reviewer", reviewer),
+                Seat::new(&self.observer_id, "verifier", &mut self.observer),
             ],
         )
         .await

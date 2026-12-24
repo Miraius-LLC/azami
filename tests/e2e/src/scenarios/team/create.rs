@@ -2,6 +2,8 @@
 
 use std::io;
 
+use crate::counts::{NEIGHBOR_TEAMS, REBUILD_ROUNDS};
+
 use crate::{Member, Result, World, providers::Provider, world::formation::SeatedTeam};
 
 async fn reject_second_create(
@@ -54,6 +56,7 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
         member.start(world, "neighbor-c").await?,
     ];
     let neighbor = SeatedTeam::create(world, &mut neighboring, "neighboring").await?;
+    let neighboring_teams: [&str; NEIGHBOR_TEAMS] = [&neighbor.id];
     let mut windows = [
         coordinator.start(world, "team-a").await?,
         member.start(world, "team-b").await?,
@@ -61,7 +64,7 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     ];
     const PRE_REOPEN_INPUT: &str = "Team rebuild fixture: body for the previous lead conversation.";
     let mut previous = Vec::new();
-    for round in 1..=3 {
+    for round in 1..=REBUILD_ROUNDS {
         let team = SeatedTeam::create(world, &mut windows, "rebuilding").await?;
         assert!(
             !previous.contains(&team.id),
@@ -95,8 +98,14 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
         } else {
             None
         };
-        team.check_alive(&mut windows, &neighboring, &[&neighbor.id], &previous, &[])
-            .await?;
+        team.check_alive(
+            &mut windows,
+            &neighboring,
+            &neighboring_teams,
+            &previous,
+            &[],
+        )
+        .await?;
         if let Some(task) = pending {
             let [lead, reviewer, ..] = &mut windows;
             reviewer
@@ -110,18 +119,18 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
             lead.invoke(&["task", "close", &task, "--team", &team.id], None)
                 .await?;
         }
-        if round == 3 {
+        if round == REBUILD_ROUNDS {
             let [lead, reviewer, ..] = &mut windows;
             reviewer.sends_to("lead", PRE_REOPEN_INPUT).await?;
             lead.conversation_shows_once(PRE_REOPEN_INPUT).await?;
         }
         team.close(&mut windows).await?;
         previous.push(team.id);
-        if round == 2 {
+        if round + 1 == REBUILD_ROUNDS {
             println!("PASS J2 rejected creation, retained the active Team, and rebuilt it");
         }
     }
-    println!("PASS J1 rebuilt the Team three times in the same conversations");
+    println!("PASS J1 rebuilt the Team {REBUILD_ROUNDS} times in the same conversations");
 
     println!("RUN J3 reopen the coordinator in the same terminal");
     let [lead, reviewer, verifier] = windows;
@@ -142,7 +151,7 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
         .check_alive(
             &mut windows,
             &neighboring,
-            &[&neighbor.id],
+            &neighboring_teams,
             &[],
             &[PRE_REOPEN_INPUT],
         )

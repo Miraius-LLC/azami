@@ -106,7 +106,7 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
         None
     };
     world.start_worker().await?;
-    lead.await_targets(if spare.is_some() { 4 } else { 3 })
+    lead.await_targets(crate::counts::TEAM_WINDOWS + usize::from(spare.is_some()))
         .await?;
 
     let team = starts_team(&mut lead, "first-team").await?;
@@ -209,9 +209,9 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
             assert_team_alive(
                 first,
                 [
-                    Seat::new(&lead_id, &mut lead),
-                    Seat::new(&reviewer_id, &mut reviewer),
-                    Seat::new(&author_id, &mut author),
+                    Seat::new(&lead_id, "lead", &mut lead),
+                    Seat::new(&reviewer_id, "reviewer", &mut reviewer),
+                    Seat::new(&author_id, "author", &mut author),
                 ],
             )
             .await?;
@@ -223,9 +223,9 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
             assert_team_alive(
                 neighbor,
                 [
-                    Seat::new(&second_lead_id, second_lead),
-                    Seat::new(&other_reviewer, &mut reviewer),
-                    Seat::new(&other_author, &mut author),
+                    Seat::new(&second_lead_id, "lead", second_lead),
+                    Seat::new(&other_reviewer, "reviewer", &mut reviewer),
+                    Seat::new(&other_author, "author", &mut author),
                 ],
             )
             .await?;
@@ -240,11 +240,14 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
             )
             .await?;
             assert_team_alive(
-                TeamCheck::new(&team),
+                TeamCheck {
+                    check_private_read: true,
+                    ..TeamCheck::new(&team)
+                },
                 [
-                    Seat::new(&lead_id, &mut lead),
-                    Seat::new(&reviewer_id, &mut reviewer),
-                    Seat::new(&author_id, &mut author),
+                    Seat::new(&lead_id, "lead", &mut lead),
+                    Seat::new(&reviewer_id, "reviewer", &mut reviewer),
+                    Seat::new(&author_id, "author", &mut author),
                 ],
             )
             .await?;

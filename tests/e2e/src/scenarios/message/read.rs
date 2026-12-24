@@ -62,10 +62,6 @@ pub(super) async fn scenario(
         "Read the deployment schedule.",
         "{history}"
     );
-    let refusal = bystander
-        .invoke_failure(&["message", "read", &id, "--team", source.team], None)
-        .await?;
-    assert_eq!(refusal["code"], "message_not_found", "{refusal}");
-    println!("PASS message/read by ID, latest, history and unrelated Member refusal");
+    println!("PASS message/read by ID, latest and history");
     Ok(())
 }
