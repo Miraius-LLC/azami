@@ -630,6 +630,21 @@ summary, acceptance criteria, or editable paths for a read-only lookup. Use
 Command ID and verified actor identify the same write whether the Team is
 selected explicitly or from the current seat.
 
+### Short references
+
+Decided on 2026-12-24: do not add safeguards against two IDs sharing the same
+eight-digit reference. Two generated IDs match with a probability of about
+1 in 4.3 billion (`1 / 2^32`), so extra code, longer output, and extra tests
+cost more than they protect.
+
+- Resolve short references through the shared lookup. It refuses a reference
+  that does not select exactly one record. Do not add candidate lists, error
+  messages, or tests for a collision.
+- Show eight digits or a name in text for people and agents. Do not keep a
+  full ID in that text only because its short form might collide.
+- `--json` output, stored records, and the reconciliation of an uncertain write
+  keep full IDs. A reply to another Team keeps its explicit destination.
+
 ### Team Messages
 
 An authorized read reports `message_body_missing` with exit 1 when the ledger

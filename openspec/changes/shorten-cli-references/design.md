@@ -254,7 +254,9 @@ indexes exposed as IDs, and stored events keep their durable values.
 
 ## Risks / Trade-offs
 
-An eight-digit namespace can collide even for uniform IDs. Keeping the full
+An eight-digit namespace can collide even for uniform IDs. The
+[CLI conventions](../../../docs/conventions/cli.md#short-references) accept that
+risk and rule out further safeguards. Keeping the full
 fallback avoids an allocation registry, and retaining expired identity
 metadata prevents reuse after expiry. Ledger-wide collision checks have
 a broader index range than Team or endpoint checks. Use bounded lookups
