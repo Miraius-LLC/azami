@@ -307,21 +307,19 @@ On SQLite, the baseline copied 37,700 previously decoded Events in
 one writer-held copy. The candidate copied zero and the new
 committed prefix shared the original Event allocation. Both read
 one Event with one history SQL statement. The unpaired debug holds
-were 5,949 and 2,596 microseconds, respectively. The ordered
-release trial below is the time comparison. The SQLite default suite
+were 5,949 and 2,596 microseconds, respectively. The release runs below supply structural counts. The SQLite default suite
 retains a small overlap test that checks zero copies and an older
 snapshot's contents. Separate tests assert ended-first eviction and
 unchanged order after chunk consolidation.
 
-### Ordered hold comparison
+### Excluded hold-time comparison
 
 Run the test with `cargo test --locked --release -p azami-storage
 --lib shared_history_overlap_postgres -- --ignored --nocapture` on
 an empty local PostgreSQL database marked disposable. The comparison
 used PostgreSQL 19.0, Rust 1.100.1, Linux x86-64, two Tokio worker
-threads, and one fresh database per sample. The shared queue
-reported only this job when it started. The one-minute host load
-average was 9.50 before and after the short series. Baseline binary
+threads, and one fresh database per sample. All six runs overlapped a shared tool build that the queue status did not show.
+One-minute host load was 9.50 before and after the series (64269819c). Baseline binary
 SHA-256 was
 `e9326fbbabd5260d6f6ad5b9b73958e13f8f918c76b2cb15b23274ee97337a65`.
 Candidate binary SHA-256 was
@@ -336,12 +334,9 @@ Candidate binary SHA-256 was
 | B/A 1 | Candidate | 0 | 0 | 1 / 1 | 8.079 |
 | B/A 2 | Baseline | 1 | 37,700 | 1 / 1 | 26.752 |
 
-All six samples succeeded. The A/A spread was 6.238 ms. The
-candidate held the fence for 14.946 ms less in the first pair and
-18.673 ms less in the reversed pair. The last baseline exceeded the
-initial A/A range, and the baseline's copy counting adds work, so
-these pairs describe the fixture rather than predicting production
-latency. The adoption criterion is the elimination of stored Event
+All six samples succeeded and supply deterministic copy and query
+counts. The table retains the excluded hold times. There is no accepted
+quiet-host timing comparison. The adoption criterion is the elimination of stored Event
 copies without changing results or history SQL counts. The
 [normalized journal](fixtures/committed-history-reads/shared-writer-overlap.txt)
 includes each original's SHA-256. Contact the maintainers with the

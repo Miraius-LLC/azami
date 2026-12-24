@@ -59,39 +59,8 @@ struct Server {
 
 impl Server {
     async fn start(path: &Path, ca: &FixtureCa, expired: bool) -> Self {
-        fs::create_dir(path).unwrap();
-        let (certificate, private_key) = ca.leaf(expired);
-        let cert = path.join("server.pem");
-        let key = path.join("server-key.pem");
-        fs::write(&cert, certificate).unwrap();
-        fs::write(&key, &private_key).unwrap();
-        let listeners = ServerListeners::reserve();
+        let (listeners, config, database) = server_fixture(path, ca, expired).await;
         let listen = listeners.api_address();
-        let config = path.join("server.toml");
-        let database = format!("sqlite://{}?mode=rwc", path.join("ledger.db").display());
-        migrate_fixture_ledger(&database).await;
-        fs::write(
-            &config,
-            format!(
-                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\n",
-                listeners.health_address().port(),
-                serde_json::to_string(&cert).unwrap(),
-                serde_json::to_string(&key).unwrap(),
-            ),
-        )
-        .unwrap();
-        let runtime = path.join("run");
-        fs::create_dir(&runtime).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let runtime = fs::canonicalize(runtime).unwrap();
-        let mut source = fs::read_to_string(&config).unwrap();
-        source.push_str(&format!(
-            "\n[enrollment_admin]\nruntime_directory = {}\nhttps_origin = 'https://{listen}'\nbootstrap_sha256 = '{}'\n",
-            serde_json::to_string(&runtime).unwrap(),
-            hex::encode(Sha256::digest(BOOTSTRAP)),
-        ));
-        fs::write(&config, source).unwrap();
         let task = listeners.start(&config).await;
         Self {
             _listeners: listeners,
@@ -101,6 +70,47 @@ impl Server {
             origin: format!("https://{listen}"),
         }
     }
+}
+
+async fn server_fixture(
+    path: &Path,
+    ca: &FixtureCa,
+    expired: bool,
+) -> (ServerListeners, PathBuf, String) {
+    fs::create_dir(path).unwrap();
+    let (certificate, private_key) = ca.leaf(expired);
+    let cert = path.join("server.pem");
+    let key = path.join("server-key.pem");
+    fs::write(&cert, certificate).unwrap();
+    fs::write(&key, &private_key).unwrap();
+    let listeners = ServerListeners::reserve();
+    let listen = listeners.api_address();
+    let config = path.join("server.toml");
+    let database = format!("sqlite://{}?mode=rwc", path.join("ledger.db").display());
+    migrate_fixture_ledger(&database).await;
+    fs::write(
+            &config,
+            format!(
+                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\n",
+                listeners.health_address().port(),
+                serde_json::to_string(&cert).unwrap(),
+                serde_json::to_string(&key).unwrap(),
+            ),
+        )
+        .unwrap();
+    let runtime = path.join("run");
+    fs::create_dir(&runtime).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = fs::canonicalize(runtime).unwrap();
+    let mut source = fs::read_to_string(&config).unwrap();
+    source.push_str(&format!(
+            "\n[enrollment_admin]\nruntime_directory = {}\nhttps_origin = 'https://{listen}'\nbootstrap_sha256 = '{}'\n",
+            serde_json::to_string(&runtime).unwrap(),
+            hex::encode(Sha256::digest(BOOTSTRAP)),
+        ));
+    fs::write(&config, source).unwrap();
+    (listeners, config, database)
 }
 
 impl Drop for Server {
@@ -140,6 +150,90 @@ fn azami(home: &Path) -> Command {
 fn success(output: Output) -> Value {
     assert!(output.status.success(), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn local_server_restarts_then_stops_through_its_deployment_socket() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let path = scratch.path().join("server");
+    let (ports, config, _) = server_fixture(&path, &FixtureCa::new(), false).await;
+    let instance = path.join("run/enrollment.instance");
+    drop(ports);
+    let command = |verb: &str, deployment: &Path| {
+        let mut command = azami(scratch.path());
+        command.args(["server", verb, "--config"]).arg(deployment);
+        command
+    };
+    let mut server = command("start", &config)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let wait_for_ready = |previous: Option<Vec<u8>>| {
+        let command = &command;
+        let config = &config;
+        let instance = &instance;
+        async move {
+            timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Ok(current) = fs::read(instance)
+                        && previous.as_ref() != Some(&current)
+                        && command("show", config)
+                            .output()
+                            .await
+                            .unwrap()
+                            .status
+                            .success()
+                    {
+                        return current;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the selected Server reaches readiness with a new instance")
+        }
+    };
+    let first = wait_for_ready(None).await;
+    let other = path.join("other.toml");
+    fs::copy(&config, &other).unwrap();
+    assert!(
+        !command("stop", &other)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&instance).unwrap(), first);
+    let restarted = success(command("restart", &config).output().await.unwrap());
+    assert_eq!(
+        restarted["result"],
+        serde_json::json!({"action":"restart","status":"accepted"})
+    );
+    let next = wait_for_ready(Some(first)).await;
+    assert!(server.try_wait().unwrap().is_none());
+    assert_eq!(fs::read(&instance).unwrap(), next);
+    let stopped = success(command("stop", &config).output().await.unwrap());
+    assert_eq!(
+        stopped["result"],
+        serde_json::json!({"action":"stop","status":"accepted"})
+    );
+    assert!(
+        timeout(Duration::from_secs(15), server.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    assert!(!instance.exists());
+    assert!(
+        !command("show", &config)
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    );
 }
 
 fn import(home: &Path, bundle: &Value, origin: &str) {

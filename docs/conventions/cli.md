@@ -438,12 +438,12 @@ for deployment files and listener overrides.
 ## Setup and remote access
 
 Follow the [Server enrollment procedure](../operations/server.md#connect-a-worker-on-another-machine)
-for TLS configuration, private CA import, and code approval. For
+for TLS configuration, private CA trust, and code approval. For
 interactive enrollment on an HTTPS Server, use `azami node add SERVER`
 to register the Node.
 Code enrollment and private CA trust use the exact HTTPS origin, including
-any nondefault port. Import an updated trusted CA export and restart the
-Worker to apply a CA change with the existing credential and Node ID.
+any nondefault port. If the CA changes, update the operating system trust
+store and restart the Worker to use the existing credential and Node ID.
 
 ### Worker registration and recovery
 
@@ -452,8 +452,11 @@ Server administrator to approve the request with `azami server node add`. To kee
 Node while repairing its saved origin, run `azami node add SERVER`
 with the original registration origin. To rotate an active Worker
 credential at the same origin, use `azami node add SERVER --replace`.
-An interrupted approval-code registration resumes with its original
-command. Keep its local pending state when the completion result is unknown.
+If the Server explicitly rejects a saved credential, confirm the interactive
+prompt to request a new registration. The saved credential stays in place
+until enrollment succeeds. An interrupted approval-code registration
+resumes with its original command. Keep its local pending state when the
+completion result is unknown.
 
 A Server administrator revokes a Node locally with
 `azami server node delete NODE --config server.toml`.

@@ -9,12 +9,11 @@ use azami_protocol::azami::v1::{
 use azami_storage::ClosureRecipient;
 use azami_storage::messages::{DirectMessage, DirectWindowKind};
 use sha2::{Digest as _, Sha256};
-#[cfg(test)]
-use std::sync::atomic::Ordering;
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use super::registry::{DirectOfferExpiry, DirectWindow};
@@ -433,9 +432,14 @@ impl WorkerTransport {
         }
         // A stable observation can outlive a failed write. Retry only when
         // the current placement still differs from the observed window.
+        let current_windows = self.connections.observed_window_ids(node, generation);
+        #[cfg(test)]
+        self.window_seating_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let pending = match self.storage.observed_window_seats(node).await {
             Ok(pending) => pending,
             Err(error) => {
+                self.connections.mark_window_seating_retry(node, generation);
                 tracing::debug!(
                     code = error.code(),
                     "Could not read pending window sessions"
@@ -451,7 +455,16 @@ impl WorkerTransport {
             let Some(session) = window.session.as_deref() else {
                 continue;
             };
-            if window.window_id.as_deref() != Some(&window_id) || session == saved_session {
+            let Some(current_window) = window.window_id.as_deref() else {
+                continue;
+            };
+            let changed_session = current_window == window_id && session != saved_session;
+            let changed_window = current_window != window_id
+                && session == saved_session
+                && current_windows
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&window_id));
+            if !changed_session && !changed_window {
                 continue;
             }
             if saved_session.is_empty() {
@@ -506,6 +519,7 @@ impl WorkerTransport {
                     code = error.code(),
                     "Could not attach the session to a pending seat"
                 );
+                self.connections.mark_window_seating_retry(node, generation);
                 return;
             }
         };
@@ -627,7 +641,7 @@ struct DirectDispatcher {
 pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
         Mutex<HashMap<(RunId, MemberId), Option<crate::AdmittedRequest>>>,
-    pub(super) logged_malformed: Mutex<HashSet<String>>,
+    pub(super) logged_malformed: AtomicBool,
     #[cfg(test)]
     pub(super) before_pending_window_notice:
         Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
@@ -863,16 +877,10 @@ impl DirectDispatcher {
         };
         // Start the remaining time after the read so query time cannot shorten it.
         let sampled_at = Instant::now();
-        for row in &waiting.malformed {
-            if self
-                .state
-                .logged_malformed
-                .lock()
-                .expect("malformed direct deliveries")
-                .insert(row.delivery_id.clone())
-            {
-                tracing::warn!(delivery_id = row.delivery_id, error = %row.error, "Skipping malformed direct delivery");
-            }
+        if let Some(row) = waiting.malformed.first()
+            && !self.state.logged_malformed.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(delivery_id = row.delivery_id, error = %row.error, "Skipping malformed direct delivery");
         }
         let waiting_ids = waiting
             .ready

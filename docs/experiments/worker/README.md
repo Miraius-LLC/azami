@@ -20,9 +20,11 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | CPU | Measure Worker CPU while an approved terminal is absent | Adopted | Keep the approved endpoint attached and reuse the existing bounded observation retry. | [Record](../worker/late-terminal-adapter-cpu.md) |
 | 2026-12-21 | Latency | Measure Codex pickup lookups in legacy rollouts | Adopted | The live App Server found a recent input in one RPC and needed eight to exhaust the same rollout. Bound repeated scans and keep incomplete input unknown. | [Record](../worker/codex-legacy-history-pages.md) |
 | 2026-12-21 | Memory | Check the dedicated Codex launcher and live Message route | Adopted | The opt-in four-process launch cleaned up after either owner died, and isolated Server and Worker Messages reached real Codex. | [Record](../worker/codex-window-launch.md) |
 | 2026-12-21 | Latency | Probe earlier after an established Worker connection drops | Adopted | A bounded probe saved 103.0 ms paired median to the first fenced reoffer after short replacement. | [Record](../worker/established-reconnect-first-probe.md#preregistration) |
+| 2026-12-21 | Memory | Dedicated Codex launch follow-up | Adopted | The historical candidate kept the opt-in route, with a smaller owner footprint and an observation-driven first offer. The normal profile route remained available. | [Record](../worker/historical-native-window-delivery.md#dedicated-codex-launch-follow-up) |
 | 2026-12-21 | Latency | Measure managed Worker image pinning on Linux | Adopted | The repeat after the reservation found a 1.40 ms paired median difference within A/A variation. Keep direct copying under the existing supervisor ordering. | [Record](../worker/managed-image-pin.md) |
 | 2026-12-21 | Memory | Measure native Codex launcher registration footprint | Adopted | Busy delivery and one Receipt passed in both topologies. The launcher footprint change was within the baseline repeat spread. | [Record](../worker/native-codex-launch-registration.md) |
 | 2026-12-20 | CPU | Measure native Claude terminal discovery with 30 windows | Adopted | A single-window recheck used 55 microseconds of CPU; 30-window polling stayed below the preregistered threshold. | [Record](../worker/ordinary-claude-terminal-discovery-cpu.md) |
@@ -44,6 +46,12 @@ Experiments for the Worker in `apps/worker`.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Latency | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
 | 2026-12-21 | Latency | Measure Worker delivery, seating, and return paths | On hold | Quiet Herdr reconciliation and the Message notice scan account for the longest observed waits. | [Record](../worker/end-to-end-wait-survey.md) |
+| 2026-12-21 | Latency | Embedded hook and shared seat | On hold | PostToolUse local pull changed the body role and left lost replies unsettled. Shared Codex saved memory in the fixture but did not establish seat authority. | [Record](../worker/historical-native-window-delivery.md#embedded-hook-and-shared-seat) |
+| 2026-12-21 | Diagnosis | Dedicated route and job control | On hold | The tested local route used a fresh seat after socket replacement. Displayed-thread ambiguity after a switch remained open. | [Record](../worker/historical-native-window-delivery.md#dedicated-route-and-job-control) |
+| 2026-12-21 | Latency | Displayed title and TUI relay | On hold | A title tracked sampled switches but displayed shortened data. A relay could start an undisplayed temporary thread. Neither established the delivery target. | [Record](../worker/historical-native-window-delivery.md#displayed-title-and-tui-relay) |
+| 2026-12-21 | Memory | Resident Worker and idle runtime | On hold | The idle runtime knobs saved little resident memory. Removing the supervising process saved more in a different trial with different replacement behavior. | [Record](../worker/historical-worker-memory-and-replacement.md#resident-worker-and-idle-runtime) |
+| 2026-12-21 | Latency | Same-PID exec replacement | On hold | Unix fault trials preserved synthetic Receipts, but at least one matched candidate arm exceeded the A/A pickup envelope for each Delivery kind. The current Worker uses the managed replacement path. | [Record](../worker/historical-worker-memory-and-replacement.md#same-pid-exec-replacement) |
+| 2026-12-21 | Memory | Single-process startup footprint | On hold | The earlier candidate reduced startup RSS. The process layout decision has since been superseded by managed replacement for continuity. | [Record](../worker/historical-worker-memory-and-replacement.md#single-process-startup-footprint) |
 | 2026-12-21 | Latency | Transfer Worker Receipt intake through a same-PID exec | On hold | Both Unix systems preserved all queued hooks during a 300 ms pause. Candidate exit lost all six pending Receipts on each system. | [Record](../worker/in-place-worker-exec.md) |
 | 2026-12-20 | Latency | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-20 | Diagnosis | Attribute stock Codex first-delivery timeouts | On hold | A Begin writer wait, reobservation, and App Server setup each reproduced confirmed non-submission. Operational attribution remains open. | [Record](../worker/stock-codex-first-delivery-timeout.md#preregistration) |
@@ -64,10 +72,22 @@ Experiments for the Worker in `apps/worker`.
 | 2026-12-20 | Latency | Establish the active-turn observation fixture | Stopped | Early runs stopped on process discovery, a failed trace assertion, or missing TUI observer notifications. | [Record](../worker/codex-active-turn-attention.md#preliminary-attempts) |
 | 2026-12-17 | Latency | Attempt a raw stdio proxy probe against the Codex control socket | Stopped | No response arrived before the harness deadline because the control socket expects WebSocket framing. | [Record](../worker/codex-store-route-probe.md#stopped-attempt) |
 
+## Unverified
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Diagnosis | Claude background seat | Unverified | The recorded observations distinguish a preserved seat from a provider continuation. Temporary originals were removed, so the observations cannot independently qualify a product change. | [Record](../worker/historical-native-window-delivery.md#claude-background-seat) |
+
 ## Revisit conditions
 
 - **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Measure Worker delivery, seating, and return paths** — Repeat the same SQLite fixture with five or more samples per condition after changing the owning wait. ([Record](../worker/end-to-end-wait-survey.md))
+- **Embedded hook and shared seat** — Require user-role delivery, verified window and conversation, and a known disposition when the reply is lost. ([Record](../worker/historical-native-window-delivery.md#embedded-hook-and-shared-seat))
+- **Dedicated route and job control** — Recheck real normal and dedicated routes on the supported provider release, including stop and resume without moving seat authority. ([Record](../worker/historical-native-window-delivery.md#dedicated-route-and-job-control))
+- **Displayed title and TUI relay** — Look for a provider-supported displayed-thread identity and reproduce the switch and background controls before changing delivery. ([Record](../worker/historical-native-window-delivery.md#displayed-title-and-tui-relay))
+- **Resident Worker and idle runtime** — Use the same release Worker and real delivery workload when measuring scheduling knobs or process boundaries. ([Record](../worker/historical-worker-memory-and-replacement.md#resident-worker-and-idle-runtime))
+- **Same-PID exec replacement** — Revisit only with matched native acceptance across platforms and no pickup regression. ([Record](../worker/historical-worker-memory-and-replacement.md#same-pid-exec-replacement))
+- **Single-process startup footprint** — Measure a size reduction only against a layout with equivalent restart, delivery, and Receipt behavior. ([Record](../worker/historical-worker-memory-and-replacement.md#single-process-startup-footprint))
 - **Transfer Worker Receipt intake through a same-PID exec** — A real Worker preserves validated intake and direct delivery reconciliation through both successful replacement and a candidate crash. ([Record](../worker/in-place-worker-exec.md))
 - **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))
 - **Measure the managed single-process Worker** — A same-PID replacement preserves validated Receipt intake on success and on candidate failure. ([Record](../worker/single-worker-stage1.md))

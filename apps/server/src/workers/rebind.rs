@@ -58,6 +58,9 @@ impl WorkerTransport {
             return;
         };
         let (_, revision, window) = &observation;
+        let current_windows = window
+            .as_ref()
+            .and_then(|_| self.connections.observed_window_ids(node, generation));
         let verified = self
             .connections
             .observed_window_rebind_verified(&destination);
@@ -68,10 +71,13 @@ impl WorkerTransport {
                 (
                     window.as_deref(),
                     revision,
-                    azami_storage::ObservedRebindSource::Native { verified },
+                    azami_storage::ObservedRebindSource::Native {
+                        verified,
+                        current_windows: current_windows.as_ref(),
+                    },
                 ),
                 credential,
-                async {
+                async |restored_window| {
                     let guard = self
                         .connections
                         .create_observations
@@ -86,12 +92,16 @@ impl WorkerTransport {
                         && self
                             .connections
                             .observed_window_rebind_verified(&destination)
-                            == verified)
+                            == verified
+                        && (!restored_window
+                            || self.connections.observed_window_ids(node, generation)
+                                == current_windows))
                         .then_some(guard)
                 },
             )
             .await;
-        self.finish_observed_window_rebind(result).await;
+        self.finish_observed_window_rebind(result, node, generation)
+            .await;
     }
 
     async fn rebind_observed_owned_window(
@@ -112,6 +122,8 @@ impl WorkerTransport {
             .refresh_owned_delivery_events(&self.storage)
             .await
         {
+            self.connections
+                .mark_window_seating_retry(&destination.node_id, generation);
             tracing::warn!(%error, "Could not check owned rebind delivery");
             return;
         }
@@ -134,7 +146,7 @@ impl WorkerTransport {
                     },
                 ),
                 credential,
-                async {
+                |_| async {
                     let observations = self
                         .connections
                         .create_observations
@@ -154,16 +166,20 @@ impl WorkerTransport {
                 },
             )
             .await;
-        self.finish_observed_window_rebind(result).await;
+        self.finish_observed_window_rebind(result, &destination.node_id, generation)
+            .await;
     }
 
     async fn finish_observed_window_rebind(
         &self,
         result: Result<azami_storage::ObservedWindowRebind, LedgerError>,
+        node: &str,
+        generation: &str,
     ) {
         let result = match result {
             Ok(result) => result,
             Err(error) => {
+                self.connections.mark_window_seating_retry(node, generation);
                 tracing::warn!(%error, "Could not rebind the observed window");
                 return;
             }

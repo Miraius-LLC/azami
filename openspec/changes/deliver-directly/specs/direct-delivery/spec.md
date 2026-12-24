@@ -176,7 +176,15 @@ told once with the reason.
 - **THEN** the item stays waiting while the window match is ambiguous
 - **AND** removing the duplicate wakes the original item when the surviving pane is unchanged
 - **AND** the item is offered once to the surviving window without a resend or reconnection
-- **AND** reusing the pane address with a different window ID does not wake that item
+- **AND** reusing the pane address with a different window and conversation does not wake that item
+- **AND** a verified return of the same conversation can restore the window under the member session recovery rules
+
+#### Scenario: A Message was offered before its window was restored
+
+- **WHEN** a different window is verified for the same conversation
+- **THEN** a prior offer can be submitted in the restored window only when existing evidence confirms that no input reached the old window
+- **AND** if the old offer remains unconfirmed, the sender receives the existing outcome-unknown notice and the Message body is not submitted again
+- **AND** genuine late evidence remains associated with the original offer
 
 #### Scenario: A temporary failure ends in the same window
 

@@ -159,6 +159,8 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     codex_heartbeat_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
+    window_seating_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     closure_receipts: broadcast::Sender<String>,
@@ -210,6 +212,8 @@ impl WorkerTransport {
             fail_next_direct_claim: Arc::default(),
             #[cfg(test)]
             codex_heartbeat_reads: Default::default(),
+            #[cfg(test)]
+            window_seating_reads: Default::default(),
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),
@@ -1010,8 +1014,13 @@ impl WorkerService for WorkerTransport {
         let generation = request.to_owned_message().connection_generation;
         self.connections.renew(&node, &generation)?;
         drop(admission);
-        self.retry_window_sessions(&node, &generation, (origin, &digest))
-            .await;
+        if self
+            .connections
+            .take_window_seating_retry(&node, &generation)
+        {
+            self.retry_window_sessions(&node, &generation, (origin, &digest))
+                .await;
+        }
         self.maintain_direct_offers(&node, &generation).await;
         Response::ok(WorkerHeartbeatResponse::default())
     }
@@ -1407,6 +1416,23 @@ impl WorkerService for WorkerTransport {
                     self.push_direct_node(&node, Some(pane)).await;
                 }
             }
+            // A removed window can also establish absence for a seat in an
+            // unchanged pane. Do this on a layout change, without polling.
+            let previously_unidentified = before.as_ref().is_some_and(|panes| {
+                panes.values().any(|pane| {
+                    pane.window_id.is_none()
+                        && pane.target_kind
+                            != azami_protocol::azami::v1::ObservedTargetKind::IndependentLaunch
+                })
+            });
+            if (previously_unidentified || !lost_windows.is_empty())
+                && let Some(current) = self.connections.observed_window_ids(&node, &generation)
+                && (previously_unidentified
+                    || lost_windows.iter().any(|window| !current.contains(*window)))
+            {
+                self.retry_window_sessions(&node, &generation, (origin, &digest))
+                    .await;
+            }
             // Removing a duplicate can restore a unique match at an unchanged pane.
             for window_id in lost_windows {
                 let mut matches = after
@@ -1414,9 +1440,17 @@ impl WorkerService for WorkerTransport {
                     .filter(|(_, window)| window.window_id.as_deref() == Some(window_id));
                 if let Some((pane, window)) = matches.next()
                     && matches.next().is_none()
-                    && window.session.is_some()
+                    && let Some(session) = &window.session
                     && before.as_ref().and_then(|panes| panes.get(pane)) == Some(window)
                 {
+                    self.rebind_observed_window(
+                        &node,
+                        &generation,
+                        pane,
+                        session,
+                        (origin, &digest),
+                    )
+                    .await;
                     self.connections
                         .retry_direct_window(&node, &generation, pane);
                     self.push_direct_node(&node, Some(pane)).await;

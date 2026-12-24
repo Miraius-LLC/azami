@@ -5743,6 +5743,11 @@ async fn seat_fixture(
     let operator = with_fixture_ca(&fixture, operator);
     register_worker(&fixture, &operator).await;
     let (worker, seats) = start_worker(&fixture, binary, &operator).await;
+    start_fixture_team(&operator, seats).await;
+    (fixture, worker, herdr)
+}
+
+async fn start_fixture_team(operator: &Client, seats: Vec<SeatAdd>) {
     operator
         .start_run(StartRunRequest {
             team_name: "entry-compat".into(),
@@ -5753,7 +5758,6 @@ async fn seat_fixture(
         })
         .await
         .unwrap();
-    (fixture, worker, herdr)
 }
 
 #[tokio::test]
@@ -6828,6 +6832,24 @@ async fn check_open_task_wait(database: Option<&str>) {
     replay.push("--after=0");
     let first_again = successful_member(&fixture, binary, PANE, &replay, None).await;
     assert_eq!(first_again["result"]["report_id"], "report:matrix-report");
+    let explicit = [
+        "task",
+        "wait",
+        "task:matrix-task",
+        "--team",
+        TEAM,
+        "--timeout",
+        "1",
+        "--progress",
+        "--after",
+        "0",
+    ];
+    let replayed = successful_member(&fixture, binary, PANE, &explicit, None).await;
+    assert_eq!(replayed["result"]["report_id"], "report:matrix-progress");
+    let mut resume_explicit = explicit;
+    *resume_explicit.last_mut().unwrap() = replayed["result"]["next_cursor"].as_str().unwrap();
+    let resumed = successful_member(&fixture, binary, PANE, &resume_explicit, None).await;
+    assert_eq!(resumed["result"]["report_id"], "report:matrix-report");
     let (status, exhausted) = fixture.invoke_from(binary, PANE, &wait, None, false).await;
     assert_eq!(status.code(), Some(7), "{exhausted}");
 
@@ -9204,6 +9226,67 @@ async fn current_worker_delivers_on_the_previous_server() {
 
     stop(&mut worker).await;
     native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn worker_started_before_herdr_can_seat_and_deliver() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start(binary, false).await;
+    let root = fixture.directory.path().to_owned();
+    let capture = root.join("home/native-input");
+    std::fs::write(root.join("native-delivery-windows"), b"").unwrap();
+    fixture.restart(binary).await;
+    let mut peer = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(peer.observation());
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    register_worker(&fixture, &operator).await;
+
+    let worker_ready = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let receipt = root.join("runtime/azami-hooks/receipt.sock");
+        receipt_socket::wait_for_listener(&receipt, deadline)
+            .await
+            .expect("Worker must open its receipt listener before Herdr starts");
+        assert!(!fixture.socket.exists());
+        assert!(
+            operator
+                .read_picker_view(Default::default())
+                .await
+                .unwrap()
+                .panes
+                .is_empty()
+        );
+    };
+    let (mut worker, seats, herdr) = {
+        let start = start_worker(&fixture, binary, &operator);
+        tokio::pin!(start);
+        tokio::select! {
+            _ = &mut start => panic!("Worker observed Herdr seats before the socket opened"),
+            () = worker_ready => {}
+        }
+        let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
+        let (worker, seats) = start.await;
+        (worker, seats, herdr)
+    };
+    start_fixture_team(&operator, seats).await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "list", "--team", TEAM],
+        None,
+    )
+    .await;
+    let body = "The Worker started before the terminal adapter.";
+    send_fixture_direct_message(&fixture, binary, body).await;
+    await_fixture_native_input(&capture, body).await;
+
+    stop(&mut worker).await;
+    peer.process.kill().await.unwrap();
     stop(&mut fixture.server).await;
     herdr.abort();
 }

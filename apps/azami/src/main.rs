@@ -344,7 +344,7 @@ async fn run_invocation(
         || matches!(
             invocation.command,
             Ok(Some(Command::Server {
-                action: ServerCommand::Node { .. },
+                action: ServerCommand::Node { .. } | ServerCommand::Stop | ServerCommand::Restart,
                 ..
             }))
         );
@@ -1416,6 +1416,25 @@ async fn run_command(
             code_enrollment::admin::run(config.as_deref(), action, json, language, &mut *output)
                 .await
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Server {
+            config,
+            action: action @ (ServerCommand::Stop | ServerCommand::Restart),
+        } => {
+            let action = if matches!(action, ServerCommand::Stop) {
+                azami_server::ProcessAction::Stop
+            } else {
+                azami_server::ProcessAction::Restart
+            };
+            code_enrollment::admin::control_process(
+                config.as_deref(),
+                action,
+                json,
+                language,
+                &mut *output,
+            )
+            .await
+        }
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
                 ServerCommand::Start {
@@ -1525,7 +1544,13 @@ async fn run_command(
             let config = server_copy::configure_server(config);
             build_identity::log("server");
             let hooks = azami_core::Hooks::default();
-            azami_server::serve(config, &hooks).await.map_err(|error| {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let served = azami_server::serve_with_process_control(config, &hooks).await;
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let served = azami_server::serve(config, &hooks)
+                .await
+                .map(|_| azami_server::ProcessAction::Stop);
+            let finished = served.map_err(|error| {
                 if let Some(failure) = error
                     .get_ref()
                     .and_then(|cause| cause.downcast_ref::<azami_server::ReaderRenewalFailure>())
@@ -1536,8 +1561,28 @@ async fn run_command(
                         check_command,
                     };
                 }
-                log_server_failure(error, retry_command, configuration_command)
-            })
+                log_server_failure(error, retry_command.clone(), configuration_command.clone())
+            })?;
+            match finished {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                azami_server::ProcessAction::Restart => {
+                    use std::os::unix::process::CommandExt as _;
+                    let error = std::env::current_exe().map_or_else(
+                        |error| error,
+                        |executable| {
+                            std::process::Command::new(executable)
+                                .args(std::env::args_os().skip(1))
+                                .exec()
+                        },
+                    );
+                    Err(log_server_failure(
+                        error,
+                        retry_command,
+                        configuration_command,
+                    ))
+                }
+                _ => Ok(()),
+            }
         }
         Command::Config {
             action: ConfigCommand::Show,
@@ -4031,9 +4076,7 @@ async fn run_worker(
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
             let shutdown = worker_shutdown()?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let managed_plan = worker_service::managed_plan(language)
-                .await
-                .map_err(Failure::Service)?;
+            let managed_plan = worker_service::managed_plan(language).map_err(Failure::Service)?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let adapter_endpoint = if let Some(plan) = &managed_plan {
                 plan.environment

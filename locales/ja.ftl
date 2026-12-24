@@ -71,7 +71,7 @@ cli-option-acceptance = 結果を受け入れるための条件を示します�
 cli-option-task = Task を ID で指定します。
 cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
-cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。
+cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。先頭から読むには --after=0 を指定します。
 cli-option-task-wait-timeout = 待機全体の期限を秒で指定します。取り消された Task に Report がなければ、期限切れになることがあります。
 cli-option-task-wait-progress = 未確認の Progress があれば、その時点で返ります。Task の完了は別に確認してください。
 cli-option-task-read-history = Report の履歴を台帳の記録順に読みます。
@@ -464,6 +464,10 @@ cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
 cli-command-list = 配席を決める前に、観測済みのペインを一覧表示します。
 cli-command-server-start = 中央サーバーを起動します。
+cli-command-server-stop = リクエストの処理を終えてからこの機械の Server を停止します。
+cli-command-server-restart = この機械の Server を元の起動条件で再起動します。
+cli-service-server-stop-requested = この機械の Server が停止を受け付けました。完了はサービスの状態かログで確認してください。
+cli-service-server-restart-requested = この機械の Server が再起動を受け付けました。稼働の確認には server show を使ってください。
 cli-command-worker-start = 登録済みの Node Worker を起動します。 [worker].display_name を設定すると、閲覧権限のある席の表示にこの Node の名前が出ます。
 cli-worker-display-name-invalid = Worker の表示名を読み込めませんでした。使用中の Worker 設定の [worker].display_name を確認してください。
 cli-command-server-show = ローカルで起動準備を確かめるか、起動設定を検証します。
@@ -654,6 +658,7 @@ cli-command-member-delete = 明示した席をまとめて外し、すべての�
 
 cli-command-member-move = MEMBER [窓] で席を移し、MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
 cli-option-member-move-command-id = 窓への席移動や新規起動では、元の Command ID を結果の照会にだけ使います。Role の移動を照合するには同じ ID と入力を指定します。
+cli-option-member-move-role = 移動先の Role です。Member ごとに同じ順番で指定します。
 cli-option-member-move-operator = Role の移動に明示的な Operator 権限を使います。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
 
@@ -673,7 +678,7 @@ cli-command-task-cancel = 明示した Task を取り消し、理由を記録し
 
 cli-command-task-wait =
     会話に報告が届く席では、待つ間はターンを終えてください。直接届かないコーディネーターの席やスクリプトでは azami task wait -p で待てます。待機中に追加された Task も含みます。必要なら --team を付けてください。
-    対象を絞るには Task ID を指定します。-p を省くと Result だけを待ちます。同じ席と条件で最後の報告を照合できれば、同じコマンドで続けられます。再起動で同じ席に戻った後に先頭から読むには --after=0 を付けます。
+    対象を絞るには Task ID を指定します。-p を省くと Result だけを待ちます。同じ席と条件で最後の報告を照合できれば、同じコマンドで続けられます。Task ID の指定にかかわらず、先頭から読むには --after=0 を付けます。
     報告を読み直すときや届いたか分からないときは task read を使ってください。
 
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
@@ -750,6 +755,7 @@ cli-error-conflicting-target = 位置引数と { $flag } の対象が一致し�
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
 cli-option-team-create-name = 所有者の稼働中の Team と重複しない名前です。
+cli-option-team-rename-name = 変更後の Team 名です。
 cli-option-team = 稼働中の Team の正確な名前か、不変の Team ID で選びます。
 
 
@@ -851,12 +857,13 @@ cli-example-message-write =
     送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
-    別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
+    別 Team に返信できるのはコーディネーターだけです。左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
     返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID --team TEAM < reply.txt
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
+cli-option-message-read-history = 受信した Message を新しい順に表示します。
 cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
 cli-option-message-member = 宛先を役名または Member ID で指定します。Member ID の完全一致で指定するには id=MEMBER_ID を使います。
@@ -1226,6 +1233,7 @@ cli-enrollment-request =
     承認コード { $code }
     照合句 { $phrase }
     サーバーの管理者に azami server node add を実行し、この画面と照合してもらってください。承認を待っています。
+cli-enrollment-confirm-registration = Server が保存済みの Node 資格を拒否しました。新しく登録を申請するには yes と入力してください。
 cli-enrollment-enter-code = 承認コード:
 cli-enrollment-enter-phrase = この申請を承認するには、申請元の画面に表示された照合句を入力してください。空のまま Enter を押すと終了します。
 cli-enrollment-preview =

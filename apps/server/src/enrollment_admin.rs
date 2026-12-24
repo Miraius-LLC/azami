@@ -23,7 +23,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{ApiAdmission, ServerPhase, config::EnrollmentAdmin};
+use crate::{ApiAdmission, ProcessAction, ServerPhase, config::EnrollmentAdmin};
 
 const SOCKET: &str = "enrollment.sock";
 const IDENTITY: &str = "enrollment.instance";
@@ -54,6 +54,7 @@ pub enum Request {
         node_id: String,
     },
     Reset,
+    Process(ProcessAction),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -194,7 +195,8 @@ impl Endpoint {
         storage: &Arc<Storage>,
         workers: &crate::workers::WorkerTransport,
         admission: &ApiAdmission,
-    ) -> io::Result<()> {
+        allow_process_control: bool,
+    ) -> io::Result<ProcessAction> {
         loop {
             let (mut stream, _) = self.listener.accept().await?;
             if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) {
@@ -213,17 +215,31 @@ impl Endpoint {
             if frame.identity != self.identity {
                 continue;
             }
-            let response = {
+            let (response, action) = {
                 let _admission = admission.active.read().await;
                 if *admission.phase.borrow() != ServerPhase::Ready || !admission.reader.is_current()
                 {
-                    Response::Refused(enrollment::Refusal::RegistryUnavailable)
+                    (
+                        Response::Refused(enrollment::Refusal::RegistryUnavailable),
+                        None,
+                    )
                 } else {
-                    execute(config, code_key.as_ref(), storage, workers, frame.request).await
+                    match frame.request {
+                        Request::Process(action) if allow_process_control => {
+                            (Response::Changed, Some(action))
+                        }
+                        request => (
+                            execute(config, code_key.as_ref(), storage, workers, request).await,
+                            None,
+                        ),
+                    }
                 }
             };
             if let Ok(bytes) = encode(&response) {
                 let _ = timeout(DEADLINE, stream.write_all(&bytes)).await;
+            }
+            if let Some(action) = action {
+                return Ok(action);
             }
         }
     }
@@ -473,6 +489,7 @@ async fn execute(
                     .await,
             );
         }
+        Request::Process(_) => return Response::Refused(Refusal::AuthorityRejected),
         Request::Reset => return change(storage.reset_enrollment_registry(&authority).await),
         Request::Preview { code } => enrollment::Request::Preview { authority, code },
         Request::Decide { handle, phrase } => enrollment::Request::Decide {
@@ -696,7 +713,7 @@ mod tests {
         else {
             panic!("expected a pending Node")
         };
-        let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &admission);
+        let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &admission, false);
         let lookup = || Request::ListNodes {
             after: String::new(),
         };

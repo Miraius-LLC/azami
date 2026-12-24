@@ -21,14 +21,14 @@ use std::{
 };
 
 pub use azami_protocol::azami::v1::{
-    AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ActiveTeam, ApplySeatingPlanRequest,
-    ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
-    CancelAssignmentRequest, CancelAssignmentResponse, CancellationNotice, CloseAssignmentRequest,
-    CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
-    DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
-    DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
-    DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
+    ActiveTeam, ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentCancellation,
+    AssignmentReport, BindDeliverySessionRequest, CancelAssignmentRequest,
+    CancelAssignmentResponse, CancellationNotice, CloseAssignmentRequest, CloseAssignmentResponse,
+    CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAbandonmentNotice,
+    DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice, DeliveryDeferralReason,
+    DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute, DeliveryNonSubmission,
+    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose, DeliveryReceipt,
+    DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
     DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
     EndRunResponse, EnrolledTeamSummary, InboxEntry, InboxEntryKind, ListActiveTeamsRequest,
     ListActiveTeamsResponse, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
@@ -2552,25 +2552,6 @@ impl Client {
         })
     }
 
-    /// Record an unknown input outcome using the authenticated caller's credential.
-    pub async fn abandon_delivery_input(
-        &self,
-        request: AbandonDeliveryInputRequest,
-    ) -> Result<AbandonDeliveryInputResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .abandon_delivery_input_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
     /// Record work for an assignee through the authenticated coordinator's session.
     pub async fn create_task(
         &self,
@@ -3531,6 +3512,41 @@ async fn reader_gate_keeps_its_reason_when_the_original_budget_expires() {
         Err(ClientError::LedgerReaderDeadlineExceeded)
     );
     assert_eq!(Instant::now(), deadline);
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn member_credential_stage_timeout_preserves_an_observed_refusal() {
+    use MemberBindingFailure as Stage;
+
+    let observation = ClientError::MemberBinding(Stage::ObservationUnavailable(None));
+    for stage in [Stage::PreparationTimedOut, Stage::ExchangeTimedOut] {
+        let timeout = member_stage_deadline(ClientError::DeadlineExceeded, stage);
+        for (first, expected) in [
+            (None, timeout),
+            (Some(observation), observation),
+            (
+                Some(ClientError::LedgerReaderUnavailable),
+                ClientError::LedgerReaderDeadlineExceeded,
+            ),
+        ] {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut refusal = first;
+            let mut attempts = 0;
+            let result = retry_unavailable(deadline, async |deadline| {
+                attempts += 1;
+                if let Some(refusal) = refusal.take() {
+                    return Err::<(), _>(refusal);
+                }
+                tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
+                Err(timeout)
+            })
+            .await;
+            assert_eq!(Instant::now(), deadline);
+            assert_eq!(attempts, if first.is_some() { 2 } else { 1 });
+            assert_eq!(result, Err(expected));
+        }
+    }
 }
 
 fn call_options(bearer: &HeaderValue, deadline: Instant) -> Result<CallOptions, ClientError> {

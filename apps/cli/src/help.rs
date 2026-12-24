@@ -63,7 +63,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
-        (Some("server"), "start") => "cli-command-server-start".to_owned(),
+        (Some("server"), "start" | "stop" | "restart") => format!("cli-command-server-{name}"),
         (Some("server"), "node") => "cli-command-server-node".to_owned(),
         (Some("server node"), _) => format!("cli-command-server-node-{name}"),
         (Some("node"), _) => format!("cli-command-node-{name}"),
@@ -260,10 +260,14 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "task-wait-progress"
             }
             _ if parent == Some("task") && name == "read" && id == "history" => "task-read-history",
+            _ if parent == Some("message") && name == "read" && id == "history" => {
+                "message-read-history"
+            }
             _ if parent == Some("message") && name == "list" && id == "undelivered" => {
                 "message-list-undelivered"
             }
             _ if parent == Some("team") && name == "create" && id == "name" => "team-create-name",
+            _ if parent == Some("team") && name == "rename" && id == "name" => "team-rename-name",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
@@ -286,6 +290,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("member") && name == "move" && id == "operator" => {
                 "member-move-operator"
             }
+            _ if parent == Some("member") && name == "move" && id == "role" => "member-move-role",
             _ if id == "command_id" && parent == Some("task") && name == "create" => {
                 "task-create-command-id"
             }
@@ -446,9 +451,17 @@ mod tests {
                 "message list",
                 &["送信と配送状況", "JSON は messages", "配送の成否が不明"][..],
             ),
-            ("message read", &["--history", "JSON は result.messages"]),
-            ("task wait", &["待機全体の期限", "未確認の Progress"]),
+            (
+                "message read",
+                &["新しい順に表示", "JSON は result.messages"],
+            ),
+            (
+                "task wait",
+                &["待機全体の期限", "未確認の Progress", "--after=0"],
+            ),
             ("task read", &["台帳の記録順"]),
+            ("member move", &["移動先の Role"]),
+            ("team rename", &["変更後の Team 名"]),
             ("node add", &["承認コード"]),
             ("plugin install", &["有効にするか、設定を修復"]),
             ("plugin uninstall", &["管理対象の登録を削除"]),

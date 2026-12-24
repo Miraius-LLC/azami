@@ -228,7 +228,6 @@ async fn a_saved_endpoint_without_plugin_registration_is_never_contacted() {
             |name| plan.environment.get(name).map(OsString::from),
             |_| {},
         )
-        .await
         .unwrap();
         assert!(!startup.environment.contains_key(WORKER_PROVIDER_SOCKET_ENV));
         no_connection();
@@ -624,11 +623,9 @@ async fn restart_resumes_a_pending_adapter_after_its_endpoint_recovers() {
             |key| next.environment.get(key).map(Into::into),
             |_| notified = true,
         )
-        .await
         .unwrap();
-        assert!(notified);
-        assert!(!started.environment.contains_key(WORKER_PROVIDER_SOCKET_ENV));
-        assert_eq!(started.environment[ADAPTER_DISABLED], "1");
+        assert!(!notified);
+        assert_eq!(started.environment, next.environment);
 
         let receipt = saved_receipt_socket(&next).unwrap();
         directory(receipt.parent().unwrap(), paths.uid, true).unwrap();
@@ -1111,7 +1108,6 @@ async fn login_accepts_a_verified_definition_with_a_pending_adapter_removal() {
             |key| plan.environment.get(key).map(Into::into),
             |_| panic!("the saved adapter is available and unchanged"),
         )
-        .await
         .unwrap();
         assert_eq!(started.environment, plan.environment);
         approve(&paths, &plan, "enabled = false");
@@ -1124,7 +1120,6 @@ async fn login_accepts_a_verified_definition_with_a_pending_adapter_removal() {
             |key| plan.environment.get(key).map(Into::into),
             |key| notice = Some(azami_cli::service_message(Language::English, key)),
         )
-        .await
         .unwrap();
         assert!(!started.environment.contains_key(WORKER_PROVIDER_SOCKET_ENV));
         assert_eq!(started.environment[ADAPTER_DISABLED], "1");
@@ -1132,7 +1127,7 @@ async fn login_accepts_a_verified_definition_with_a_pending_adapter_removal() {
         assert_eq!(fs::read(&paths.plist).unwrap(), definition);
         assert_eq!(fs::read(paths.manifest()).unwrap(), saved);
         assert!(matches!(
-            load_host_plan(&paths, |_| None, |_| panic!("unverified launch")).await,
+            load_host_plan(&paths, |_| None, |_| panic!("unverified launch")),
             Err(Error::AdapterRestartRequired)
         ));
 
@@ -1158,10 +1153,9 @@ async fn login_accepts_a_verified_definition_with_a_pending_adapter_removal() {
             |key| plan.environment.get(key).map(Into::into),
             |_| notified = true,
         )
-        .await
         .unwrap();
-        assert!(notified);
-        assert!(!started.environment.contains_key(WORKER_PROVIDER_SOCKET_ENV));
+        assert!(!notified);
+        assert_eq!(started.environment, plan.environment);
         assert_eq!(fs::read(paths.manifest()).unwrap(), saved);
     }
 }

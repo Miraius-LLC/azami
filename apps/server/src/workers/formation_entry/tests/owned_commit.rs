@@ -1220,16 +1220,12 @@ async fn verify_owned_delivery_receipt(
         let clock = tokio::time::Instant::now();
         let deadline = clock + Duration::from_secs(5);
         *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
-        // A late first scan would otherwise schedule its check after the
-        // advanced fixture clock, which stays frozen until this test moves it.
-        tokio::select! {
-            result = subscription.next() => panic!("{scenario}: offer for unqualified owner: {result:?}"),
-            scheduled = tokio::time::timeout_at(deadline, async {
-                while transport.connections.recovery_next_retry(&delivery_id).is_none() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            }) => scheduled.expect("the first check must be scheduled before advancing the clock"),
-        }
+        // Wait until recovery has scheduled the candidate and released its
+        // read before advancing the fixed clock.
+        transport
+            .connections
+            .wait_for_scheduled_recovery(&mut subscription, &delivery_id, Duration::from_secs(5))
+            .await;
         if matches!(boundary, OwnedDeliveryBoundary::WaitForOwner) {
             owner
                 .session

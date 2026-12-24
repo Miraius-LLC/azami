@@ -76,6 +76,8 @@ pub struct WorkerConnections {
     pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
     #[cfg(test)]
     pub(super) recovery_due_scan_finished: tokio::sync::Notify,
+    #[cfg(test)]
+    recovery_scan_idle: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -220,6 +222,7 @@ struct Connection {
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    window_seating_retry: bool,
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
@@ -355,6 +358,19 @@ fn owned_offer_revision(binding: &SeatBinding, revision: &BindingRevision) -> Op
     Some(hex::encode(digest.finalize()))
 }
 
+fn current_window_ids(projection: &ObservationProjection) -> Option<HashSet<String>> {
+    (projection.is_current()
+        && !projection
+            .panes()
+            .any(|pane| pane.observation.may_hide_window()))
+    .then(|| {
+        projection
+            .panes()
+            .filter_map(|pane| pane.observation.window_id.clone())
+            .collect()
+    })
+}
+
 fn unique_seating_window(projection: &ObservationProjection, pane_id: &str) -> Option<String> {
     let PaneView::Current(pane) = projection.pane(pane_id) else {
         return None;
@@ -396,6 +412,8 @@ impl WorkerConnections {
             recovery_waiting_for_admission: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_due_scan_finished: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            recovery_scan_idle: tokio::sync::Notify::new(),
         }
     }
 
@@ -420,6 +438,32 @@ impl WorkerConnections {
             return now;
         }
         Instant::now()
+    }
+
+    #[cfg(test)]
+    pub(super) async fn wait_for_scheduled_recovery(
+        &self,
+        stream: &mut ServiceStream<Delivery>,
+        delivery: &str,
+        budget: Duration,
+    ) {
+        use futures_util::StreamExt as _;
+
+        tokio::time::timeout(budget, async {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = self.recovery_scan_idle.notified() => {
+                        if self.recovery_next_retry(delivery).is_some() {
+                            return;
+                        }
+                    }
+                    offer = stream.next() => panic!("offer before {delivery} was due: {offer:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{delivery}: scheduled recovery did not finish its scan"));
     }
 
     #[cfg(test)]
@@ -559,6 +603,7 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            window_seating_retry: false,
             capacity_reoffer: None,
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
@@ -570,6 +615,17 @@ impl WorkerConnections {
             direct: None,
             retirement: None,
         });
+    }
+
+    pub(super) fn mark_window_seating_retry(&self, node: &str, generation: &str) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation) {
+            connection.window_seating_retry = true;
+        }
+    }
+
+    pub(super) fn take_window_seating_retry(&self, node: &str, generation: &str) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .is_ok_and(|connection| std::mem::take(&mut connection.window_seating_retry))
     }
 
     pub(crate) fn renew(&self, node_id: &str, generation: &str) -> Result<(), ConnectError> {
@@ -1873,16 +1929,7 @@ impl WorkerConnections {
             current.observation.foreground_launch()?;
             projection.current_input_binding_revision(node, pane, session)?;
             let window = unique_seating_window(projection, pane)?;
-            if projection
-                .panes()
-                .any(|pane| pane.observation.may_hide_window())
-            {
-                return None;
-            }
-            let current_windows = projection
-                .panes()
-                .filter_map(|pane| pane.observation.window_id.clone())
-                .collect();
+            let current_windows = current_window_ids(projection)?;
             Some(azami_storage::ObservedCreateSource {
                 binding: SeatBinding {
                     node_id: node.into(),
@@ -1892,6 +1939,19 @@ impl WorkerConnections {
                 },
                 current_windows,
             })
+        })
+        .flatten()
+    }
+
+    pub(super) fn observed_window_ids(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<HashSet<String>> {
+        self.with_active_projection(node, |current, projection| {
+            (current == generation)
+                .then(|| current_window_ids(projection))
+                .flatten()
         })
         .flatten()
     }
@@ -2857,6 +2917,8 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        #[cfg(test)]
+        self.connections.recovery_scan_idle.notify_waiters();
         let deadline = if self
             .connections
             .recovery_check_pending(&self.node, &self.generation)

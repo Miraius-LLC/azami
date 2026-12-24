@@ -700,8 +700,16 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
 }
 
 #[cfg(feature = "bundled-herdr")]
-#[tokio::test]
+async fn provider_available(path: &Path) -> bool {
+    crate::worker_service_adapter()
+        .unwrap()
+        .probe(path, None)
+        .await
+        .is_ok()
+}
+
 #[cfg(feature = "bundled-herdr")]
+#[tokio::test]
 async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixListener;

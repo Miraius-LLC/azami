@@ -27,6 +27,8 @@
 
 ### Improvements
 
+- **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically, including coordinator seats.
+- **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Keep SQLite writes moving during reads.** File-backed Servers use write-ahead logging so a Ledger read can hold its snapshot while a write commits.
 - **Check a write before resending.** The first terminal error line shows the original Command ID when the outcome is unknown. Use it to look up a recorded or pending Message, Report, or other write. A recorded Task or Team keeps its ID even when Delivery or printing the result cannot be confirmed. Before a write is dispatched, eligible commands can retry a temporary observation or Server interruption for the same verified seat.
 - **Keep reads and Delivery moving through temporary interruptions.** Task reads and waits can recover when the same seat's observation returns; waits resume within their original deadline. Message preparation can retry an observation refresh for the same session. Workers retry eligible deferred notices and Deliveries, keep other Teams moving if one Team history cannot be read, and continue after a retirement pause when safe. On macOS, native Delivery can identify Claude Code alongside MCP and language servers in the same foreground group. Canceling a Task records the reason and notifies its assigned Member.

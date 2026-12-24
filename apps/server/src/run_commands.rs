@@ -13,11 +13,10 @@ use azami_formation::{
     TaskId, TransitionError,
 };
 use azami_protocol::azami::v1::{
-    AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
-    ApplySeatingPlanResponse, CancelAssignmentRequest, CancelAssignmentResponse,
-    CloseAssignmentRequest, CloseAssignmentResponse, CreateAssignmentRequest,
-    CreateAssignmentResponse, Delivery, DeliveryAction, DeliveryInputLeaseActive, EndRunRequest,
-    EndRunResponse, FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC,
+    ApplySeatingPlanRequest, ApplySeatingPlanResponse, CancelAssignmentRequest,
+    CancelAssignmentResponse, CloseAssignmentRequest, CloseAssignmentResponse,
+    CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
+    DeliveryInputLeaseActive, EndRunRequest, EndRunResponse,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
     FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_END_RUN_SPEC,
     FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
@@ -83,7 +82,6 @@ pub(crate) fn router(
     let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
-    let abandon = FORMATION_SERVICE_ABANDON_DELIVERY_INPUT_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
     let create = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
     let cancel = FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC;
@@ -140,22 +138,6 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         async move { end_run(&lifecycle, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
-                abandon.service(),
-                abandon.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move {
-                            abandon_delivery_input(&lifecycle, &workers, hashes, context, request)
-                                .await
-                        }
                     }
                 }),
             )
@@ -230,7 +212,6 @@ pub(crate) fn router(
         .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
-        .route_service(abandon.procedure, service.clone())
         .route_service(create.procedure, service.clone())
         .route_service(cancel.procedure, service.clone())
         .route_service(report.procedure, service.clone())
@@ -2221,44 +2202,6 @@ fn render_end_notice(
             canceled,
         },
     )
-}
-
-async fn abandon_delivery_input(
-    lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: AbandonDeliveryInputRequest,
-) -> ServiceResult<AbandonDeliveryInputResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
-    let run = explicit_team_id(request.run_id)?;
-    let delivery = lifecycle
-        .abandon_delivery_input(
-            &RunCommand {
-                run: &run,
-                command_id: &request.command_id,
-                occurred_at: now()?,
-            },
-            &principal,
-            DeliveryId(request.delivery_id),
-            request.reason,
-            |delivery, admitted_at, deadline, now| {
-                workers.confirm_input_lease(
-                    delivery,
-                    admitted_at,
-                    deadline,
-                    now,
-                    tokio::time::Instant::now(),
-                )
-            },
-        )
-        .await
-        .map_err(command_error)?;
-    workers.forget_input_admission(&delivery);
-    Ok(Response::new(AbandonDeliveryInputResponse {
-        delivery_id: delivery.0,
-        ..Default::default()
-    }))
 }
 
 async fn require_run_operator(
