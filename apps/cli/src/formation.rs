@@ -1,5 +1,8 @@
 //! Client setup and command arguments for Formation operations.
 
+#[cfg(test)]
+use crate::pane_readiness::pane_list_command;
+
 use std::{
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
@@ -20,9 +23,7 @@ use azami_client::{
     SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, WorkerCreateSource,
     start_run_id,
 };
-use azami_config::{
-    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
-};
+use azami_config::ResolvedSettings;
 
 use azami_i18n::{Language, MessageValue};
 use clap::{Args, Subcommand, ValueEnum};
@@ -31,45 +32,11 @@ use serde::Serialize;
 use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
-    pane_readiness::{Seating, pane_list_command},
+    pane_readiness::Seating,
     quote_shell_word,
     seating_target::{TargetSelectionError, observed_target, target_by_label},
     write_json,
 };
-
-/// Build the shared client for a Formation invocation acting as the Operator.
-///
-/// Select the locally enrolled Client credential for the resolved server.
-///
-/// # Errors
-///
-/// Returns the CLI failure for missing or invalid configuration, a missing or
-/// unusable credential, or a rejected client endpoint.
-pub fn operator_client<K: CredentialKeyring>(
-    settings: &ResolvedSettings<'_>,
-    credentials: &CredentialStore<K>,
-) -> Result<Client, Failure> {
-    formation_client(
-        settings,
-        |origin| {
-            let credential = CredentialTarget::new(origin, CredentialScope::Client)
-                .and_then(|target| credentials.resolve(&target))
-                .map_err(|error| match error {
-                    azami_config::CredentialError::ProtectedStorageUnsupported => {
-                        Failure::LocalProtectedStateUnsupported {
-                            next_command: "azami node show",
-                        }
-                    }
-                    error => Failure::InvalidConfiguration {
-                        diagnostic: error.to_string(),
-                    },
-                })?
-                .ok_or(Failure::MissingOperatorCredential)?;
-            Ok(Credential::Client(credential.secret))
-        },
-        Failure::OperatorConnection,
-    )
-}
 
 /// Build the shared client from a Worker exchange for the resolved server.
 ///
@@ -175,23 +142,16 @@ pub fn team_rename_command_id(command_id: Option<&str>) -> String {
 }
 
 /// Explain Team rename failure without losing the original Team or command.
-pub fn team_rename_failure(
-    error: ClientError,
-    run: &str,
-    command_id: &str,
-    operator: bool,
-) -> Failure {
-    if !operator
-        && matches!(
-            error.code(),
-            "run_ended"
-                | "seat_binding_changed"
-                | "run_actor_required"
-                | "client_member_credential_rejected"
-        )
-    {
+pub fn team_rename_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
+    if matches!(
+        error.code(),
+        "run_ended"
+            | "seat_binding_changed"
+            | "run_actor_required"
+            | "client_member_credential_rejected"
+    ) {
         return Failure::TeamRenameAuthorityLost {
-            inspect: team_inspection_command(run, true),
+            inspect: team_inspection_command(run),
         };
     }
     Failure::RunWrite {
@@ -210,13 +170,12 @@ pub fn write_team_rename_result(
     output: impl Write,
     result: azami_client::RenameTeamResponse,
     command_id: String,
-    operator: bool,
     json: bool,
     language: Language,
 ) -> Result<RecordedWrite, Failure> {
     let recorded = RecordedWrite {
         summary_key: "cli-run-renamed",
-        inspect: team_inspection_command(&result.team_id, operator),
+        inspect: team_inspection_command(&result.team_id),
         recorded_id: result.team_id,
         command_id,
     };
@@ -327,12 +286,8 @@ pub(super) fn render_run_message(
 }
 
 /// Build a read-only Team command for the selected authority.
-pub fn team_inspection_command(run: &str, operator: bool) -> String {
-    let mut command = status_command(run);
-    if operator {
-        command.push_str(" --operator");
-    }
-    command
+pub fn team_inspection_command(run: &str) -> String {
+    status_command(run)
 }
 
 fn write_named_team_result(
@@ -2902,7 +2857,7 @@ impl ReseatSelection {
 
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
-    /// List active Teams owned by the authorized Operator across machines.
+    /// List active Teams visible to the current window.
     List(crate::team_directory::ListArgs),
     /// Inspect the current state of a Team.
     #[command(name = "show")]
@@ -2913,25 +2868,19 @@ pub enum RunSubcommand {
         /// Select a Member context verified by the local Worker.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
     },
     /// Create a Team with its initial seating.
     #[command(name = "create")]
     Start {
-        /// A unique active name within the owning Operator's Teams.
+        /// An active Team name.
         #[arg(value_name = "NAME")]
         name: String,
         /// Select the source Team by name or ID for a Member follow-on.
-        #[arg(long = "team", value_name = "NAME-OR-ID", conflicts_with = "operator")]
+        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
         /// Read the Formation definition from this TOML file.
         #[arg(long, value_name = "FILE")]
         formation: Option<PathBuf>,
@@ -2949,8 +2898,6 @@ pub enum RunSubcommand {
         run: Option<String>,
         #[arg(skip)]
         as_member: Option<String>,
-        #[arg(long)]
-        operator: bool,
         /// The new Team name.
         #[arg(long, value_name = "NAME")]
         name: String,
@@ -2996,40 +2943,10 @@ pub enum RunSubcommand {
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
         as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
     },
-}
-
-/// Read pane evidence through the existing Operator-authorized picker API.
-pub async fn list_panes(
-    client: &Client,
-    output: impl Write,
-    node: Option<&str>,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let mut view = client
-        .read_picker_view(ReadPickerViewRequest::default())
-        .await
-        .map_err(|error| Failure::Client {
-            error,
-            retry_command: Some(format!(
-                "{} --operator{}",
-                pane_list_command(json, false),
-                node.map(|id| format!(" --node={}", quote_shell_word(id)))
-                    .unwrap_or_default()
-            )),
-            inspect_command: Some(pane_list_command(false, true)),
-        })?;
-    if let Some(node) = node {
-        view.panes.retain(|pane| pane.node_id == node);
-    }
-    write_observed_panes(output, &view, json, language)
 }
 
 /// Render the restricted Member inventory.
@@ -3108,42 +3025,19 @@ impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
         match self {
-            Self::End { run: None, .. }
-            | Self::Rename { run: None, .. }
-            | Self::Status {
-                run: None,
-                operator: true,
-                ..
-            } => return Err(Failure::InvalidArguments),
-            _ => {}
+            Self::End { run: None, .. } | Self::Rename { run: None, .. } => {
+                Err(Failure::InvalidArguments)
+            }
+            Self::Status { as_member, .. }
+            | Self::Start { as_member, .. }
+            | Self::End { as_member, .. }
+            | Self::Rename { as_member, .. }
+            | Self::Seat { as_member, .. } => {
+                *as_member = Some(String::new());
+                Ok(())
+            }
+            Self::List(_) => Ok(()),
         }
-        match self {
-            Self::Status {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::Start {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::End {
-                operator,
-                as_member,
-                ..
-            }
-            | Self::Rename {
-                operator,
-                as_member,
-                ..
-            } => {
-                *as_member = (!*operator).then(String::new);
-            }
-            Self::Seat { as_member, .. } => *as_member = Some(String::new()),
-            Self::List(_) => {}
-        }
-        Ok(())
     }
 
     /// Resolve actor intent before looking up any credentials.
@@ -3181,14 +3075,10 @@ impl RunSubcommand {
                 name,
                 formation,
                 seats,
-                operator,
                 ..
             } => {
                 if formation.is_none() && !seats.is_empty() {
                     return Err(Failure::TeamCreateSeatsWithoutFormation);
-                }
-                if *operator && (formation.is_none() || seats.is_empty()) {
-                    return Err(Failure::InvalidArguments);
                 }
                 (name, "start")
             }
@@ -3215,7 +3105,6 @@ impl RunSubcommand {
     ) -> Result<Option<RecordedWrite>, Failure> {
         let Self::Start {
             run: None,
-            operator: false,
             name,
             formation,
             seats,
@@ -3294,59 +3183,16 @@ impl RunSubcommand {
         Ok(Some(recorded))
     }
 
-    /// Suggest rerunning an explicit Operator create with a user-selected origin.
-    #[must_use]
-    pub fn operator_create_at(&self, origin: &str) -> Option<String> {
-        let Self::Start {
-            operator: true,
-            formation,
-            seats,
-            name,
-            command_id,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        let mut command = format!(
-            "AZAMI_SERVER_URL={} azami team create --operator {} --formation={}",
-            quote_shell_word(origin),
-            quote_shell_word(name),
-            quote_shell_word(formation.as_ref()?.to_str()?),
-        );
-        for seat in seats {
-            command.push_str(" --seat=");
-            command.push_str(&quote_shell_word(&format!(
-                "{}={}@{}",
-                seat.role, seat.member, seat.label
-            )));
-        }
-        if let Some(id) = command_id {
-            command.push_str(" --command-id=");
-            command.push_str(&quote_shell_word(id));
-        }
-        Some(command)
-    }
-
     /// Identify a Team write whose target first needs read-only inspection.
-    pub fn unconfirmed_target(&self) -> Option<(&str, bool)> {
-        let (target, operator) = match self {
-            Self::Rename {
-                run: Some(run),
-                operator,
-                ..
-            }
-            | Self::End {
-                run: Some(run),
-                operator,
-                ..
-            } => (run, *operator),
+    pub fn unconfirmed_target(&self) -> Option<&str> {
+        let target = match self {
+            Self::Rename { run: Some(run), .. } | Self::End { run: Some(run), .. } => run,
             _ => return None,
         };
-        (!target.starts_with("run:")).then_some((target, operator))
+        (!target.starts_with("run:")).then_some(target)
     }
 
-    /// Execute one lifecycle intent through the Operator's shared client.
+    /// Start a follow-on Team through its verified coordinator.
     pub async fn execute(
         self,
         client: &Client,
@@ -3355,23 +3201,6 @@ impl RunSubcommand {
         language: Language,
     ) -> Result<Option<RecordedWrite>, Failure> {
         match self {
-            Self::List(_) => Err(Failure::InvalidArguments),
-            Self::Status {
-                run,
-                as_member: None,
-                ..
-            } => write_run_status(
-                client,
-                run.ok_or(Failure::InvalidArguments)?,
-                output,
-                json,
-                language,
-            )
-            .await
-            .map(|()| None),
-            Self::Status {
-                as_member: Some(_), ..
-            } => Err(Failure::InvalidArguments),
             Self::Start {
                 run,
                 name,
@@ -3396,10 +3225,7 @@ impl RunSubcommand {
                 .await?;
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
-                    inspect: format!(
-                        "azami team show --operator {}",
-                        quote_shell_word(&result.run_id)
-                    ),
+                    inspect: status_command(&result.run_id),
                     recorded_id: result.run_id,
                     command_id: id,
                 };
@@ -3414,51 +3240,12 @@ impl RunSubcommand {
                 .map_err(|error| recorded.output_failure(error))?;
                 Ok(Some(recorded))
             }
-            Self::Rename {
-                run,
-                name,
-                command_id,
-                operator,
-                ..
-            } => {
-                let run = run.ok_or(Failure::InvalidArguments)?;
-                azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
-                    subcommand: "rename",
-                })?;
-                let command_id = team_rename_command_id(command_id.as_deref());
-                let result = client
-                    .rename_team(azami_client::RenameTeamRequest {
-                        team_id: run.clone(),
-                        command_id: command_id.clone(),
-                        name,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|error| team_rename_failure(error, &run, &command_id, operator))?;
-                write_team_rename_result(output, result, command_id, operator, json, language)
-                    .map(Some)
-            }
-            Self::Seat { .. } => Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)),
-            Self::End {
-                run, command_id, ..
-            } => {
-                let id = team_close_command_id(command_id.as_deref());
-                let run = run.ok_or(Failure::InvalidArguments)?;
-                let result = client
-                    .end_run_with_notices(EndRunRequest {
-                        run_id: run.clone(),
-                        command_id: id.clone(),
-                        closure_notice_language: Some(language.tag().into()),
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|error| team_close_notice_failure(error, &run, &id))?;
-                write_run_end_notice_result(output, &result, &id, json, language).map(|()| None)
-            }
+            _ => Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)),
         }
     }
 }
 
+#[cfg(test)]
 fn write_observed_panes(
     mut output: impl Write,
     view: &ReadPickerViewResponse,
@@ -3771,7 +3558,7 @@ async fn start_run(
             ) {
                 let inspect = source_run_id
                     .as_deref()
-                    .map_or_else(|| "azami pane list --operator".to_owned(), status_command);
+                    .map_or_else(|| "azami pane list".to_owned(), status_command);
                 return Failure::RunWrite {
                     error,
                     subcommand,
@@ -4194,43 +3981,6 @@ mod tests {
         assert!(text.contains("binding_changed"));
     }
 
-    #[test]
-    fn operator_create_origin_suggestion_preserves_values_and_language() {
-        use super::*;
-
-        let action = RunSubcommand::Start {
-            name: "sample-team".into(),
-            run: None,
-            as_member: None,
-            operator: true,
-            formation: Some("path with spaces/formation.toml".into()),
-            seats: vec!["lead=lead-member@Lead pane".parse().unwrap()],
-            command_id: Some("sample-id".into()),
-        };
-        let command = action.operator_create_at("https://server.example").unwrap();
-        assert_eq!(
-            command,
-            "AZAMI_SERVER_URL='https://server.example' azami team create --operator 'sample-team' --formation='path with spaces/formation.toml' --seat='lead=lead-member@Lead pane' --command-id='sample-id'"
-        );
-        let failure = Failure::OperatorCreateOriginRequired {
-            command: command.clone(),
-        };
-        for (language, message) in [
-            (
-                Language::English,
-                "No server address is set. To use the address saved for this machine's Worker, run the command below.",
-            ),
-            (
-                Language::Japanese,
-                "接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。",
-            ),
-        ] {
-            let report = failure.terminal_report(language);
-            assert_eq!(report.message, message);
-            assert_eq!(report.next_commands, [command.as_str()]);
-            assert_eq!(report.exit_code, 78);
-        }
-    }
     #[test]
     fn recorded_task_output_failure_points_to_team_status() {
         use super::*;
@@ -4842,7 +4592,7 @@ mod tests {
             assert_eq!(report.exit_code, 2);
             assert!(!report.retry_safe);
             assert_eq!(report.next_commands, ["azami pane list --help"]);
-            assert!(report.message.contains("azami pane list --operator"));
+            assert!(report.message.contains("azami pane list"));
         }
         assert!(en.message.contains("each initial seat"));
         assert!(ja.message.contains("初回の配席"));

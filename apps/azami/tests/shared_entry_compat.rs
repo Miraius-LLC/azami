@@ -1564,9 +1564,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         fixture.publish_local_terminal()
     };
     let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let trace = fixture.trace.as_ref().unwrap();
     trace.take_all();
     trace.take_requests();
@@ -1608,7 +1606,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     herdr.abort();
 }
 
-async fn register_worker(fixture: &Fixture, _operator: &Client) -> enrolled_worker::EnrolledWorker {
+async fn register_worker(fixture: &Fixture) -> enrolled_worker::EnrolledWorker {
     let enrollment = enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
@@ -1656,6 +1654,18 @@ async fn start_worker_with_observation(
     operator: &Client,
     accepts: impl Fn(&azami_client::PickerPaneObservation) -> bool,
 ) -> (Child, Vec<SeatAdd>) {
+    start_worker_with_view(fixture, binary, accepts, async || {
+        Some(operator.read_picker_view(Default::default()).await.unwrap())
+    })
+    .await
+}
+
+async fn start_worker_with_view(
+    fixture: &Fixture,
+    binary: &Path,
+    accepts: impl Fn(&azami_client::PickerPaneObservation) -> bool,
+    mut observe: impl AsyncFnMut() -> Option<azami_client::ReadPickerViewResponse>,
+) -> (Child, Vec<SeatAdd>) {
     if binary == Path::new(CURRENT) {
         azami_config::save_worker_adapter(
             &fixture.directory.path().join("config/azami/config.toml"),
@@ -1695,18 +1705,15 @@ async fn start_worker_with_observation(
                     result = observation.changed() => result.expect("fixture observation proxy closed"),
                 }
             }
-            let view = operator
-                .read_picker_view(azami_client::ReadPickerViewRequest::default())
-                .await
-                .unwrap();
+            let view = observe().await;
             let mut seats = Vec::new();
             for (pane, role, member) in [
                 (PANE, "lead", "leader"),
                 (REVIEW_PANE, "review", "reviewer"),
             ] {
-                if let Some(view) = view.panes.iter().find(|view| {
+                if let Some(view) = view.as_ref().and_then(|view| view.panes.iter().find(|view| {
                     view.pane.pane_id == pane && accepts(view) && view.binding_revision.is_some()
-                }) && let Some(revision) = &view.binding_revision
+                })) && let Some(revision) = &view.binding_revision
                 {
                     seats.push(SeatAdd {
                         role_id: role.into(),
@@ -1872,7 +1879,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
     seats.retain(|seat| seat.role_id == "lead");
     operator
@@ -4936,7 +4943,7 @@ async fn team_mutation_samples(
     let herdr = start_fake_herdr(&fixture.socket);
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (mut worker, seats) = start_worker(&fixture, server, &operator).await;
     let trace = fixture.trace.as_ref().unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
@@ -5892,7 +5899,7 @@ async fn seat_fixture(
     )
     .unwrap();
     let operator = with_fixture_ca(&fixture, operator);
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (worker, seats) = start_worker(&fixture, binary, &operator).await;
     start_fixture_team(&operator, seats).await;
     (fixture, worker, herdr)
@@ -7867,19 +7874,77 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut source, herdr) = if revoke_source {
-        let fixture =
-            Fixture::start_before_spawn(binary, false, database, false, None, true, |_, _| {})
-                .await;
-        let herdr = start_fake_herdr(&fixture.socket);
-        seat_fixture(fixture, binary, herdr).await
-    } else {
-        seated_fixture(binary, database, None).await
+    let mut fixture = Fixture::start_before_spawn(
+        binary,
+        false,
+        database,
+        !revoke_source,
+        None,
+        revoke_source,
+        |_, _| {},
+    )
+    .await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let formation = "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n";
+    let worker_credential = || {
+        let target = azami_config::CredentialTarget::new(
+            &fixture.origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        let credential = azami_config::CredentialStore::new(
+            Some(fixture.directory.path().join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .resolve(&target)
+        .unwrap()
+        .unwrap()
+        .secret;
+        with_fixture_ca(
+            &fixture,
+            Client::new(&fixture.origin, 4_000, Credential::Worker(credential)).unwrap(),
+        )
     };
-    let operator = with_fixture_ca(
+    register_worker(&fixture).await;
+    let old_client = worker_credential();
+    let old_launch =
+        azami_cli::enrolled_create_source((PANE, SESSION), &"coordinator-recovery-fixture")
+            .unwrap();
+    let observe = async |worker: &Client, launch: &azami_client::WorkerCreateSource| {
+        match azami_cli::read_enrolled_panes(worker, launch).await {
+            Ok(view) => Some(view),
+            Err(azami_client::ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationUnavailable(_),
+            )) => None,
+            Err(error) => panic!("reading enrolled fixture panes: {error:?}"),
+        }
+    };
+    let (mut source, seats) = start_worker_with_view(
         &fixture,
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap(),
-    );
+        binary,
+        |_| true,
+        async || observe(&old_client, &old_launch).await,
+    )
+    .await;
+    let panes = observe(&old_client, &old_launch).await.unwrap().panes;
+    let source_node = seats
+        .iter()
+        .find(|seat| seat.role_id == "lead")
+        .unwrap()
+        .target
+        .node_id
+        .clone();
+    old_client
+        .start_run(StartRunRequest {
+            team_name: "entry-compat".into(),
+            command_id: "entry-compat".into(),
+            formation_toml: formation.into(),
+            worker_create: old_launch.into(),
+            initial_seats: seats,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -7894,52 +7959,26 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     )
     .await;
     let message = sent["result"]["message_id"].as_str().unwrap();
-    let panes = operator
-        .read_picker_view(Default::default())
-        .await
-        .unwrap()
-        .panes;
-    let old = panes
-        .iter()
-        .find(|entry| entry.pane.pane_id == PANE)
-        .unwrap();
-    let source_node = old.node_id.clone();
-    let credential = || {
-        let target = azami_config::CredentialTarget::new(
-            &fixture.origin,
-            azami_config::CredentialScope::Worker,
-        )
-        .unwrap();
-        azami_config::CredentialStore::new(
-            Some(fixture.directory.path().join("data/azami/credentials")),
-            azami_config::OsKeyring,
-        )
-        .resolve(&target)
-        .unwrap()
-        .unwrap()
-        .secret
-    };
-    let old_client = with_fixture_ca(
-        &fixture,
-        Client::new(&fixture.origin, 4_000, Credential::Worker(credential())).unwrap(),
-    );
     stop(&mut source).await;
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     std::fs::write(
         fixture.socket.with_file_name("fixture-leader-session"),
         "coordinator-new",
     )
     .unwrap();
-    let (mut destination, _) = start_worker_with_observation(&fixture, binary, &operator, |view| {
-        view.node_id != source_node
-    })
-    .await;
-    let destination_client = with_fixture_ca(
-        &fixture,
-        Client::new(&fixture.origin, 4_000, Credential::Worker(credential())).unwrap(),
-    );
+    let destination_client = worker_credential();
     let destination_session =
         serde_json::json!(["fixture", "codex", "coordinator-new"]).to_string();
+    let launch =
+        azami_cli::enrolled_create_source((PANE, &destination_session), &"recovery-destination")
+            .unwrap();
+    let (mut destination, _) = start_worker_with_view(
+        &fixture,
+        binary,
+        |view| view.node_id != source_node,
+        async || observe(&destination_client, &launch).await,
+    )
+    .await;
     let command = ["member", "move", "leader", "--team", TEAM];
     let invoke = || fixture.invoke_from(binary, PANE, &command, None, false);
     let before = history(&storage).await;
@@ -8870,7 +8909,7 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let path = fixture.directory.path();
     let receipt = path.join("runtime/azami-hooks/receipt.sock");
     let mut worker = fixture_command(path, binary)
@@ -9340,7 +9379,7 @@ async fn worker_started_before_herdr_can_seat_and_deliver() {
     let (_foreground, updates) = tokio::sync::watch::channel(peer.observation());
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
 
     let worker_ready = async {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -11865,7 +11904,7 @@ async fn stock_claude_round_trip(mode: &str) {
         .await
         .expect("isolated terminal plugin endpoint");
     }
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let start_worker = || {
         fixture_command(path, binary)
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
@@ -12130,7 +12169,7 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
     })
     .await
     .unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let (mut worker, seats) = start_worker(&fixture, binary, &operator).await;
     operator.start_run(StartRunRequest {
         team_name: "entry-compat".into(),

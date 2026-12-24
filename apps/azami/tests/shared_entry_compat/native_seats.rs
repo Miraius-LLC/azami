@@ -147,7 +147,7 @@ async fn native_seats_complete_task_and_recover_message_reply_without_terminal_p
     let mut reviewer = NativeSeat::start(&fixture, "reviewer").await;
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    register_worker(&fixture, &operator).await;
+    register_worker(&fixture).await;
     let mut worker = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .args(["--json", "worker", "start"])

@@ -37,12 +37,7 @@ Tasks assigned to colleagues do not count. A coordinator can
 requires a Team ID.
 Use explicit IDs for continuing work because the set of active seats can change.
 
-Operator-capable operations require explicit `--operator` to use Operator
-credentials. There is no fallback between Member and Operator modes. The
-Operator has no own seat and must supply scoped targets. Selection is not
-write permission: the server rechecks authority at the write boundary.
-
-Discovery trusts the Worker/OS-user boundary; it is not process isolation.
-If verification fails, follow the Worker/binding guidance rather than asking
-for an Operator token. No discovery operation creates credentials or changes
-seating. See [seated Team operations](seated-run-commands.md).
+The Server rechecks the selected seat and the Node’s registration at the
+write boundary. Discovery trusts the Worker and OS-user boundary. Follow
+the Worker or binding guidance if verification fails. See
+[seated Team operations](seated-run-commands.md).

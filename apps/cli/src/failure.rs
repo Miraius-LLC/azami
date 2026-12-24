@@ -530,16 +530,6 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
-    ///
-    /// # Errors
-    /// Returns a CLI failure if the variable exists, even when empty.
-    pub fn reject_legacy_operator_token() -> Result<(), Self> {
-        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_some() {
-            return Err(Self::LegacyOperatorTokenConfigured);
-        }
-        Ok(())
-    }
-
     /// Refuse a protected operation before it reads input or contacts the Server.
     ///
     /// # Errors
@@ -579,37 +569,6 @@ impl Failure {
             error: Box::new(self),
             command,
             original_stdin,
-        }
-    }
-
-    /// Keep explicit Operator authority in recovery commands for Team operations.
-    pub fn for_operator(mut self) -> Self {
-        match &mut self {
-            Self::RunWrite {
-                inspect_command: Some(command),
-                ..
-            }
-            | Self::RunStatus { command, .. } => {
-                command.push_str(" --operator");
-            }
-            Self::TaskInputUnresolved {
-                inspect_command, ..
-            } => {
-                inspect_command.push_str(" --operator");
-            }
-            Self::RunEnd {
-                inspect_command,
-                retry_command,
-                ..
-            } => {
-                inspect_command.push_str(" --operator");
-                retry_command.push_str(" --operator");
-            }
-            _ => {}
-        }
-        Self::SelectedActor {
-            mode: "operator",
-            error: Box::new(self),
         }
     }
 
@@ -653,7 +612,7 @@ impl Failure {
         self.terminal_report(Language::English)
     }
 
-    /// Offer explicit Operator guidance for an absent seat on a supported read.
+    /// Explain how to recover a verified seat for a read.
     #[must_use]
     pub fn for_window_read(self, window_read: WindowRead) -> Self {
         let missing_pane = match self {

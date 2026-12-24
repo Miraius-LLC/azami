@@ -1,127 +1,21 @@
-use std::cell::Cell;
-
-use azami_cli::{
-    Failure, RunSubcommand, operator_client, write_run_end_notice_result, write_run_end_result,
-};
+use azami_cli::{Failure, RunSubcommand, write_run_end_notice_result, write_run_end_result};
 use azami_client::ClientError;
-#[cfg(unix)]
-use azami_config::CredentialScope;
-use azami_config::{
-    CredentialKeyring, CredentialStore, CredentialTarget, Environment, Invocation, KeyringError,
-    ResolveInputs, SecretString, resolve,
-};
 use azami_i18n::Language;
 
 use clap::{CommandFactory, Parser, error::ErrorKind};
 
-struct NoKeyring;
-
-impl CredentialKeyring for NoKeyring {
-    fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
-        Ok(None)
-    }
-
-    fn write(&self, _: &CredentialTarget, _: &SecretString) -> Result<(), KeyringError> {
-        Err(KeyringError::Unavailable)
-    }
-}
-
 #[test]
-fn missing_formation_server_origin_uses_the_display_language() {
-    let environment = Environment::default();
-    let invocation = Invocation::default();
-    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
-    let store = CredentialStore::new(None, NoKeyring);
-    let failure = operator_client(&settings, &store).err().unwrap();
-    let english = failure.report();
-    let japanese = failure.terminal_report(Language::Japanese);
-    assert_eq!(english.code, "invalid_configuration");
-    assert_eq!(english.exit_code, 78);
-    assert!(!english.retry_safe);
-    assert_eq!(english.next_commands, ["azami config show"]);
-    assert_eq!(japanese.code, english.code);
-    assert_eq!(japanese.exit_code, english.exit_code);
-    assert_eq!(japanese.retry_safe, english.retry_safe);
-    assert_eq!(japanese.next_commands, english.next_commands);
-    assert!(english.message.contains("Set server_url"));
-    assert!(
-        japanese.message.contains("設定してください"),
-        "{}",
-        japanese.message
-    );
-    assert!(!japanese.message.contains("Set server_url"));
-}
-
-#[test]
-fn uses_the_enrolled_client_for_the_resolved_origin_only() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = CredentialStore::new(Some(directory.path().join("credentials")), NoKeyring);
-    let environment = Environment::default();
-    let invocation = Invocation {
-        server_url: Some("https://operator.example.test".into()),
-        ..Invocation::default()
-    };
-    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
-
-    #[cfg(unix)]
-    {
-        let other =
-            CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
-        let worker =
-            CredentialTarget::new("https://operator.example.test", CredentialScope::Worker)
-                .unwrap();
-        for target in [&other, &worker] {
-            store
-                .save_enrollment(target, Ok(SecretString::from("fixture-other")))
-                .unwrap();
-        }
+fn formation_rejects_the_retired_authority_flag() {
+    for args in [
+        ["azami team", "show", "run:sample", "--operator"],
+        ["azami team", "create", "sample", "--operator"],
+        ["azami team", "close", "run:sample", "--operator"],
+    ] {
+        assert_eq!(
+            FormationCli::try_parse_from(args).unwrap_err().kind(),
+            ErrorKind::UnknownArgument
+        );
     }
-
-    let failure = operator_client(&settings, &store).err().unwrap();
-    let failure = failure.report();
-    assert_eq!(failure.code, "client_authentication_failed");
-    assert!(!failure.retry_safe);
-    assert_eq!(
-        serde_json::to_value(&failure).unwrap()["diagnostic"]["reason"],
-        "missing_local_credential"
-    );
-    assert!(failure.message.contains("Member seat"));
-
-    #[cfg(unix)]
-    {
-        let target =
-            CredentialTarget::new("https://operator.example.test", CredentialScope::Client)
-                .unwrap();
-        store
-            .save_enrollment(&target, Ok(SecretString::from("fixture-operator")))
-            .unwrap();
-        assert!(operator_client(&settings, &store).is_ok());
-    }
-}
-
-#[test]
-fn missing_endpoint_rejects_before_looking_up_credentials() {
-    struct ReadCounter<'a>(&'a Cell<u32>);
-    impl CredentialKeyring for ReadCounter<'_> {
-        fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
-            self.0.set(self.0.get() + 1);
-            Ok(None)
-        }
-
-        fn write(&self, _: &CredentialTarget, _: &SecretString) -> Result<(), KeyringError> {
-            unreachable!()
-        }
-    }
-
-    let environment = Environment::default();
-    let invocation = Invocation::default();
-    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
-    let reads = Cell::new(0);
-    let store = CredentialStore::new(None, ReadCounter(&reads));
-    let failure = operator_client(&settings, &store).err().unwrap();
-    let failure = failure.report();
-    assert_eq!(failure.code, "invalid_configuration");
-    assert_eq!(reads.get(), 0);
 }
 
 #[derive(Debug, Parser)]

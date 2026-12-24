@@ -867,7 +867,7 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
 }
 
 #[test]
-fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
+fn coordinator_recovery_keeps_explicit_authority_and_retry_identity() {
     use clap::Parser;
     for error in [
         azami_client::ClientError::Unavailable,
@@ -880,11 +880,14 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
             inspect_command: "azami team show run:fixture".into(),
             retry_command: "azami team close run:fixture --command-id=close:fixture".into(),
         }
-        .for_operator();
+        .for_member(&crate::MemberArgs {
+            run: "run:fixture".into(),
+            as_member: "lead".into(),
+        });
         let report = failure.report();
-        assert_eq!(report.actor.as_ref().unwrap()["mode"], "operator");
+        assert_eq!(report.actor.as_ref().unwrap()["member_id"], "lead");
         let command = report.next_commands[0];
-        assert!(command.ends_with(" --operator"));
+        assert!(!command.contains("--operator"));
         let words = command.split_whitespace();
         assert!(crate::Cli::try_parse_from(words).is_ok());
         if error == azami_client::ClientError::Unavailable {
@@ -893,7 +896,7 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
             assert!(!report.retry_safe);
             assert_eq!(
                 report.retry_same_command,
-                Some("azami team close run:fixture --command-id=close:fixture --operator")
+                Some("azami team close run:fixture --command-id=close:fixture")
             );
             let retry = report.retry_same_command.unwrap();
             assert!(crate::Cli::try_parse_from(retry.split_whitespace()).is_ok());
@@ -919,24 +922,24 @@ fn team_name_errors_point_to_verified_ids_and_original_authority() {
     }
 
     let team = "run:space and 'punctuation";
-    let operator_inspection = crate::team_inspection_command(team, true);
+    let inspection = crate::team_inspection_command(team);
     let uncertain = Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
         subcommand: "rename",
         command_id: Some("rename-original".into()),
-        inspect_command: Some(operator_inspection.clone()),
+        inspect_command: Some(inspection.clone()),
     };
     let uncertain = uncertain.report();
-    assert_eq!(uncertain.next_commands, [operator_inspection.as_str()]);
+    assert_eq!(uncertain.next_commands, [inspection.as_str()]);
     assert!(!uncertain.retry_safe);
     assert!(uncertain.message.contains("rename-original"));
     assert!(uncertain.message.contains("name alone"));
     let lost = Failure::TeamRenameAuthorityLost {
-        inspect: operator_inspection.clone(),
+        inspect: inspection.clone(),
     };
     let lost = lost.report();
-    assert_eq!(lost.next_commands, [operator_inspection.as_str()]);
-    assert!(lost.message.contains("in their own terminal"));
+    assert_eq!(lost.next_commands, [inspection.as_str()]);
+    assert!(lost.message.contains("current coordinator window"));
 }
 
 #[test]
@@ -997,17 +1000,17 @@ fn team_create_unknown_keeps_its_new_id_in_member_mode() {
         error: ClientError::OutcomeUnknown,
         subcommand: "start",
         command_id: Some("new-team".into()),
-        inspect_command: Some(crate::team_inspection_command("run:new-team", false)),
+        inspect_command: Some(crate::team_inspection_command("run:new-team")),
     }
     .for_member(&source);
     let report = failure.report();
     assert_eq!(report.actor.unwrap()["team_id"], "run:source");
     assert_eq!(report.next_commands, ["azami team show 'run:new-team'"]);
-    assert!(report.message.contains("owning Operator"));
+    assert!(report.message.contains("Node that created it"));
     assert!(report.message.contains("same Team ID"));
 
     let japanese = failure.terminal_report(Language::Japanese);
-    assert!(japanese.message.contains("同じ Team ID"));
+    assert!(japanese.message.contains("元のチーム ID"));
 }
 
 #[test]
@@ -1457,7 +1460,7 @@ fn outcome_unknown_first_line_keeps_formation_command_ids() {
         }
         .for_member(&member),
         crate::formation::team_close_failure(ClientError::OutcomeUnknown, run, command_id)
-            .for_operator(),
+            .for_member(&member),
     ] {
         let json = serde_json::to_value(failure.report()).unwrap();
         assert_eq!(json["code"], "client_outcome_unknown");

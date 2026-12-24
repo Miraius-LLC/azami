@@ -1829,7 +1829,6 @@ pub(super) async fn exercise_pending_language(
 pub(super) async fn exercise_legacy_language(
     fixture: &ServerFixture,
     socket: &Path,
-    operator: &Client,
     worker: &ConnectedWorker,
 ) {
     use azami_client::{SeatAdd, SeatTarget, StartRunRequest};
@@ -1875,32 +1874,29 @@ pub(super) async fn exercise_legacy_language(
         })
         .await
         .unwrap();
-    let status = operator
-        .read_run_status(ReadRunStatusRequest {
-            run_id: team.run_id.clone(),
-            ..Default::default()
-        })
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    assert!(status.communication_tag.is_none());
+    let history = storage
+        .read_run_events(&azami_formation::RunId(team.run_id.clone()))
+        .await
+        .unwrap();
+    let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+    assert!(
+        azami_formation::Run::replay(&events)
+            .unwrap()
+            .communication_tag()
+            .is_none()
+    );
 
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
-    let mut command = fixture.directory.azami();
-    command.env("AZAMI_SERVER_URL", &fixture.origin).args([
-        "--lang",
-        "en",
-        "member",
-        "add",
-        "--operator",
-        "--team",
-        &team.run_id,
-        "verify@verify desk",
-    ]);
-    let added = tokio::process::Command::from(command)
-        .output()
-        .await
-        .unwrap();
-    assert!(added.status.success(), "{added:?}");
+    let mut picker = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| picker.ready_pane("verify desk"));
+    picker.press(b"\x1b[B \r");
+    let preview = tokio::task::block_in_place(|| picker.frame("Review seats to add"));
+    assert!(preview.contains("verify  →  verify desk"), "{preview}");
+    picker.press(b"c");
+    tokio::task::block_in_place(|| picker.frame("Seats added."));
     let mut notices = collect_notices(&mut deliveries, &["lead-pane", "verify-pane"]).await;
     let welcome = notices.remove("verify-pane").unwrap();
     assert_welcome(fixture, socket, &welcome, "verify", false).await;

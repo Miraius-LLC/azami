@@ -109,7 +109,7 @@ async fn authorize(
             Ok(principal) => principal,
             Err(_) => workers_for_member(extensions)
                 .map_err(member_authorization_response)?
-                .context_principal(headers, extensions, true)
+                .context_principal(headers, true)
                 .await
                 .map_err(member_authorization_response)?,
         }
@@ -163,7 +163,7 @@ async fn authenticated_principal(
         Ok(principal) => Ok(principal),
         Err(_) => {
             workers_for_member(extensions)?
-                .context_principal(headers, extensions, false)
+                .context_principal(headers, false)
                 .await
         }
     }

@@ -139,7 +139,8 @@ delivery fences.
 the caller's current window. The Server derives the destination Node from
 the enrolled Worker credential and verifies the window and session against
 its observations. It requires current source observations that establish
-the old session has ended. A missing or stale source view is insufficient.
+the old session has ended, or durable evidence that the Server administrator
+explicitly revoked the source Node. A missing or stale source view is insufficient.
 The Ledger writer rechecks the credential and previous placement and pins
 the source and destination observations through commit. The move preserves
 the Member, Role, work, delivery fences, and gated Event version.

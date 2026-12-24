@@ -43,17 +43,17 @@ pub use failure::{
     CoordinatorRecoveryFailure, Failure, FailureReport, ServiceFailure, WindowRead,
     WorkerRetirementReason,
 };
+pub use formation::escape_terminal_text;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
     MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,
-    end_run, enrolled_create_id, enrolled_create_source, escape_terminal_text, list_panes,
-    lookup_enrolled_create, member_add_intent, member_client, operator_client, read_enrolled_panes,
-    read_report_input, report_retry_command, submit_enrolled_create, task_completion_failure,
-    team_close_command_id, team_close_failure, team_close_notice_failure, team_inspection_command,
-    team_rename_command_id, team_rename_failure, write_member_panes, write_member_status,
-    write_prepared_member_status, write_run_end_notice_result, write_run_end_result,
-    write_run_status, write_task_create_result, write_task_report_result, write_task_reports,
-    write_team_rename_result,
+    end_run, enrolled_create_id, enrolled_create_source, lookup_enrolled_create, member_add_intent,
+    member_client, read_enrolled_panes, read_report_input, report_retry_command,
+    submit_enrolled_create, task_completion_failure, team_close_command_id, team_close_failure,
+    team_close_notice_failure, team_inspection_command, team_rename_command_id,
+    team_rename_failure, write_member_panes, write_member_status, write_prepared_member_status,
+    write_run_end_notice_result, write_run_end_result, write_run_status, write_task_create_result,
+    write_task_report_result, write_task_reports, write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
@@ -262,9 +262,6 @@ pub enum PaneCommand {
         /// Limit panes to this immutable Node ID.
         #[arg(long, value_parser = parse_node_id)]
         node: Option<String>,
-        /// Use Operator credentials instead of verified local seats.
-        #[arg(long)]
-        operator: bool,
     },
 }
 
@@ -626,20 +623,10 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         ("member", "delete") => &["entries"],
         _ => &["member"],
     };
-    let operator = args.try_get_one::<bool>("operator").ok().flatten() == Some(&true);
-    let operator_needs_team = operator
-        && matches!(
-            (object, verb),
-            ("team", "show") | ("member", "show" | "list")
-        );
     let selectors: &[(&str, &[&str], bool)] = &[
-        ("--team", team.as_slice(), operator_needs_team),
+        ("--team", team.as_slice(), false),
         ("--task", task.as_slice(), false),
-        (
-            "--member",
-            member,
-            operator && (object, verb) == ("member", "show"),
-        ),
+        ("--member", member, false),
         (
             "--add",
             if (object, verb) == ("member", "add") {
@@ -728,7 +715,6 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
     match &mut command {
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
-        Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
         Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
         _ => {}
     }
@@ -780,10 +766,8 @@ mod tests {
     fn directory_and_member_reads_keep_targets_separate_from_authority() {
         for args in [
             vec!["azami", "team", "list"],
-            vec!["azami", "team", "list", "--operator"],
             vec!["azami", "member", "show", "coordinator"],
             vec!["azami", "member", "list", "run:a"],
-            vec!["azami", "member", "list", "run:a", "--operator"],
         ] {
             assert!(
                 parse_invocation(args.into_iter().map(OsString::from).collect())
@@ -792,6 +776,8 @@ mod tests {
             );
         }
         for args in [
+            vec!["azami", "team", "list", "--operator"],
+            vec!["azami", "member", "list", "run:a", "--operator"],
             vec!["azami", "team", "list", "--team", "run:a"],
             vec!["azami", "team", "list", "--as-member", "lead"],
             vec!["azami", "member", "show", "--operator"],
@@ -873,7 +859,7 @@ mod tests {
             "azami setup --yes",
             "azami node add https://server.example.com:7420",
             "azami node add https://server.example.com:7420 --replace",
-            "azami --json pane list --operator",
+            "azami --json pane list",
         ] {
             Cli::try_parse_from(example.split_whitespace())
                 .unwrap_or_else(|error| panic!("{example}: {error}"));
@@ -882,24 +868,16 @@ mod tests {
 
     #[test]
     fn inventory_accepts_only_current_node_ids() {
-        for args in [
-            vec!["azami", "pane", "list"],
-            vec!["azami", "pane", "list", "--operator"],
-        ] {
-            let parsed = Cli::try_parse_from(args).unwrap();
-            assert!(matches!(parsed.command, Command::Pane { .. }));
-        }
+        let parsed = Cli::try_parse_from(["azami", "pane", "list"]).unwrap();
+        assert!(matches!(parsed.command, Command::Pane { .. }));
         assert!(Cli::try_parse_from(["azami", "target", "list"]).is_err());
         let id = format!("node:{}", "a".repeat(32));
-        assert!(matches!(
-            Cli::try_parse_from(["azami", "pane", "list", "--operator", "--node", &id])
-                .unwrap().command,
-            Command::Pane { action: PaneCommand::List { node: Some(value), operator: true } }
-                if value == id
-        ));
+        assert!(
+            Cli::try_parse_from(["azami", "pane", "list", "--operator", "--node", &id]).is_err()
+        );
         let parsed = Cli::try_parse_from(["azami", "pane", "list", "--node", &id]).unwrap();
         assert!(
-            matches!(parsed.command, Command::Pane { action: PaneCommand::List { node: Some(value), operator: false }} if value == id)
+            matches!(parsed.command, Command::Pane { action: PaneCommand::List { node: Some(value) }} if value == id)
         );
         for option in ["--team", "--run", "--as-member"] {
             assert!(Cli::try_parse_from(["azami", "pane", "list", option, "fixture"]).is_err());
@@ -1174,15 +1152,13 @@ mod tests {
     #[test]
     fn stage_one_authority_does_not_accept_actor_flags() {
         for args in [
+            vec!["azami", "team", "show", "run:a", "--operator"],
             vec!["azami", "team", "show", "--as-member", "member-3"],
             vec!["azami", "task", "list", "--as-member", "member-3"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
-        for (args, member_mode) in [
-            (vec!["azami", "team", "show", "run:a"], true),
-            (vec!["azami", "team", "show", "run:a", "--operator"], false),
-        ] {
+        for (args, member_mode) in [(vec!["azami", "team", "show", "run:a"], true)] {
             let Command::Run { action } =
                 validate_command(Cli::try_parse_from(args).unwrap().command).unwrap()
             else {
@@ -1537,17 +1513,11 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
             let text = error.to_string();
-            for required in [
-                "Formation",
-                "identity_pending",
-                "Operator",
-                "azami pane list",
-                "--team",
-            ] {
+            for required in ["Formation", "identity_pending", "azami pane list", "--team"] {
                 assert!(text.contains(required), "{text}");
             }
             assert!(text.contains(if language == Language::Japanese {
-                "1ターン終えて"
+                "1 ターン終えて"
             } else {
                 "complete one turn"
             }));

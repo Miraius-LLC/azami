@@ -126,16 +126,14 @@ credential path to configure. The protected store binds saved credentials
 to the server origin and the Client or Worker scope.
 
 On Linux, a session bus can run without Secret Service. With either a
-missing bus or a bus without Secret Service, a Client save can use the
+missing bus or a bus without Secret Service, Node registration can use the
 protected directory with mode `0700` and files with mode `0600`.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
 Run `azami node add SERVER` to register the Node at the exact HTTPS origin.
 Ask the Server administrator to approve the request. Running the registration command again
-verifies the saved Node. Explicit Operator commands use any existing
-Client credential even with redirected input. Use separate OS accounts
-when isolating access to a retained Client credential.
+verifies the saved Node.
 
 `azami --json config show` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
