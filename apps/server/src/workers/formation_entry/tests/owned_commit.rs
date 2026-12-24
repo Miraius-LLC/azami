@@ -1218,6 +1218,7 @@ async fn verify_owned_delivery_receipt(
             Some(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
         );
         let clock = tokio::time::Instant::now();
+        let deadline = clock + Duration::from_secs(5);
         *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
         // Wait until recovery has scheduled the candidate and released its
         // read before advancing the fixed clock.
