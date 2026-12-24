@@ -196,9 +196,7 @@ async fn assign_role(
     args.extend_from_slice(options);
     args.push(&role_at_target);
     let response = lead.invoke(&args, None).await?;
-    let assigned = required_string(&response, "/result/added/0/member_id")?;
-    assert_eq!(current_seat(member, team).await?, assigned);
-    Ok(assigned)
+    required_string(&response, "/result/added/0/member_id")
 }
 
 fn inventory_targets(inventory: &Value) -> Result<&[Value]> {

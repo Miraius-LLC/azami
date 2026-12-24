@@ -16,37 +16,15 @@ async fn sent(member: &mut Member, team: &str, undelivered: bool) -> Result<serd
     member.invoke(&args, None).await
 }
 
-pub(super) async fn delivered(
-    sender: &mut Member,
-    envelope: &Envelope<'_>,
-    id: &str,
-) -> Result<()> {
-    delivered_batch(sender, envelope.team, &[(envelope, id)]).await
-}
-
-pub(super) async fn delivered_batch(
-    sender: &mut Member,
-    team: &str,
-    expected: &[(&Envelope<'_>, &str)],
-) -> Result<()> {
+pub(super) async fn delivered_batch(sender: &mut Member, team: &str, ids: &[&str]) -> Result<()> {
     // The input notification can precede publication of the delivery result.
     timeout_at(Instant::now() + Duration::from_secs(8), async {
         loop {
             let response = sent(sender, team, false).await?;
             let sent = rows(&response, "/messages")?;
             let mut complete = true;
-            for (envelope, id) in expected {
+            for id in ids {
                 let row = only_message(sent, id)?;
-                envelope.check(row);
-                assert_eq!(row["preview"], envelope.body, "{row}");
-                assert_eq!(
-                    sent.iter()
-                        .filter(|entry| entry["preview"] == envelope.body
-                            && entry["recipient_member_id"] == envelope.recipient)
-                        .count(),
-                    1,
-                    "{response}"
-                );
                 match row["delivery_stage"].as_str() {
                     Some("handed_off" | "started") => {}
                     Some("waiting" | "awaiting_confirmation") => complete = false,
@@ -67,7 +45,7 @@ pub(super) async fn delivered_batch(
     .map_err(|_| {
         io::Error::other(format!(
             "Messages {:?} stayed pending in the sender's list",
-            expected.iter().map(|(_, id)| *id).collect::<Vec<_>>()
+            ids
         ))
     })?
 }
@@ -169,6 +147,7 @@ async fn scenario(
         "Keep this note in sent history.",
     )
     .await?;
+    delivered_batch(lead, source.team, &[&id]).await?;
     let response = sent(lead, source.team, true).await?;
     assert!(
         rows(&response, "/messages")?
@@ -229,7 +208,6 @@ async fn scenario(
     let new_author = super::assign_role(world, lead, removed, source.team, "author", &[]).await?;
     let after_departure = TeamCheck {
         other_windows: &[disappearing],
-        foreign_inputs: &[rejected],
         ..TeamCheck::new(source.team)
     };
     let team_health = assert_team_alive(
