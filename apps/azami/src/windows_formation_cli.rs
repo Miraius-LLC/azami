@@ -211,6 +211,13 @@ async fn execute() {
         .try_get_matches_from(["azami".to_owned()].into_iter().chain(args))
         .unwrap();
     let mut command = azami_cli::Command::from_arg_matches(&matches).unwrap();
+    if let azami_cli::Command::Run { action } = &mut command {
+        // The CLI normalizer selects Member mode without claiming a Member ID.
+        action.set_member_actor(&azami_cli::MemberArgs {
+            run: TEAM.into(),
+            as_member: String::new(),
+        });
+    }
     let deadline = crate::formation_invocation_deadline(&command)
         .unwrap()
         .unwrap();
