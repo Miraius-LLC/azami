@@ -311,19 +311,31 @@ async fn report_attempt(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
-    #[cfg(unix)]
-    let outcome = if matches!(outcome, Err(DirectFailure::NativeSessionChanged))
-        && (offer.retransmission || tracking.retransmission)
-    {
-        Err(DirectFailure::NativeUnconfirmed)
-    } else {
-        outcome
-    };
-    let disposition = disposition(&outcome);
     let message = offer
         .message
         .as_option()
         .is_some_and(|message| message.message_id.starts_with("message:"));
+    #[cfg(unix)]
+    let outcome = if matches!(
+        outcome,
+        Err(DirectFailure::NativeSessionChanged
+            | DirectFailure::Window(DirectWindowError::ClaudeConversationAdvanced))
+    ) && (offer.retransmission || tracking.retransmission)
+    {
+        Err(DirectFailure::NativeUnconfirmed)
+    } else if !message
+        && matches!(
+            outcome,
+            Err(DirectFailure::Window(
+                DirectWindowError::ClaudeConversationAdvanced
+            ))
+        )
+    {
+        Err(DirectFailure::NativeSessionChanged)
+    } else {
+        outcome
+    };
+    let disposition = disposition(&outcome);
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -743,6 +755,11 @@ async fn submit_current(
     #[cfg(unix)] terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
 ) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
     match native.await {
+        #[cfg(unix)]
+        DirectInput::Window(error @ DirectWindowError::ClaudeConversationAdvanced) => (
+            DirectDeliveryRoute::SessionSocket,
+            Err(DirectFailure::Window(error)),
+        ),
         #[cfg(unix)]
         DirectInput::Window(error) => (
             DirectDeliveryRoute::Unspecified,

@@ -7,10 +7,12 @@
 
 mod definition;
 pub mod message;
+mod native_session;
 mod run;
 mod short_reference;
 mod team_name;
 
+pub use native_session::PlainClaudeSession;
 pub use short_reference::ShortReference;
 
 use serde::{Deserialize, Serialize};

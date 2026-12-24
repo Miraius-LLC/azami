@@ -76,6 +76,7 @@ struct BusyTurn {
     idle_received: Notify,
     reopened_task_list: Mutex<Option<Value>>,
     reopened_task_list_requested: AtomicBool,
+    first_task_tool_call: Mutex<Option<String>>,
 }
 
 impl BusyTurn {
@@ -115,6 +116,16 @@ async fn response(
             .reopened_task_list_requested
             .swap(true, Ordering::SeqCst);
     let holding = user_text.contains(&BUSY_PROMPT);
+    let has_first_task = user_text.iter().any(|text| text.contains(TASK));
+    if has_first_task {
+        let call = busy.first_task_tool_call.lock().unwrap();
+        let returned = call.as_ref().is_some_and(|id| {
+            body["input"].as_array().into_iter().flatten().any(|item| {
+                item["type"] == "function_call_output" && item["call_id"] == id.as_str()
+            })
+        });
+        eprintln!("First Task reached the model (tool result present: {returned})");
+    }
     if user_text.iter().any(|text| {
         text.contains(IDLE_MESSAGE)
             || text.contains(REBOUND_MESSAGE)
@@ -152,6 +163,10 @@ async fn response(
     drop(commands);
 
     let id = uuid::Uuid::new_v4().simple().to_string();
+    if has_first_task && command.is_some() {
+        *busy.first_task_tool_call.lock().unwrap() = Some(id.clone());
+        eprintln!("The model requested the first Task inbox command");
+    }
     let mut response = json!({"id": id, "object": "response", "model": "gpt-6-sol", "output": []});
     let item = match command {
         _ if list_reopened_task => {
@@ -1163,13 +1178,15 @@ async fn terminal_round_trip(
     assert!(target_inventory["result"].get("panes").is_none());
 
     let inbox = fixture.root.join("first-task-inbox.json");
+    let inbox_error = fixture.root.join("first-task-inbox.err");
     let report_args = ["task", "write", TASK, "--team", TEAM, "--kind", "result"];
     let result_body = "The sum is 4.";
     let report_output = fixture.root.join("first-task-report.json");
     let read_inbox = format!(
-        "{} > {}",
+        "{} > {} 2> {}",
         fixture.tool(&["task", "list", "--team", TEAM], None),
-        shell(inbox.to_str().unwrap())
+        shell(inbox.to_str().unwrap()),
+        shell(inbox_error.to_str().unwrap())
     );
     let task_command = if herdr_binary.is_some() {
         // Run both CLI commands in the reviewer pane during the first Task turn.
@@ -1218,10 +1235,47 @@ async fn terminal_round_trip(
         );
         herdr.run_codex(&fixture, &reviewer_target, &[]).await;
     }
-    let inbox: Value = until("Task body without recipient input", async || {
-        serde_json::from_slice(&fs::read(&inbox).ok()?).ok()
+    let inbox: Value = match timeout(TIMEOUT, async {
+        loop {
+            if let Ok(bytes) = fs::read(&inbox)
+                && let Ok(result) = serde_json::from_slice(&bytes)
+            {
+                break result;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
     })
-    .await;
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
+            eprintln!("Task creation response: {task}");
+            match storage.read_run_events(&team_id).await {
+                Ok(events) => {
+                    for event in events.iter().rev().take(20).rev() {
+                        eprintln!("Ledger event: {:?}", event.entry.event.transition);
+                    }
+                }
+                Err(error) => eprintln!("Could not read the fixture Ledger: {error}"),
+            }
+            for path in [
+                fixture.root.join("worker.log"),
+                fixture.root.join("server.log"),
+                inbox,
+                inbox_error,
+            ] {
+                match fs::read_to_string(&path) {
+                    Ok(log) => {
+                        let mut lines: Vec<_> = log.lines().rev().take(40).collect();
+                        lines.reverse();
+                        eprintln!("{}:\n{}", path.display(), lines.join("\n"));
+                    }
+                    Err(error) => eprintln!("{}: {error}", path.display()),
+                }
+            }
+            panic!("Timed out waiting for Task body without recipient input");
+        }
+    };
     assert!(
         inbox.to_string().contains(TASK) && inbox.to_string().contains(SUMMARY),
         "{inbox}"

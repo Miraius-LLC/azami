@@ -552,7 +552,7 @@ impl WorkerConnections {
         })
     }
 
-    /// Return the seat placement for an outcome of the current offer.
+    /// Return the placement and whether the current offer targets plain Claude.
     pub(in crate::workers) fn direct_offer_placement(
         &self,
         node: &str,
@@ -560,7 +560,7 @@ impl WorkerConnections {
         delivery: &str,
         window: &str,
         reference: Option<&str>,
-    ) -> Result<Option<String>, ConnectError> {
+    ) -> Result<Option<(String, bool)>, ConnectError> {
         let mut nodes = self.nodes();
         let offer = current(&mut nodes, node, generation)?
             .direct
@@ -574,7 +574,12 @@ impl WorkerConnections {
             let matches = reference.map_or(!offer.window_reused, |reference| {
                 offer.reference.as_deref() == Some(reference)
             });
-            return Ok((!offer.withdrawn && matches).then(|| offer.placement.clone()));
+            return Ok((!offer.withdrawn && matches).then(|| {
+                (
+                    offer.placement.clone(),
+                    azami_formation::PlainClaudeSession::parse(&offer.session).is_some(),
+                )
+            }));
         }
         if offer.superseded_windows.contains(window) {
             return Ok(None);

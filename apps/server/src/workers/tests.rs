@@ -159,7 +159,8 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
             connections
                 .direct_offer_placement("node", "generation", delivery, window, None)
                 .unwrap()
-                .as_deref(),
+                .as_ref()
+                .map(|(placement, _)| placement.as_str()),
             legacy_matches.then_some(placement),
             "{placement}",
         );
@@ -173,7 +174,8 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
                     offer.direct_offer_reference.as_deref(),
                 )
                 .unwrap()
-                .as_deref(),
+                .as_ref()
+                .map(|(placement, _)| placement.as_str()),
             Some(placement),
         );
         if placement == "first" {

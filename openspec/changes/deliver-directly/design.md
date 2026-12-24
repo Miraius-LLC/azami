@@ -366,3 +366,10 @@ identity before writing. Explicit reseating can authorize a new conversation.
 Keep ordinary Claude's TTY pane and window address stable. Its session field
 identifies the registered conversation and the foreground process launch.
 An older placement that identifies only the TTY cannot authorize input.
+
+A definitive refusal before input can wait for the same window to rebind.
+After one delivery budget, the existing Message sweep settles an offer still
+waiting for that rebind as unconfirmed and records the sender notice once.
+
+- The short interval between the final session check and the socket write uses the existing Claude handoff boundary. Revisit if a conversation change in that interval is observed to lose a Message.
+- Replacement before the definitive refusal is committed uses the existing unknown-outcome handling because the overlap is rare. Revisit if it is observed to leave a Message waiting.

@@ -31,13 +31,18 @@ impl WorkerTransport {
         };
         match self
             .storage
-            .notice_disconnected_messages(&protected, async {
-                // Keep generation publication outside the notice transaction.
-                let guard = self.connections.create_observations.read().await;
-                self.connections
-                    .workers_with_direct_lease(now)
-                    .map(|protected| (guard, protected))
-            })
+            .notice_disconnected_messages(
+                &protected,
+                i64::try_from(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get())
+                    .expect("the default deadline fits in a database timestamp"),
+                async {
+                    // Keep generation publication outside the notice transaction.
+                    let guard = self.connections.create_observations.read().await;
+                    self.connections
+                        .workers_with_direct_lease(now)
+                        .map(|protected| (guard, protected))
+                },
+            )
             .await
         {
             Ok(senders) => {
@@ -1467,8 +1472,8 @@ impl DirectDeliveryService for WorkerTransport {
             window,
             request.direct_offer_reference.as_deref(),
         );
-        let placement = match placement {
-            Ok(Some(placement)) => placement,
+        let (placement, plain_claude) = match placement {
+            Ok(Some(offer)) => offer,
             Ok(None) => return Response::ok(ReportDirectDeliveryOutcomeResponse::default()),
             Err(error)
                 if request.reconciliation_pending == Some(false)
@@ -1480,6 +1485,20 @@ impl DirectDeliveryService for WorkerTransport {
             }
             Err(error) => return Err(error),
         };
+        let claude_advanced = message
+            && matches!(outcome, DirectMessageOutcome::NotHandedOff(reason)
+                if reason == azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT)
+            && reported_route == Some(DirectDeliveryRoute::SessionSocket)
+            && request.direct_offer_reference.is_some()
+            && plain_claude;
+        // The live reference was checked under the dispatch gate. The seat
+        // may already have advanced in the same window when this refusal arrives.
+        let outcome = if claude_advanced {
+            DirectMessageOutcome::BeforeClaudeRebind
+        } else {
+            outcome
+        };
+
         let original_handoff = message
             && matches!(outcome, DirectMessageOutcome::HandedOff)
             && request.direct_offer_reference.is_some();
@@ -1493,7 +1512,7 @@ impl DirectDeliveryService for WorkerTransport {
             .record_direct_message_outcome(
                 delivery,
                 &node,
-                (window, Some(&placement)),
+                (window, (!claude_advanced).then_some(placement.as_str())),
                 (origin, &digest),
                 outcome,
             )
