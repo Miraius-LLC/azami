@@ -46,3 +46,10 @@ target and a display label as observations.
 - **WHEN** current observations cannot verify the picker source
 - **THEN** the picker identifies the unavailable window observation
 - **AND** a deadline on a concurrent read does not replace that reason
+
+#### Scenario: A command arrives before the replacement Worker has a correspondence
+
+- **WHEN** the Worker has reconnected and the invoking adapter window is still unverified
+- **THEN** the CLI reports an unavailable observation
+- **AND** the recorded seat keeps its existing address
+- **AND** the same invocation can use that seat after the correspondence is confirmed

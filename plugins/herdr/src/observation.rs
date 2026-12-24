@@ -1640,6 +1640,7 @@ struct Pane {
     terminal_id: Option<String>,
     workspace_id: Option<String>,
     label: Option<String>,
+    title: Option<String>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
 }
@@ -1704,7 +1705,7 @@ impl Pane {
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             workspace_id: self.workspace_id,
-            label: self.label,
+            label: self.label.filter(|label| !label.is_empty()).or(self.title),
             session,
         })
     }
