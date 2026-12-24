@@ -85,7 +85,7 @@ If the window has more than one Member placement, launch it with
 launch. The first successful selection fixes the placement until you exit.
 A restarted conversation needs a fresh seating selection.
 
-#### Try the installed Windows Worker with Herdr
+#### Try the installed Windows Worker
 
 This walkthrough uses the optional Herdr Picker to seat the Windows Member.
 Use a Windows x64 build from the same commit as the Server and coordinator.

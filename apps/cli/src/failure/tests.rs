@@ -320,8 +320,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami member show --help",
-            "move to your seated agent pane before trying again",
-            "着席済みのエージェントの窓に移ってから",
+            "retry from the seated conversation",
+            "着席済みの会話から実行",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),
@@ -414,6 +414,13 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         assert!(diagnostic.message.contains(english), "{diagnostic}");
         assert!(localized.message.contains(japanese), "{localized}");
         if matches!(
+            failure,
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::NoPaneContext))
+        ) {
+            for report in [&diagnostic, &localized] {
+                assert!(report.message.contains("azami agent create codex"));
+            }
+        } else if matches!(
             failure,
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing))
         ) {
