@@ -1,8 +1,11 @@
 //! Workload sizes and run counts for the independent E2E suite.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const SUBSTITUTE_SCENE_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const REAL_SCENE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub const COORDINATOR_WINDOWS: usize = 1;
