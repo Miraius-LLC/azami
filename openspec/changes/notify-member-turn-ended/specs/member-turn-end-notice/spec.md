@@ -39,6 +39,12 @@ Operator SHALL see the applicable facts in Team status.
 - **THEN** Team status shows the corresponding wait from the minimal pending fact or existing Delivery
 - **AND** ordinary seating, connection or recovery events wake eligible delivery through the existing route
 
+#### Scenario: The pending notice write fails after the coordinator becomes addressable
+
+- **WHEN** an observation wakes the pending notice but its addressing write fails
+- **THEN** the next heartbeat on that subscription wakes the notice again without blocking ordinary delivery
+- **AND** recovery keeps the original notice identity and addresses only the current coordinator
+
 #### Scenario: The existing Role retarget path replaces the coordinator
 
 - **WHEN** the current coordinator changes before delivery

@@ -1040,6 +1040,7 @@ impl WorkerService for WorkerTransport {
         self.retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
         self.maintain_direct_offers(&node, &generation).await;
+        self.recover_pending_window_notices(&node, &generation);
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
