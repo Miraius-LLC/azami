@@ -8,6 +8,7 @@ COPY domain/ domain/
 COPY locales/ locales/
 COPY packages/ packages/
 COPY plugins/ plugins/
+COPY tests/e2e/ tests/e2e/
 COPY xtask/ xtask/
 # The build context has no Git metadata, so the caller supplies the identity.
 ARG AZAMI_BUILD_COMMIT
