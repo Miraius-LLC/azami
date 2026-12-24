@@ -114,10 +114,10 @@ pub(super) async fn burst(
         count,
         "{scene} merged separate sends under one Message ID"
     );
-    list::delivered_batch(sender, source.team, &ids).await?;
     for envelope in &envelopes {
         check_delivery(recipient, envelope.body, &[sender, other]).await?;
     }
+    list::delivered_batch(sender, source.team, &ids).await?;
     println!("PASS {scene} {count} Messages with distinct receipts and one input each");
     Ok(())
 }

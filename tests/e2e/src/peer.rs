@@ -5,6 +5,7 @@ use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::UnixStream,
     process::Command,
+    sync::Barrier,
 };
 
 pub async fn run() -> io::Result<()> {
@@ -104,11 +105,16 @@ pub(super) async fn cli_control() -> io::Result<()> {
             return Ok(());
         }
         let output = if let Some(requests) = request.as_array() {
-            let results =
-                futures_util::future::try_join_all(requests.iter().map(invoke_cli)).await?;
+            let start = Barrier::new(requests.len());
+            let results = futures_util::future::try_join_all(
+                requests
+                    .iter()
+                    .map(|request| invoke_cli(request, Some(&start))),
+            )
+            .await?;
             Value::Array(results)
         } else {
-            invoke_cli(&request).await?
+            invoke_cli(&request, None).await?
         };
         let mut response = output.to_string();
         response.push('\n');
@@ -118,7 +124,7 @@ pub(super) async fn cli_control() -> io::Result<()> {
     Ok(())
 }
 
-async fn invoke_cli(request: &Value) -> io::Result<Value> {
+async fn invoke_cli(request: &Value, start: Option<&Barrier>) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
     let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
     command.args(["--lang", "en", "--json"]);
@@ -132,6 +138,10 @@ async fn invoke_cli(request: &Value) -> io::Result<Value> {
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    // Release the inputs only once every concurrent sender has started.
+    if let Some(start) = start {
+        start.wait().await;
+    }
     if let Some(stdin) = stdin {
         child
             .stdin
