@@ -101,6 +101,7 @@ pub(crate) struct WindowsOwnedHost {
 }
 
 impl WindowsOwnedHost {
+    #[cfg(any(feature = "bundled-herdr", test))]
     pub(crate) fn new(
         terminal: impl Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync + 'static,
         label: Box<TerminalLabel>,

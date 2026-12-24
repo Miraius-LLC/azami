@@ -129,7 +129,7 @@ impl OwnedTaskRelay {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, any(feature = "bundled-herdr", test)))]
     fn new() -> Self {
         Self {
             owners: Mutex::default(),
