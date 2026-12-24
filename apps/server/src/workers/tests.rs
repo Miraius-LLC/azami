@@ -1641,7 +1641,26 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(operator_end.status(), StatusCode::OK, "{operator_end:?}");
+    assert_eq!(
+        operator_end.status(),
+        StatusCode::UNAUTHORIZED,
+        "{operator_end:?}"
+    );
+
+    // Supply a historical closure to exercise subsequent verified discovery.
+    crate::run_commands::end_run_with_authority(
+        &transport.lifecycle,
+        &RunPrincipal::deployment_operator(),
+        EndRunRequest {
+            run_id: operator_run.0.clone(),
+            command_id: "end-operator-run".into(),
+            ..Default::default()
+        },
+        None,
+        Some(&transport),
+    )
+    .await
+    .unwrap();
     let records = transport
         .storage
         .read_run_events(&operator_run)

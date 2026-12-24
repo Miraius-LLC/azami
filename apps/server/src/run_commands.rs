@@ -2075,7 +2075,8 @@ async fn require_run_operator(
 ) -> Result<RunPrincipal, ConnectError> {
     match crate::bearer_principal(hashes, context.headers()) {
         Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-        _ => Err(ledger_error(LedgerError::RunActorRequired)),
+        Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
+        Err(_) => Err(crate::workers::MemberAuthFailure::Rejected.rpc_error()),
     }
 }
 

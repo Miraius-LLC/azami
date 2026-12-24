@@ -183,14 +183,10 @@ async fn owned_seating_contract(url: &str) {
     let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &storage,
-        "client:owned-seating-gate",
-        &origin,
-        &digest(OPERATOR),
-    )
-    .await
-    .unwrap();
+    let hashes = crate::config::TokenHashes {
+        client: Some(digest(OPERATOR)),
+        worker: None,
+    };
     azami_storage::test_fixtures::seed_enrolled_worker(&storage, SOURCE, &origin, &digest(WORKER))
         .await
         .unwrap();
@@ -199,7 +195,7 @@ async fn owned_seating_contract(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(60),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
+        hashes,
     ));
     let workers = &transport.connections;
     let lifecycle = &transport.lifecycle;
@@ -221,7 +217,7 @@ async fn owned_seating_contract(url: &str) {
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        crate::config::TokenHashes::default(),
+        hashes,
         false,
         crate::ApiAdmission {
             reader,

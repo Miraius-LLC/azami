@@ -1705,7 +1705,7 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert!(response.bytes().await.unwrap().is_empty());
         }
         task.abort();
@@ -1745,7 +1745,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ordinary_api_accepts_only_registered_client_bearers() {
+    async fn ordinary_api_rejects_even_registered_client_bearers() {
         let client_token = "test-only-client-token";
         let worker_token = "test-only-worker-token";
         let router = || {
@@ -1784,12 +1784,7 @@ mod tests {
                 .unwrap();
             assert_eq!(old_client.status(), StatusCode::UNAUTHORIZED);
             let operator = request().bearer_auth(client_token).send().await.unwrap();
-            if client_configured {
-                assert_eq!(operator.status(), StatusCode::OK);
-                assert_eq!(operator.text().await.unwrap(), "operator");
-            } else {
-                assert_eq!(operator.status(), StatusCode::UNAUTHORIZED);
-            }
+            assert_eq!(operator.status(), StatusCode::UNAUTHORIZED);
             task.abort();
         }
     }
