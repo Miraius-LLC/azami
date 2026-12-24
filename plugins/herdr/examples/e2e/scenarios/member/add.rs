@@ -48,7 +48,7 @@ async fn same_name(
             let mut lead = host.start_member(&world, first, "lead", &lead_pane).await?;
             let mut panes = Vec::new();
             for (name, provider) in [
-                ("first", first),
+                ("first", second),
                 ("second", second),
                 ("neighbor-first", second),
                 ("neighbor-second", first),

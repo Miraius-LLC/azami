@@ -21,7 +21,7 @@ pub(super) async fn run(
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             for (old, new) in [(*first, *second), (*second, *first)] {
-                let checked = replace(binary, peer, herdr, old, new).await;
+                let checked = replace(binary, peer, herdr, first, old, new).await;
                 if let Err(error) = &checked {
                     eprintln!("Agent replacement {} -> {}: {error}", old.name, new.name);
                 }
@@ -36,6 +36,7 @@ async fn replace(
     binary: &Path,
     peer: &Path,
     herdr: &Path,
+    coordinator: &Provider,
     old: &Provider,
     new: &Provider,
 ) -> Result<()> {
@@ -43,7 +44,7 @@ async fn replace(
     let host = Session::start(herdr, world.root(), world.deadline).await?;
     host.enable_worker(&world)?;
     world.start_worker().await?;
-    let mut windows = TeamPanes::start(&world, &host, "move", new, old).await?;
+    let mut windows = TeamPanes::start(&world, &host, "move", coordinator, old).await?;
     windows.await_windows().await?;
     let formed = windows
         .form_as("replacement", ["reviewer", "verifier"])

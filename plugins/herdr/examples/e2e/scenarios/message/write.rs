@@ -16,16 +16,16 @@ pub(super) async fn native_input(binary: &Path, peer: &Path, herdr: &Path) -> Re
     let (mut world, host) = Session::attach(herdr, World::start(binary, peer).await?).await?;
     let outcome = async {
         let providers = providers::available(world.agents())?;
-        let [sender, verifier, ..] = providers.as_slice() else {
+        let [sender, recipient] = providers.as_slice() else {
             return Err(io::Error::other("native input needs two substitute agents").into());
         };
         world.start_worker().await?;
         let mut windows = [
             sender.start(&world, "native-sender").await?,
-            sender
+            recipient
                 .start_with(&world, RECIPIENT, &[("AZAMI_E2E_CAPTURE_TERMINAL_INPUT", "1")])
                 .await?,
-            verifier.start(&world, "native-verifier").await?,
+            recipient.start(&world, "native-verifier").await?,
         ];
         let panes = host.invoke(&["pane", "list"]).await?;
         let recipient = panes["result"]["panes"]

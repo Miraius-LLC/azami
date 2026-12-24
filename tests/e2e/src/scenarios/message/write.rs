@@ -397,11 +397,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     };
 
     let available = providers::available(world.agents())?;
-    let lead_provider = available
-        .iter()
-        .find(|provider| provider.holds_turn())
-        .ok_or_else(|| std::io::Error::other("no fixture can hold a turn"))?;
-    let receiving_provider = super::receipt_provider(&available)?;
+    let [lead_provider, receiving_provider] = available.as_slice() else {
+        return Err(std::io::Error::other("Runner did not assign the Message seats").into());
+    };
     let (mut lead, turn) = lead_provider
         .start_with_held_turn(world, "lead", "Held turn:")
         .await?;

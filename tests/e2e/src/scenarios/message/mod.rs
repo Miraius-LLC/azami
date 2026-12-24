@@ -151,14 +151,6 @@ async fn basic(action: &str, world: &mut World) -> Result<()> {
     .await
 }
 
-fn receipt_provider<'a>(available: &[&'a Provider]) -> Result<&'a Provider> {
-    available
-        .iter()
-        .copied()
-        .find(|provider| provider.defers_receipts())
-        .ok_or_else(|| io::Error::other("no fixture can defer a Receipt").into())
-}
-
 async fn start_author_with_held_receipts(provider: &Provider, world: &World) -> Result<Member> {
     provider
         .start_with_held_receipts(world, "author", "Held receipt:")

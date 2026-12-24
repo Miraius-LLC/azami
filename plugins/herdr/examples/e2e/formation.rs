@@ -111,7 +111,7 @@ impl TeamPanes {
         )
         .await?;
         let second_member =
-            Window::start(world, host, first, &format!("{prefix}-c"), &second_member).await?;
+            Window::start(world, host, second, &format!("{prefix}-c"), &second_member).await?;
         Ok(Self {
             lead,
             members: [first_member, second_member],

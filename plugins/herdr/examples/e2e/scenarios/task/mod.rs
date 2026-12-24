@@ -21,7 +21,7 @@ pub(super) async fn run(
                 world.start_worker().await?;
                 let mut coordinator = lead.start(&world, "lead").await?;
                 let mut member = reviewer.start(&world, "reviewer").await?;
-                task::run(action, &world, lead, &mut coordinator, &mut member).await
+                task::run(action, &world, reviewer, &mut coordinator, &mut member).await
             }
             .await;
             let finish = Session::finish(host, world).await;

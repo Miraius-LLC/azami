@@ -95,7 +95,7 @@ impl Fixture {
         let mut windows = [
             sender.start(&world, "a").await?,
             receiver.start(&world, "b").await?,
-            sender.start(&world, "c").await?,
+            receiver.start(&world, "c").await?,
         ];
         let seated = SeatedTeam::create(&world, &mut windows, "departing").await?;
         Self::from_seated(world, windows, seated, neighbor).await
