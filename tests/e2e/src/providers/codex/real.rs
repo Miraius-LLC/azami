@@ -45,17 +45,20 @@ async fn respond(
             }
         }
     }
-    let latest: Vec<_> = input
-        .rev()
-        .find(|item| item["role"] == "user")
-        .into_iter()
+    let tool_results: Vec<_> = input
+        .clone()
+        .filter(|item| item["type"] == "function_call_output")
+        .filter_map(|item| item["call_id"].as_str())
+        .collect();
+    let user_text: Vec<_> = input
+        .filter(|item| item["role"] == "user")
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect();
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let item = match state.next(&latest).await {
+    let item = match state.next(&user_text, &tool_results).await {
         Some((marker, command)) => {
-            let item = responses::tool(&id, &command, 1000);
+            let item = responses::tool(&command.call_id, &command.command, 1000);
             if trace_tools {
                 trace_tool(&item, Some(&marker), None);
             }
@@ -306,4 +309,48 @@ pub fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn reply(state: &Arc<ModelState>, input: &[Value]) -> Value {
+        let response = respond(State(state.clone()), Json(json!({"input": input}))).await;
+        let body = axum::body::to_bytes(response.into_body(), 16_384)
+            .await
+            .unwrap();
+        std::str::from_utf8(&body)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .find(|event| event["type"] == "response.output_item.done")
+            .unwrap()["item"]
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn repeats_pending_instruction_when_a_notice_follows_it() {
+        let state = Arc::new(ModelState::default());
+        let marker = "Run the fixture CLI tool";
+        state.command(marker.into(), "fixture-command".into());
+        let user = |text| {
+            json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
+        };
+        let mut input = vec![user("Task"), user(marker)];
+        let first = reply(&state, &input).await;
+        assert_eq!(first["type"], "function_call");
+        input.push(user("Seat notice"));
+
+        let repeated = reply(&state, &input).await;
+        assert_eq!(repeated, first, "the same tool call must survive the notice");
+
+        input.push(json!({"type":"function_call_output", "call_id":"unrelated", "output":marker}));
+        assert_eq!(reply(&state, &input).await, first);
+        input.push(json!({"type":"function_call_output", "call_id":first["call_id"], "output":"done"}));
+        assert_eq!(reply(&state, &input).await["type"], "message");
+        input.pop();
+        assert_eq!(reply(&state, &input).await["type"], "message");
+    }
 }

@@ -7,7 +7,7 @@ pub use conversation::RealConversation;
 pub use terminal::TerminalConversation;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs, io,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -80,9 +80,15 @@ impl Control {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct ModelCommand {
+    pub call_id: String,
+    pub command: String,
+}
+
 #[derive(Default)]
 struct Commands {
-    commands: BTreeMap<String, String>,
+    commands: BTreeMap<String, ModelCommand>,
     hold: Option<(String, Arc<TurnHold>)>,
 }
 
@@ -95,18 +101,19 @@ pub struct TurnHold {
 #[derive(Default)]
 pub struct ModelState {
     commands: Mutex<Commands>,
-    seen: Mutex<Vec<String>>,
+    seen: Mutex<HashSet<String>>,
     pub input_changed: Notify,
 }
 
 impl ModelState {
     pub fn command(&self, marker: String, command: String) {
-        let previous = self
-            .commands
-            .lock()
-            .unwrap()
-            .commands
-            .insert(marker, command);
+        let previous = self.commands.lock().unwrap().commands.insert(
+            marker,
+            ModelCommand {
+                call_id: uuid::Uuid::new_v4().simple().to_string(),
+                command,
+            },
+        );
         assert!(previous.is_none(), "fixture prompt reused");
     }
 
@@ -130,11 +137,19 @@ impl ModelState {
             .any(|prompt| prompt.contains(body))
     }
 
-    pub(crate) async fn next(&self, user_text: &[&str]) -> Option<(String, String)> {
-        self.seen
-            .lock()
-            .unwrap()
-            .extend(user_text.iter().map(|text| (*text).to_owned()));
+    pub(crate) async fn next(
+        &self,
+        user_text: &[&str],
+        tool_results: &[&str],
+    ) -> Option<(String, ModelCommand)> {
+        {
+            let mut seen = self.seen.lock().unwrap();
+            for &text in user_text {
+                if !seen.contains(text) {
+                    seen.insert(text.to_owned());
+                }
+            }
+        }
         self.input_changed.notify_one();
         let (hold, command) = {
             let mut state = self.commands.lock().unwrap();
@@ -147,17 +162,16 @@ impl ModelState {
             } else {
                 None
             };
-            let marker = state
+            // A response may be discarded before its tool runs. Keep its call ID
+            // until the provider returns a result for that exact call.
+            state
                 .commands
-                .keys()
-                .find(|marker| user_text.iter().any(|text| text.contains(marker.as_str())))
-                .cloned();
-            let command = marker.and_then(|marker| {
-                state
-                    .commands
-                    .remove(&marker)
-                    .map(|command| (marker, command))
-            });
+                .retain(|_, command| !tool_results.contains(&command.call_id.as_str()));
+            let command = state
+                .commands
+                .iter()
+                .find(|(marker, _)| user_text.iter().any(|text| text.contains(marker.as_str())))
+                .map(|(marker, command)| (marker.clone(), command.clone()));
             (hold, command)
         };
         if let Some(hold) = hold {

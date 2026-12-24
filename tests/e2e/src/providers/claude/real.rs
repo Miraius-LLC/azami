@@ -23,28 +23,31 @@ async fn respond(
     State(state): State<Arc<ModelState>>,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
-    let latest: Vec<_> = body["messages"]
+    let user = body["messages"]
         .as_array()
         .into_iter()
         .flatten()
-        .rev()
-        .find(|item| item["role"] == "user")
-        .into_iter()
-        .flat_map(|item| text(&item["content"]))
+        .filter(|item| item["role"] == "user");
+    let tool_results: Vec<_> = user
+        .clone()
+        .flat_map(|item| item["content"].as_array().into_iter().flatten())
+        .filter(|part| part["type"] == "tool_result")
+        .filter_map(|part| part["tool_use_id"].as_str()?.strip_prefix("toolu_"))
         .collect();
-    let reply = if body["tools"]
+    let user_text: Vec<_> = if body["tools"]
         .as_array()
         .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "Bash"))
     {
-        state.next(&latest).await
+        user.flat_map(|item| text(&item["content"])).collect()
     } else {
-        None
+        Vec::new()
     };
+    let reply = state.next(&user_text, &tool_results).await;
     messages::response(
         &body["model"],
         reply
             .as_ref()
-            .map(|(name, command)| (name.as_str(), command.as_str())),
+            .map(|(_, command)| (command.call_id.as_str(), command.command.as_str())),
         "Fixture complete.",
     )
 }
@@ -211,6 +214,51 @@ pub(super) fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn reply(state: &Arc<ModelState>, history: &[Value]) -> Value {
+        let response = respond(
+            State(state.clone()),
+            Json(json!({"model": "fixture", "messages": history, "tools": [{"name": "Bash"}]})),
+        )
+        .await;
+        let body = axum::body::to_bytes(response.into_body(), 16_384)
+            .await
+            .unwrap();
+        std::str::from_utf8(&body)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str::<Value>(data).unwrap())
+            .find(|event| event["type"] == "content_block_start")
+            .unwrap()["content_block"]
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn repeats_pending_instruction_when_a_notice_follows_it() {
+        let state = Arc::new(ModelState::default());
+        let marker = "Run the fixture CLI tool";
+        state.command(marker.into(), "fixture-command".into());
+        let user = |text| json!({"role": "user", "content": text});
+        let mut history = vec![user("Task"), user(marker)];
+        let first = reply(&state, &history).await;
+        assert_eq!(first["type"], "tool_use");
+        history.push(json!({"role": "user", "content": [{"type": "text", "text": "Seat notice"}]}));
+
+        let repeated = reply(&state, &history).await;
+        assert_eq!(repeated, first, "the same tool call must survive the notice");
+
+        history.push(json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_unrelated", "content": marker}
+        ]}));
+        assert_eq!(reply(&state, &history).await, first);
+        history.push(json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": first["id"], "content": "done"}
+        ]}));
+        assert_eq!(reply(&state, &history).await["type"], "text");
+        history.pop();
+        assert_eq!(reply(&state, &history).await["type"], "text");
+    }
 
     #[test]
     fn native_peer_input_survives_without_counting_tool_output_or_unrelated_metadata()
