@@ -129,10 +129,12 @@ pub struct CoordinatorTeam {
 }
 
 #[derive(sqlx::FromRow)]
-struct NodeCoordinatorTeam {
-    node_id: String,
+struct NodeInventoryRow {
     #[sqlx(flatten)]
-    team: CoordinatorTeam,
+    entry: NodeInventoryEntry,
+    team_name: Option<String>,
+    run_id: Option<String>,
+    member_id: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -141,20 +143,12 @@ pub struct NodeInventoryPage {
     pub next: Option<String>,
 }
 
-async fn coordinator_teams(
-    connection: LedgerConnection<'_>,
-    nodes: &[&str],
-) -> Result<Vec<NodeCoordinatorTeam>, LedgerError> {
-    if nodes.is_empty() {
-        return Ok(Vec::new());
-    }
-    let nodes = serde_json::to_string(nodes).map_err(|_| LedgerError::InvalidCommand)?;
-    // The seat projection drops closed Teams. A rebind keeps its Role, so
-    // follow its recorded placement back to the Event that assigned the Role.
-    macro_rules! sql {
-        ($nodes:literal, $payload:literal, $start:literal) => {
-            concat!(
-                "WITH RECURSIVE placement(node_id, team_id, member_id, event_id) AS (
+// The seat projection drops closed Teams. A rebind keeps its Role, so
+// follow its recorded placement back to the Event that assigned the Role.
+macro_rules! coordinator_teams_sql {
+    ($prefix:expr, $nodes:literal, $payload:literal, $start:literal, $select:literal) => {
+        concat!(
+            "WITH RECURSIVE ", $prefix, " placement(node_id, team_id, member_id, event_id) AS (
                     SELECT node_id, team_id, member_id, placement_event_id
                     FROM azami_delivery_seats WHERE node_id IN (", $nodes, ")
                     UNION
@@ -163,48 +157,65 @@ async fn coordinator_teams(
                     FROM placement p JOIN azami_ledger_events e
                       ON e.run_id = p.team_id AND e.event_id = p.event_id
                     WHERE e.event_type = 'member_rebound'
-                )
-                SELECT p.node_id, names.name AS team_name, p.team_id AS run_id, p.member_id
-                FROM placement p
-                JOIN azami_ledger_events e ON e.run_id = p.team_id AND e.event_id = p.event_id
-                JOIN azami_ledger_events started ON started.run_id = p.team_id
-                  AND started.event_type IN ('run_started', 'run_started_with_communication', 'run_started_with_name')
-                LEFT JOIN azami_active_team_names names ON names.run_id = p.team_id
-                WHERE CASE e.event_type
-                    WHEN 'member_seated_with_actor' THEN ", $payload, " -> 'member_seated_with_actor' ->> 'role'
-                    WHEN 'member_reseated' THEN ", $payload, " -> 'member_reseated' ->> 'destination'
-                    WHEN 'member_transferred' THEN ", $payload, " -> 'member_transferred' ->> 'role'
-                END = COALESCE(
-                    ", $start, " -> 'run_started_with_communication' -> 'start',
-                    ", $start, " -> 'start'
-                ) -> 'definition' ->> 'coordinator'
-                ORDER BY p.node_id, names.name, p.team_id"
-            )
-        };
-    }
-    match connection {
-        LedgerConnection::Sqlite(connection) => {
-            sqlx::query_as(sql!(
-                "SELECT value FROM json_each($1)",
-                "e.transition",
-                "started.transition"
-            ))
-            .bind(nodes)
-            .fetch_all(connection)
-            .await
-        }
-        LedgerConnection::Postgres(connection) => {
-            sqlx::query_as(sql!(
-                "SELECT value FROM jsonb_array_elements_text(CAST($1 AS jsonb))",
-                "CAST(e.transition AS jsonb)",
-                "CAST(started.transition AS jsonb)"
-            ))
-            .bind(nodes)
-            .fetch_all(connection)
-            .await
-        }
-    }
-    .map_err(|_| LedgerError::Read)
+                ), coordinator_teams AS (
+                    SELECT p.node_id, names.name AS team_name, p.team_id AS run_id, p.member_id
+                    FROM placement p
+                    JOIN azami_ledger_events e ON e.run_id = p.team_id AND e.event_id = p.event_id
+                    JOIN azami_ledger_events started ON started.run_id = p.team_id
+                      AND started.event_type IN ('run_started', 'run_started_with_communication', 'run_started_with_name')
+                    LEFT JOIN azami_active_team_names names ON names.run_id = p.team_id
+                    WHERE CASE e.event_type
+                        WHEN 'member_seated_with_actor' THEN ", $payload, " -> 'member_seated_with_actor' ->> 'role'
+                        WHEN 'member_reseated' THEN ", $payload, " -> 'member_reseated' ->> 'destination'
+                        WHEN 'member_transferred' THEN ", $payload, " -> 'member_transferred' ->> 'role'
+                    END = COALESCE(
+                        ", $start, " -> 'run_started_with_communication' -> 'start',
+                        ", $start, " -> 'start'
+                    ) -> 'definition' ->> 'coordinator'
+                ) ", $select
+        )
+    };
+}
+
+macro_rules! inventory_sql {
+    ($payload:literal, $start:literal) => {
+        coordinator_teams_sql!(
+            "inventory AS (
+                SELECT kind, id, state, expires_at_ms, display_name FROM (
+                    SELECT 'node' AS kind, node_id AS id, 'active' AS state,
+                           CAST(NULL AS BIGINT) AS expires_at_ms, display_name
+                    FROM azami_worker_registrations
+                    WHERE origin = $1 AND worker_digest IS NOT NULL AND NOT revoked
+                    UNION ALL
+                    SELECT 'request' AS kind, id,
+                           CASE state WHEN 1 THEN 'pending' ELSE 'approved' END,
+                           expires_at_ms, CAST(NULL AS TEXT) AS display_name
+                    FROM azami_enrollment_attempts
+                    WHERE origin = $1 AND state IN (1, 2) AND expires_at_ms > $3
+                ) candidates
+                WHERE (kind || id) > $2 ORDER BY (kind || id) LIMIT $4
+            ),",
+            "SELECT id FROM inventory WHERE kind = 'node'",
+            $payload,
+            $start,
+            "SELECT inventory.*, teams.team_name, teams.run_id, teams.member_id
+             FROM inventory LEFT JOIN coordinator_teams teams
+               ON inventory.kind = 'node' AND inventory.id = teams.node_id
+             ORDER BY (inventory.kind || inventory.id), teams.team_name, teams.run_id"
+        )
+    };
+}
+
+macro_rules! revoked_node_teams_sql {
+    ($payload:literal, $start:literal) => {
+        coordinator_teams_sql!(
+            "",
+            "$1",
+            $payload,
+            $start,
+            "SELECT team_name, run_id, member_id FROM coordinator_teams ORDER BY team_name, run_id"
+        )
+    };
 }
 
 impl std::fmt::Display for WorkerRegistryError {
@@ -233,48 +244,61 @@ impl Storage {
         after: &str,
     ) -> Result<NodeInventoryPage, LedgerError> {
         const PAGE_SIZE: usize = 24;
-        const SQL: &str = "SELECT kind, id, state, expires_at_ms, display_name FROM (
-            SELECT 'node' AS kind, node_id AS id, 'active' AS state,
-                   CAST(NULL AS BIGINT) AS expires_at_ms, display_name
-            FROM azami_worker_registrations
-            WHERE origin = $1 AND worker_digest IS NOT NULL AND NOT revoked
-            UNION ALL
-            SELECT 'request' AS kind, id,
-                   CASE state WHEN 1 THEN 'pending' ELSE 'approved' END,
-                   expires_at_ms, CAST(NULL AS TEXT) AS display_name
-            FROM azami_enrollment_attempts
-            WHERE origin = $1 AND state IN (1, 2) AND expires_at_ms > $3
-        ) inventory
-        WHERE (kind || id) > $2 ORDER BY (kind || id) LIMIT $4";
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
             let now = tx.database_time_ms().await?;
-            let mut entries =
-                query_worker_connection!(tx.connection(), |connection| sqlx::query_as::<
-                    _,
-                    NodeInventoryEntry,
-                >(SQL)
-                .bind(origin)
-                .bind(after)
-                .bind(now)
-                .bind(i64::try_from(PAGE_SIZE + 1).unwrap())
-                .fetch_all(connection))
-                .map_err(|_| LedgerError::Read)?;
+            macro_rules! read {
+                ($connection:ident, $sql:expr) => {
+                    sqlx::query_as::<_, NodeInventoryRow>($sql)
+                        .bind(origin)
+                        .bind(after)
+                        .bind(now)
+                        .bind(i64::try_from(PAGE_SIZE + 1).unwrap())
+                        .fetch_all($connection)
+                        .await
+                };
+            }
+            let rows = match tx.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    read!(
+                        connection,
+                        inventory_sql!("e.transition", "started.transition")
+                    )
+                }
+                LedgerConnection::Postgres(connection) => read!(
+                    connection,
+                    inventory_sql!(
+                        "CAST(e.transition AS jsonb)",
+                        "CAST(started.transition AS jsonb)"
+                    )
+                ),
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let mut entries: Vec<NodeInventoryEntry> = Vec::new();
+            for row in rows {
+                if entries
+                    .last()
+                    .is_none_or(|last| last.kind != row.entry.kind || last.id != row.entry.id)
+                {
+                    entries.push(row.entry);
+                }
+                if let (Some(run_id), Some(member_id)) = (row.run_id, row.member_id) {
+                    entries
+                        .last_mut()
+                        .expect("current inventory entry")
+                        .coordinator_teams
+                        .push(CoordinatorTeam {
+                            team_name: row.team_name,
+                            run_id,
+                            member_id,
+                        });
+                }
+            }
             let next = (entries.len() > PAGE_SIZE).then(|| {
                 entries.truncate(PAGE_SIZE);
                 let last = &entries[PAGE_SIZE - 1];
                 format!("{}{}", last.kind, last.id)
             });
-            let nodes = entries
-                .iter()
-                .filter(|entry| entry.kind == "node")
-                .map(|entry| entry.id.as_str())
-                .collect::<Vec<_>>();
-            for row in coordinator_teams(tx.connection(), &nodes).await? {
-                if let Some(entry) = entries.iter_mut().find(|entry| entry.id == row.node_id) {
-                    entry.coordinator_teams.push(row.team);
-                }
-            }
             Ok(NodeInventoryPage { entries, next })
         }
         .await;
@@ -420,11 +444,15 @@ impl Storage {
             crate::code_enrollment::db::cancel_worker_replacements(&mut transaction, node_id)
                 .await?;
             let teams = if bootstrap.is_some() {
-                coordinator_teams(transaction.connection(), &[node_id])
-                    .await?
-                    .into_iter()
-                    .map(|row| row.team)
-                    .collect()
+                match transaction.connection() {
+                    LedgerConnection::Sqlite(connection) => sqlx::query_as(
+                        revoked_node_teams_sql!("e.transition", "started.transition"))
+                        .bind(node_id).fetch_all(connection).await,
+                    LedgerConnection::Postgres(connection) => sqlx::query_as(
+                        revoked_node_teams_sql!("CAST(e.transition AS jsonb)", "CAST(started.transition AS jsonb)"))
+                        .bind(node_id).fetch_all(connection).await,
+                }
+                .map_err(|_| LedgerError::Read)?
             } else {
                 Vec::new()
             };

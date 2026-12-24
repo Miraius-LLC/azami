@@ -7905,6 +7905,14 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
             Client::new(&fixture.origin, 4_000, Credential::Worker(credential)).unwrap(),
         )
     };
+    let worker_config = fixture.directory.path().join("config/azami/worker.toml");
+    if revoke_source {
+        std::fs::write(
+            &worker_config,
+            "[worker]\ndisplay_name = 'retired-workstation'\n",
+        )
+        .unwrap();
+    }
     register_worker(&fixture).await;
     let old_client = worker_credential();
     let old_launch =
@@ -7960,6 +7968,13 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     .await;
     let message = sent["result"]["message_id"].as_str().unwrap();
     stop(&mut source).await;
+    if revoke_source {
+        std::fs::write(
+            &worker_config,
+            "[worker]\ndisplay_name = 'replacement-workstation'\n",
+        )
+        .unwrap();
+    }
     register_worker(&fixture).await;
     std::fs::write(
         fixture.socket.with_file_name("fixture-leader-session"),
@@ -7997,26 +8012,46 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     assert_eq!(error["code"], "coordinator_recovery_ineligible");
     assert_eq!(history(&storage).await, before);
 
-    if revoke_source {
+    let recovery = if revoke_source {
         let config = fixture.directory.path().join("server.toml");
+        let config = config.to_str().unwrap();
+        let (status, inventory) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &["server", "--config", config, "node", "list"],
+                None,
+                false,
+            )
+            .await;
+        assert!(status.success(), "{inventory}");
+        let node = inventory["result"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["display_name"] == "retired-workstation")
+            .unwrap();
+        let node_id = node["id"].as_str().unwrap();
+        assert_eq!(node_id, source_node);
+        let [team] = node["coordinator_teams"].as_array().unwrap().as_slice() else {
+            panic!("expected one coordinator seat: {node}");
+        };
+        assert_eq!(team["team_name"], "entry-compat");
         let (status, result) = fixture
             .invoke_from(
                 binary,
                 PANE,
-                &[
-                    "server",
-                    "--config",
-                    config.to_str().unwrap(),
-                    "node",
-                    "delete",
-                    &source_node,
-                ],
+                &["server", "--config", config, "node", "delete", node_id],
                 None,
                 false,
             )
             .await;
         assert!(status.success(), "{result}");
         assert_eq!(result["result"]["status"], "confirmed");
+        assert_eq!(
+            result["result"]["coordinator_teams"],
+            node["coordinator_teams"]
+        );
         assert!(
             old_client
                 .connect_observing_worker(WorkerHandshake::default())
@@ -8024,6 +8059,13 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
                 .is_err()
         );
         assert_eq!(history(&storage).await, before);
+        let [next] = result["next_commands"].as_array().unwrap().as_slice() else {
+            panic!("expected one recovery command: {result}");
+        };
+        Some((
+            next.as_str().unwrap().to_owned(),
+            team["run_id"].as_str().unwrap().to_owned(),
+        ))
     } else {
         let source = old_client
             .connect_observing_worker(WorkerHandshake {
@@ -8082,7 +8124,8 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
         let mut ended = source_panes;
         ended.retain(|pane| pane.pane_id != PANE);
         publish(4, ended).await;
-    }
+        None
+    };
     let request = MoveCoordinatorRequest {
         team_id: TEAM.into(),
         member_id: "leader".into(),
@@ -8104,7 +8147,34 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     assert!(old_client.move_coordinator(request.clone()).await.is_err());
     assert_eq!(history(&storage).await, before);
 
-    let (status, result) = invoke().await;
+    let (status, result) = if let Some((next, _)) = &recovery {
+        let mut shell = fixture.member_command(Path::new("/bin/sh"), PANE);
+        let script =
+            format!("binary=$1\nazami() {{ \"$binary\" --lang en --json \"$@\"; }}\n{next}");
+        let output = timeout(
+            Duration::from_secs(10),
+            shell
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .args(["-c", &script, "recovery-fixture"])
+                .arg(binary)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            output.status,
+            serde_json::from_slice(&output.stdout).unwrap(),
+        )
+    } else {
+        invoke().await
+    };
     assert!(status.success(), "{result}");
     assert_eq!(result["result"]["restored"]["member"], "leader");
     let stored = history(&storage).await;
@@ -8150,22 +8220,23 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     )
     .await;
     assert_eq!(inbox["result"]["messages"][0]["body"], MESSAGE_BODY);
-    if revoke_source {
+    if let Some((_, run_id)) = &recovery {
         successful_member(
             &fixture,
             binary,
             PANE,
-            &["task", "close", "task:matrix-task", "--team", TEAM],
+            &["task", "close", "task:matrix-task", "--team", run_id],
             None,
         )
         .await;
-        successful_member(&fixture, binary, PANE, &["team", "close", TEAM], None).await;
+        successful_member(&fixture, binary, PANE, &["team", "close", run_id], None).await;
         assert!(
             history(&storage)
                 .await
                 .iter()
                 .any(|event| matches!(event.entry.event.transition, RunTransition::End))
         );
+        successful_member(&fixture, binary, PANE, &["team", "show", run_id], None).await;
     }
     stop(&mut destination).await;
     stop(&mut fixture.server).await;

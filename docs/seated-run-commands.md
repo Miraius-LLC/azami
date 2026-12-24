@@ -178,10 +178,11 @@ ended.
 
 If the old machine was lost permanently:
 
-1. On the Server host, run `azami server node delete OLD-NODE` with the
-   immutable Node ID. This revokes the old machine's credential.
-2. In a verified window on another registered Node, run
-   `azami member move COORDINATOR --team TEAM-ID`. The Server checks the
+1. On the Server host, run `azami server node list` to find the old Node and
+   the Teams it coordinates. Run `azami server node delete OLD-NODE` with the
+   immutable Node ID to revoke its credential.
+2. In a verified window on another registered Node, run the
+   `azami member move` command printed for the affected Team. The Server checks the
    old Node's explicit revocation in the transaction that moves the seat.
    A disconnected Node or a missing observation alone is insufficient.
 3. As the restored coordinator, close reported Tasks with
