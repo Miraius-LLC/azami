@@ -18,7 +18,17 @@ SHALL continue to require the reviewed seating revision.
 
 - **WHEN** a new addition selects a current Node, pane, and window ID held by another Member of the Team
 - **THEN** the Server refuses the addition whether the reviewed revision is current or stale
-- **AND** the CLI and Picker identify the current Member and show how to delete that seat
+- **AND** the CLI and Picker identify the current Member and explain how to move the seat with its Tasks, or finish its Tasks and vacate a non-coordinator seat
+
+#### Scenario: Moving a Member to a different Role in the same conversation
+
+- **WHEN** a Role move preserves the Member's binding
+- **THEN** the same writer preserves its recorded window, or records a missing window from a verified observation of the original conversation
+
+#### Scenario: The same seating plan vacates a conflicting seat
+
+- **WHEN** a validated plan removes a seat and adds a new Member to the window it frees
+- **THEN** that departing seat does not prevent the addition
 
 #### Scenario: A pane ID was reused for a different window
 

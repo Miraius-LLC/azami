@@ -1418,6 +1418,7 @@ fn start_fake_herdr_with_reviewer_and_process(
 ) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
+    let successor_identity = socket.with_file_name("fixture-successor-session");
     let reviewer_hidden = socket.with_file_name("fixture-review-hidden");
     let observe_reviewer = socket.with_file_name("fixture-observe-review-process");
     let leader_session = socket.with_file_name("fixture-leader-session");
@@ -1427,6 +1428,7 @@ fn start_fake_herdr_with_reviewer_and_process(
         while let Ok((stream, _)) = listener.accept().await {
             let mut foreground = foreground.clone();
             let destination_session = destination_session.clone();
+            let successor_identity = successor_identity.clone();
             let reviewer_hidden = reviewer_hidden.clone();
             let observe_reviewer = observe_reviewer.clone();
             let leader_session = leader_session.clone();
@@ -1465,11 +1467,15 @@ fn start_fake_herdr_with_reviewer_and_process(
                         } else {
                             "team-workspace"
                         };
-                        let successor_session = if rebind_fixture {
-                            "replacement-successor-session"
-                        } else {
-                            "successor-session"
-                        };
+                        let successor_session = std::fs::read_to_string(&successor_identity)
+                            .unwrap_or_else(|_| {
+                                if rebind_fixture {
+                                    "replacement-successor-session"
+                                } else {
+                                    "successor-session"
+                                }
+                                .into()
+                            });
                         let mut panes = vec![
                             serde_json::json!({"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"workspace_id":"team-workspace","agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))}),
                             serde_json::json!({"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":review_workspace,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
@@ -12427,4 +12433,150 @@ async fn measure_codex_queue_capability() {
             "fixture received an extra input"
         );
     }
+}
+
+#[tokio::test]
+async fn sqlite_seating_window_guidance_recovers_the_conflict() {
+    check_seating_window_guidance(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_seating_window_guidance_recovers_the_conflict() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_seating_window_guidance(Some(database.url())).await;
+}
+
+async fn check_seating_window_guidance(database: Option<&str>) {
+    use azami_formation::{MemberId, Run, RunId, TaskId};
+
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start_with_reader_lifetime(binary, false, database, true, None).await;
+    std::fs::write(fixture.socket.with_file_name("native-delivery-windows"), "").unwrap();
+    let herdr = start_fake_herdr(&fixture.socket);
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let store = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let run = RunId(TEAM.into());
+    let add = |role| ["member", "add", "--new-role", role, "--team", TEAM];
+    let first = successful_member(&fixture, binary, PANE, &add("docs@successor"), None).await;
+    let member = first["result"]["added"][0]["member_id"].as_str().unwrap();
+    let task = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "create",
+            "--team",
+            TEAM,
+            member,
+            "--summary",
+            "Read the fixture",
+            "--acceptance",
+            "Give the fixture result",
+            "--command-id",
+            "window-recovery",
+        ],
+        None,
+    )
+    .await;
+    let task = task["result"]["task_id"]
+        .as_str()
+        .expect("recorded Task ID");
+
+    let old = &store.direct_seats_for_team(&run).await.unwrap()[member];
+    assert!(old.2.is_some(), "the existing seat must record its window");
+    std::fs::write(
+        fixture.socket.with_file_name("fixture-successor-session"),
+        "new-successor",
+    )
+    .unwrap();
+    let operator =
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            if view.panes.iter().any(|row| {
+                row.pane.pane_id == SUCCESSOR_PANE
+                    && row.binding_revision.is_some()
+                    && row.pane.session.session_id.contains("new-successor")
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (exit, blocked) = fixture
+        .invoke_from(binary, PANE, &add("extra@successor"), None, false)
+        .await;
+    assert_eq!(exit.code(), Some(5), "{blocked}");
+    assert_eq!(blocked["code"], "seating_window_occupied");
+    assert!(blocked["message"].as_str().unwrap().contains(member));
+    let guidance = |index: usize| {
+        blocked["next_commands"][index]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .skip(1)
+            .map(|word| {
+                if word == "WINDOW" {
+                    SUCCESSOR_PANE
+                } else {
+                    word.trim_matches('\'')
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let delete = guidance(1);
+    let (exit, with_open_task) = fixture
+        .invoke_from(binary, PANE, &delete, None, false)
+        .await;
+    assert!(!exit.success(), "{with_open_task}");
+    assert_eq!(with_open_task["code"], "member_has_open_tasks");
+    successful_member(&fixture, binary, PANE, &guidance(0), None).await;
+    let moved = Run::replay(
+        &history(&store)
+            .await
+            .into_iter()
+            .map(|row| row.entry.event)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let id = MemberId(member.into());
+    assert!(
+        moved
+            .seat_binding(&id)
+            .unwrap()
+            .session_id
+            .contains("new-successor")
+    );
+    assert_eq!(moved.open_tasks_for(&id), [&TaskId(task.into())]);
+
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "cancel",
+            task,
+            "--team",
+            TEAM,
+            "--reason",
+            "Release the seat",
+        ],
+        None,
+    )
+    .await;
+    successful_member(&fixture, binary, PANE, &delete, None).await;
+    successful_member(&fixture, binary, PANE, &add("extra@successor"), None).await;
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }

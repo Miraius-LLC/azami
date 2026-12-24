@@ -1,6 +1,6 @@
 //! Transaction preconditions and envelope checks for seating batches.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -246,44 +246,83 @@ pub(super) async fn validate_seating(
     }) {
         return Err(LedgerError::ReservedMemberId);
     }
-    let mut added_windows = HashMap::new();
+    let removed: HashSet<_> = entries
+        .iter()
+        .filter_map(|entry| match &entry.event.transition {
+            RunTransition::ChangeSeat(
+                SeatingChange::Vacate { member, .. }
+                | SeatingChange::Transfer {
+                    outgoing: member, ..
+                },
+            ) => Some(member.0.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut seating_windows = HashMap::new();
     let mut occupied = None;
     for entry in entries {
         let RunTransition::ChangeSeat(change) = &entry.event.transition else {
             continue;
         };
-        let Some(binding) = change.target_binding() else {
+        let Some((_, member, binding)) = change.placement() else {
             continue;
         };
-        let window = (preconditions.binding_window)(binding)?;
-        if let SeatingChange::Add { member, .. } = change
-            && let Some(window) = window
+        let observed = (preconditions.binding_window)(binding)?;
+        if !matches!(
+            change,
+            SeatingChange::Add { .. } | SeatingChange::Reseat { .. }
+        ) {
+            continue;
+        }
+        if let Some(run) = current
+            && occupied.is_none()
+            && (observed.is_some() || matches!(change, SeatingChange::Reseat { .. }))
         {
-            if let Some(run) = current {
-                if occupied.is_none() {
-                    occupied = Some(
-                        super::enrolled_seats::current_team_seats(&mut transaction.0, run.id())
-                            .await?,
-                    );
-                }
-                if let Some(seat) = occupied.as_deref().unwrap_or_default().iter().find(|seat| {
-                    seat.member_id != member.0
+            occupied = Some(
+                super::enrolled_seats::current_team_seats(&mut transaction.0, run.id()).await?,
+            );
+        }
+        let seats = occupied.as_deref().unwrap_or_default();
+        if let (SeatingChange::Add { .. }, Some(run), Some(window)) = (change, current, &observed)
+            && let Some(seat) = seats.iter().find(|seat| {
+                seat.member_id != member.0
+                    && !removed.contains(seat.member_id.as_str())
+                    && seat.node_id == binding.node_id
+                    && seat.pane_id == binding.pane_id
+                    && seat.window_id.as_deref() == Some(window.id.as_str())
+            })
+        {
+            return Err(LedgerError::SeatingWindowOccupied {
+                member: seat.member_id.clone(),
+                team: run.id().clone(),
+            });
+        }
+        // A Role move leaves the binding intact. Carry its durable window across
+        // the projection update. A newly verified window can fill a missing one.
+        let previous = if matches!(change, SeatingChange::Reseat { .. }) {
+            seats
+                .iter()
+                .find(|seat| {
+                    seat.member_id == member.0
                         && seat.node_id == binding.node_id
                         && seat.pane_id == binding.pane_id
-                        && seat.window_id.as_deref() == Some(window.id.as_str())
-                }) {
-                    return Err(LedgerError::SeatingWindowOccupied {
-                        member: seat.member_id.clone(),
-                        team: run.id().clone(),
-                    });
-                }
-            }
-            if window.unique && !binding.awaiting_session() {
-                added_windows.insert(entry.event_id.clone(), window.id);
-            }
+                        && seat.session_id == binding.session_id
+                })
+                .and_then(|seat| seat.window_id.clone())
+        } else {
+            None
+        };
+        if !binding.awaiting_session()
+            && let Some(window) = previous.or_else(|| {
+                observed
+                    .filter(|window| window.unique)
+                    .map(|window| window.id)
+            })
+        {
+            seating_windows.insert(entry.event_id.clone(), window);
         }
     }
-    Ok(added_windows)
+    Ok(seating_windows)
 }
 
 pub(super) fn same_seating_actor(

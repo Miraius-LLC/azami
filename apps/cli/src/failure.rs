@@ -227,6 +227,7 @@ pub enum Failure {
     },
     SeatingWindowOccupied {
         member: String,
+        move_command: String,
         delete_command: String,
     },
     TaskInputUnresolved {
@@ -832,6 +833,11 @@ impl Failure {
             },
             next_commands: match self {
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
+                Self::SeatingWindowOccupied {
+                    move_command,
+                    delete_command,
+                    ..
+                } => vec![move_command, delete_command],
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }

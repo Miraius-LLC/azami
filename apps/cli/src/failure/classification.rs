@@ -199,8 +199,8 @@ impl Failure {
                     run_guidance(*error, action, "azami task list --help")
                 })
             }
-            Self::SeatingWindowOccupied { delete_command, .. } => {
-                ("seating_window_occupied", false, delete_command.as_str(), 5)
+            Self::SeatingWindowOccupied { move_command, .. } => {
+                ("seating_window_occupied", false, move_command.as_str(), 5)
             }
             Self::TaskInputUnresolved {
                 inspect_command,
