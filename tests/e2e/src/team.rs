@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::Member;
-use crate::{Result, counts::TEAM_WINDOWS};
+use crate::{Result, counts::TEAM_WINDOWS, trace::Signal};
 
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
@@ -210,25 +210,42 @@ async fn membership<C: Conversation>(
             placements.insert((node, pane)),
             "two Members share one seat",
         )?;
-        let identity = seat
-            .conversation
-            .invoke(&["member", "show", "--team", team], None)
-            .await?;
-        let context = scoped_context(&identity, team)?;
-        let current = one(
-            self::rows(&context["result"]["member_overview"]["members"])?,
-            "member_id",
-            seat.id,
-        )?;
         check(
-            context["actor"]["member_id"] == seat.id
-                && row["role_id"] == seat.role
-                && current["role_id"] == seat.role
-                && current["seat"]["node_id"] == node
-                && current["seat"]["pane_id"] == pane,
-            "the expected Member and Role were not verified in their conversation",
+            row["role_id"] == seat.role,
+            "unexpected recorded Member Role",
         )?;
+        verify_seated_conversation(seat.conversation, team, seat.id, seat.role, node, pane).await?;
     }
+    Ok(())
+}
+
+/// Use the conversation itself to prove that the expected seat is usable.
+pub async fn verify_seated_conversation(
+    conversation: &mut impl Conversation,
+    team: &str,
+    member: &str,
+    role: &str,
+    node: &str,
+    pane: &str,
+) -> Result<()> {
+    let identity_visible = Signal::begin("Member identity in the seated conversation");
+    let identity = conversation
+        .invoke(&["member", "show", "--team", team], None)
+        .await?;
+    let context = scoped_context(&identity, team)?;
+    let current = one(
+        rows(&context["result"]["member_overview"]["members"])?,
+        "member_id",
+        member,
+    )?;
+    check(
+        context["actor"]["member_id"] == member
+            && current["role_id"] == role
+            && current["seat"]["node_id"] == node
+            && current["seat"]["pane_id"] == pane,
+        "the expected Member and Role were not verified in their conversation",
+    )?;
+    identity_visible.seen("Member, Role and placement match the public Team status");
     Ok(())
 }
 
@@ -385,6 +402,7 @@ async fn outcome(
     // receipt. Observe the public status within one deadline for all sends.
     let deadline = Instant::now() + Duration::from_secs(8);
     for (from, to, message) in messages {
+        let receipt = Signal::begin("public Message receipt");
         timeout_at(deadline, async {
             loop {
                 let sent = seats[*from]
@@ -399,15 +417,22 @@ async fn outcome(
                     "the sender could not see the expected Message and its recipient",
                 )?;
                 match field(row, "delivery_stage")? {
-                    "handed_off" | "started" => return Result::Ok(()),
+                    "handed_off" | "started" => {
+                        receipt.seen("sender sees delivery confirmation");
+                        return Result::Ok(());
+                    }
                     "waiting" | "awaiting_confirmation" => tokio::task::yield_now().await,
                     stage => return Err(io::Error::other(format!("sender sees delivery {stage}")).into()),
                 }
             }
         })
         .await
-        .map_err(|_| io::Error::other("sender's Message is still waiting after the recipient read it"))??;
+        .map_err(|_| {
+            receipt.missing();
+            io::Error::other("sender's Message is still waiting after the recipient read it")
+        })??;
     }
+    let receipt = Signal::begin("public Task receipt");
     let history = seats[0]
         .conversation
         .invoke(&["task", "list", "--all", "--team", team], None)
@@ -427,7 +452,9 @@ async fn outcome(
                 )
             }),
         "sender cannot see a confirmed Task delivery",
-    )
+    )?;
+    receipt.seen("sender sees the Task receipt");
+    Ok(())
 }
 
 async fn separation<C: Conversation>(
@@ -535,12 +562,38 @@ fn check(condition: bool, detail: &str) -> Result<()> {
     if condition {
         Ok(())
     } else {
+        Signal::begin("working Team contract").product_failed(detail);
         Err(io::Error::other(detail).into())
     }
 }
 
 fn step<T>(stage: &str, result: Result<T>) -> Result<T> {
     result.map_err(|error| io::Error::other(format!("Team liveness / {stage}: {error}")).into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn wait_for_conversation_input(
+    deadline: Instant,
+    observed: impl Fn() -> Result<bool>,
+    mut changed: impl AsyncFnMut() -> Result<()>,
+    missing: impl FnOnce() -> io::Error,
+) -> Result<()> {
+    let signal = Signal::begin("complete conversation input");
+    let result = timeout_at(deadline, async {
+        while !observed()? {
+            changed().await?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| missing().into())
+    .and_then(|received| received);
+    if result.is_ok() {
+        signal.seen("matching input recorded");
+    } else {
+        signal.missing();
+    }
+    result
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]

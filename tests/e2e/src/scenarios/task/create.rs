@@ -48,8 +48,8 @@ pub async fn run(
     let row = list::entry(&listed, id)?;
     assert_eq!(row["assignee_member_id"], team.reviewer, "{row}");
     // The original payload still appears only once after replaying the write.
-    assert!(reviewer.has_input_line(summary)?);
-    assert!(!lead.has_input_line(summary)?);
+    assert!(crate::providers::has_task_input(reviewer, id, summary)?);
+    assert!(!crate::providers::has_task_input(lead, id, summary)?);
     Ok(())
 }
 

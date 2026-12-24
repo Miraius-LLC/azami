@@ -3,8 +3,14 @@
 use azami_e2e::{Member, Result, World, providers::Provider};
 use serde_json::{Value, json};
 use std::{
-    env, fs, io,
-    os::unix::fs::{FileTypeExt, PermissionsExt as _},
+    env,
+    ffi::OsStr,
+    fs, io,
+    io::Write as _,
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{FileTypeExt, PermissionsExt as _},
+    },
     path::{Path, PathBuf},
     process::Stdio,
     rc::Rc,
@@ -208,29 +214,38 @@ impl Session {
 
     pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
         let command = command.as_std();
-        let mut arguments = vec![
-            "pane".into(),
-            "run".into(),
-            pane.into(),
-            "/usr/bin/env".into(),
-            "-i".into(),
-            format!("HERDR_PANE_ID={pane}").into(),
-            format!("HERDR_SOCKET_PATH={}", self.socket().display()).into(),
-        ];
-        arguments.extend(command.get_envs().filter_map(|(name, value)| {
-            value.map(|value| {
-                let mut pair = name.to_owned();
-                pair.push("=");
-                pair.push(value);
-                pair
-            })
-        }));
-        arguments.push(command.get_program().to_owned());
-        arguments.extend(command.get_args().map(ToOwned::to_owned));
+        // The host joins pane-run arguments into shell text. Put the command
+        // in a fixture file so the shell sees one quoted word per argument.
+        let mut launcher = tempfile::Builder::new()
+            .prefix("pane-launch-")
+            .tempfile_in(&self.root)?;
+        write!(launcher, "exec /usr/bin/env -i")?;
+        write_shell_word(&mut launcher, OsStr::new(&format!("HERDR_PANE_ID={pane}")))?;
+        write_shell_word(
+            &mut launcher,
+            OsStr::new(&format!("HERDR_SOCKET_PATH={}", self.socket().display())),
+        )?;
+        for (name, value) in command.get_envs() {
+            if let Some(value) = value {
+                let mut entry = name.to_owned();
+                entry.push("=");
+                entry.push(value);
+                write_shell_word(&mut launcher, &entry)?;
+            }
+        }
+        write_shell_word(&mut launcher, command.get_program())?;
+        for argument in command.get_args() {
+            write_shell_word(&mut launcher, argument)?;
+        }
+        writeln!(launcher)?;
+        let (_, script) = launcher.keep()?;
+        let mut launch = b"/bin/sh".to_vec();
+        write_shell_word(&mut launch, script.as_os_str())?;
+        let launch = String::from_utf8(launch)?;
         let output = timeout_at(
             self.deadline,
             command_at(&self.root, &self.executable)
-                .args(arguments)
+                .args(["pane", "run", pane, &launch])
                 .output(),
         )
         .await??;
@@ -329,6 +344,18 @@ impl Session {
             timeout_at(self.deadline, sleep(Duration::from_millis(20))).await?;
         }
     }
+}
+
+fn write_shell_word(mut output: impl io::Write, word: &OsStr) -> io::Result<()> {
+    output.write_all(b" '")?;
+    for byte in word.as_bytes() {
+        if *byte == b'\'' {
+            output.write_all(b"'\\''")?;
+        } else {
+            output.write_all(std::slice::from_ref(byte))?;
+        }
+    }
+    output.write_all(b"'")
 }
 
 fn command_at(root: &Path, executable: &Path) -> Command {
