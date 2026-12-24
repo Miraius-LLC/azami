@@ -185,6 +185,12 @@ told once with the reason.
 - **THEN** a prior offer can be submitted in the restored window only when existing evidence confirms that no input reached the old window
 - **AND** if the old offer remains unconfirmed, the sender receives the existing outcome-unknown notice and the Message body is not submitted again
 - **AND** genuine late evidence remains associated with the original offer
+- **AND** a late handoff acknowledgment with the original live offer reference can settle the Message and withdraw its notice when the placement and conversation are unchanged
+
+#### Scenario: A published window observation outlives its request
+
+- **WHEN** the Server publishes a current window observation but the request ends before the seat update
+- **THEN** a later Worker heartbeat can restore the seat from the same current observation and resume pending delivery
 
 #### Scenario: A temporary failure ends in the same window
 
