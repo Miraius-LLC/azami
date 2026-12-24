@@ -125,16 +125,14 @@ fn seat(view: &ReadPickerViewResponse, pane: &str, role: &str) -> SeatAdd {
 }
 
 async fn picker_when(
-    operator: &Client,
+    mut observe: impl AsyncFnMut() -> Option<ReadPickerViewResponse>,
     ready: impl Fn(&ReadPickerViewResponse) -> bool,
 ) -> ReadPickerViewResponse {
     timeout(Duration::from_secs(10), async {
         loop {
-            let view = operator
-                .read_picker_view(ReadPickerViewRequest::default())
-                .await
-                .unwrap();
-            if ready(&view) {
+            if let Some(view) = observe().await
+                && ready(&view)
+            {
                 return view;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -144,13 +142,33 @@ async fn picker_when(
     .unwrap()
 }
 
+async fn enrolled_observations(
+    client: &Client,
+    pane: &str,
+    session: &str,
+) -> Option<ReadPickerViewResponse> {
+    let source = azami_cli::enrolled_create_source((pane, session), &()).unwrap();
+    match client
+        .read_picker_view(ReadPickerViewRequest {
+            worker_create: Some(source).into(),
+            enrolled_current_panes: true,
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(view) => Some(view),
+        Err(azami_client::ClientError::MemberBinding(
+            azami_client::MemberBindingFailure::ObservationUnavailable(_),
+        )) => None,
+        Err(error) => panic!("reading scoped Worker observations: {error:?}"),
+    }
+}
+
 #[tokio::test]
 async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_the_old_generation() {
     let fixture = ServerFixture::new("owned-reconnect");
-    let server = fixture.start().await;
+    let server = fixture.start_without_saved_operator().await;
     let enrolled = fixture.enroll_worker().await;
-    let operator =
-        Client::new(&fixture.origin, 2_000, Credential::Client(OPERATOR.into())).unwrap();
     let client = Client::new(
         &fixture.origin,
         2_000,
@@ -209,11 +227,14 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
             .await
             .unwrap()
             .unwrap();
-        let initial = picker_when(&operator, |view| {
-            view.panes
-                .iter()
-                .any(|row| row.pane.pane_id == "owned-pane" && row.binding_revision.is_some())
-        })
+        let initial = picker_when(
+            || enrolled_observations(&client, "lead-pane", "lead-session"),
+            |view| {
+                view.panes
+                    .iter()
+                    .any(|row| row.pane.pane_id == "owned-pane" && row.binding_revision.is_some())
+            },
+        )
         .await;
         let stale = seat(&initial, "owned-pane", "review");
         let old_label = initial
@@ -233,11 +254,14 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
             .unwrap()
             .unwrap();
         assert_ne!(generation, first_generation);
-        let restarted = picker_when(&operator, |view| {
-            view.panes
-                .iter()
-                .any(|row| row.pane.pane_id == "owned-pane" && row.pane.label != old_label)
-        })
+        let restarted = picker_when(
+            || enrolled_observations(&client, "lead-pane", "lead-session"),
+            |view| {
+                view.panes
+                    .iter()
+                    .any(|row| row.pane.pane_id == "owned-pane" && row.pane.label != old_label)
+            },
+        )
         .await;
         let unready = restarted
             .panes
@@ -257,11 +281,12 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
         command_id: "owned-reconnect".into(),
         formation_toml: "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
         initial_seats: vec![lead, review],
+        worker_create: Some(azami_cli::enrolled_create_source(("lead-pane", "lead-session"), &"owned-reconnect").unwrap()).into(),
         ..Default::default()
     }
         };
         assert!(
-            operator
+            client
                 .start_run(start(seat(&restarted, "lead-pane", "lead"), stale))
                 .await
                 .is_err()
@@ -283,18 +308,21 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
             message_delivery_supported: false,
             ended_launch_id: None,
         }));
-        let refreshed = picker_when(&operator, |view| {
-            view.panes
-                .iter()
-                .any(|row| row.pane.pane_id == "owned-pane" && row.binding_revision.is_some())
-        })
+        let refreshed = picker_when(
+            || enrolled_observations(&client, "lead-pane", "lead-session"),
+            |view| {
+                view.panes
+                    .iter()
+                    .any(|row| row.pane.pane_id == "owned-pane" && row.binding_revision.is_some())
+            },
+        )
         .await;
         let target = seat(&refreshed, "owned-pane", "review");
         assert_eq!(
             target.target.session_id,
             format!("owned:codex:{}", "02".repeat(16))
         );
-        let committed = operator
+        let committed = client
             .start_run(start(seat(&refreshed, "lead-pane", "lead"), target))
             .await
             .unwrap();
@@ -372,10 +400,8 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
     let legacy_id = "w1:p4";
     let legacy_session = "adapter-session";
     let fixture = ServerFixture::new("mixed-observations");
-    let _server = fixture.start().await;
+    let _server = fixture.start_without_saved_operator().await;
     let enrolled = fixture.enroll_worker().await;
-    let operator =
-        Client::new(&fixture.origin, 2_000, Credential::Client(OPERATOR.into())).unwrap();
     let client = Client::new(
         &fixture.origin,
         2_000,
@@ -448,11 +474,14 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             .send(launch(LAUNCH, generation.clone()))
             .await
             .unwrap();
-        let first = picker_when(&operator, |view| {
-            view.panes
-                .iter()
-                .any(|row| row.pane.pane_id == native_id && row.binding_revision.is_some())
-        })
+        let first = picker_when(
+            || enrolled_observations(&client, &native_id, &native_session),
+            |view| {
+                view.panes
+                    .iter()
+                    .any(|row| row.pane.pane_id == native_id && row.binding_revision.is_some())
+            },
+        )
         .await;
         let original = seat(&first, &native_id, "review").target;
         assert_eq!(original.session_id, native_session);
@@ -468,9 +497,10 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
                 updates,
             ))
             .unwrap();
-        let initial = picker_when(&operator, |view| {
-            view.panes.iter().any(|row| row.pane.pane_id == legacy_id)
-        })
+        let initial = picker_when(
+            || enrolled_observations(&client, &native_id, &native_session),
+            |view| view.panes.iter().any(|row| row.pane.pane_id == legacy_id),
+        )
         .await;
         assert_eq!(initial.panes.len(), 2);
         assert_eq!(seat(&initial, &native_id, "review").target, original);
@@ -491,11 +521,15 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
                 "adapter-updated",
             ))))
             .unwrap();
-        let updated = picker_when(&operator, |view| {
-            view.panes.iter().any(|row| {
-                row.pane.pane_id == legacy_id && row.pane.session.session_id == "adapter-updated"
-            })
-        })
+        let updated = picker_when(
+            || enrolled_observations(&client, &native_id, &native_session),
+            |view| {
+                view.panes.iter().any(|row| {
+                    row.pane.pane_id == legacy_id
+                        && row.pane.session.session_id == "adapter-updated"
+                })
+            },
+        )
         .await;
         assert_eq!(seat(&updated, &native_id, "review").target, original);
         assert_eq!(updated.panes.len(), 2);
@@ -537,19 +571,50 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
                 .unwrap(),
             WorkerObservationOutcome::Accepted
         );
-        let ready_coordinator = picker_when(&operator, |view| {
-            view.panes
-                .iter()
-                .any(|row| row.pane.pane_id == "coordinator-pane" && row.binding_revision.is_some())
-        })
+        let ready_coordinator = picker_when(
+            || enrolled_observations(&coordinator, "coordinator-pane", "coordinator-session"),
+            |view| {
+                view.panes.iter().any(|row| {
+                    row.pane.pane_id == "coordinator-pane" && row.binding_revision.is_some()
+                })
+            },
+        )
         .await;
-        let team = operator
-            .start_run(start(
-                "adapter-gap",
-                vec![seat(&ready_coordinator, "coordinator-pane", "lead")],
-            ))
-            .await
-            .unwrap();
+        let mut request = start(
+            "adapter-gap",
+            vec![seat(&ready_coordinator, "coordinator-pane", "lead")],
+        );
+        request.worker_create = Some(
+            azami_cli::enrolled_create_source(
+                ("coordinator-pane", "coordinator-session"),
+                &request.command_id,
+            )
+            .unwrap(),
+        )
+        .into();
+        let team = coordinator.start_run(request).await.unwrap();
+        let seating_view = async || {
+            let intent = Intent::MemberSeating(br#"[2,[],[],[]]"#);
+            coordinator
+                .clone()
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.run_id.clone(),
+                    pane_id: "coordinator-pane".into(),
+                    session_id: "coordinator-session".into(),
+                    command_id: "observe-adapter-gap-fixture".into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .unwrap()
+                .scope
+                .seating_view
+                .into_option()
+        };
+
         changes.send(Err(ContinuityLost::Gap)).unwrap();
         changes
             .send(Ok(ObservationChange::PaneUpdated(pane(
@@ -572,7 +637,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
                 legacy_id.into(),
             ))))
             .unwrap();
-        let independent_only = picker_when(&operator, |view| {
+        let independent_only = picker_when(seating_view, |view| {
             view.panes.len() == 2 && view.panes.iter().any(|row| row.pane.pane_id == native_id)
         })
         .await;
@@ -585,14 +650,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             target: original.clone(),
             ..seat(&independent_only, &native_id, "review")
         };
-        let scoped_view = ReadPickerViewRequest {
-            run_id: Some(team.run_id.clone()),
-            ..Default::default()
-        };
-        let seating = operator
-            .read_picker_view(scoped_view.clone())
-            .await
-            .unwrap();
+        let seating = seating_view().await.unwrap();
         let selection = serde_json::json!([
             2,
             [["review", original_review.member_id, native_id]],
@@ -622,7 +680,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             .execute_task_completion(
                 ApplySeatingPlanRequest {
                     command_id: command.into(),
-                    run_id: team.run_id,
+                    run_id: team.run_id.clone(),
                     seating_plan_revision: seating.seating.seating_plan_revision.clone(),
                     changes: vec![SeatingChange {
                         action: original_review.into(),
@@ -635,7 +693,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             )
             .await
             .unwrap();
-        let seated_during_gap = operator.read_picker_view(scoped_view).await.unwrap();
+        let seated_during_gap = seating_view().await.unwrap();
         assert!(seated_during_gap.seating.seats.iter().any(|seat| {
             seat.role_id == "review"
                 && seat.pane_id == native_id
@@ -646,7 +704,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         snapshots
             .send((vec![pane(legacy_id, legacy_session)], updates))
             .unwrap();
-        let recovered = picker_when(&operator, |view| {
+        let recovered = picker_when(seating_view, |view| {
             view.panes.iter().any(|row| row.pane.pane_id == legacy_id)
         })
         .await;
@@ -664,7 +722,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             .unwrap();
         // Until the new snapshot arrives, the Picker keeps the stale adapter
         // row but hides the old owned launch. The row count alone can match it.
-        let new_adapter_only = picker_when(&operator, |view| {
+        let new_adapter_only = picker_when(seating_view, |view| {
             view.panes.len() == 2
                 && view.panes.iter().any(|row| {
                     row.pane.pane_id == legacy_id
@@ -682,28 +740,64 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             .send(launch(LAUNCH, replacement_generation))
             .await
             .unwrap();
-        let both = picker_when(&operator, |view| view.panes.len() == 3).await;
+        let both = picker_when(seating_view, |view| view.panes.len() == 3).await;
         let refreshed = seat(&both, &native_id, "review").target;
         assert_eq!(refreshed.session_id, native_session);
         assert_ne!(refreshed.binding_revision, original.binding_revision);
         assert_eq!(seat(&both, legacy_id, "lead").target, refreshed_adapter);
         let start_after_reconnect = |review| {
-            start(
+            let mut request = start(
                 "mixed-observations",
                 vec![seat(&both, legacy_id, "lead"), review],
+            );
+            request.worker_create = Some(
+                azami_cli::enrolled_create_source((legacy_id, legacy_session), &request.command_id)
+                    .unwrap(),
             )
+            .into();
+            request
         };
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let lifecycle = azami_application::RunLifecycle::new(Arc::new(storage));
+        let team_id = RunId(team.run_id.clone());
+        let run = lifecycle.load_run(&team_id).await.unwrap().unwrap();
+        let member = azami_formation::MemberId("fixture-lead".into());
+        let vacate = [azami_formation::SeatingChange::Vacate {
+            role: azami_formation::RoleId("review".into()),
+            member: azami_formation::MemberId("fixture-review".into()),
+        }];
+        lifecycle
+            .apply_seating_plan(
+                &azami_application::SeatingCommand {
+                    run: &team_id,
+                    command_id: "clear-gap-fixture",
+                    occurred_at: 1,
+                    actor: &azami_formation::SeatingActor::Member {
+                        member: member.clone(),
+                        role: azami_formation::RoleId("lead".into()),
+                        session_id: run.seat_binding(&member).unwrap().session_id.clone(),
+                    },
+                },
+                &run.seating_revision(&vacate),
+                &vacate,
+                |_| true,
+            )
+            .await
+            .unwrap();
+
         let mut conflicting = seat(&both, &native_id, "review");
         let mut target = conflicting.target.into_option().unwrap();
         target.session_id = "other-conflict".into();
         conflicting.target = target.into();
         assert!(
-            operator
+            client
                 .start_run(start_after_reconnect(conflicting))
                 .await
                 .is_err()
         );
-        operator
+        client
             .start_run(start_after_reconnect(seat(&both, &native_id, "review")))
             .await
             .unwrap();

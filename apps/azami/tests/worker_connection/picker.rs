@@ -335,12 +335,9 @@ async fn active_teams(fixture: &ServerFixture) -> Vec<azami_formation::Run> {
         .read_team_directory_snapshot()
         .await
         .unwrap()
-        .into_iter()
-        .filter(|team| !team.is_ended())
-        .collect()
 }
 
-async fn coordinator_status(
+pub(super) async fn coordinator_status(
     fixture: &ServerFixture,
     team_id: &str,
 ) -> azami_client::ReadRunStatusResponse {

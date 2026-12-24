@@ -39,6 +39,16 @@ impl NativeSeat {
     }
 
     async fn run(&mut self, args: &[&str], body: Option<&str>) -> serde_json::Value {
+        let (status, stdout, stderr) = self.response(args, body).await;
+        assert_eq!(status, Some(0), "{args:?}: {stderr}");
+        serde_json::from_str(&stdout).unwrap()
+    }
+
+    async fn response(
+        &mut self,
+        args: &[&str],
+        body: Option<&str>,
+    ) -> (Option<i32>, String, String) {
         let mut request = serde_json::to_vec(&(args, body)).unwrap();
         request.push(b'\n');
         self.control.write_all(&request).await.unwrap();
@@ -48,10 +58,7 @@ impl NativeSeat {
             .await
             .expect("seated CLI deadline")
             .unwrap();
-        let (status, stdout, stderr): (Option<i32>, String, String) =
-            serde_json::from_str(&reply).unwrap_or_else(|error| panic!("{args:?}: {error}"));
-        assert_eq!(status, Some(0), "{args:?}: {stderr}");
-        serde_json::from_str(&stdout).unwrap()
+        serde_json::from_str(&reply).unwrap_or_else(|error| panic!("{args:?}: {error}"))
     }
 
     async fn finish(self) {
@@ -145,8 +152,6 @@ async fn native_seats_complete_task_and_recover_message_reply_without_terminal_p
     let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
     let mut leader = NativeSeat::start(&fixture, "leader").await;
     let mut reviewer = NativeSeat::start(&fixture, "reviewer").await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     register_worker(&fixture).await;
     let mut worker = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
@@ -156,53 +161,77 @@ async fn native_seats_complete_task_and_recover_message_reply_without_terminal_p
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let seats = timeout(Duration::from_secs(15), async {
+    let labels = [
+        format!("Claude Code ({})", leader.child.id().unwrap()),
+        format!("Claude Code ({})", reviewer.child.id().unwrap()),
+    ];
+    timeout(Duration::from_secs(15), async {
         loop {
             assert!(worker.try_wait().unwrap().is_none(), "Worker exited");
-            let view = operator.read_picker_view(Default::default()).await.unwrap();
-            let mut seats = Vec::new();
-            for (seat, role, member) in [
-                (&leader, "lead", "leader"),
-                (&reviewer, "review", "reviewer"),
-            ] {
-                let label = format!("Claude Code ({})", seat.child.id().unwrap());
-                if let Some(pane) = view.panes.iter().find(|pane| {
-                    pane.pane.label.as_deref() == Some(&label) && pane.binding_revision.is_some()
+            let (status, stdout, stderr) = leader.response(&["pane", "list"], None).await;
+            if status == Some(0) {
+                let panes: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                let targets = panes["result"]["targets"].as_array().unwrap();
+                if labels.iter().all(|label| {
+                    targets.iter().any(|target| {
+                        target["label"] == label.as_str()
+                            && target["target_id"]
+                                .as_str()
+                                .is_some_and(|id| id.starts_with("tty:"))
+                    })
                 }) {
-                    assert!(pane.pane.pane_id.starts_with("tty:"));
-                    seats.push(SeatAdd {
-                        role_id: role.into(),
-                        member_id: member.into(),
-                        target: SeatTarget {
-                            node_id: pane.node_id.clone(),
-                            pane_id: pane.pane.pane_id.clone(),
-                            session_id: pane.pane.session.session_id.clone(),
-                            binding_revision: pane.binding_revision.clone().unwrap(),
-                            ..Default::default()
-                        }
-                        .into(),
-                        ..Default::default()
-                    });
+                    break;
                 }
-            }
-            if seats.len() == 2 {
-                break seats;
+            } else {
+                let failure: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+                assert_eq!(failure["code"], "client_unavailable", "{failure}");
             }
             sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("Worker reported the two native terminal seats");
-    operator
-        .start_run(StartRunRequest {
-            team_name: "entry-compat".into(),
-            command_id: "entry-compat".into(),
-            formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-            initial_seats: seats,
-            ..Default::default()
-        })
+    .expect("registered Node can read both native terminal seats");
+
+    let pid = leader.child.id().unwrap();
+    let (target, foreground) = azami_worker::claude::native_foreground(pid).unwrap();
+    let session = format!("claude:tty:{pid}:{}:leader", foreground.instance.1);
+    let source = azami_cli::enrolled_create_source((&target.0, &session), &"entry-compat").unwrap();
+    let client = fixture_worker_client(&fixture);
+    let view = azami_cli::read_enrolled_panes(&client, &source)
         .await
         .unwrap();
+    let seats = [("lead", "leader"), ("review", "reviewer")]
+        .into_iter()
+        .zip(labels)
+        .map(|((role, member), label)| {
+            let pane = view
+                .panes
+                .iter()
+                .find(|pane| pane.pane.label.as_deref() == Some(&label))
+                .unwrap();
+            SeatAdd {
+                role_id: role.into(),
+                member_id: member.into(),
+                target: SeatTarget {
+                    node_id: pane.node_id.clone(),
+                    pane_id: pane.pane.pane_id.clone(),
+                    session_id: pane.pane.session.session_id.clone(),
+                    binding_revision: pane.binding_revision.clone().unwrap(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let created = fixture_operator::seed_retained_team(&fixture.database_url, StartRunRequest {
+        team_name: "entry-compat".into(),
+        command_id: "entry-compat".into(),
+        formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+        initial_seats: seats,
+        ..Default::default()
+    }).await;
+    assert_eq!(created.0, TEAM);
 
     let storage = Storage::connect(&fixture.database_url).await.unwrap();
     // Seed an Assignment without scheduling automatic input. The real CLI
@@ -235,6 +264,13 @@ async fn native_seats_complete_task_and_recover_message_reply_without_terminal_p
         })
         .await
         .unwrap();
+    let actor = reviewer
+        .run(&["member", "show", "--team", TEAM], None)
+        .await;
+    assert_eq!(
+        actor["result"]["contexts"][0]["actor"]["member_id"],
+        "reviewer"
+    );
     reviewer.run(WRITE, Some(REPORT)).await;
     let close = [
         "task",
