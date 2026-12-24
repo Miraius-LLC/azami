@@ -1203,7 +1203,7 @@ cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
 
 
-cli-team-close-unconfirmed = Closure notice awaiting delivery for
+cli-team-close-unconfirmed = Closure notice awaiting delivery (receipt unconfirmed) for
 cli-team-close-no-window = Closure notice cannot be delivered without a verified window for
 cli-team-close-capacity = Closure notice could not be recorded due to storage capacity for
 cli-team-close-notice-replayed = The Team is closed. Individual seat notice outcomes are unknown.

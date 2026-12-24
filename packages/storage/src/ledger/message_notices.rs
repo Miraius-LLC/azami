@@ -24,7 +24,7 @@ pub enum MessageNotice {
 
 pub(super) const CODEX_RETRY_VERSION: i64 = 2;
 
-const DEADLINE_MS: i64 = 300_000;
+pub(super) const DEADLINE_MS: i64 = 300_000;
 
 /// Compatibility reason for expired legacy notices that can still be delivered directly.
 pub const LEGACY_EXPIRED_WAITING: &str = "The Message is waiting for the recipient window.";
