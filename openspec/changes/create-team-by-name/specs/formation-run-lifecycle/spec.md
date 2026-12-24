@@ -15,6 +15,11 @@ The CLI SHALL accept `azami team create NAME` from a verified vacant window on a
 - **WHEN** a Formation file is supplied without an explicit coordinator seat
 - **THEN** the CLI selects the exact verified caller window for the Formation's coordinator
 
+#### Scenario: Report a creation that used an explicit Formation
+
+- **WHEN** creation with a Formation file succeeds
+- **THEN** the CLI reports the created Team without suggesting a Role to create
+
 #### Scenario: Give explicit seats without a Formation
 
 - **WHEN** the caller supplies `--seat` without `--formation`
