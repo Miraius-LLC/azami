@@ -387,7 +387,7 @@ pub enum WorkerCommand {
     /// Run the enrolled Worker in the foreground.
     Start {
         /// Read Worker deployment settings from this TOML file.
-        #[arg(long)]
+        #[arg(long = "config", id = "worker_config")]
         config: Option<PathBuf>,
     },
     /// Stop the managed Worker and retain its service and enrollment.
