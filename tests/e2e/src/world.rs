@@ -88,7 +88,7 @@ impl AgentMode {
 
 /// Owns a disposable enrolled Server. The caller chooses when to start the Worker.
 pub struct World {
-    server: Child,
+    server: Option<Child>,
     worker: Option<Child>,
     connected: std::sync::Arc<tokio::sync::Notify>,
     binary: PathBuf,
@@ -122,44 +122,18 @@ impl World {
     }
 
     async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        let parent = PathBuf::from(
-            std::env::var_os("HOME").ok_or_else(|| io::Error::other("E2E requires a user home"))?,
-        );
-        #[cfg(not(target_os = "linux"))]
-        let parent = Path::new("/tmp");
-        // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
-        let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
+        let root = node_root()?;
         let path = root.path().canonicalize()?;
         let deadline = Instant::now()
             + match agents {
                 AgentMode::Substitute => crate::counts::SUBSTITUTE_SCENE_TIMEOUT,
                 AgentMode::Real => crate::counts::REAL_SCENE_TIMEOUT,
             };
-        for name in ["home", "config", "data", "runtime", "admin", "bin"] {
-            use std::os::unix::fs::DirBuilderExt as _;
-            fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
-        }
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
         if agents == AgentMode::Substitute {
             crate::providers::stage_substitutes(&path, &peer)?;
         }
-        #[cfg(target_os = "macos")]
-        fs::write(
-            path.join("sandbox.sb"),
-            format!(
-                r#"(version 1)
-(allow default)
-(deny network-outbound (remote ip))
-(allow network-outbound (remote ip "localhost:*"))
-(deny process-exec (literal "/bin/launchctl"))
-(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
-(deny file-write* (subpath {}))
-"#,
-                json!(std::env::var("HOME")?),
-            ),
-        )?;
         let api = TcpListener::bind("127.0.0.1:0")?;
         let health = TcpListener::bind("127.0.0.1:0")?;
         let port = api.local_addr()?.port();
@@ -198,7 +172,7 @@ impl World {
         )
         .await?;
         let world = Self {
-            server,
+            server: Some(server),
             worker: None,
             connected,
             binary,
@@ -214,8 +188,40 @@ impl World {
         if agents == AgentMode::Real {
             crate::providers::stage_real(&world)?;
         }
-        world.enroll().await?;
+        world.enroll(&world).await?;
         Ok(world)
+    }
+
+    /// Enroll a separate Node against this World's Server.
+    pub(crate) async fn join_node(&self) -> Result<Self> {
+        let root = node_root()?;
+        let path = root.path();
+        fs::copy(self.root().join("ca.pem"), path.join("ca.pem"))?;
+        let binary = stage(&self.binary, path.join("bin/azami"))?;
+        let peer = stage(&self.peer, path.join("bin/peer"))?;
+        if self.agents == AgentMode::Substitute {
+            crate::providers::stage_substitutes(path, &peer)?;
+        }
+        let mut node = Self {
+            server: None,
+            worker: None,
+            connected: self.connected.clone(),
+            binary,
+            peer,
+            deadline: self.deadline,
+            origin: self.origin.clone(),
+            agents: self.agents,
+            member_launcher: None,
+            postgres: None,
+            root,
+            seat_history: Rc::default(),
+        };
+        if node.agents == AgentMode::Real {
+            crate::providers::stage_real(&node)?;
+        }
+        node.enroll(self).await?;
+        node.start_worker().await?;
+        Ok(node)
     }
 
     pub fn with_member_launcher(mut self, launcher: Box<crate::providers::MemberLauncher>) -> Self {
@@ -384,20 +390,31 @@ impl World {
         Ok(())
     }
 
-    pub(crate) async fn stop_server_for_restart(&mut self) -> Result<()> {
-        stop_process(&mut self.server, self.deadline, "Server").await?;
-        self.seat_history.restarted();
+    pub async fn stop_server(&mut self) -> Result<()> {
+        let server = self
+            .server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
+        if server.id().is_some() {
+            stop_process(server, self.deadline, "Server").await?;
+            self.seat_history.restarted();
+        }
         Ok(())
     }
 
     pub async fn restart_server(&mut self) -> Result<()> {
-        let signal = Signal::begin("Server restart");
-        if self.server.id().is_some() {
-            self.server.kill().await?;
-            self.seat_history.restarted();
-        }
+        self.stop_server().await?;
+        self.start_server().await
+    }
+
+    pub async fn start_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server start");
+        let server = self
+            .server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
         self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
-        self.server = start_server(
+        *server = start_server(
             self.root.path(),
             &self.origin,
             &self.binary,
@@ -423,8 +440,10 @@ impl World {
 
     pub async fn finish(mut self) -> Result<()> {
         self.stop_worker().await?;
-        if self.server.id().is_some() {
-            self.server.kill().await?;
+        if let Some(server) = &mut self.server
+            && server.id().is_some()
+        {
+            server.kill().await?;
         }
         if let Some(postgres) = &mut self.postgres {
             if let Some(pid) = postgres
@@ -439,7 +458,7 @@ impl World {
         Ok(())
     }
 
-    async fn enroll(&self) -> Result<()> {
+    async fn enroll(&self, server: &Self) -> Result<()> {
         let (mut requester, master) = self.terminal(&self.binary)?;
         let mut request = requester
             .args(["--lang", "en", "node", "add", &self.origin, "--executable"])
@@ -462,7 +481,7 @@ impl World {
         let code = line("Approval code ")?;
         let phrase = line("Verification phrase ")?;
 
-        let (mut approver, master) = self.terminal(&self.binary)?;
+        let (mut approver, master) = server.terminal(&server.binary)?;
         let mut approve = approver
             .args([
                 "--lang",
@@ -670,6 +689,38 @@ async fn stop_process(child: &mut Child, deadline: Instant, label: &str) -> Resu
     } else {
         Err(io::Error::other(format!("{label} stopped with {status}")).into())
     }
+}
+
+fn node_root() -> Result<tempfile::TempDir> {
+    #[cfg(target_os = "linux")]
+    let parent = PathBuf::from(
+        std::env::var_os("HOME").ok_or_else(|| io::Error::other("E2E requires a user home"))?,
+    );
+    #[cfg(not(target_os = "linux"))]
+    let parent = Path::new("/tmp");
+    // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
+    let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
+    let path = root.path().canonicalize()?;
+    for name in ["home", "config", "data", "runtime", "admin", "bin"] {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
+    }
+    #[cfg(target_os = "macos")]
+    fs::write(
+        path.join("sandbox.sb"),
+        format!(
+            r#"(version 1)
+(allow default)
+(deny network-outbound (remote ip))
+(allow network-outbound (remote ip "localhost:*"))
+(deny process-exec (literal "/bin/launchctl"))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
+(deny file-write* (subpath {}))
+"#,
+            json!(std::env::var("HOME")?),
+        ),
+    )?;
+    Ok(root)
 }
 
 fn stage(source: &Path, destination: PathBuf) -> io::Result<PathBuf> {
@@ -940,7 +991,7 @@ pub struct Member {
 enum MemberWindow {
     Substitute(SubstituteWindow),
     Real(crate::real::TerminalConversation),
-    ExternalReal(Box<crate::real::RealConversation<'static>>),
+    ExternalReal(Box<crate::real::RealConversation<'static>>, String),
 }
 
 struct SubstituteWindow {
@@ -974,13 +1025,14 @@ impl Member {
         provider: &'static str,
         conversation: crate::real::RealConversation<'static>,
         pid: u32,
+        label: String,
         world: &World,
     ) -> Self {
         Self {
             provider: Some(provider),
             session_id: None,
             pid,
-            window: MemberWindow::ExternalReal(Box::new(conversation)),
+            window: MemberWindow::ExternalReal(Box::new(conversation), label),
             deadline: world.deadline,
             seat_history: world.seat_history.clone(),
         }
@@ -989,7 +1041,7 @@ impl Member {
     fn substitute(&self) -> Result<&SubstituteWindow> {
         match &self.window {
             MemberWindow::Substitute(window) => Ok(window),
-            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => {
                 Err(io::Error::other("requires a substitute window").into())
             }
         }
@@ -1011,7 +1063,7 @@ impl Member {
     pub(crate) fn agent_mode(&self) -> AgentMode {
         match self.window {
             MemberWindow::Substitute(_) => AgentMode::Substitute,
-            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => AgentMode::Real,
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => AgentMode::Real,
         }
     }
 
@@ -1035,7 +1087,7 @@ impl Member {
                 invoke_peer(&mut window.cli, self.deadline, args, stdin).await
             }
             MemberWindow::Real(window) => window.conversation.cli_response(args, stdin).await,
-            MemberWindow::ExternalReal(window) => window.cli_response(args, stdin).await,
+            MemberWindow::ExternalReal(window, _) => window.cli_response(args, stdin).await,
         }
     }
 
@@ -1280,6 +1332,9 @@ impl Member {
     }
 
     pub(crate) fn external_label(&self) -> Option<&str> {
+        if let MemberWindow::ExternalReal(_, label) = &self.window {
+            return Some(label);
+        }
         let window = self.substitute().ok()?;
         window
             .terminal
@@ -1290,7 +1345,7 @@ impl Member {
     pub(crate) fn provider_pid(&self) -> Result<u32> {
         if matches!(
             self.window,
-            MemberWindow::Real(_) | MemberWindow::ExternalReal(_)
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(..)
         ) {
             return Ok(self.pid);
         }
@@ -1309,7 +1364,7 @@ impl Member {
         let terminal = match self.window {
             MemberWindow::Substitute(window) => window.terminal,
             MemberWindow::Real(window) => return window.stop().await,
-            MemberWindow::ExternalReal(_) => return Ok(()),
+            MemberWindow::ExternalReal(..) => return Ok(()),
         };
         let Some(terminal) = terminal else {
             return Ok(());
@@ -1386,7 +1441,7 @@ impl Member {
 
     pub async fn await_turn_after(&self, text: &str) -> Result<()> {
         match &self.window {
-            MemberWindow::ExternalReal(window) => window.await_turn_after(text).await,
+            MemberWindow::ExternalReal(window, _) => window.await_turn_after(text).await,
             MemberWindow::Real(window) => window.conversation.await_turn_after(text).await,
             MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
         }
@@ -1431,7 +1486,7 @@ impl Member {
                     MemberWindow::Substitute(window) => {
                         window.input.accept().await?;
                     }
-                    MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+                    MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => {
                         flush.tick().await;
                     }
                 }
@@ -1498,7 +1553,7 @@ impl Member {
                 .into_iter()
                 .map(|input| input.text)
                 .collect()),
-            MemberWindow::ExternalReal(window) => Ok(window
+            MemberWindow::ExternalReal(window, _) => Ok(window
                 .inputs()?
                 .into_iter()
                 .map(|input| input.text)

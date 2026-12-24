@@ -50,12 +50,13 @@ async fn reject_second_create(
 
 pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider) -> Result<()> {
     println!("RUN J1 compose, close, and rebuild with a neighboring Team");
+    let neighbor_node = world.join_node().await?;
     let mut neighboring = [
-        member.start(world, "neighbor-a").await?,
-        coordinator.start(world, "neighbor-b").await?,
-        member.start(world, "neighbor-c").await?,
+        member.start(&neighbor_node, "neighbor-a").await?,
+        coordinator.start(&neighbor_node, "neighbor-b").await?,
+        member.start(&neighbor_node, "neighbor-c").await?,
     ];
-    let neighbor = SeatedTeam::create(world, &mut neighboring, "neighboring").await?;
+    let neighbor = SeatedTeam::create(&neighbor_node, &mut neighboring, "neighboring").await?;
     let neighboring_teams: [&str; NEIGHBOR_TEAMS] = [&neighbor.id];
     let mut windows = [
         coordinator.start(world, "team-a").await?,
@@ -134,6 +135,13 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     }
     println!("PASS J1 rebuilt the Team {REBUILD_ROUNDS} times in the same conversations");
 
+    if world.agents() == crate::world::AgentMode::Real {
+        println!("SKIP J3: the real ordinary-terminal launcher cannot reuse the original terminal");
+        for window in windows.into_iter().chain(neighboring) {
+            window.stop().await?;
+        }
+        return Ok(());
+    }
     println!("RUN J3 reopen the coordinator in the same terminal");
     let [lead, reviewer, verifier] = windows;
     let previous_session = lead.session_id().map(str::to_owned);
@@ -167,5 +175,5 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     for window in windows.into_iter().chain(neighboring) {
         window.stop().await?;
     }
-    Ok(())
+    neighbor_node.finish().await
 }

@@ -305,7 +305,14 @@ async fn task(
         )
         .await?;
     let id = field(&create["result"], "task_id")?;
-    assignee.conversation.await_task_input(id, &summary).await?;
+    await_task_delivery(
+        coordinator.conversation,
+        assignee.conversation,
+        team,
+        id,
+        &summary,
+    )
+    .await?;
     let read = assignee
         .conversation
         .invoke(&["task", "read", id, "--team", team], None)
@@ -333,7 +340,7 @@ async fn task(
             )
             .await?;
         let report = field(&write["result"], "report_id")?;
-        coordinator.conversation.await_input_line(body).await?;
+        let input = coordinator.conversation.await_input_line(body).await;
         let history = coordinator
             .conversation
             .invoke(&["task", "read", id, "--history", "--team", team], None)
@@ -346,6 +353,12 @@ async fn task(
                 && received["body"] == *body,
             "the coordinator could not read the exact Report",
         )?;
+        if let Err(error) = input {
+            Signal::begin("recorded Report in the coordinator conversation").product_failed(
+                &format!("Report {report} is readable but absent from the conversation"),
+            );
+            return Err(error);
+        }
     }
 
     coordinator
@@ -381,15 +394,22 @@ pub async fn await_task_delivery(
     task: &str,
     summary: &str,
 ) -> Result<()> {
-    recipient.await_task_input(task, summary).await?;
+    if let Err(error) = recipient.await_task_input(task, summary).await {
+        let status = task_delivery_status(sender, team, task).await;
+        eprintln!("Task input missing for {task}; sender state: {status:?}");
+        if let Ok(row) = status
+            && !task_has_receipt(&row)?
+        {
+            Signal::begin("recorded Task in the assignee conversation")
+                .product_failed(&format!("Task {task} has no input or receipt"));
+        }
+        return Err(error);
+    }
     let receipt = Signal::begin("public Task receipt");
     timeout_at(Instant::now() + Duration::from_secs(8), async {
         loop {
-            let listed = sender
-                .invoke(&["task", "list", "--all", "--team", team], None)
-                .await?;
-            let row = one(rows(&scoped(&listed, team)?["entries"])?, "task_id", task)?;
-            if task_has_receipt(row)? {
+            let row = task_delivery_status(sender, team, task).await?;
+            if task_has_receipt(&row)? {
                 check(
                     recipient.has_task_input(task, summary)?,
                     "the Task input was not present after its receipt",
@@ -405,6 +425,29 @@ pub async fn await_task_delivery(
         receipt.missing();
         io::Error::other(format!("Task {task} has no confirmed receipt"))
     })?
+}
+
+async fn task_delivery_status(
+    sender: &mut impl Conversation,
+    team: &str,
+    task: &str,
+) -> Result<Value> {
+    let listed = sender
+        .invoke(&["task", "list", "--all", "--team", team], None)
+        .await?;
+    // The public inbox also has recovery and cancellation rows for a Task.
+    const ASSIGNMENT_ISSUED: u64 = 1;
+    let mut assignments = rows(&scoped(&listed, team)?["entries"])?
+        .iter()
+        .filter(|row| row["task_id"] == task && row["kind"] == ASSIGNMENT_ISSUED);
+    let row = assignments
+        .next()
+        .ok_or_else(|| io::Error::other(format!("no assignment row for Task {task}")))?;
+    check(
+        assignments.next().is_none(),
+        "duplicate assignment rows in the Task list",
+    )?;
+    Ok(row.clone())
 }
 
 fn task_has_receipt(row: &Value) -> Result<bool> {
@@ -491,7 +534,6 @@ async fn outcome(
         )
         .await?;
     }
-    let receipt = Signal::begin("public Task receipt");
     let history = seats[0]
         .conversation
         .invoke(&["task", "list", "--all", "--team", team], None)
@@ -502,10 +544,9 @@ async fn outcome(
         &task.command,
     )?;
     check(
-        row["task_id"] == task.id && row["status"] == "closed" && task_has_receipt(row)?,
-        "sender cannot see a confirmed Task delivery",
+        row["task_id"] == task.id && row["status"] == "closed",
+        "sender cannot see the closed Task",
     )?;
-    receipt.seen("sender sees the Task receipt");
     Ok(())
 }
 

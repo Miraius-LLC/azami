@@ -40,16 +40,12 @@ pub async fn departures(
         "member/delete" => run!("E18 member delete", member::delete::run),
         "member/move" => {
             let existing = run!("E19 member move", member::r#move::run);
-            let forward = member::r#move::replace_agents(binary, peer, sender, receiver).await;
-            let reverse = member::r#move::replace_agents(binary, peer, receiver, sender).await;
+            let forward =
+                member::r#move::replace_agents(binary, peer, sender, receiver, sender).await;
+            let reverse =
+                member::r#move::replace_agents(binary, peer, sender, sender, receiver).await;
             let resumed = member::r#move::resume_elsewhere(binary, peer, sender, receiver).await;
-            let resumed_reverse =
-                member::r#move::resume_elsewhere(binary, peer, receiver, sender).await;
-            existing
-                .and(forward)
-                .and(reverse)
-                .and(resumed)
-                .and(resumed_reverse)
+            existing.and(forward).and(reverse).and(resumed)
         }
         "member/show" => {
             let mode = crate::world::AgentMode::selected()?;

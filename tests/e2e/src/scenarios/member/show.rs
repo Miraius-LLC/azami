@@ -98,7 +98,7 @@ async fn lose_conversation(
     assert_eq!(own_pane(&mut next, &team, &replacement).await?, destination);
     deliver_new(&mut a, &next, &team, &replacement).await?;
     assert!(!next.has_input_line(PENDING)?);
-    let outcome = waiting(&mut a, &team, &original, &pending).await;
+    let outcome = not_delivered(&mut a, &team, &original, &pending).await;
     let active = SeatedTeam {
         id: team,
         reviewer_id: replacement,
@@ -209,7 +209,7 @@ async fn working_team(
     let mut windows = [
         sender.start(&world, "lead").await?,
         receiver.start(&world, "original").await?,
-        sender.start(&world, "verifier").await?,
+        receiver.start(&world, "verifier").await?,
     ];
     let team = SeatedTeam::create(&world, &mut windows, "reopening").await?;
     Ok((world, windows, team))

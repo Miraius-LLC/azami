@@ -264,7 +264,8 @@ scheduled run without retrying a failure.
 
 Increase a count only when the scene names the defect that requires it.
 
-With no filters, run the available single-agent Teams and mixed Teams
+With no filters, run the available single-agent Teams and both coordinator
+and Member assignments for mixed Teams
 with substitutes and real agents on SQLite, plus mixed Teams with
 substitutes on PostgreSQL 19. The runner probes the registered tools
 once, reports their versions, and records missing prerequisites as
@@ -276,7 +277,10 @@ The `quick` stage uses one mixed Team (or the only installed agent) with
 substitutes and SQLite. The `confidence` stage runs all available Teams
 with substitutes on SQLite five times. The `release` stage adds real
 SQLite runs and a PostgreSQL 19 run with substitutes for each Team.
-`--agents` selects the agents, `--real` and `--substitute` select the
+`--agents claude,codex` selects one Team with a Claude coordinator and
+Codex Members. A single name assigns both roles. The same order applies
+to real agents and substitutes. `--list` and the results label coordinator
+and Member separately. `--real` and `--substitute` select the
 mode, and `--ledger` selects the database within the plan. Use `--jobs N` to
 run up to N independent scene attempts at once, including repetitions.
 The default is one scene at a time. The runner prints each attempt's
@@ -292,6 +296,8 @@ the check and the event assertions succeed. The runner reports how many of
 the requested runs passed and how many reached the shared check, for both
 the scene and each named event. If the launch stops early, events that did
 not run stay in the denominator.
+An explained seating refusal in `worker/start` leaves delivery unreached.
+The runner reports the reason and counts it as unexecuted.
 
 ## Run it
 

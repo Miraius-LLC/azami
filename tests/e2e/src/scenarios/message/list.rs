@@ -6,7 +6,7 @@ use super::{Envelope, only_message, rows};
 use crate::{
     Member, Result,
     team::{TeamCheck, wait_for_message_receipts},
-    world::departure::wait_for_departure,
+    world::departure::{not_delivered, wait_for_departure},
 };
 
 pub const EVENTS: [&str; 3] = [
@@ -158,7 +158,7 @@ async fn scenario(
     let deadline = Instant::now() + Duration::from_secs(8);
     wait_for_departure(lead, deadline, &target).await?;
     let pending = "Keep this note pending for the absent conversation.";
-    super::write::waits_for_disappeared(
+    let message = super::write::waits_for_disappeared(
         lead,
         &[removed, disappearing, spare],
         source,
@@ -184,9 +184,10 @@ async fn scenario(
         after_departure,
     )
     .await?;
-    for window in [lead, spare, removed, disappearing] {
+    for window in [&*lead, &*spare, &*removed, &*disappearing] {
         super::window_has_no_input(window, pending)?;
     }
+    not_delivered(lead, source.team, disappearing_id, &message).await?;
     println!("EVENT PASS {absent}");
     Ok(())
 }
@@ -195,11 +196,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     use crate::providers;
 
     let available = providers::available(world.agents())?;
-    let receiving_provider = super::receipt_provider(&available)?;
-    let lead_provider = available
-        .iter()
-        .find(|provider| !std::ptr::eq(**provider, receiving_provider))
-        .ok_or_else(|| io::Error::other("Message list needs two providers"))?;
+    let [lead_provider, receiving_provider] = available.as_slice() else {
+        return Err(io::Error::other("Runner did not assign the Message seats").into());
+    };
     let mut lead = lead_provider.start(world, "lead").await?;
     let mut reviewer = receiving_provider.start(world, "reviewer").await?;
     let mut author = super::start_author_with_held_receipts(receiving_provider, world).await?;

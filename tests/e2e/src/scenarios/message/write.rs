@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use tokio::time::{Instant, sleep_until};
+
 use super::{
     Envelope, await_message_input, input_once, list, message_payload, read, required_string,
     window_has_no_input,
@@ -250,7 +254,7 @@ pub async fn waits_for_disappeared(
     source: &Seat<'_>,
     absent_member: &str,
     body: &str,
-) -> Result<()> {
+) -> Result<String> {
     let envelope = Envelope {
         team: source.team,
         sender: source.member,
@@ -262,7 +266,7 @@ pub async fn waits_for_disappeared(
     for window in windows.iter().copied().chain([&*sender]) {
         window_has_no_input(window, body)?;
     }
-    Ok(())
+    Ok(message.id)
 }
 
 pub(super) async fn independent_receipts(
@@ -359,6 +363,7 @@ pub(super) async fn held_turn(
     };
     let message = send(sender, &envelope, Destination::Coordinator).await?;
     turn.wait_for_queue().await?;
+    let after_reconciliation = Instant::now() + Duration::from_millis(3_200);
     list::awaiting_pickup(sender, source.team, &message.id).await?;
 
     received_once(
@@ -371,6 +376,10 @@ pub(super) async fn held_turn(
         "D2: another window can receive while the queue is held.",
     )
     .await?;
+    // The earlier regression marked the accepted input unknown around three seconds later.
+    sleep_until(after_reconciliation).await;
+    list::awaiting_pickup(sender, source.team, &message.id).await?;
+    println!("The queued Message still shows as waiting after the reconciliation interval");
     window_has_no_input(recipient, envelope.body)?;
     turn.release().await?;
 
@@ -388,11 +397,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     };
 
     let available = providers::available(world.agents())?;
-    let lead_provider = available
-        .iter()
-        .find(|provider| provider.holds_turn())
-        .ok_or_else(|| std::io::Error::other("no fixture can hold a turn"))?;
-    let receiving_provider = super::receipt_provider(&available)?;
+    let [lead_provider, receiving_provider] = available.as_slice() else {
+        return Err(std::io::Error::other("Runner did not assign the Message seats").into());
+    };
     let (mut lead, turn) = lead_provider
         .start_with_held_turn(world, "lead", "Held turn:")
         .await?;

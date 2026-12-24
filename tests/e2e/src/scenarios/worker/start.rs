@@ -25,7 +25,7 @@ pub async fn after_window(
     let mut windows = [
         coordinator.start(world, "coordinator").await?,
         early,
-        coordinator.start(world, "verifier").await?,
+        receiver.start(world, "verifier").await?,
     ];
     let [lead, reviewer, verifier] = &mut windows;
     ready_seating_target(world, lead).await?;
@@ -70,7 +70,7 @@ pub async fn after_window(
                     .any(|command| command.as_str().is_some_and(|next| !next.trim().is_empty()))
             });
         if !advertised && explains_refusal {
-            println!("PASS early window withheld from readiness with recovery guidance: {refusal}");
+            println!("UNREACHED early window was not seated: {refusal}");
             return Ok(());
         }
         return Err(io::Error::other(format!(

@@ -10,6 +10,7 @@ use azami_e2e::{
     counts::{MEMBER_WINDOWS, TEAM_WINDOWS},
     providers::Provider,
     team::{Seat, TeamCheck, assert_team_alive},
+    trace::Signal,
     world::formation::starts_team,
 };
 use serde_json::Value;
@@ -98,6 +99,18 @@ impl TeamPanes {
         direct_first: bool,
     ) -> Result<Self> {
         let lead = host.workspace_pane(world.root()).await?;
+        Self::start_from_pane(world, host, prefix, first, second, direct_first, lead).await
+    }
+
+    pub(super) async fn start_from_pane(
+        world: &World,
+        host: &Session,
+        prefix: &str,
+        first: &Provider,
+        second: &Provider,
+        direct_first: bool,
+        lead: String,
+    ) -> Result<Self> {
         let first_member = split(host, &lead).await?;
         let second_member = split(host, &first_member).await?;
         let lead = Window::start(world, host, first, &format!("{prefix}-a"), &lead).await?;
@@ -111,7 +124,7 @@ impl TeamPanes {
         )
         .await?;
         let second_member =
-            Window::start(world, host, first, &format!("{prefix}-c"), &second_member).await?;
+            Window::start(world, host, second, &format!("{prefix}-c"), &second_member).await?;
         Ok(Self {
             lead,
             members: [first_member, second_member],
@@ -131,6 +144,7 @@ impl TeamPanes {
         let mut members = [String::new(), String::new()];
         for ((window, role), member_id) in self.members.iter().zip(roles).zip(&mut members) {
             let selection = format!("{role}@{}", window.label);
+            let seating = Signal::begin(format!("Herdr Member seating in {name}: {selection}"));
             let added = self
                 .lead
                 .member
@@ -138,13 +152,15 @@ impl TeamPanes {
                     &["member", "add", "--team", &team, "--new-role", &selection],
                     None,
                 )
-                .await?;
+                .await
+                .inspect_err(|_| seating.missing())?;
             *member_id = added["result"]["added"][0]["member_id"]
                 .as_str()
                 .ok_or_else(|| {
                     io::Error::other(format!("member add omitted the new Member ID: {added}"))
                 })?
                 .to_owned();
+            seating.seen("member add returned the new Member ID");
         }
         Ok(FormedTeam { id: team, members })
     }
@@ -309,6 +325,7 @@ impl Window {
         provider: &Provider,
         round: usize,
     ) -> Result<Self> {
+        let restored = Signal::begin(format!("Herdr restored pane process: {}", self.label));
         let pane = snapshot["result"]["panes"]
             .as_array()
             .into_iter()
@@ -324,17 +341,20 @@ impl Window {
             .ok_or_else(|| io::Error::other("fixture pane had no conversation to resume"))?;
         let process = host
             .invoke(&["pane", "process-info", "--pane", pane])
-            .await?;
+            .await
+            .inspect_err(|_| restored.missing())?;
         if process["result"]["process_info"]["pane_id"] != pane
             || process["result"]["process_info"]["shell_pid"]
                 .as_u64()
                 .is_none()
         {
+            restored.missing();
             return Err(io::Error::other(format!(
                 "Herdr did not report a shell for {pane}: {process}"
             ))
             .into());
         }
+        restored.seen("Herdr process-info returned the restored pane and its shell");
         let member = host
             .resume_member(
                 world,
@@ -353,7 +373,7 @@ impl Window {
     }
 }
 
-async fn split(host: &Session, pane: &str) -> Result<String> {
+pub(super) async fn split(host: &Session, pane: &str) -> Result<String> {
     let response = host
         .invoke(&["pane", "split", pane, "--direction", "right", "--no-focus"])
         .await?;

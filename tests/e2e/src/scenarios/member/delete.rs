@@ -51,7 +51,7 @@ pub async fn delete_from_fixture(
     assert_eq!(own_pane(&mut b, &team, &replacement).await?, pane);
     deliver_new(&mut a, &b, &team, &replacement).await?;
     assert!(!b.has_input_line(PENDING)?);
-    let outcome = waiting(&mut a, &team, &original, &pending).await;
+    let outcome = not_delivered(&mut a, &team, &original, &pending).await;
     let active = SeatedTeam {
         id: team,
         reviewer_id: replacement,

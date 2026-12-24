@@ -35,7 +35,7 @@ fn main() -> ExitCode {
                 print!("\t@members");
             }
             if scenario.starts_with("member/")
-                || scenario.starts_with("worker/")
+                || *scenario == "worker/start"
                 || *scenario == "server/restart"
                 || *scenario == "team/close"
             {
@@ -119,20 +119,20 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 let mut failed = false;
                 let mut moves = Ok(());
-                if selection == "task/create" && mode == AgentMode::Real {
-                    for (index, recipient) in available.iter().enumerate() {
-                        let coordinator = available[(index + 1) % available.len()];
-                        println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
-                        let mut world = World::start_real(binary, &peer).await?;
-                        world.start_worker().await?;
-                        if let Err(error) =
-                            task::create::first_task(&world, coordinator, recipient).await
-                        {
-                            failed = true;
-                            eprintln!("FAIL first Task ({}): {error}", recipient.name);
-                        }
-                        world.finish().await?;
+                if selection == "task/create"
+                    && mode == AgentMode::Real
+                    && let [coordinator, recipient] = available.as_slice()
+                {
+                    println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
+                    let mut world = World::start_real(binary, &peer).await?;
+                    world.start_worker().await?;
+                    if let Err(error) =
+                        task::create::first_task(&world, coordinator, recipient).await
+                    {
+                        failed = true;
+                        eprintln!("FAIL first Task ({}): {error}", recipient.name);
                     }
+                    world.finish().await?;
                 }
                 for (index, provider_a) in available.iter().enumerate() {
                     for provider_b in &available[index + 1..] {
@@ -142,7 +142,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         );
                         if selection.starts_with("member/") || selection == "team/close" {
                             let result =
-                                departures(selection, binary, &peer, provider_b, provider_a).await;
+                                departures(selection, binary, &peer, provider_a, provider_b).await;
                             if selection == "member/move" {
                                 moves = moves.and(result);
                             } else {
@@ -160,7 +160,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         } else {
                             let mut a = provider_a.start(&world, "a").await?;
                             let mut b = provider_b.start(&world, "b").await?;
-                            task::run(selection, &world, provider_a, &mut a, &mut b).await?;
+                            task::run(selection, &world, provider_b, &mut a, &mut b).await?;
                             a.stop().await?;
                             b.stop().await?;
                         }

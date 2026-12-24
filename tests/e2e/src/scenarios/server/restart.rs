@@ -38,22 +38,22 @@ impl Order<'_> {
         if !matches!(self, Self::ServerOnly) {
             world.stop_worker_for_restart().await?;
         }
-        world.stop_server_for_restart().await
+        world.stop_server().await
     }
 
     async fn resume(self, world: &mut World) -> Result<()> {
         match self {
-            Self::ServerOnly => world.restart_server().await,
+            Self::ServerOnly => world.start_server().await,
             Self::ServerFirst | Self::Replace(_) => {
                 if let Self::Replace(next) = self {
                     world.replace_staged_binary(next)?;
                 }
-                world.restart_server().await?;
+                world.start_server().await?;
                 world.restart_worker(world.cli()?).await
             }
             Self::WorkerFirst => {
                 world.spawn_worker(world.cli()?)?;
-                world.restart_server().await
+                world.start_server().await
             }
         }
     }
@@ -132,7 +132,7 @@ async fn exercise(
     let mut windows = [
         sender.start(world, "coordinator").await?,
         reviewer,
-        sender.start(world, "verifier").await?,
+        recipient.start(world, "verifier").await?,
     ];
     let team = SeatedTeam::create(world, &mut windows, "restart-team").await?;
     let [lead, reviewer, verifier] = &mut windows;
