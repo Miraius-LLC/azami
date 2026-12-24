@@ -138,13 +138,29 @@ delivery fences.
 `member move MEMBER --team TEAM` moves the named coordinator to
 the caller's current window. The Server derives the destination Node from
 the enrolled Worker credential and verifies the window and session against
-its observations. It requires current source observations that establish
-the old session has ended, or durable evidence that the Server administrator
-explicitly revoked the source Node. A missing or stale source view is insufficient.
-The Ledger writer rechecks the credential and previous placement and pins
-the source and destination observations through commit. The move preserves
-the Member, Role, work, delivery fences, and gated Event version.
+its observations. The Ledger writer rechecks the destination credential
+and previous placement. It requires either current source observations
+that establish the old session has ended or a durable record that the
+Server administrator explicitly revoked the source Node with
+`server node delete`. A missing or stale source view is insufficient.
+The writer keeps the destination observation current through commit and
+also pins the source observation when that observation proves the source
+ended. The move preserves the Member, Role, work, delivery fences, and
+gated Event version.
 Read-only reconciliation uses the original `--command-id` and caller binding.
+
+Recovery with a revoked Node uses the known immutable Team ID, coordinator
+Member ID, and Node ID of the last coordinator seat. The Node directory is
+scoped to Teams created by the caller's Node. The Server-local Node
+inventory lists registrations and enrollment requests. Neither view can
+recover the mapping from a Team name when its source Node is unavailable.
+
+An ended Team is outside the enrolled Node directory and cannot be
+recovered by moving a seat. The existing late Receipt read remains scoped
+to the final verified coordinator. General audit access to an ended Team
+and discovery for recovery of an active Team require separate authority
+decisions.
+
 A seated coordinator moves another Member using
 `member move MEMBER PANE --team TEAM` and the destination
 pane's current binding on the Member's original Node. Both forms move in

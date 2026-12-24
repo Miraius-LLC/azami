@@ -176,7 +176,8 @@ Use the coordinator's Member ID and the immutable Team ID. Azami can move
 the seat when a current observation establishes that the old conversation
 ended.
 
-If the old machine was lost permanently:
+If the old machine was lost permanently, use the recorded Team ID,
+coordinator Member ID, and Node ID of the coordinator's last seat:
 
 1. On the Server host, run `azami server node delete OLD-NODE` with the
    immutable Node ID. This revokes the old machine's credential.
@@ -187,6 +188,13 @@ If the old machine was lost permanently:
 3. As the restored coordinator, close reported Tasks with
    `azami task close TASK --team TEAM-ID`. Finish or cancel other work and
    resolve admitted inputs before running `azami team close TEAM-ID`.
+
+`server node list` lists registrations and pending approval requests. It
+does not identify which Node held a given Team's coordinator seat. A new
+window on another Node cannot discover the Team by name through that
+Node's Team list. If the IDs are unavailable, the current CLI does not
+provide a lookup for this recovery. Establish the IDs before revoking a
+Node.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to
 unexpired private Messages. If the result is uncertain, run the same command
@@ -200,6 +208,11 @@ azami team close 'run:example' --command-id close-team-1
 
 The target is required even with one seat. All Tasks must be terminal and input
 uncertainty resolved. Run it from the verified coordinator seat.
+
+Keep the close result if you need to refer to the closure later. The
+current CLI allows the final verified coordinator to read an ended Team
+when it has late Delivery Receipts. The registered Node's Team directory
+and summary cover active Teams.
 
 After an uncertain write, inspect the selected Team and keep the command ID,
 content, authority and ordered selections unchanged. Do not blindly create a
