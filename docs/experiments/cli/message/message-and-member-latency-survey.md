@@ -10,6 +10,8 @@ revisit_when = "Repeat the seated reads, restored PostgreSQL writes and owned de
 
 # Survey Message and Member latency after the command cutover
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/message/survey`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/message/survey).
+
 ## Preregistration
 
 - Question: Which Message or Member commands exceed the current latency

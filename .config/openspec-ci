@@ -1,7 +1,33 @@
 #!/bin/sh
-# Keep the standalone entry point for OpenSpec commands in the contribution guide.
-if ! command -v bun >/dev/null 2>&1; then
-    printf '%s\n' 'Run mise install and invoke the check through mise exec to use Bun.' >&2
+set -eu
+
+invalid_pin() {
+    printf '%s\n' 'openspec_ci_pin_invalid: Check .config/openspec-version.' >&2
+    exit 2
+}
+
+pin=${0%/*}/openspec-version
+{
+    IFS= read -r version || invalid_pin
+    if IFS= read -r extra || [ -n "$extra" ]; then invalid_pin; fi
+} < "$pin" || invalid_pin
+
+IFS=. read -r major minor patch <<EOF
+$version
+EOF
+if [ "$major.$minor.$patch" != "$version" ]; then invalid_pin; fi
+for part in "$major" "$minor" "$patch"; do
+    case "$part" in ''|*[!0-9]*) invalid_pin ;; esac
+done
+
+if ! command -v openspec >/dev/null 2>&1; then
+    printf 'OpenSpec %s is required on PATH. See docs/development.md.\n' "$version" >&2
     exit 127
 fi
-exec bun run "$(dirname -- "$0")/openspec-ci.ts" "$@"
+export OPENSPEC_TELEMETRY=0
+cr=$(printf '\r')
+if ! installed=$(openspec --version) || [ "${installed%"$cr"}" != "$version" ]; then
+    printf 'OpenSpec %s is required on PATH (found %s).\n' "$version" "$installed" >&2
+    exit 2
+fi
+exec openspec "$@"

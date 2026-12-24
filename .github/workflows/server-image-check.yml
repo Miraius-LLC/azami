@@ -89,10 +89,6 @@ jobs:
               all(.volumes[]; .type == "bind" and .read_only and .bind.create_host_path != true)
             '
 
-      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
-        with:
-          install: false
-
       - name: Smoke-test TLS, authentication, readiness, and shutdown
         run: |
           fixture=$(mktemp -d)
@@ -180,8 +176,7 @@ jobs:
           done
           test "$(curl "${request[@]}" --oauth2-bearer retired-fixture \
             --output /dev/null --write-out '%{http_code}' "$endpoint")" = 401
-          mise install bun
-          mise exec bun -- bun .config/release/check-server-enrollment.ts \
+          cargo xtask check-server-enrollment \
             azami-smoke-api https://localhost:8320
 
           # The Compose grace period allows cleanup if the shutdown check fails.

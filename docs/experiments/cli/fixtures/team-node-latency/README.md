@@ -1,5 +1,7 @@
 # Team and Node latency fixture
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/server/fixtures/current-recovery-contention`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention), [`docs/experiments/cli/fixtures/team-node-latency`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/team-node-latency).
+
 Use the deployed, installed CLI for the read-only forms and a throwaway test
 fixture for writes. The input dump is restricted. The experiment record
 gives its checksum and the public sample files contain only fixed case
@@ -82,7 +84,7 @@ and test-runner processes at entry and exit.
   state, or warning. It exercises display and read paths only.
 - The `admin-read` cohort attempts the read-only command with the
   current configuration. For the SQL behind inventory, revocation and
-  enrolled directory, use the [Server plan harness](../../../server/fixtures/current-recovery-contention/node-directory-plan.ts)
+  enrolled directory, use the [Server plan harness](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/server/fixtures/current-recovery-contention/node-directory-plan.ts)
   with the previous and new storage source directories and an
   independent restoration. The database is reachable only on loopback.
 - For the 4e47e7368 data run `sh compare-follow-up.sh` from this directory.

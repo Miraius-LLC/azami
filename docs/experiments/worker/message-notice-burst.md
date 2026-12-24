@@ -103,8 +103,8 @@ preregistered 750 ms threshold and their respective largest A/A differences
 of 16 ms and 1,049 ms. Input counts matched in every pair. Ordinary Task
 priority and capacity stay separate.
 
-The [fixture](fixtures/message-notice-burst/run.ts) and
-[sampling program](fixtures/message-notice-burst/samples.ts) generate the
+The [fixture](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/worker/fixtures/message-notice-burst/run.ts) and
+[sampling program](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/worker/fixtures/message-notice-burst/samples.ts) generate the
 [raw journal](fixtures/message-notice-burst/samples.jsonl).
 Run the sampling program with `AA` or `AB`, the fixture path, the two
 executable paths and a fresh output journal path. Each trial stops its

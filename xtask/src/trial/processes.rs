@@ -2,14 +2,16 @@
 //! are diagnostics, never authority to send a signal.
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
+use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{WaitId, WaitIdOptions, waitid};
 use serde::Serialize;
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -135,12 +137,15 @@ fn descendants(rows: &[Process], groups: &BTreeSet<i32>) -> BTreeSet<i32> {
     }
 }
 
-type Buffer = Arc<Mutex<Zeroizing<Vec<u8>>>>;
-fn capture(reader: impl Read + Send + 'static, keep: bool) -> (Buffer, Arc<AtomicBool>) {
-    let buffer = Arc::new(Mutex::new(Zeroizing::new(Vec::new())));
-    let destination = buffer.clone();
-    let done = Arc::new(AtomicBool::new(false));
-    let finished = done.clone();
+#[derive(Default)]
+struct Capture {
+    bytes: Mutex<Zeroizing<Vec<u8>>>,
+    changed: Condvar,
+    drained: AtomicBool,
+}
+fn capture(reader: impl Read + Send + 'static, keep: bool) -> Arc<Capture> {
+    let output = Arc::new(Capture::default());
+    let capture = output.clone();
     thread::spawn(move || {
         let mut reader = reader;
         let mut chunk = Zeroizing::new(vec![0; 8192]);
@@ -148,26 +153,30 @@ fn capture(reader: impl Read + Send + 'static, keep: bool) -> (Buffer, Arc<Atomi
             match reader.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if keep && let Ok(mut out) = destination.lock() {
-                        // Bound memory, continue draining; never forward raw output.
-                        let n = n.min(1024 * 1024 - out.len());
-                        out.extend_from_slice(&chunk[..n]);
+                    if keep {
+                        let mut bytes = capture.bytes.lock().expect("capture lock");
+                        // Bound memory and continue draining without exposing raw output.
+                        let n = n.min(1024 * 1024 - bytes.len());
+                        bytes.extend_from_slice(&chunk[..n]);
+                        capture.changed.notify_all();
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break, // PTYs report EIO when their final slave closes.
             }
         }
-        finished.store(true, Ordering::SeqCst);
+        let _bytes = capture.bytes.lock().expect("capture lock");
+        capture.drained.store(true, Ordering::SeqCst);
+        capture.changed.notify_all();
     });
-    (buffer, done)
+    output
 }
 
 pub struct OwnedChild {
     child: Child,
     pub name: &'static str,
-    output: Buffer,
-    drained: Arc<AtomicBool>,
+    output: Arc<Capture>,
+    terminal_input: Option<File>,
     held: bool,
 }
 
@@ -194,35 +203,7 @@ impl Processes {
         keep: bool,
         terminal: bool,
     ) -> io::Result<usize> {
-        command.process_group(0).stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
-        let master = if terminal {
-            let pty = nix::pty::openpty(None, None).map_err(io::Error::other)?;
-            let slave = std::fs::File::from(pty.slave);
-            command.stdout(slave.try_clone()?).stderr(slave);
-            Some(std::fs::File::from(pty.master))
-        } else {
-            command.stdout(Stdio::piped()).stderr(Stdio::null());
-            None
-        };
-        let mut child = command.spawn()?;
-        let (output, drained) = match master {
-            Some(master) => capture(master, keep),
-            None => capture(child.stdout.take().expect("piped stdout"), keep),
-        };
-        command.stdout(Stdio::null()).stderr(Stdio::null());
-        // Register before any fallible write or inspection.
-        let index = self.children.len();
-        self.children.push(OwnedChild {
-            child,
-            name,
-            output,
-            drained,
-            held: true,
-        });
+        let index = self.spawn_inner(command, name, keep, terminal, false, input.is_some())?;
         if let Some(input) = input {
             let mut stdin = self.children[index]
                 .child
@@ -232,6 +213,119 @@ impl Processes {
             stdin.write_all(input)?;
         }
         Ok(index)
+    }
+
+    pub fn interactive(&mut self, command: &mut Command, name: &'static str) -> io::Result<usize> {
+        self.spawn_inner(command, name, true, true, true, false)
+    }
+
+    fn spawn_inner(
+        &mut self,
+        command: &mut Command,
+        name: &'static str,
+        keep: bool,
+        terminal: bool,
+        interactive: bool,
+        piped_input: bool,
+    ) -> io::Result<usize> {
+        command.process_group(0).stdin(if piped_input {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let master = if terminal {
+            let size = nix::pty::Winsize {
+                ws_row: 24,
+                ws_col: 120,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let pty = nix::pty::openpty(Some(&size), None).map_err(io::Error::other)?;
+            // Only the selected child receives the slave on stdio.
+            fcntl_setfd(&pty.master, FdFlags::CLOEXEC)?;
+            fcntl_setfd(&pty.slave, FdFlags::CLOEXEC)?;
+            let slave = File::from(pty.slave);
+            if interactive {
+                command.stdin(slave.try_clone()?);
+            }
+            command.stdout(slave.try_clone()?).stderr(slave);
+            Some(File::from(pty.master))
+        } else {
+            command.stdout(Stdio::piped()).stderr(Stdio::null());
+            None
+        };
+        let terminal_input = master
+            .as_ref()
+            .filter(|_| interactive)
+            .map(File::try_clone)
+            .transpose()?;
+        let result = command.spawn();
+        // Drop the parent's slave handles even when spawning fails.
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = result?;
+        let output = match master {
+            Some(master) => capture(master, keep),
+            None => capture(child.stdout.take().expect("piped stdout"), keep),
+        };
+        let index = self.children.len();
+        self.children.push(OwnedChild {
+            child,
+            name,
+            output,
+            terminal_input,
+            held: true,
+        });
+        Ok(index)
+    }
+
+    pub fn send(&mut self, index: usize, bytes: &[u8]) -> io::Result<()> {
+        self.children[index]
+            .terminal_input
+            .as_mut()
+            .expect("interactive child")
+            .write_all(bytes)
+    }
+
+    pub fn wait_output(
+        &self,
+        index: usize,
+        deadline: Instant,
+        matches: impl Fn(&[u8]) -> bool,
+    ) -> io::Result<()> {
+        let capture = &self.children[index].output;
+        let mut bytes = capture.bytes.lock().expect("capture lock");
+        loop {
+            if matches(&bytes) {
+                return Ok(());
+            }
+            if capture.drained.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "terminal closed before expected prompt",
+                ));
+            }
+            if INTERRUPTED.load(Ordering::SeqCst) != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "trial interrupted",
+                ));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "terminal prompt timed out",
+                ));
+            }
+            bytes = capture
+                .changed
+                .wait_timeout(bytes, remaining.min(Duration::from_millis(100)))
+                .expect("capture lock")
+                .0;
+        }
     }
 
     pub fn code(&mut self, index: usize) -> io::Result<Option<i32>> {
@@ -244,6 +338,7 @@ impl Processes {
     pub fn output(&self, index: usize) -> Zeroizing<Vec<u8>> {
         self.children[index]
             .output
+            .bytes
             .lock()
             .expect("capture lock")
             .clone()
@@ -272,7 +367,7 @@ impl Processes {
                 ));
             }
             if let Some(code) = self.code(index)?
-                && self.children[index].drained.load(Ordering::SeqCst)
+                && self.children[index].output.drained.load(Ordering::SeqCst)
             {
                 return Ok(code);
             }
@@ -439,8 +534,11 @@ mod tests {
             child,
             name: "exit-race",
             held: true,
-            output: Arc::new(Mutex::new(Zeroizing::new(Vec::new()))),
-            drained: Arc::new(AtomicBool::new(true)),
+            output: Arc::new(Capture {
+                drained: AtomicBool::new(true),
+                ..Capture::default()
+            }),
+            terminal_input: None,
         });
         assert_eq!(owned.wait(0, Duration::from_secs(3)).unwrap(), 0);
         assert_eq!(peek(pid).unwrap(), Some(0));

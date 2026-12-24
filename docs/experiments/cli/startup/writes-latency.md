@@ -10,6 +10,8 @@ revisit_when = "Finish at least ten warm samples per service form in a quiet hos
 
 # Write and setup latency after the Herdr transport change
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/writes-latency`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/writes-latency).
+
 ## Preregistration
 
 Measure the process-launch-to-exit latency of release revision

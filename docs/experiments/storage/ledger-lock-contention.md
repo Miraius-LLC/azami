@@ -10,6 +10,8 @@ revisit_when = "Measure residual Task append and Message sweep contention before
 
 # Ledger writer contention with eight seated callers
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/storage/fixtures/ledger-lock-contention`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/storage/fixtures/ledger-lock-contention).
+
 ## Preregistration
 
 Measure the current `911a1ed9` paths on disposable PostgreSQL 19.0 and

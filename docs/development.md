@@ -3,7 +3,8 @@
 ## Set up and check a checkout
 
 Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
-checkout, run these commands in order:
+checkout, first put the external OpenSpec version listed in
+`.config/openspec-version` on PATH. Then run these commands in order:
 
 ```sh
 mise install
@@ -15,7 +16,8 @@ If mise reports that the project configuration is untrusted, review
 `.config/mise.toml` and `.config/mise.lock`. If you trust the configuration,
 run `mise trust` from the checkout root and then run the commands above.
 
-mise installs the tools declared by the project, including Bun for OpenSpec.
+mise installs the tools declared by the project. The OpenSpec launcher
+checks the version and forwards commands to the external installation.
 rustup selects the Rust toolchain specified in `rust-toolchain.toml`. The
 second command installs the Git hooks in this checkout. Lefthook reads
 `.config/lefthook.yml` and loads hook scripts from `.config/lefthook/`.
@@ -70,7 +72,7 @@ returns an error, the task reports a check failure. The pre-push hook also
 uses this task when it runs the full workspace check.
 
 The workspace check validates dependency boundaries, runs OpenSpec at the
-version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,
+version pinned in `.config/openspec-version`, and runs formatting, Clippy,
 a workspace type check without default features, nextest, and documentation
 tests. On Linux and macOS it also runs the standalone Task and Message round
 trip once with default features disabled. Windows skips this runtime test

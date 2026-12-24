@@ -31,6 +31,8 @@ anchor = "real-claude-launch-through-message-delivery"
 
 # Herdr pane creation and observation signals
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/herdr/fixtures/notice-gap`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/herdr/fixtures/notice-gap).
+
 ## Preregistration
 
 Measure ten new panes in an isolated headless Herdr 0.9.5 session on
@@ -138,7 +140,7 @@ Raw JSON lines and inputs are adjacent to this record.
 | [First Claude session-start trial](fixtures/notice-gap/session-start-first.jsonl) | `d11f0384bdc647835782f896afc1a3c7f90d2224579f111f627eb8eda6b2b41c` |
 | [Final Claude session-start trial](fixtures/notice-gap/session-start-samples.jsonl) | `a63b439c3d36e593d1c7119d42ec68b20ce796b29ee56e76a00a13b8af35b22b` |
 | [Claude session-start probe](fixtures/notice-gap/session-start-probe.rs) | `a2dff46564412fbd5aee6718d82fa80ab5d4255f561458d7bf39ba7c362c5a8c` |
-| [Current Bun fixture](fixtures/notice-gap/run.ts) | `bcddae116d3c6efff4db3f813cc9742e1798d06826c03482571a67bab44b5d3f` |
+| [Current Bun fixture](https://github.com/Miraius-LLC/azami/blob/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/herdr/fixtures/notice-gap/run.ts) | `bcddae116d3c6efff4db3f813cc9742e1798d06826c03482571a67bab44b5d3f` |
 | [Rust probe patch](fixtures/notice-gap/plugin-probe.patch) | `f317be88d5817e820af92ac9f3ce848bfad23815a4d158cdde63bad8b34161c5` |
 
 ## Results

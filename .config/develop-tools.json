@@ -18,7 +18,6 @@
   "platforms": ["linux", "macos"],
   "platformCheck": {
     "cargoWorkspace": ".",
-    "bun": true,
     "setup": "bash .config/release/check-revision.sh --platform-setup && exec sh .config/release/check-native-keyring.sh"
   },
   "release": {

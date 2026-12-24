@@ -10,6 +10,8 @@ reason = "On the merged release, 31 isolated command paths had no red timings an
 
 # Measure previously unmeasured CLI cutover commands
 
+> Historical fixture source at `0f062f052`: [`docs/experiments/cli/fixtures/cli-cutover-coverage`](https://github.com/Miraius-LLC/azami/tree/0f062f0524bd81dbc489fcfb40e8abe67b6b16d0/docs/experiments/cli/fixtures/cli-cutover-coverage).
+
 ## Preregistration
 
 Use the CLI and Server from `ca06ea977`, with a private HOME, loopback
