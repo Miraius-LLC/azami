@@ -29,6 +29,67 @@ pub(super) fn registered_terminal()
     )
 }
 
+#[cfg(windows)]
+pub(super) fn windows_worker_host(
+    override_path: Option<&std::path::Path>,
+    configured_path: Option<&std::path::Path>,
+) -> Result<
+    (
+        Option<std::sync::Arc<super::owned_worker::windows::WindowsOwnedHost>>,
+        Option<std::path::PathBuf>,
+    ),
+    azami_cli::Failure,
+> {
+    #[cfg(feature = "bundled-herdr")]
+    {
+        use super::owned_worker::windows::{WindowsOwnedHost, WindowsTerminal};
+        use azami_plugin_herdr::windows_foreground::{
+            FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
+        };
+        use std::sync::Arc;
+
+        let Some(registration) = registered_terminal().map_err(super::worker_config_failure)?
+        else {
+            return Ok((None, None));
+        };
+        let Some((endpoint, terminal)) = WindowsTerminalHost::from_registration(
+            override_path,
+            registration.socket.as_deref(),
+            configured_path,
+        )
+        .map_err(super::worker_config_failure)?
+        else {
+            return Ok((None, None));
+        };
+        let terminal = Arc::new(terminal);
+        let labels = Arc::clone(&terminal);
+        let host = WindowsOwnedHost::new(
+            move |pane| {
+                let terminal = terminal.open()?;
+                let instance = terminal.instance();
+                let (foreground, running) = terminal.observe(pane);
+                Ok(WindowsTerminal {
+                    instance,
+                    foreground: Box::pin(foreground),
+                    running: Box::new(running),
+                })
+            },
+            Box::new(move |pane, instance| {
+                let terminal = Arc::clone(&labels);
+                Box::pin(async move { terminal.pane_label(pane, instance).await })
+            }),
+            FOREGROUND_CACHE_INTERVAL,
+        )
+        .map_err(super::worker_config_failure)?;
+        Ok((Some(Arc::new(host)), Some(endpoint)))
+    }
+    #[cfg(not(feature = "bundled-herdr"))]
+    {
+        let _ = (override_path, configured_path);
+        Ok((None, None))
+    }
+}
+
 #[cfg(unix)]
 pub(super) fn hook_target() -> Option<String> {
     #[cfg(all(
@@ -73,6 +134,27 @@ pub(super) fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
 ))]
 pub(super) async fn terminal_pane() -> Option<(std::path::PathBuf, azami_plugin::TargetId)> {
     azami_plugin_herdr::current_unix_pane(active_terminal_endpoint()?).await
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) fn member_host()
+-> Result<std::sync::Arc<dyn azami_plugin::WorkerHost>, azami_cli::Failure> {
+    use azami_client::{ClientError, MemberBindingFailure};
+    use std::sync::Arc;
+
+    let socket = active_terminal_endpoint().ok_or(azami_cli::Failure::MemberConnection(
+        ClientError::MemberBinding(MemberBindingFailure::ObservationMissing),
+    ))?;
+    let terminal = azami_plugin_herdr::HerdrWorkerProvider::new(socket)
+        .host(None)
+        .map(super::configure_herdr_host)
+        .map_err(super::formation_configuration_failure)?;
+    Ok(Arc::new(azami_worker::claude::ClaudeHost::with_terminal(
+        Arc::new(terminal),
+    )))
 }
 
 #[cfg(all(

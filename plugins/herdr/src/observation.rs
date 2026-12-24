@@ -11,7 +11,10 @@ use std::{
 
 use crate::connection::{FirstRequestError, connect_and_write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::worker::{CodexThreadProbe, codex_launch_directory, dedicated_codex_socket};
+use crate::worker::{
+    ClaudeSessionProbe, CodexThreadProbe, ForegroundSessionProbe, codex_launch_directory,
+    dedicated_codex_socket,
+};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::ProcessConversation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -113,7 +116,18 @@ pub(crate) async fn observe_terminal(
         socket,
         refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        (None, None, None),
+        (
+            None,
+            None,
+            None,
+            Some(|_, _| None),
+            Some(|read| {
+                Box::pin(async move {
+                    read().await?;
+                    Err(NativeRouteRejection::ForegroundIdentityMismatch)
+                })
+            }),
+        ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         None,
     )
@@ -128,6 +142,8 @@ type ObservationSources = (
     Option<Box<dyn PaneQualifier>>,
     Option<tokio::sync::watch::Receiver<PaneLaunches>>,
     Option<CodexThreadProbe>,
+    Option<ForegroundSessionProbe>,
+    Option<ClaudeSessionProbe>,
 );
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -165,7 +181,7 @@ async fn subscribe(
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    (mut qualifier, mut owned, codex_thread): ObservationSources,
+    (mut qualifier, mut owned, codex_thread, foreground_session, claude_session): ObservationSources,
     #[cfg(any(target_os = "linux", target_os = "macos"))] observation: Option<ObservationSender>,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
@@ -190,7 +206,13 @@ async fn subscribe(
             claude.evidence = ClaudeEvidence::qualified(&current, evidence);
         } else {
             claude
-                .refresh(&socket, &mut current, &Panes::new(), deadline)
+                .refresh(
+                    &socket,
+                    &mut current,
+                    &Panes::new(),
+                    deadline,
+                    claude_session,
+                )
                 .await;
         }
         let continuity_only = claude.continuity_only();
@@ -203,6 +225,7 @@ async fn subscribe(
         &claude.evidence,
         deadline,
         codex_thread,
+        foreground_session,
     )
     .await;
 
@@ -215,6 +238,10 @@ async fn subscribe(
         qualifier,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         codex_thread,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        foreground_session,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        claude_session,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_owned: owned
             .as_mut()
@@ -249,13 +276,14 @@ async fn verify_window_rebinds(
     claude: &BTreeMap<String, ClaudeEvidence>,
     deadline: Instant,
     codex_thread: Option<CodexThreadProbe>,
+    foreground_session: Option<ForegroundSessionProbe>,
 ) {
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
         if qualify_dedicated_codex(socket, pane, codex_thread, limit).await {
             continue;
         }
-        reconcile_window_session(socket, pane, claude.get(id), limit).await;
+        reconcile_window_session(socket, pane, claude.get(id), limit, foreground_session).await;
     }
 }
 
@@ -265,8 +293,11 @@ async fn reconcile_window_session(
     pane: &mut PaneObservation,
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
+    foreground_session: Option<ForegroundSessionProbe>,
 ) {
-    let Some(owner) = prove_window_session(socket, pane, claude, deadline).await else {
+    let Some(owner) =
+        prove_window_session(socket, pane, claude, deadline, foreground_session).await
+    else {
         return;
     };
     if let Some(session) = &mut pane.session {
@@ -343,7 +374,9 @@ async fn prove_window_session(
     pane: &PaneObservation,
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
+    foreground_session: Option<ForegroundSessionProbe>,
 ) -> Option<SessionId> {
+    let foreground_session = foreground_session?;
     let missing = pane.session.is_none();
     let agent = match &pane.session {
         Some(session) => session.agent_label.as_deref()?,
@@ -352,9 +385,11 @@ async fn prove_window_session(
     if !matches!(agent, "codex" | "claude-code") {
         return None;
     }
-    if agent == "claude-code" && claude.is_none() {
-        return None;
-    }
+    let claude = match agent {
+        "claude-code" => Some(&claude.filter(|evidence| !evidence.continuity_only)?.owner),
+        "codex" => None,
+        _ => return None,
+    };
     prove_in_current_window(socket, pane, deadline, async {
         let processes = foreground_processes(socket, &pane.target).await.ok()?;
         let [process] = processes.as_slice() else {
@@ -364,10 +399,15 @@ async fn prove_window_session(
             return None;
         }
         let (pid, claude) = (process.pid, claude.cloned());
-        let owner =
-            tokio::task::spawn_blocking(move || foreground_conversation(pid, claude.as_ref()))
+        let native_id =
+            tokio::task::spawn_blocking(move || foreground_session(pid, claude.as_ref()))
                 .await
                 .ok()??;
+        let owner = if agent == "claude-code" {
+            claude_binding(&native_id)
+        } else {
+            session_binding("herdr:codex", "codex", &native_id)
+        };
         if missing && foreground_processes(socket, &pane.target).await.ok()? != processes {
             return None;
         }
@@ -399,204 +439,6 @@ async fn prove_in_current_window(
     .ok()?
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn foreground_conversation(pid: u32, claude: Option<&ClaudeEvidence>) -> Option<SessionId> {
-    use azami_plugin::claude_process::{process_arguments, process_stamp, worker_effective_uid};
-
-    let uid = worker_effective_uid()?;
-    let (generation, parent) = process_stamp(pid, uid)?;
-    let terminal = process_terminal(pid, uid)?;
-    if terminal.1 == 0 || terminal.1 != terminal.2 || terminal.3 {
-        return None;
-    }
-    // A tool agent may inherit the same pane variables. Never treat a
-    // descendant of another agent on the terminal as its replacement.
-    let mut ancestor = parent;
-    while ancestor > 1 {
-        let Some((_, next)) = process_stamp(ancestor, uid) else {
-            break;
-        };
-        if process_terminal(ancestor, uid).is_some_and(|tty| tty.0 == terminal.0)
-            && process_arguments(ancestor)
-                .and_then(|args| args.into_iter().next())
-                .and_then(|arg| Path::new(&arg).file_name().map(std::ffi::OsStr::to_owned))
-                .is_some_and(|name| name == "codex" || name == "claude")
-        {
-            return None;
-        }
-        ancestor = next;
-    }
-    let owner = if let Some(claude) = claude {
-        let config = azami_plugin::claude_process::claude_process_config(pid)?;
-        (!claude.continuity_only
-            && claude.process() == (pid, generation)
-            && claude.owner.still_registered(&config, uid))
-        .then(|| session_binding("herdr:claude", "claude", &claude.owner.session_id))
-    } else {
-        codex_rollout_session(pid).map(|id| session_binding("herdr:codex", "codex", &id))
-    }?;
-    (verified_terminal_without_stopped_jobs(pid)
-        && process_terminal(pid, uid) == Some(terminal)
-        && process_stamp(pid, uid) == Some((generation, parent)))
-    .then_some(owner)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn codex_rollout_session(pid: u32) -> Option<String> {
-    use azami_plugin::claude_process::claude_process_environment;
-
-    let sessions = claude_process_environment(pid, |entries| {
-        let mut home = None;
-        let mut codex_home = None;
-        for entry in entries {
-            if let Some(value) = entry.strip_prefix(b"CODEX_HOME=") {
-                codex_home = Some(Path::new(std::ffi::OsStr::from_bytes(value)).to_owned());
-            } else if let Some(value) = entry.strip_prefix(b"HOME=") {
-                home = Some(Path::new(std::ffi::OsStr::from_bytes(value)).to_owned());
-            }
-        }
-        codex_home
-            .filter(|path| !path.as_os_str().is_empty())
-            .or_else(|| home.map(|home| home.join(".codex")))
-            .filter(|path| path.is_absolute())
-    })??
-    .join("sessions")
-    .canonicalize()
-    .ok()?;
-    let paths = codex_append_paths(pid)?;
-    if codex_append_paths(pid)? != paths {
-        return None;
-    }
-    let mut ids = paths
-        .into_values()
-        .filter_map(|path| {
-            let name = path.strip_prefix(&sessions).ok()?.file_name()?.to_str()?;
-            let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-            let id = stem.get(stem.len().checked_sub(36)?..)?;
-            id.bytes()
-                .enumerate()
-                .all(|(i, byte)| match i {
-                    8 | 13 | 18 | 23 => byte == b'-',
-                    _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
-                })
-                .then(|| id.to_owned())
-        })
-        .collect::<BTreeSet<_>>();
-    (ids.len() == 1).then(|| ids.pop_first()).flatten()
-}
-
-#[cfg(target_os = "linux")]
-fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
-    codex_append_paths_in(&Path::new("/proc").join(pid.to_string()))
-}
-
-#[cfg(target_os = "linux")]
-fn codex_append_paths_in(root: &Path) -> Option<BTreeMap<i32, PathBuf>> {
-    let append = rustix::fs::OFlags::APPEND.bits();
-    let mut paths = BTreeMap::new();
-    for fd in std::fs::read_dir(root.join("fd")).ok()? {
-        let fd = fd.ok()?;
-        let info = std::fs::read_to_string(root.join("fdinfo").join(fd.file_name())).ok()?;
-        let flags = u32::from_str_radix(
-            info.lines()
-                .find_map(|line| line.strip_prefix("flags:\t"))?,
-            8,
-        )
-        .ok()?;
-        if flags & append != 0 && flags & 3 != 0 {
-            paths.insert(
-                fd.file_name().to_str()?.parse().ok()?,
-                std::fs::read_link(fd.path()).ok()?,
-            );
-        }
-    }
-    Some(paths)
-}
-
-#[cfg(target_os = "macos")]
-fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
-    use proc_pidinfo::{
-        Pid, ProcFDInfo, ProcFDType, VnodeFdInfoWithPath, proc_pidfdinfo, proc_pidinfo_list,
-    };
-    // Darwin exposes FWRITE and FAPPEND in the kernel file flags.
-    const FWRITE_APPEND: u32 = 0x02 | 0x08;
-    let pid = Pid(pid);
-    let mut paths = BTreeMap::new();
-    for fd in proc_pidinfo_list::<ProcFDInfo>(pid).ok()? {
-        if fd.fd_type().ok()? == ProcFDType::VNODE {
-            let vnode = proc_pidfdinfo::<VnodeFdInfoWithPath>(pid, fd.proc_fd).ok()??;
-            if vnode.pfi.fi_openflags & FWRITE_APPEND == FWRITE_APPEND {
-                let path = vnode.path().ok()?;
-                if !path.is_absolute() {
-                    return None;
-                }
-                paths.insert(fd.proc_fd.0, path.to_owned());
-            }
-        }
-    }
-    Some(paths)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn verified_terminal_without_stopped_jobs(pid: u32) -> bool {
-    use azami_plugin::claude_process::{process_ids, process_stamp, worker_effective_uid};
-
-    let Some(uid) = worker_effective_uid() else {
-        return false;
-    };
-    let Some(before) = process_stamp(pid, uid) else {
-        return false;
-    };
-    let Some(terminal) = process_terminal(pid, uid) else {
-        return false;
-    };
-    let (device, group, foreground, stopped) = terminal;
-    let processes = process_ids();
-    group != 0
-        && group == foreground
-        && !stopped
-        && processes.contains(&pid)
-        && !processes
-            .into_iter()
-            .any(|other| process_terminal(other, uid).is_some_and(|job| job.0 == device && job.3))
-        && process_terminal(pid, uid) == Some(terminal)
-        && process_stamp(pid, uid) == Some(before)
-}
-
-#[cfg(target_os = "macos")]
-fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-    // Darwin sys/proc.h defines SSTOP as 4.
-    const SSTOP: u32 = 4;
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid)).ok()??;
-    (info.pbi_pid.0 == pid && info.pbi_uid == uid && info.e_tdev != u32::MAX).then_some((
-        info.e_tdev,
-        info.pbi_pgid,
-        info.e_tpgid,
-        info.pbi_status == SSTOP,
-    ))
-}
-
-#[cfg(target_os = "linux")]
-fn process_terminal(pid: u32, uid: u32) -> Option<(u32, u32, u32, bool)> {
-    let root = PathBuf::from("/proc").join(pid.to_string());
-    if root.metadata().ok()?.uid() != uid {
-        return None;
-    }
-    let stat = std::fs::read_to_string(root.join("stat")).ok()?;
-    let mut fields = stat.rsplit_once(") ")?.1.split_ascii_whitespace();
-    let stopped = matches!(fields.next()?, "T" | "t");
-    let group = fields.nth(1)?.parse().ok()?;
-    let device = fields.nth(1)?.parse::<i32>().ok()?;
-    let foreground = fields.next()?.parse().ok()?;
-    (device != 0).then_some((
-        u32::from_ne_bytes(device.to_ne_bytes()),
-        group,
-        foreground,
-        stopped,
-    ))
-}
-
 struct Updates {
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
@@ -606,6 +448,10 @@ struct Updates {
     qualifier: Option<Box<dyn PaneQualifier>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     codex_thread: Option<CodexThreadProbe>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    foreground_session: Option<ForegroundSessionProbe>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    claude_session: Option<ClaudeSessionProbe>,
     stream: Wire,
     current: Panes,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -672,7 +518,13 @@ impl Updates {
                 self.claude.evidence = ClaudeEvidence::qualified(&refreshed, evidence);
             } else {
                 self.claude
-                    .refresh(&self.socket, &mut refreshed, &self.current, deadline)
+                    .refresh(
+                        &self.socket,
+                        &mut refreshed,
+                        &self.current,
+                        deadline,
+                        self.claude_session,
+                    )
                     .await;
             }
             let continuity_only = self.claude.continuity_only();
@@ -682,6 +534,7 @@ impl Updates {
                 &self.claude.evidence,
                 deadline,
                 self.codex_thread,
+                self.foreground_session,
             )
             .await;
             self.pending = differences(&self.current, &refreshed);
@@ -863,9 +716,10 @@ impl ClaudeReconciliation {
         panes: &mut Panes,
         previous: &Panes,
         deadline: Instant,
+        claude_session: Option<ClaudeSessionProbe>,
     ) {
         self.reconcile(socket, panes, previous, deadline, |socket, pane, prior| {
-            Box::pin(resolve_claude_pane(socket, pane, prior))
+            Box::pin(resolve_claude_pane(socket, pane, prior, claude_session))
         })
         .await;
     }
@@ -1008,12 +862,13 @@ async fn resolve_claude_pane(
     socket: &Path,
     pane: &mut PaneObservation,
     prior: Option<&SessionId>,
+    claude_session: Option<ClaudeSessionProbe>,
 ) -> Option<ClaudeEvidence> {
     if !claude_candidate(pane) {
         return None;
     }
     let mut process = None;
-    pane.session = match crate::worker::resolve_claude(socket, &pane.target).await {
+    pane.session = match crate::worker::resolve_claude(socket, &pane.target, claude_session).await {
         Ok(observed)
             if !observed.continuity_only
                 || prior == Some(&observed.identity.binding)
@@ -1060,6 +915,8 @@ pub(crate) async fn session_at(
     socket: &Path,
     target: &TargetId,
     expected: Option<&SessionId>,
+    foreground_session: Option<ForegroundSessionProbe>,
+    claude_session: Option<ClaudeSessionProbe>,
 ) -> Result<Option<PaneObservation>, HostUnavailable> {
     let mut events = subscribe_lifecycle(socket)
         .await
@@ -1069,13 +926,14 @@ pub(crate) async fn session_at(
         .map_err(|_| HostUnavailable)?
         .remove(&target.0);
     if let Some(pane) = &mut pane {
-        resolve_claude_pane(socket, pane, expected).await;
+        resolve_claude_pane(socket, pane, expected, claude_session).await;
         if pane.session.is_none() {
             reconcile_window_session(
                 socket,
                 pane,
                 None,
                 Instant::now() + Duration::from_millis(150),
+                foreground_session,
             )
             .await;
         }
@@ -1356,6 +1214,9 @@ pub(crate) async fn receipt_snapshot_match(
 
 pub(crate) async fn native_sessions(
     socket: &Path,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] claude_session: Option<
+        ClaudeSessionProbe,
+    >,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
     let snapshot = read_snapshot::<SessionSnapshot>(socket)
         .await
@@ -1377,7 +1238,8 @@ pub(crate) async fn native_sessions(
         let mut identities = identities;
         identities.retain(|identity| identity.agent_label != "claude-code");
         for target in candidates {
-            if let Ok(observed) = crate::worker::resolve_claude(socket, &target).await
+            if let Ok(observed) =
+                crate::worker::resolve_claude(socket, &target, claude_session).await
                 && !observed.continuity_only
             {
                 identities.push(observed.identity);
@@ -1392,6 +1254,8 @@ pub(crate) async fn native_sessions(
 pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
+    foreground_session: Option<ForegroundSessionProbe>,
+    claude_session: Option<ClaudeSessionProbe>,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
     let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
     if let Some(mut pane) = panes.remove(&target.0) {
@@ -1400,6 +1264,7 @@ pub(crate) async fn native_sessions_at(
             &mut pane,
             None,
             Instant::now() + Duration::from_millis(150),
+            foreground_session,
         )
         .await;
         if let Some(session) = pane.session
@@ -1419,13 +1284,15 @@ pub(crate) async fn native_sessions_at(
             }]);
         }
     }
-    Ok(crate::worker::resolve_claude(socket, target)
-        .await
-        .ok()
-        .filter(|observed| !observed.continuity_only)
-        .map(|observed| observed.identity)
-        .into_iter()
-        .collect())
+    Ok(
+        crate::worker::resolve_claude(socket, target, claude_session)
+            .await
+            .ok()
+            .filter(|observed| !observed.continuity_only)
+            .map(|observed| observed.identity)
+            .into_iter()
+            .collect(),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2661,7 +2528,12 @@ mod tests {
             stream
         };
         let (subscription, stream) = tokio::join!(
-            observe_qualified(path.clone(), refresh.clone(), (None, None, None), status),
+            observe_qualified(
+                path.clone(),
+                refresh.clone(),
+                (None, None, None, None, None),
+                status
+            ),
             open
         );
         let mut subscription = subscription.unwrap();
@@ -2752,47 +2624,6 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn rollout_fixture_child() {
-        use std::io::Write as _;
-        use std::process::{Command, Stdio};
-
-        let Some(path) = std::env::var_os("AZAMI_TEST_HERDR_ROLLOUT") else {
-            return;
-        };
-        let _rollout = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        if let Some(child_rollout) = std::env::var_os("AZAMI_TEST_HERDR_CHILD_ROLLOUT") {
-            assert!(
-                Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "observation::tests::rollout_fixture_child",
-                        "--nocapture"
-                    ])
-                    .env("AZAMI_TEST_HERDR_ROLLOUT", child_rollout)
-                    .env_remove("AZAMI_TEST_HERDR_CHILD_ROLLOUT")
-                    .env(
-                        "HOME",
-                        std::env::var_os("AZAMI_TEST_HERDR_CHILD_HOME").unwrap()
-                    )
-                    .stdin(Stdio::inherit())
-                    .stdout(Stdio::inherit())
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        } else {
-            println!("foreground={}", std::process::id());
-            std::io::stdout().flush().unwrap();
-            std::io::stdin().read_line(&mut String::new()).unwrap();
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_lookup_deadline_withholds_a_previously_reported_session() {
         let fixture = tempfile::tempdir_in("/tmp").unwrap();
@@ -2829,46 +2660,15 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
-        use std::process::Stdio;
-
+        const PID: u32 = i32::MAX as u32 + 1;
+        const FOREGROUND: &str = "00000000-0000-0000-0000-000000000001";
+        fn probe(pid: u32, expected: Option<&ProcessConversation>) -> Option<String> {
+            assert_eq!(pid, PID);
+            assert!(expected.is_none());
+            Some(FOREGROUND.to_owned())
+        }
         let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let sessions = directory.path().join("sessions");
-        std::fs::create_dir(&sessions).unwrap();
-        let foreground = "00000000-0000-0000-0000-000000000001";
         let child = "00000000-0000-0000-0000-000000000002";
-        let rollout = sessions.join(format!("rollout-fixture-{foreground}.jsonl"));
-        let mut terminal = tokio::process::Command::new("/usr/bin/script");
-        // The PTY wrapper execs the test binary: SIP can hide a system shell's environment.
-        let launch = r#"exec "$AZAMI_TEST_HERDR_TEST_EXECUTABLE" --exact observation::tests::rollout_fixture_child --nocapture"#;
-        #[cfg(target_os = "macos")]
-        terminal.args(["-q", "/dev/null", "/bin/sh", "-c", launch]);
-        #[cfg(target_os = "linux")]
-        terminal.args(["-q", "-c", launch, "/dev/null"]);
-        let mut terminal = terminal
-            .env("SHELL", "/bin/sh")
-            .env("CODEX_HOME", directory.path())
-            .env("AZAMI_TEST_HERDR_ROLLOUT", rollout)
-            .env(
-                "AZAMI_TEST_HERDR_TEST_EXECUTABLE",
-                std::env::current_exe().unwrap(),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut output = BufReader::new(terminal.stdout.take().unwrap()).lines();
-        let pid = timeout(Duration::from_secs(3), async {
-            while let Some(line) = output.next_line().await.unwrap() {
-                if let Some(pid) = line.trim().strip_prefix("foreground=") {
-                    return pid.parse::<u32>().unwrap();
-                }
-            }
-            panic!("the foreground process did not start");
-        })
-        .await
-        .unwrap();
-
         let socket = directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let target = TargetId("pane".into());
@@ -2890,7 +2690,7 @@ mod tests {
                     Some("pane.process_info") => send(&mut wire, json!({
                         "id": request["id"],
                         "result": {"type":"pane_process_info", "process_info":{
-                            "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":pid}]
+                            "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":PID}]
                         }}
                     })).await,
                     _ => panic!("unexpected request: {request}"),
@@ -2907,17 +2707,20 @@ mod tests {
                     &BTreeMap::new(),
                     Instant::now() + Duration::from_secs(2),
                     None,
+                    Some(probe),
                 )
                 .await;
                 let observed = panes.remove(&target.0).unwrap().session.unwrap();
                 assert_eq!(
                     observed.id,
-                    session_binding("herdr:codex", "codex", foreground)
+                    session_binding("herdr:codex", "codex", FOREGROUND)
                 );
                 assert_eq!(observed.window_rebind_verified, !has_report);
-                let native = native_sessions_at(&socket, &target).await.unwrap();
+                let native = native_sessions_at(&socket, &target, Some(probe), None)
+                    .await
+                    .unwrap();
                 assert_eq!(native.len(), 1);
-                assert_eq!(native[0].id, foreground);
+                assert_eq!(native[0].id, FOREGROUND);
                 assert_eq!(native[0].binding, observed.id);
             }
         };
@@ -2925,93 +2728,6 @@ mod tests {
             check = timeout(Duration::from_secs(3), check) => check.unwrap(),
             () = serve => unreachable!(),
         }
-        let mut input = terminal.stdin.take().unwrap();
-        input.write_all(b"done\n").await.unwrap();
-        assert!(
-            timeout(Duration::from_secs(3), terminal.wait())
-                .await
-                .unwrap()
-                .unwrap()
-                .success()
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_incomplete_fd_scan_cannot_prove_the_rollout() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        std::fs::create_dir(root.join("fd")).unwrap();
-        std::fs::create_dir(root.join("fdinfo")).unwrap();
-        std::os::unix::fs::symlink("/sessions/rollout.jsonl", root.join("fd/3")).unwrap();
-        std::fs::write(root.join("fdinfo/3"), "flags:\t02001\n").unwrap();
-        assert_eq!(codex_append_paths_in(root).unwrap().len(), 1);
-
-        // One remaining candidate cannot stand in for a descriptor whose
-        // flags or path disappeared during the scan.
-        std::fs::File::create(root.join("fd/4")).unwrap();
-        assert!(codex_append_paths_in(root).is_none());
-        std::fs::write(root.join("fdinfo/4"), "flags:\t02001\n").unwrap();
-        assert!(codex_append_paths_in(root).is_none());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
-    async fn a_child_rollout_cannot_identify_the_foreground_codex() {
-        use std::process::Stdio;
-
-        let directory = tempfile::tempdir().unwrap();
-        let parent = directory.path().join("parent");
-        let child = directory.path().join("child");
-        let outer_id = "00000000-0000-0000-0000-000000000001";
-        let inner_id = "00000000-0000-0000-0000-000000000002";
-        let rollout = |profile: &Path, id| {
-            let sessions = profile.join(".codex/sessions");
-            std::fs::create_dir_all(&sessions).unwrap();
-            sessions.join(format!("rollout-2026-12-21T00-00-00-{id}.jsonl"))
-        };
-        let outer_rollout = rollout(&parent, outer_id);
-        let inner_rollout = rollout(&child, inner_id);
-        let mut outer = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "observation::tests::rollout_fixture_child",
-                "--nocapture",
-            ])
-            .env_remove("CODEX_HOME")
-            .env("HOME", &parent)
-            .env("AZAMI_TEST_HERDR_ROLLOUT", outer_rollout)
-            .env("AZAMI_TEST_HERDR_CHILD_HOME", child)
-            .env("AZAMI_TEST_HERDR_CHILD_ROLLOUT", inner_rollout)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut output = BufReader::new(outer.stdout.take().unwrap()).lines();
-        let pid = tokio::time::timeout_at(deadline, async {
-            while let Some(line) = output.next_line().await.unwrap() {
-                if let Some(pid) = line.trim().strip_prefix("foreground=") {
-                    return pid.parse::<u32>().unwrap();
-                }
-            }
-            panic!("the inner fixture exited before reporting its PID");
-        })
-        .await
-        .expect("the inner fixture did not report its PID before the deadline");
-        let outer_session = codex_rollout_session(outer.id().unwrap());
-        let inner_session = codex_rollout_session(pid);
-        drop(outer.stdin.take());
-        assert!(
-            tokio::time::timeout_at(deadline, outer.wait())
-                .await
-                .expect("the rollout fixture did not exit before the deadline")
-                .unwrap()
-                .success()
-        );
-        assert_eq!(outer_session.as_deref(), Some(outer_id));
-        assert_eq!(inner_session.as_deref(), Some(inner_id));
     }
 
     #[tokio::test]

@@ -36,6 +36,36 @@ pub struct WindowsTerminalHost {
 }
 
 impl WindowsTerminalHost {
+    /// Select the endpoint and image for an already enabled terminal.
+    ///
+    /// # Errors
+    /// Returns an error when the selected terminal cannot be pinned.
+    pub fn from_registration(
+        override_path: Option<&Path>,
+        registered_path: Option<&Path>,
+        configured_path: Option<&Path>,
+    ) -> io::Result<Option<(PathBuf, Self)>> {
+        let socket = override_path
+            .filter(|path| !path.as_os_str().is_empty())
+            .or(registered_path)
+            .or(configured_path)
+            .map(Path::to_owned)
+            .or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from));
+        let Some(socket) = socket else {
+            return Ok(None);
+        };
+        let executable = std::env::var_os("HERDR_BIN_PATH")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::split_paths(&std::env::var_os("PATH")?)
+                    .map(|directory| directory.join("herdr.exe"))
+                    .find(|path| path.is_file())
+            })
+            .ok_or(io::ErrorKind::NotFound)?;
+        let host = Self::new(&socket, &executable)?;
+        Ok(Some((socket, host)))
+    }
+
     /// Resolve the local Herdr pipe and pin its configured executable image.
     ///
     /// # Errors
