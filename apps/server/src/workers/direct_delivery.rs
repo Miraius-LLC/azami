@@ -972,12 +972,7 @@ impl DirectDispatcher {
                             node,
                             window,
                             session,
-                            (
-                                &message.recipient.member,
-                                pane,
-                                observation.native_claude || owned.is_some(),
-                                window_kind,
-                            ),
+                            (&message.recipient.member, window_kind),
                             &reference,
                         )
                         .await

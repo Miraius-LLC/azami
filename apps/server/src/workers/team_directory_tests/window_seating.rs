@@ -56,6 +56,13 @@ async fn sqlite_window_seating_uses_the_current_session_after_new() {
 }
 
 #[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_window_seating_uses_the_current_session_after_new() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(database.url(), Arrival::ReplacedBeforeCommit).await;
+}
+
+#[tokio::test]
 async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -187,6 +194,30 @@ async fn sqlite_owned_window_rebind_moves_only_the_confirmed_ended_launch() {
                 .unwrap()
                 .error_for_status()
                 .unwrap();
+            let pending = SeatBinding {
+                node_id: "node".into(),
+                pane_id: PANE.into(),
+                session_id: String::new(),
+                window_id: Some(WINDOW.into()),
+            };
+            assert!(transport.connections.window_session_is_current(
+                &pending,
+                "generation",
+                &session(&c),
+            ));
+            assert!(!transport.connections.window_session_is_current(
+                &pending,
+                "generation",
+                &session(&b),
+            ));
+            assert!(!transport.connections.window_session_is_current(
+                &SeatBinding {
+                    window_id: Some("different-window".into()),
+                    ..pending
+                },
+                "generation",
+                &session(&c),
+            ));
             for (team, launch) in [(&team_a, &a), (&team_b, &c)] {
                 let seats = transport.storage.direct_seats_for_team(team).await.unwrap();
                 let events: Vec<_> = transport
@@ -663,7 +694,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                             "node",
                             "old-window",
                             "recipient",
-                            (&member, "recipient"),
+                            &member,
                             reference
                         )
                         .await
@@ -1043,7 +1074,7 @@ async fn exercise_observed_rebind(url: &str) {
                 "node",
                 "kept-window",
                 session,
-                (&recipient, "kept-window"),
+                &recipient,
                 reference,
             )
             .await
@@ -2703,13 +2734,15 @@ async fn exercise(url: &str, arrival: Arrival) {
                 panes[1] = pane("reader", "w-reader", Some(session));
                 snapshot(panes)
             };
-            if arrival != Arrival::Immediate {
+            if arrival == Arrival::HeartbeatRetry {
                 azami_storage::test_fixtures::reject_window_session_attachment(store, true)
                     .await
                     .unwrap();
             }
-            observe(7, observing(first)).await;
-            if arrival != Arrival::Immediate {
+            if arrival != Arrival::ReplacedBeforeCommit {
+                observe(7, observing(first)).await;
+            }
+            if arrival == Arrival::HeartbeatRetry {
                 assert!(
                     read()
                         .await
@@ -2729,6 +2762,48 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .await
                     .unwrap();
             }
+            if arrival == Arrival::ReplacedBeforeCommit {
+                let project = |sequence, session| {
+                    connections
+                        .report_observations(
+                            "node",
+                            ReportObservationsRequest {
+                                connection_generation: "fresh".into(),
+                                sequence,
+                                report: Some(observing(session)),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                };
+                project(7, first);
+                let captured = connections
+                    .direct_windows("node")
+                    .unwrap()
+                    .remove("reader")
+                    .unwrap();
+                assert_eq!(captured.session.as_deref(), Some(first));
+                // Install B before A's attachment confirms its captured observation.
+                project(8, current);
+                fixture
+                    .transport
+                    .complete_observed_window(
+                        "node",
+                        "fresh",
+                        "reader",
+                        &captured,
+                        (&fixture.origin, &digest("directory-worker")),
+                    )
+                    .await;
+                assert!(
+                    read()
+                        .await
+                        .seat_binding(&original_reader)
+                        .unwrap()
+                        .awaiting_session(),
+                    "the stale observation must not attach session A"
+                );
+            }
             if arrival == Arrival::HeartbeatRetry {
                 // A second Operator Team can seat the known conversation while the
                 // original Team still has the pending window placement.
@@ -2736,6 +2811,8 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .await
                     .error_for_status()
                     .unwrap();
+            }
+            if arrival != Arrival::Immediate {
                 fixture
                     .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
                     .body(
