@@ -331,6 +331,16 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 pane("elsewhere", "another-conversation", "visible-window"),
                 pane("different", "new-conversation", "different-new-window"),
             ];
+            assert!(
+                !observe("before-reboot", 2, snapshot.clone())
+                    .await
+                    .status()
+                    .is_success()
+            );
+            assert_eq!(
+                store.direct_seats_for_team(&run).await.unwrap()["leader"],
+                placement
+            );
             observe("after-reboot", 1, snapshot.clone())
                 .await
                 .error_for_status()
@@ -338,7 +348,10 @@ async fn exercise_reseat_after_reboot(url: &str) {
 
             let restored = &store.direct_seats_for_team(&run).await.unwrap()["leader"];
             assert_eq!(restored.2.as_deref(), Some("new-window"));
-            assert_eq!((&restored.0, &restored.1), (&placement.0, &placement.1));
+            assert_eq!(
+                (&restored.0, &restored.1, &restored.3),
+                (&placement.0, &placement.1, &placement.3),
+            );
             for (team, original) in [
                 ("occupied", "visible-window"),
                 ("different", "different-original-window"),
