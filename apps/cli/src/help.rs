@@ -140,7 +140,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
 
     if parent == Some("task") && name == "create" {
         command = command.override_usage(
-            "azami task create [OPTIONS] <MEMBER>
+            "azami task create [OPTIONS] [MEMBER]
            azami task create [--team <TEAM>] --command-id <COMMAND_ID>",
         );
     }
@@ -466,7 +466,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(
-                task.contains("azami task create [OPTIONS] <MEMBER>"),
+                task.contains("azami task create [OPTIONS] [MEMBER]"),
                 "{task}"
             );
             assert!(
@@ -547,13 +547,13 @@ mod tests {
                         Language::English => [
                             "list shows the Team's open Tasks",
                             "wait without Task IDs watches all of them",
-                            "Create can omit a unique recipient.",
+                            "Create can omit the recipient when exactly one other Member is seated.",
                             "Close can omit a Task ID when one Result is ready.",
                         ],
                         Language::Japanese => [
                             "list は Team の未完了 Task を表示",
                             "wait は Task ID を省くとその全件を待ちます",
-                            "create は宛先が一つなら省略できます",
+                            "create は自分以外の着席済み Member が一人なら宛先を省略できます",
                             "close は完了できる Result が一つなら Task ID を省略できます",
                         ],
                     };

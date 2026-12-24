@@ -206,7 +206,7 @@ cli-option-reseat = Move the current Member and session to another Role. Repeat 
 cli-option-run = Select the Team by its immutable ID.
 -cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
 cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
-cli-option-task-create-member = Select a recipient by Role or Member ID. Omit it when there is one eligible recipient. Use id=MEMBER_ID for an exact Member ID.
+cli-option-task-create-member = Select a recipient by Role or Member ID. Omit it when exactly one other Member is seated. Use id=MEMBER_ID for an exact Member ID.
 cli-option-task-create-command-id = { cli-option-command-id } Use only the original Command ID to look up a prior write without creating a Task. Use --team only to select the Team.
 cli-heading-usage = Usage
 cli-heading-commands = Commands
@@ -551,7 +551,7 @@ cli-skills-cross-device = Skills at { $path } are on a different filesystem from
 cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
 cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
-cli-error-member-selection-candidates = Several seats match. Specify the intended Team with --team. Candidates include { $candidates }.
+cli-error-member-selection-candidates = Several seats match. Candidates include { $candidates }.
 cli-error-positional-team-selection-candidates = Several seats match. Give the intended Team as a positional argument. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
@@ -671,7 +671,7 @@ cli-option-member-move-role = Destination Role. Repeat once per Member, in the s
 cli-option-member-move-operator = Use explicit Operator authority for a Role move.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
-cli-command-task-create = Give a Member a bounded Task. Omit the recipient when exactly one is eligible. Put request details in --summary and leave standard input empty.
+cli-command-task-create = Give a Member a bounded Task. Omit the recipient when exactly one other Member is seated. Put request details in --summary and leave standard input empty.
 
 cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
 
@@ -778,7 +778,7 @@ cli-root-shape = azami <object> <verb>
 cli-details-team = Targets and authority: reads use your verified seat or the current Node’s scope. Rename and close use the Team from your verified seat when it is unique. Team list can filter by Node ID.
 cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add can omit the Role when one vacant Role and one eligible window remain.
 cli-details-task =
-    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit a unique recipient. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.
+    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit the recipient when exactly one other Member is seated. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.
 
     To read a Report that has already arrived, find its Task ID in the list, then use it as TASK:
       azami task list

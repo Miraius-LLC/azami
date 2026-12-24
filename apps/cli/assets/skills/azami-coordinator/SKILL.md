@@ -22,6 +22,7 @@ Read `azami team show` and `azami task list`. Use `azami team rename --name NAME
 azami --json task create '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'
 ```
 
+Omit the recipient with one other seated Member. Name yourself explicitly.
 Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
 allowed edits in `--touching`. Leave stdin empty.
 

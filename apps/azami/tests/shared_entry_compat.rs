@@ -2029,15 +2029,32 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             );
         }
     }
-    let task = successful_member(
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "create", "--summary", "No other seat"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "message_destination_unavailable");
+    let own_task = successful_member(
         &fixture,
         binary,
         PANE,
-        &["task", "create", "--summary", "Check the fixture"],
+        &[
+            "task",
+            "create",
+            "lead",
+            "--summary",
+            "Explicit self assignment",
+        ],
         None,
     )
     .await;
-    assert!(task["result"]["task_id"].is_string());
+    assert!(own_task["result"]["task_id"].is_string());
     let (status, refusal) = fixture
         .invoke_from(binary, PANE, &["member", "add"], None, false)
         .await;
@@ -2062,6 +2079,45 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     .unwrap();
     let addition = successful_member(&fixture, binary, PANE, &["member", "add"], None).await;
     assert_eq!(addition["result"]["added"][0]["role_id"], "review");
+    let task = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "create", "--summary", "Check the fixture"],
+        None,
+    )
+    .await;
+    let inbox = successful_member(&fixture, binary, SUCCESSOR_PANE, &["task", "list"], None).await;
+    assert_eq!(
+        inbox["result"]["contexts"][0]["result"]["entries"][0]["task_id"],
+        task["result"]["task_id"]
+    );
+    assert!(task["result"]["task_id"].is_string());
+
+    std::fs::remove_file(fixture.socket.with_file_name("fixture-review-hidden")).unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let view = fixture_enrolled_view(&client, &observation).await.unwrap();
+            if view
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == REVIEW_PANE)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "add", "--new-role", "docs"],
+        None,
+    )
+    .await;
     let (status, refusal) = fixture
         .invoke_from(
             binary,
@@ -2072,7 +2128,18 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
         )
         .await;
     assert!(!status.success(), "{refusal}");
-    assert_eq!(refusal["code"], "message_destination_unavailable");
+    assert_eq!(refusal["code"], "member_selection_ambiguous");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(
+        message.contains("review") && message.contains("docs"),
+        "{refusal}"
+    );
+    assert!(!message.contains("lead"), "{refusal}");
+    let tasks = successful_member(&fixture, binary, PANE, &["task", "list"], None).await;
+    let tasks = tasks["result"]["contexts"][0]["result"]["entries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
     let sent = successful_member(
         &fixture,
         binary,

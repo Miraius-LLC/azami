@@ -6,8 +6,8 @@ Azami SHALL infer an omitted Team, Task recipient, or vacant Role only when the 
 
 #### Scenario: Create a Task without a recipient
 
-- **WHEN** the verified coordinator supplies a summary and exactly one eligible recipient exists
-- **THEN** the Task is created for that recipient
+- **WHEN** the verified coordinator supplies a summary and exactly one other Member is seated
+- **THEN** the Task is created for that Member. The coordinator can assign a Task to their own seat by naming it explicitly
 
 #### Scenario: More than one candidate exists
 

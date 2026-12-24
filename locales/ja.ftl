@@ -206,7 +206,7 @@ cli-option-reseat = 現在の Member とセッションを別の Role に移し�
 cli-option-run = Team を不変の ID で選びます。
 -cli-command-id-recovery = 結果が不明な場合は、まず記録済みの状態を確認してください。再試行できる場合は、同じ ID と入力で実行してください。
 cli-option-command-id = コマンド ID を指定します。例は --command-id review-1 です。{ -cli-command-id-recovery }
-cli-option-task-create-member = 宛先を Role または Member ID で選びます。宛先の候補が一つなら省略できます。完全一致には id=MEMBER_ID を使います。
+cli-option-task-create-member = 宛先を Role または Member ID で選びます。自分以外の着席済み Member が一人なら省略できます。完全一致には id=MEMBER_ID を使います。
 cli-option-task-create-command-id = { cli-option-command-id } 照合だけ行う場合は元の Command ID を指定し、作成用の入力は省いてください。 --team は Team の選択にだけ使います。
 cli-heading-usage = 使い方
 cli-heading-commands = コマンド
@@ -551,7 +551,7 @@ cli-skills-cross-device = スキルの配置先は HOME の退避先とは別の
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
 cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
-cli-error-member-selection-candidates = 一致する席が複数あります。目的の Team を --team で指定してください。候補には { $candidates } があります。
+cli-error-member-selection-candidates = 一致する席が複数あります。候補には { $candidates } があります。
 cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
@@ -671,7 +671,7 @@ cli-option-member-move-role = 移動先の Role です。Member ごとに同じ�
 cli-option-member-move-operator = Role の移動に明示的な Operator 権限を使います。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
 
-cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先が一つなら省略できます。依頼の詳細は --summary に書き、標準入力は空にします。
+cli-command-task-create = Member に範囲を決めた Task を割り当てます。自分以外の着席済み Member が一人なら宛先を省略できます。依頼の詳細は --summary に書き、標準入力は空にします。
 
 cli-command-task-write = 標準入力から --kind progress|result を記録します。自分の未完了 Task が1つなら、ID を付けずに task write -k result を使えます。
 
@@ -778,7 +778,7 @@ cli-root-shape = azami <物> <動詞>
 cli-details-team = 対象と権限は、確認済みの席か登録済みの Node の範囲で決まります。rename と close では、確認済みの席で Team が一つに決まれば省略できます。list は Node ID で絞れます。
 cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞れます。add は空き Role と使える窓が一つずつなら Role を省略できます。
 cli-details-task =
-    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create は宛先が一つなら省略できます。close は完了できる Result が一つなら Task ID を省略できます。cancel では Task ID を指定します。
+    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create は自分以外の着席済み Member が一人なら宛先を省略できます。close は完了できる Result が一つなら Task ID を省略できます。cancel では Task ID を指定します。
 
     すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
       azami task list

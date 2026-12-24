@@ -1389,19 +1389,23 @@ async fn infer_task_recipient(
     let candidates: Vec<_> = rows
         .members
         .iter()
-        .filter(|member| member.seat.is_set())
-        .map(|member| azami_client::formation_entry::MessageRecipient {
-            member_id: member.member_id.clone(),
-            role_id: member.role_id.clone(),
-            ..Default::default()
-        })
+        .filter(|member| member.seat.is_set() && member.member_id != actor.as_member)
         .collect();
-    let [recipient] = candidates.as_slice() else {
-        return Err(super::team_messages::task_recipient_failure(
-            &actor.run, candidates,
-        ));
-    };
-    Ok((actor, recipient.member_id.clone()))
+    match candidates.as_slice() {
+        [recipient] => Ok((actor, recipient.member_id.clone())),
+        [] => Err(super::team_messages::task_recipient_failure(
+            &actor.run,
+            Vec::new(),
+        )),
+        _ => Err(Failure::ReadSeatAmbiguous {
+            candidates: format_candidates(
+                &candidates
+                    .iter()
+                    .map(|member| member.role_id.clone())
+                    .collect::<Vec<_>>(),
+            ),
+        }),
+    }
 }
 
 pub(super) async fn dispatch_single_task(

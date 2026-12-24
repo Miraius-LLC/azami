@@ -636,7 +636,8 @@ selected explicitly or from the current seat.
 
 Omit `--team` in routine commands from a single verified seat. Add it when the
 window has more than one eligible Team. `task create --summary TEXT` uses the
-only eligible recipient. Without an explicit Role, `member add` requires one
+only other seated Member. Specify your own Role to assign a Task to yourself.
+Without an explicit Role, `member add` requires one
 vacant Role and one eligible window. `team rename --name NAME` uses the current
 coordinator's Team. `message write -c ID` checks a recorded send in the current
 seat without writing a Message.
