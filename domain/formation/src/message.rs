@@ -12,6 +12,10 @@ struct MessageTeamId(String);
 /// The maximum size of an accepted private Message body.
 pub const MESSAGE_BODY_LIMIT: usize = 16 * 1024;
 
+/// Final read-only outcome when the Codex endpoint stays unavailable.
+pub const CODEX_ENDPOINT_CONFIRMATION_EXPIRED: &str =
+    "Could not confirm input before the Codex endpoint wait expired.";
+
 /// A stable mailbox identity. Role and pane changes do not rename a mailbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageEndpoint {

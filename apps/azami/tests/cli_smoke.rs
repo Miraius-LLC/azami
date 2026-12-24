@@ -8481,7 +8481,7 @@ mod worker_connection {
             let before_hints = count_events(hint_team, false).await;
             let mut diagnostics = Vec::new();
             for (destination, code, exit) in [
-                ("lead", "message_destination_unavailable", 5),
+                ("lead", "message_cross_team_coordinator_required", 5),
                 (long_id.as_str(), "invalid_arguments", 2),
             ] {
                 let rejected = invoke(
@@ -8504,11 +8504,9 @@ mod worker_connection {
                 serde_json::json!(next_commands),
                 serde_json::json!([
                     [format!(
-                        "azami message write member 'lead' --team='{hint_team}'"
+                        "azami message write coordinator --team='{hint_team}'"
                     )],
-                    [format!(
-                        "azami message write member id='{long_id}' --team='{hint_team}'"
-                    )]
+                    ["azami message write --help"]
                 ])
             );
             assert!(
@@ -11581,7 +11579,20 @@ mod worker_connection {
                     })
                     .unwrap_or_else(|| panic!("missing cancellation for {older_task}: {entries:?}"));
                 assert_eq!(canceled["status"], "canceled", "Task {older_task}");
-                let issued_cursor = issued["cursor"].as_str().unwrap();
+                let open = invoke("review-pane", &["task", "list", "--team", run], None)
+                    .await
+                    .unwrap();
+                assert!(open.status.success(), "{open:?}");
+                let open: serde_json::Value = serde_json::from_slice(&open.stdout).unwrap();
+                let open_entries = open["result"]["contexts"][0]["result"]["entries"]
+                    .as_array()
+                    .unwrap();
+                let issued_cursor = open_entries
+                    .iter()
+                    .find(|entry| entry["task_id"] == cancellation_target)
+                    .expect("open Task must have a cursor")["cursor"]
+                    .as_str()
+                    .unwrap();
                 for (lang, message) in [
                     ("en", "No open Tasks after this cursor. Remove --after to start from the beginning."),
                     ("ja", "この続きに、未完了の Task はありません。最初から見るには --after を外してください。"),
@@ -11603,6 +11614,11 @@ mod worker_connection {
                 "lead-pane",
                 vec!["task", "list", "--team", run, "--all", "--after", cursor],
                 format!("azami task list --team='{run}' --all"),
+            ),
+            (
+                "review-pane",
+                vec!["task", "list", "--team", run, "--after", cursor],
+                format!("azami task list --team='{run}'"),
             ),
             (
                 "review-pane",
@@ -13684,6 +13700,7 @@ fn installed_receipt_hook(settings: &str) -> &str {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn hook_install_and_uninstall_round_trip_settings() {
     let fixture = ServerConfigFixture::new("hook-round-trip");
     let settings = [
@@ -13825,6 +13842,7 @@ fn hook_uninstall_refuses_invalid_or_ambiguous_settings_before_either_write() {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn hook_uninstall_keeps_settings_added_after_installation() {
     let fixture = ServerConfigFixture::new("hook-uninstall-edited");
     assert!(run_hook_settings(&fixture, "install").status.success());

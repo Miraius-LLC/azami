@@ -29,7 +29,6 @@ const STOCK_BINARY: &str = "AZAMI_TEST_STOCK_CLAUDE_BINARY";
 const DATABASE: &str = "AZAMI_TEST_STOCK_DATABASE";
 const HERDR: &str = "AZAMI_TEST_STOCK_HERDR";
 const REAL_HOME: &str = "AZAMI_TEST_STOCK_REAL_HOME";
-const DIALOG: &[u8] = b"Make auto mode your default permission mode?";
 
 pub(super) fn spawn(root: &Path, mode: &str, database: &str, herdr: &Path) -> Child {
     fixture_command(root, &std::env::current_exe().unwrap())
@@ -111,6 +110,7 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
         config.join(".claude.json"),
         json!({
             "hasCompletedOnboarding": true,
+            "autoModeOptInDismissed": true,
             "projects": {project.to_str().unwrap(): {"hasTrustDialogAccepted": true}},
         })
         .to_string(),
@@ -186,6 +186,9 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
             .collect(),
         model,
     };
+    if let Some(leader) = windows.children.get("leader") {
+        fs::write(root.join("leader-pid"), leader.pid.to_string()).unwrap();
+    }
     if mode == "restart" {
         windows
             .wait(
@@ -210,19 +213,8 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
             },
         )
         .await;
-    for role in roles {
-        windows
-            .wait("permission prompt", Duration::from_secs(10), |windows| {
-                contains(&windows.children[role].screen, DIALOG)
-            })
-            .await;
-        windows
-            .children
-            .get_mut(role)
-            .unwrap()
-            .terminal
-            .send(b"\x1b");
-        if report_mode {
+    if report_mode {
+        for role in roles {
             reports::native_prompt(&mut windows, role, "fixture bootstrap").await;
         }
     }
@@ -481,6 +473,27 @@ fn read_registration(root: &Path, mode: &str, role: &str, pid: u32) -> Value {
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or(Value::Null)
+}
+
+pub(super) fn leader_binding(
+    root: &Path,
+    mode: &str,
+) -> Option<(azami_plugin::TargetId, azami_plugin::SessionId)> {
+    let pid = fs::read_to_string(root.join("leader-pid"))
+        .ok()?
+        .parse()
+        .ok()?;
+    let registration = read_registration(root, mode, "leader", pid);
+    let session = registration["sessionId"].as_str()?;
+    if mode == "herdr" {
+        return Some((
+            azami_plugin::TargetId("leader".into()),
+            azami_worker::claude::member_binding(session),
+        ));
+    }
+    let (target, foreground) = azami_worker::claude::native_foreground(pid)?;
+    let binding = format!("claude:tty:{pid}:{}:{session}", foreground.instance.1);
+    Some((target, azami_plugin::SessionId(binding)))
 }
 
 struct Windows {

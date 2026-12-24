@@ -13215,10 +13215,20 @@ async fn stock_claude_round_trip(mode: &str) {
     let mut fixture = Fixture::start(binary, false).await;
     let directory = fixture.directory.path().to_owned();
     let path = directory.as_path();
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     let mut terminals = stock_claude::spawn(path, mode, &fixture.database_url, &fixture.socket);
     if matches!(mode, "herdr" | "mixed" | "alias-restart") {
+        #[cfg(feature = "bundled-herdr")]
+        {
+            let config = path.join("config");
+            herdr_registration::register(&config);
+            azami_config::save_worker_adapter(
+                &config.join("azami/config.toml"),
+                "herdr",
+                true,
+                None,
+            )
+            .unwrap();
+        }
         let socket = path.join("config/herdr/herdr.sock");
         timeout(Duration::from_secs(10), async {
             // This external fixture has no readiness pipe. A connection proves
@@ -13235,6 +13245,68 @@ async fn stock_claude_round_trip(mode: &str) {
         .expect("isolated terminal plugin endpoint");
     }
     register_worker(&fixture).await;
+    let worker_client = fixture_worker_client(&fixture);
+    let leader_observations = async || {
+        let (target, session) = stock_claude::leader_binding(path, mode)?;
+        let source = azami_cli::enrolled_create_source((&target.0, &session.0), &mode).unwrap();
+        match worker_client
+            .read_picker_view(azami_client::ReadPickerViewRequest {
+                worker_create: Some(source.clone()).into(),
+                enrolled_current_panes: true,
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(view) => Some((source, view)),
+            Err(
+                ClientError::Unavailable
+                | ClientError::MemberBinding(
+                    azami_client::MemberBindingFailure::ObservationUnavailable(_),
+                ),
+            ) => None,
+            Err(error) => {
+                panic!("registered Worker could not read Claude fixture targets: {error:?}")
+            }
+        }
+    };
+    let seat_revisions = async |view: &azami_client::ReadPickerViewResponse,
+                                target: Option<&str>| {
+        let mut revisions = std::collections::HashMap::with_capacity(view.panes.len());
+        for row in view
+            .panes
+            .iter()
+            .filter(|row| target.is_none_or(|target| row.pane.pane_id == target))
+        {
+            let session = row.pane.session.as_option()?;
+            let result = worker_client
+                .discover_member_seats(azami_client::DiscoverMemberSeatsRequest {
+                    pane_id: row.pane.pane_id.clone(),
+                    session_id: session.session_id.clone(),
+                    ..Default::default()
+                })
+                .await;
+            let seat = match result {
+                Ok(seat) => seat,
+                Err(
+                    ClientError::Unavailable
+                    | ClientError::MemberBinding(
+                        azami_client::MemberBindingFailure::ObservationUnavailable(_),
+                    ),
+                ) => return None,
+                Err(error) => {
+                    panic!("registered Worker could not confirm the fixture seat: {error:?}")
+                }
+            };
+            if seat.seats.len() != 1 {
+                return None;
+            }
+            revisions.insert(
+                row.pane.pane_id.clone(),
+                (seat.connection_generation, seat.binding_revision),
+            );
+        }
+        Some(revisions)
+    };
     let start_worker = || {
         fixture_command(path, binary)
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
@@ -13257,8 +13329,9 @@ async fn stock_claude_round_trip(mode: &str) {
                     terminals.try_wait().unwrap().is_none(),
                     "terminal fixture exited"
                 );
-                let view = operator.read_picker_view(Default::default()).await.unwrap();
-                if view.panes.iter().any(|row| row.binding_revision.is_some()) {
+                if let Some((_, view)) = leader_observations().await
+                    && view.panes.iter().any(|row| row.binding_revision.is_some())
+                {
                     assert_eq!(view.panes.len(), 1);
                     break;
                 }
@@ -13270,20 +13343,18 @@ async fn stock_claude_round_trip(mode: &str) {
         std::fs::write(path.join("open-alternate-config"), "").unwrap();
     }
     let mut last_view = String::new();
-    let (seats, windows) = timeout(Duration::from_secs(28), async {
+    let (source, seats, windows) = timeout(Duration::from_secs(28), async {
         loop {
             assert!(worker.try_wait().unwrap().is_none(), "Worker exited");
             assert!(
                 terminals.try_wait().unwrap().is_none(),
                 "terminal fixture exited, picker={last_view}"
             );
-            if let Ok(windows) = std::fs::read_to_string(path.join("ready-windows")) {
+            if let Ok(windows) = std::fs::read_to_string(path.join("ready-windows"))
+                && let Some((source, view)) = leader_observations().await
+            {
                 let window_ids: Vec<_> = windows.lines().collect();
                 assert_eq!(window_ids.len(), 2);
-                let view = operator
-                    .read_picker_view(azami_client::ReadPickerViewRequest::default())
-                    .await
-                    .unwrap();
                 last_view = format!("{:?}", view.panes);
                 let seats: Vec<_> = window_ids
                     .iter()
@@ -13327,7 +13398,7 @@ async fn stock_claude_round_trip(mode: &str) {
                         .iter()
                         .map(|row| (row.pane.pane_id.clone(), row.pane.window_id.clone()))
                         .collect::<std::collections::HashMap<_, _>>();
-                    break (seats, windows);
+                    break (source, seats, windows);
                 }
             }
             sleep(Duration::from_millis(75)).await;
@@ -13340,16 +13411,17 @@ async fn stock_claude_round_trip(mode: &str) {
             std::fs::read_to_string(path.join("worker.log")).unwrap_or_default()
         )
     });
-    operator
+    worker_client
         .start_run(StartRunRequest {
             team_name: "native-fixture".into(),
             command_id: "native-fixture".into(),
             formation_toml: "version = 1\nid = 'native-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
             initial_seats: seats,
+            worker_create: Some(source).into(),
             ..Default::default()
         })
         .await
-        .unwrap();
+        .expect("registered Worker creates the Team from its leader observation");
     std::fs::write(path.join("seated"), "").unwrap();
     if mode == "alias-restart" {
         assert!(windows.contains_key("reviewer"));
@@ -13370,18 +13442,16 @@ async fn stock_claude_round_trip(mode: &str) {
         })
         .await
         .expect("terminal fixture requests Worker restart");
-        let previous = operator.read_picker_view(Default::default()).await.unwrap();
-        let revisions: Vec<_> = previous
-            .panes
-            .iter()
-            .map(|pane| pane.binding_revision.clone())
-            .collect();
+        let (_, previous) = leader_observations()
+            .await
+            .expect("registered Worker still observes the leader before replacement");
+        let revisions = seat_revisions(&previous, None)
+            .await
+            .expect("both seats are verified before Worker replacement");
         stop(&mut worker).await;
         if mode == "alias-restart" {
             fixture.restart(binary).await;
         }
-        let operator =
-            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
         worker = start_worker();
         timeout(Duration::from_secs(12), async {
             loop {
@@ -13389,17 +13459,26 @@ async fn stock_claude_round_trip(mode: &str) {
                     worker.try_wait().unwrap().is_none(),
                     "restarted Worker exited"
                 );
-                let current = operator.read_picker_view(Default::default()).await.unwrap();
+                let Some((_, current)) = leader_observations().await else {
+                    sleep(Duration::from_millis(20)).await;
+                    continue;
+                };
                 let current_windows = current
                     .panes
                     .iter()
                     .map(|row| (row.pane.pane_id.clone(), row.pane.window_id.clone()))
                     .collect::<std::collections::HashMap<_, _>>();
                 if current_windows == windows
-                    && current.panes.iter().all(|pane| {
-                        pane.binding_revision.is_some()
-                            && !revisions.contains(&pane.binding_revision)
-                    })
+                    && let Some(current_revisions) = seat_revisions(&current, None).await
+                    && current_revisions
+                        .iter()
+                        .all(|(pane, (generation, revision))| {
+                            revisions
+                                .get(pane)
+                                .is_some_and(|(old_generation, old_revision)| {
+                                    old_generation != generation && old_revision != revision
+                                })
+                        })
                 {
                     break;
                 }
@@ -13416,13 +13495,12 @@ async fn stock_claude_round_trip(mode: &str) {
             .find(|(target, _)| target.starts_with("tty:"))
             .unwrap();
         assert!(windows.contains_key("reviewer"));
-        let initial = operator.read_picker_view(Default::default()).await.unwrap();
-        let plain_revision = initial
-            .panes
-            .iter()
-            .find(|row| &row.pane.pane_id == plain.0)
-            .and_then(|row| row.binding_revision.as_ref())
-            .expect("the native terminal is current before the plugin disconnects");
+        let (_, initial) = leader_observations()
+            .await
+            .expect("registered Worker observes the leader before the plugin stops");
+        let initial_revisions = seat_revisions(&initial, None)
+            .await
+            .expect("both seats are verified before the plugin stops");
         for checkpoint in ["plugin-stopped", "plugin-restarted"] {
             timeout(Duration::from_secs(12), async {
                 while !path.join(checkpoint).exists() {
@@ -13432,7 +13510,9 @@ async fn stock_claude_round_trip(mode: &str) {
             })
             .await
             .expect(checkpoint);
-            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            let (_, view) = leader_observations()
+                .await
+                .expect("registered Worker still observes the native leader");
             let current_windows = view
                 .panes
                 .iter()
@@ -13448,8 +13528,11 @@ async fn stock_claude_round_trip(mode: &str) {
             assert_eq!(matching.len(), 1, "{checkpoint}");
             assert_eq!(&matching[0].pane.window_id, plain.1);
             assert_eq!(
-                matching[0].binding_revision.as_ref(),
-                Some(plain_revision),
+                seat_revisions(&view, Some(plain.0))
+                    .await
+                    .expect("the native seat remains verified")
+                    .get(plain.0),
+                initial_revisions.get(plain.0),
                 "{checkpoint}"
             );
             std::fs::write(path.join(format!("{checkpoint}-checked")), "").unwrap();

@@ -165,7 +165,9 @@ confirms “Started reading.”
 ## Delivery receipt hooks
 
 Run `azami hooks install` on the Worker node to register the prompt
-submission handler for Claude Code and Codex. Installation preserves
+submission handler for Claude Code and Codex on macOS and Linux. Windows
+setup shows receipt hooks as unavailable. Existing hooks can still be removed.
+Installation preserves
 existing user settings and other handlers. Run it with the current Azami
 after replacing or moving the executable. It updates verified Azami handlers
 to that executable and leaves matching settings files untouched. A verified

@@ -16,6 +16,7 @@ pub enum MessageNotice {
         compatibility: &'static str,
         stage: &'static str,
         detail: Option<&'static str>,
+        unoffered: bool,
         // Only a live, unresolved offer can turn this provisional unknown
         // into waiting. The pair identifies the Node and Delivery to check.
         awaiting_outcome: Option<(String, String)>,
@@ -73,6 +74,7 @@ impl DeliveryIssue {
             "Could not confirm delivery. The body may already be in the recipient's window."
             | "Codex did not confirm input."
             | "Could not confirm input in the original conversation."
+            | azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
             | "The agent's native route did not confirm input."
             | "expired"
             | "unconfirmed" => Self::Unconfirmed,

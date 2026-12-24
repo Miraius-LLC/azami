@@ -16,7 +16,7 @@ Verify your seat with `azami member show` and the Formation. Select the intended
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Use `azami team rename --name NAME` and `azami team close`. A successful close or membership batch is committed. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
+Read `azami team show` and `azami task list`. Rename with `azami team rename --name NAME`. Close with `azami team close TEAM-ID` using the full ID. Success confirms commit. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
 azami --json task create '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'
@@ -63,4 +63,4 @@ azami task close TASK
 
 For close or cancel, use the Task name or a unique eight-digit reference. Add `--team` when several seats match. Omit TASK for close when exactly one open Task has a current Result. On retry, keep the original IDs.
 
-Use help for authorized seat changes. Use the requested language and select a Team when several seats match. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.
+See help for seat changes. Match the requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.

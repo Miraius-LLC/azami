@@ -911,6 +911,7 @@ async fn exercise_observed_rebind(url: &str) {
 
     Fixture::with_database(url).await.run(async |fixture| {
     let transport = &fixture.transport;
+    let sweep_at = tokio::time::Instant::now() + transport.connections.lease_timeout;
     transport.connections.connect(
         "node",
         "generation",
@@ -1010,7 +1011,22 @@ async fn exercise_observed_rebind(url: &str) {
             .error_for_status()
             .unwrap();
     };
-    let old_panes = vec![
+    let plain = "claude:tty:42:123:original";
+    let cleared = "claude:tty:42:123:cleared";
+    let native_cases = [
+        ("plain", cleared, "plain", true),
+        ("reused-pid", "claude:tty:42:124:cleared", "reused-pid", true),
+        ("new-process", "claude:tty:43:123:cleared", "new-process", true),
+        ("new-terminal", cleared, "different-terminal", true),
+        ("unverified", cleared, "unverified", false),
+        ("ambiguous", cleared, "ambiguous", true),
+    ];
+    for (pane, ..) in native_cases {
+        fixture.seed_at_session(pane, "owner", plain).await;
+        store.remember_direct_window("node", pane, plain, pane).await.unwrap();
+    }
+    let mut old_panes = vec![
+
         observation("kept-window", &kept, "kept-window"),
         observation(
             "replaced-window",
@@ -1018,7 +1034,43 @@ async fn exercise_observed_rebind(url: &str) {
             "replaced-window",
         ),
     ];
+    old_panes.extend(native_cases.map(|(pane, ..)| observation(pane, plain, pane)));
     snapshot(1, old_panes.clone()).await;
+    let native_team = RunId("plain".into());
+    let native_member = MemberId("leader".into());
+    let native_message = write_window_message(
+        fixture, &native_team, &native_member, ("plain", plain), "A late native receipt",
+    ).await;
+    let native_delivery = format!("delivery:{}", native_message.message_id);
+    assert_eq!(
+        store.claim_direct_offer(&native_delivery, "node", "plain", plain, &native_member, "10000011")
+            .await.unwrap(),
+        Some(("10000011".into(), false))
+    );
+    let waiting_message = write_window_message(
+        fixture, &native_team, &native_member, ("plain", plain), "Waiting for the new conversation",
+    ).await;
+    let waiting_delivery = format!("delivery:{}", waiting_message.message_id);
+    assert_eq!(
+        store.claim_direct_offer(&waiting_delivery, "node", "plain", plain, &native_member, "10000013")
+            .await.unwrap(),
+        Some(("10000013".into(), false))
+    );
+    let stalled = write_window_message(
+        fixture, &RunId("unverified".into()), &native_member, ("unverified", plain), "Waiting without a verified replacement",
+    ).await;
+    let stalled_delivery = format!("delivery:{}", stalled.message_id);
+    assert_eq!(
+        store.claim_direct_offer(&stalled_delivery, "node", "unverified", plain, &native_member, "10000014").await.unwrap(),
+        Some(("10000014".into(), false))
+    );
+    assert_eq!(
+        store.record_direct_message_outcome(
+            &stalled_delivery, "node", ("unverified", None), (&fixture.origin, &digest("directory-worker")),
+            azami_storage::messages::DirectMessageOutcome::BeforeClaudeRebind,
+        ).await.unwrap(),
+        (true, None, false),
+    );
     let blocked_task = TaskId("task:blocked-by-occupied-conversation".into());
     let lead = MemberId("lead".into());
     let blocked_binding = SeatBinding {
@@ -1196,6 +1248,12 @@ async fn exercise_observed_rebind(url: &str) {
         .unwrap()
         .window_rebind_verified = false;
     next_panes.push(child_report);
+    next_panes.extend(native_cases.map(|(pane, session, window, verified)| {
+        let mut observed = observation(pane, session, window);
+        observed.session.as_option_mut().unwrap().window_rebind_verified = verified;
+        observed
+    }));
+    next_panes.push(observation("other-target", cleared, "ambiguous"));
     if url.starts_with("sqlite:") {
         azami_storage::test_fixtures::reject_fixture_observed_rebind(store, true)
             .await
@@ -1227,6 +1285,63 @@ async fn exercise_observed_rebind(url: &str) {
             .unwrap();
     }
     snapshot(3, next_panes).await;
+    for (pane, ..) in native_cases {
+        let history = store.read_run_events(&RunId(pane.into())).await.unwrap();
+        let rebound = history.iter().filter(|row| matches!(
+            row.entry.event.transition, RunTransition::MemberRebound { .. }
+        )).count();
+        assert_eq!(rebound, usize::from(pane == "plain"), "{pane}");
+    }
+    let worker_digest = digest("directory-worker");
+    assert_eq!(
+        store.record_direct_message_outcome(
+            &waiting_delivery, "node", ("plain", None), (&fixture.origin, &worker_digest),
+            azami_storage::messages::DirectMessageOutcome::BeforeClaudeRebind,
+        ).await.unwrap(),
+        (true, None, false),
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::fixture_direct_message_notice_count(store, &waiting_delivery)
+            .await.unwrap(),
+        0
+    );
+    assert_eq!(
+        store.claim_direct_offer(&waiting_delivery, "node", "plain", cleared, &native_member, "10000012")
+            .await.unwrap(),
+        Some(("10000012".into(), false))
+    );
+    assert_eq!(store.record_direct_start(
+        &digest("10000012"), "node", "cleared", (&fixture.origin, &worker_digest), |_| Some(cleared.into()),
+    ).await.unwrap(), Some((waiting_delivery.clone(), true)));
+    assert_eq!(transport.connections.workers_with_direct_lease(sweep_at), Some(vec!["node".into()]));
+    let sweep = || transport.sweep_disconnected_messages(sweep_at);
+    let notice_count = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
+    sweep().await;
+    assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 0);
+    azami_storage::test_fixtures::age_fixture_direct_outcome(store, &stalled_delivery).await.unwrap();
+    for _ in 0..2 {
+        sweep().await;
+        assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 1);
+        assert_eq!(notice_count(&waiting_delivery).await.unwrap(), 0);
+    }
+    assert_eq!(azami_storage::test_fixtures::fixture_direct_message_receipt_count(store, &waiting_delivery).await.unwrap(), 1);
+    let reference = digest("10000011");
+    let credential = digest("directory-worker");
+    let receipt = async |node: &str, session: &str| {
+        store.record_direct_start(&reference, node, session, (&fixture.origin, &credential), |_| {
+            Some(cleared.into())
+        }).await
+    };
+    for (node, session) in [("another-node", "original"), ("node", "cleared"), ("node", "foreign")] {
+        assert!(matches!(receipt(node, session).await, Err(azami_storage::messages::MessageError::Source)));
+    }
+    for _ in 0..2 {
+        assert_eq!(receipt("node", "original").await.unwrap(), Some((native_delivery.clone(), true)));
+    }
+    assert_eq!(
+        azami_storage::test_fixtures::fixture_direct_message_receipt_count(store, &native_delivery)
+            .await.unwrap(), 1
+    );
     assert_eq!(
         claim(&messages[0], &next, "10000004").await,
         Some(("10000004".into(), false))
@@ -1418,7 +1533,7 @@ async fn exercise_observed_rebind(url: &str) {
         "neither a repeated readiness result nor a different window gets a second offer"
     );
     drop(offers);
-    snapshot(4, old_panes).await;
+    snapshot(4, old_panes.clone()).await;
     assert!(inbox(&old).await.status().is_client_error());
     let history = store
         .read_run_events(&RunId("kept-window".into()))
@@ -1461,6 +1576,26 @@ async fn exercise_observed_rebind(url: &str) {
         intent, Some(&task.0), &report.command_id, report.clone().into(),
     ).await;
     assert!(current.status().is_success());
+
+    let cleared_late = "claude:tty:42:123:cleared-after-settlement";
+    let replaced_observation = old_panes.iter_mut().find(|pane| pane.pane_id == "unverified").unwrap();
+    *replaced_observation = observation("unverified", cleared_late, "unverified");
+    snapshot(5, old_panes).await;
+    let stalled_team = RunId("unverified".into());
+    let (rebound, _) = store.read_rebind_placement(
+        &stalled_team, &azami_storage::RebindAuthority::Owner("owner"), &native_member,
+    ).await.unwrap();
+    assert_eq!(rebound.seat_binding(&native_member).unwrap().session_id, cleared_late);
+    let seats = store.direct_seats_for_team(&stalled_team).await.unwrap();
+    assert_eq!(seats[&native_member.0].2.as_deref(), Some("unverified"));
+    assert_eq!(
+        store.claim_direct_offer(&stalled_delivery, "node", "unverified", cleared_late, &native_member, "10000015")
+            .await.unwrap(),
+        None,
+        "a settled unknown outcome must prevent another input offer after rebind",
+    );
+    sweep().await;
+    assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 1);
     }).await;
 }
 

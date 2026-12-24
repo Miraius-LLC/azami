@@ -1281,6 +1281,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             compatibility: "expired",
             stage: "unknown",
             detail: None,
+            unoffered: false,
             awaiting_outcome: None,
         },
         "the sender sees expiry even before a cleanup transaction runs"
@@ -1301,6 +1302,7 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             compatibility: "received",
             stage: "handed_off",
             detail: None,
+            unoffered: false,
             awaiting_outcome: None,
         },
         "positive evidence takes precedence over expiry"
@@ -1679,8 +1681,11 @@ async fn contract(storage: Storage) {
         let writer = storage.begin_ledger_write().await.unwrap();
         let notices = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            storage
-                .notice_disconnected_messages(&[], std::future::ready(None::<((), Vec<String>)>)),
+            storage.notice_disconnected_messages(
+                &[],
+                30_000,
+                std::future::ready(None::<((), Vec<String>)>),
+            ),
         )
         .await
         .expect("an empty sweep must not wait for the writer")
