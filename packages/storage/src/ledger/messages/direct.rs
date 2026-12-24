@@ -697,6 +697,7 @@ pub(in crate::ledger) async fn has_waiting_message(
     .map_err(|_| LedgerError::Read)
 }
 
+pub const DIRECT_WINDOW_MISSING: &str = "The recipient's seated window is no longer available.";
 pub const CODEX_QUEUED: &str = "codex_queued";
 pub(super) const CODEX_RECONCILING: &str = "codex_reconciling";
 const CODEX_WORKER_DISCONNECTED: &str = "The Worker disconnected before confirming input.";
@@ -1683,7 +1684,8 @@ impl Storage {
             let changed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
-                     SET outcome_ms = $5, reason = CASE WHEN d.reason = $8 THEN d.reason ELSE $6 END,
+                     SET outcome_ms = $5,
+                         reason = CASE WHEN d.input_unknown = 1 OR d.reason IN ($8, $11) THEN d.reason ELSE $6 END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
                                   OR d.kind = 'message')
@@ -1703,6 +1705,7 @@ impl Storage {
                 .bind(unknown_only).bind(CODEX_THREAD_MISSING)
                 .bind(observed_session.map(|(session, _)| session))
                 .bind(observed_session.is_some_and(|(_, kind)| kind == DirectWindowKind::NativeTerminal))
+                .bind(CODEX_QUEUED)
                 .execute(conn)
             })?;
             if changed == 0 {
@@ -1858,10 +1861,12 @@ impl Storage {
                          input_unknown = CASE
                              WHEN $10 OR ($19 AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
+                             WHEN $21 AND d.reason = $22 THEN 2
                              WHEN input_unknown = 1 OR $7 THEN 1
                              WHEN d.kind = 'message' OR $11 OR (d.kind = 'report' AND $14) THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting'
+                       AND (NOT $21 OR (d.started_ms IS NULL AND d.reason IS DISTINCT FROM $20 AND (d.input_unknown <> 1 OR d.reason = $22)))
                        AND (NOT $8 OR (d.input_unknown = 2 AND d.reason = $4))
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND (NOT $10 OR (d.kind = 'message' AND d.input_unknown <> 2
@@ -1917,6 +1922,8 @@ impl Storage {
                             == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
                 )
                 .bind(CODEX_QUEUED)
+                .bind(matches!(outcome, DirectMessageOutcome::CodexNotLoaded))
+                .bind(DIRECT_WINDOW_MISSING)
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice, accepted_queue)) = row else {

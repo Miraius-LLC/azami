@@ -1304,7 +1304,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             codex_delivery_check::State,
         };
         use futures_util::FutureExt as _;
-        let outcome = async |generation: &str, offer: &Delivery, state: State, session: &str| {
+        let report_check = async |generation: &str, offer: &Delivery, state: State, session: &str| {
             fixture
                 .rpc(
                     "DirectDeliveryService/ReportDirectDeliveryOutcome",
@@ -1331,8 +1331,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .send()
                 .await
                 .unwrap()
-                .error_for_status()
-                .unwrap();
+        };
+        let outcome = async |generation: &str, offer: &Delivery, state: State, session: &str| {
+            report_check(generation, offer, state, session).await.error_for_status().unwrap();
         };
         let heartbeat = async |generation: &str| {
             fixture
@@ -1387,11 +1388,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .await.unwrap().0
         };
         assert_eq!(input_evidence(&first).await, 0);
+        let lose_observation = async |offer: &Delivery| {
+            storage.record_direct_unavailable(
+                &offer.delivery_id, "node", "run:b", "recipient-window",
+                (false, None), "The recipient's seated window is no longer available.",
+            ).await.unwrap();
+        };
         // Finish recording the missing observation before releasing the Worker's reply.
-        storage.record_direct_unavailable(
-            &first.delivery_id, "node", "run:b", "recipient-window",
-            (false, None), "The recipient's seated window is no longer available.",
-        ).await.unwrap();
+        lose_observation(&first).await;
+        assert_eq!(input_evidence(&first).await, 1);
+        let mut wrong_offer = first.clone();
+        wrong_offer.direct_offer_reference = Some("different-offer".into());
+        outcome("codex-worker", &wrong_offer, State::HeldBeforeInput, "").await;
+        assert_eq!(input_evidence(&first).await, 1);
+        assert!(!report_check("stale-worker", &first, State::HeldBeforeInput, "").await.status().is_success());
         assert_eq!(input_evidence(&first).await, 1);
         outcome("codex-worker", &first, State::HeldBeforeInput, "").await;
         assert_eq!(
@@ -1401,6 +1411,8 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let second_id = send("run:b", "Second Message").await;
         let second = next(&mut worker).await;
         outcome("codex-worker", &second, State::HeldBeforeInput, "").await;
+        lose_observation(&second).await;
+        assert_eq!(input_evidence(&second).await, 2);
         assert!(worker.next().now_or_never().is_none());
         observe("codex-worker", 2, "run:b", "run:b", "recipient-window").await;
         assert!(
@@ -1646,6 +1658,10 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 reconcile(&offer, false).await;
                 assert_sender_stage(&id, "unknown").await;
                 assert_eq!(next_for(&mut replacement, &notice).await.delivery_id, notice);
+                lose_observation(&offer).await;
+                outcome("codex-after-input", &offer, State::HeldBeforeInput, "").await;
+                assert_eq!(input_evidence(&offer).await, 1);
+                assert_sender_stage(&id, "unknown").await;
                 reconcile(&offer, false).await;
             }
             assert_eq!(rows().await, baseline + i64::from(!confirmed));

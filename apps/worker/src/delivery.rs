@@ -1507,6 +1507,12 @@ pub mod native_input {
                     }
                     Err(reason) => {
                         log_native_deferral(offer, "selection", reason);
+                        if reason == NativeRouteRejection::CodexThreadMissing
+                            && !(reconcile || codex_unconfirmed)
+                            && offer.delivery_id.starts_with("delivery:message:")
+                        {
+                            return Ok(DirectInput::CodexThreadMissing);
+                        }
                         SubmissionOutcome::Unavailable
                     }
                     _ => SubmissionOutcome::Unavailable,

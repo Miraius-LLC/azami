@@ -1143,7 +1143,7 @@ impl DirectDispatcher {
                             &message.pane_id,
                             window,
                             (false, None),
-                            "The recipient's seated window is no longer available.",
+                            azami_storage::messages::DIRECT_WINDOW_MISSING,
                         )
                         .await
                 }
@@ -1311,6 +1311,8 @@ impl DirectDeliveryService for WorkerTransport {
         let state = check.and_then(|check| check.state.as_known());
         if check.is_some()
             && (!message
+                || (state == Some(State::HeldBeforeInput)
+                    && request.direct_offer_reference.is_none())
                 || reported_route != Some(DirectDeliveryRoute::SessionQueue)
                 || !self
                     .connections
@@ -1410,7 +1412,10 @@ impl DirectDeliveryService for WorkerTransport {
             {
                 DirectMessageOutcome::CodexAwaitingPickup
             }
-            Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
+            Some(DirectDeliveryOutcome::InputUnknown)
+                if !request.reason.trim().is_empty()
+                    && request.reason != azami_storage::messages::DIRECT_WINDOW_MISSING =>
+            {
                 DirectMessageOutcome::InputUnknown(&request.reason)
             }
             _ => {
