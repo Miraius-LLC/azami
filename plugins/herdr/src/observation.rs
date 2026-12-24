@@ -9,6 +9,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::{collections::btree_map::Entry, num::NonZeroU64};
+
 use crate::connection::{FirstRequestError, connect_and_write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::worker::{
@@ -18,7 +21,7 @@ use crate::worker::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::ProcessConversation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
+use azami_plugin::unix_process::{process_info, process_stamp, worker_effective_uid};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
     NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory, TerminalPane,
@@ -197,7 +200,7 @@ async fn subscribe(
     })?
     .map_err(|_| HostUnavailable)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let (claude, continuity_only) = {
+    let claude = {
         let mut claude = ClaudeReconciliation::default();
         if let Some(qualifier) = &mut qualifier {
             let evidence = qualifier
@@ -215,17 +218,19 @@ async fn subscribe(
                 )
                 .await;
         }
-        let continuity_only = claude.continuity_only();
-        (claude, continuity_only)
+        claude
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    verify_window_rebinds(
+    let mut dedicated_codex = BTreeMap::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let continuity_only = verify_window_rebinds(
         &socket,
         &mut current,
-        &claude.evidence,
+        &claude,
         deadline,
         codex_thread,
         foreground_session,
+        &mut dedicated_codex,
     )
     .await;
 
@@ -255,6 +260,8 @@ async fn subscribe(
         reported_claude: claude.evidence.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         claude,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        dedicated_codex,
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         reported_continuity: BTreeSet::new(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -273,18 +280,37 @@ async fn subscribe(
 async fn verify_window_rebinds(
     socket: &Path,
     current: &mut Panes,
-    claude: &BTreeMap<String, ClaudeEvidence>,
+    claude: &ClaudeReconciliation,
     deadline: Instant,
     codex_thread: Option<CodexThreadProbe>,
     foreground_session: Option<ForegroundSessionProbe>,
-) {
+    dedicated_codex: &mut DedicatedSessions,
+) -> BTreeSet<String> {
+    let mut continuity_only = claude.continuity_only();
+    dedicated_codex.retain(|id, _| current.contains_key(id));
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
-        if qualify_dedicated_codex(socket, pane, codex_thread, limit).await {
-            continue;
+        if !qualify_observed_dedicated_codex(
+            socket,
+            pane,
+            codex_thread,
+            limit,
+            Some((dedicated_codex, &mut continuity_only)),
+        )
+        .await
+        {
+            dedicated_codex.remove(id);
+            reconcile_window_session(
+                socket,
+                pane,
+                claude.evidence.get(id),
+                limit,
+                foreground_session,
+            )
+            .await;
         }
-        reconcile_window_session(socket, pane, claude.get(id), limit, foreground_session).await;
     }
+    continuity_only
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -325,8 +351,31 @@ pub(crate) async fn qualify_dedicated_codex(
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
 ) -> bool {
-    let Some(probe) = probe else { return false };
-    let Some(window) = pane.window_id.as_deref() else {
+    qualify_observed_dedicated_codex(socket, pane, probe, deadline, None).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type SocketProcess = (u32, NonZeroU64);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct DedicatedCodexSession {
+    window: String,
+    id: SessionId,
+    process: SocketProcess,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type DedicatedSessions = BTreeMap<String, DedicatedCodexSession>;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn qualify_observed_dedicated_codex(
+    socket: &Path,
+    pane: &mut PaneObservation,
+    probe: Option<CodexThreadProbe>,
+    deadline: Instant,
+    observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
+) -> bool {
+    let (Some(probe), Some(window)) = (probe, pane.window_id.as_deref()) else {
         return false;
     };
     let Some(directory) = codex_launch_directory(window) else {
@@ -342,30 +391,85 @@ pub(crate) async fn qualify_dedicated_codex(
         return false;
     }
 
-    // A dedicated launch can be unready even when Herdr has an earlier ID.
-    // Clear that report before waiting for the listener and its thread.
-    let activity = pane.session.take().and_then(|session| session.activity);
-    if Instant::now() >= deadline {
-        return true;
-    }
     let discover = || dedicated_codex_socket(socket, &pane.target, window);
-    if let Ok(Some(id)) = tokio::time::timeout_at(deadline, async {
-        let endpoint = discover().await.ok()??;
-        let id = probe(&endpoint).await?;
-        (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
-            && discover().await.ok()?.as_ref() == Some(&endpoint))
-        .then_some(id)
-    })
-    .await
-    {
-        pane.session = Some(SessionObservation {
-            window_rebind_verified: false,
-            id: session_binding("herdr:codex", "codex", &id),
-            agent_label: Some("codex".into()),
-            activity,
-        });
+    let mut awaiting_reply = None;
+    let mut verified = None;
+    if Instant::now() < deadline {
+        verified = tokio::time::timeout_at(deadline, async {
+            let endpoint = discover().await.ok()??;
+            let process = (endpoint.process_id, endpoint.process_generation);
+            awaiting_reply = Some(process);
+            let id = probe(&endpoint).await;
+            awaiting_reply = None;
+            let id = id?;
+            (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
+                && discover().await.ok()?.as_ref() == Some(&endpoint))
+            .then(|| (process, session_binding("herdr:codex", "codex", &id)))
+        })
+        .await
+        .ok()
+        .flatten();
     }
+
+    let reported = pane.session.take();
+    let id = if let Some((sessions, continuity_only)) = observations {
+        update_dedicated_session(
+            sessions.entry(pane.target.0.clone()),
+            window,
+            reported.as_ref().map(|session| &session.id),
+            verified,
+            awaiting_reply,
+            continuity_only,
+        )
+    } else {
+        verified.map(|(_, id)| id)
+    };
+    pane.session = id.map(|id| SessionObservation {
+        window_rebind_verified: false,
+        id,
+        agent_label: Some("codex".into()),
+        activity: reported.and_then(|session| session.activity),
+    });
     true
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn update_dedicated_session(
+    entry: Entry<'_, String, DedicatedCodexSession>,
+    window: &str,
+    reported: Option<&SessionId>,
+    verified: Option<(SocketProcess, SessionId)>,
+    awaiting_reply: Option<SocketProcess>,
+    continuity_only: &mut BTreeSet<String>,
+) -> Option<SessionId> {
+    if let Some((process, id)) = verified {
+        entry.insert_entry(DedicatedCodexSession {
+            window: window.to_owned(),
+            id: id.clone(),
+            process,
+        });
+        return Some(id);
+    }
+    let Entry::Occupied(old) = entry else {
+        return None;
+    };
+    let proof = old.get();
+    // A stalled App Server can preserve continuity but cannot authorize delivery.
+    if let Some((pid, generation)) = awaiting_reply
+        && proof.window == window
+        && proof.process == (pid, generation)
+        && reported.is_none_or(|id| id == &proof.id)
+        && worker_effective_uid()
+            .zip(process_info(pid))
+            .is_some_and(|(uid, process)| {
+                process.uid == uid && process.generation == generation && !process.exited
+            })
+    {
+        continuity_only.insert(old.key().clone());
+        return Some(proof.id.clone());
+    }
+    old.remove();
+    None
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -457,6 +561,8 @@ struct Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     claude: ClaudeReconciliation,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    dedicated_codex: DedicatedSessions,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     continuity_only: BTreeSet<String>,
     reported_continuity: BTreeSet<String>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -527,21 +633,23 @@ impl Updates {
                     )
                     .await;
             }
-            let continuity_only = self.claude.continuity_only();
-            verify_window_rebinds(
+            let continuity_only = verify_window_rebinds(
                 &self.socket,
                 &mut refreshed,
-                &self.claude.evidence,
+                &self.claude,
                 deadline,
                 self.codex_thread,
                 self.foreground_session,
+                &mut self.dedicated_codex,
             )
             .await;
             self.pending = differences(&self.current, &refreshed);
             for id in refreshed.keys() {
                 let old = self.reported_claude.get(id);
                 let new = self.claude.evidence.get(id);
-                if old == new {
+                if old == new
+                    && self.reported_continuity.contains(id) == continuity_only.contains(id)
+                {
                     continue;
                 }
                 if let Some(pane) = refreshed.get(id)
@@ -2658,6 +2766,101 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_probe_deadline_keeps_the_verified_conversation() {
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let process = (pid, generation);
+        let target = "pane";
+        let previous = session_binding("herdr:codex", "codex", "previous");
+        let replacement = session_binding("herdr:codex", "codex", "replacement");
+        let mut sessions = BTreeMap::new();
+        let mut continuity = BTreeSet::new();
+        let budget = Duration::from_millis(150);
+        let deadline = Instant::now() + budget;
+        let request_seen = tokio::sync::Notify::new();
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout_at(deadline, async {
+                request_seen.notify_one();
+                std::future::pending::<()>().await
+            }),
+            async {
+                request_seen.notified().await;
+                tokio::time::advance(budget).await;
+            }
+        );
+        assert!(result.is_err());
+        assert_eq!(Instant::now(), deadline);
+
+        for (known, window, reported, observed_process, kept) in [
+            (true, "window", &previous, process, true),
+            (false, "window", &previous, process, false),
+            (true, "new-window", &previous, process, false),
+            (true, "window", &replacement, process, false),
+            (
+                true,
+                "window",
+                &previous,
+                (pid, generation.checked_add(1).unwrap()),
+                false,
+            ),
+        ] {
+            sessions.clear();
+            continuity.clear();
+            if known {
+                assert_eq!(
+                    update_dedicated_session(
+                        sessions.entry(target.into()),
+                        "window",
+                        None,
+                        Some((process, previous.clone())),
+                        None,
+                        &mut continuity,
+                    ),
+                    Some(previous.clone())
+                );
+                assert!(!continuity.contains(target));
+            }
+            let observed = update_dedicated_session(
+                sessions.entry(target.into()),
+                window,
+                Some(reported),
+                None,
+                Some(observed_process),
+                &mut continuity,
+            );
+            assert_eq!(observed.as_ref(), kept.then_some(&previous));
+            assert_eq!(sessions.contains_key(target), kept);
+            assert_eq!(continuity.contains(target), kept);
+        }
+
+        assert_eq!(
+            update_dedicated_session(
+                sessions.entry(target.into()),
+                "window",
+                Some(&previous),
+                Some((process, replacement.clone())),
+                None,
+                &mut continuity,
+            ),
+            Some(replacement)
+        );
+        assert!(!continuity.contains(target));
+        assert_eq!(
+            update_dedicated_session(
+                sessions.entry(target.into()),
+                "window",
+                None,
+                None,
+                None,
+                &mut continuity,
+            ),
+            None
+        );
+        assert!(sessions.is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
         const PID: u32 = i32::MAX as u32 + 1;
@@ -2704,10 +2907,11 @@ mod tests {
                 verify_window_rebinds(
                     &socket,
                     &mut panes,
-                    &BTreeMap::new(),
+                    &ClaudeReconciliation::default(),
                     Instant::now() + Duration::from_secs(2),
                     None,
                     Some(probe),
+                    &mut BTreeMap::new(),
                 )
                 .await;
                 let observed = panes.remove(&target.0).unwrap().session.unwrap();
