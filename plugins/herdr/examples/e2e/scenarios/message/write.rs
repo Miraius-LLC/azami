@@ -9,8 +9,10 @@ use crate::real::Session;
 const CONTROL: &str = "fixture-terminal-input-control";
 const BODY: &str = "Use the native channel for this Message.";
 const RECIPIENT: &str = "native-recipient";
+pub(crate) const NATIVE_EVENT: &str = "native-input";
 
 pub(super) async fn native_input(binary: &Path, peer: &Path, herdr: &Path) -> Result<()> {
+    println!("EVENT BEGIN {NATIVE_EVENT}");
     let (mut world, host) = Session::attach(herdr, World::start(binary, peer).await?).await?;
     let outcome = async {
         let providers = providers::available(world.agents())?;
@@ -46,17 +48,23 @@ pub(super) async fn native_input(binary: &Path, peer: &Path, herdr: &Path) -> Re
             .await?;
         windows[1].await_input_line(BODY).await?;
         let terminal = windows[1].terminal_input_count(BODY)?;
+        let transport = azami_e2e::trace::Signal::begin("exclusive native Message input");
         if terminal != 0 || !windows[1].has_input_line(BODY)? {
-            return Err(io::Error::other(format!(
+            let detail = format!(
                 "Message {delivery} did not enter exclusively through the native channel: terminal={terminal}"
-            )).into());
+            );
+            transport.product_failed(&detail);
+            return Err(io::Error::other(detail).into());
         }
-        println!("PASS native input transport: Message {delivery}, terminal=0 native=1");
+        transport.seen("terminal=0, native=1");
+        team.check_alive(&mut windows, &[], &[], &[], &[]).await?;
         Ok(())
     }
     .await;
     let finish = Session::finish(host, world).await;
-    outcome.and(finish)
+    outcome.and(finish)?;
+    println!("EVENT PASS {NATIVE_EVENT}");
+    Ok(())
 }
 
 pub(crate) async fn real_message(
@@ -112,8 +120,7 @@ pub(crate) async fn real_message(
             ))
             .into());
         }
-        println!("PASS real Message and reply, both recorded once and read through the CLI");
-        Ok(())
+        panes.check_alone(&team).await
     }
     .await;
     let finish = host.stop().await.map_err(Into::into);

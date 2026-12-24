@@ -329,7 +329,7 @@ fn check(options: &Options) -> io::Result<bool> {
             let mut distinct = false;
             let mut substitute = false;
             let mut sized = false;
-            let mut controlled_events = false;
+            let mut event_mode = EventMode::Always;
             let mut events = Vec::new();
             for event in fields {
                 match event {
@@ -342,7 +342,11 @@ fn check(options: &Options) -> io::Result<bool> {
                         continue;
                     }
                     "@controlled-events" => {
-                        controlled_events = true;
+                        event_mode = EventMode::Controlled;
+                        continue;
+                    }
+                    "@real-events" => {
+                        event_mode = EventMode::Real;
                         continue;
                     }
                     "@substitute" => {
@@ -375,7 +379,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     distinct,
                     substitute,
                     sized,
-                    controlled_events,
+                    event_mode,
                 });
             }
         }
@@ -421,7 +425,7 @@ fn check(options: &Options) -> io::Result<bool> {
             distinct,
             substitute,
             sized,
-            controlled_events: _,
+            event_mode: _,
         } in selected
         {
             let distinct = if distinct { " | distinct agents" } else { "" };
@@ -625,7 +629,13 @@ struct Scenario<'a> {
     distinct: bool,
     substitute: bool,
     sized: bool,
-    controlled_events: bool,
+    event_mode: EventMode,
+}
+
+enum EventMode {
+    Always,
+    Controlled,
+    Real,
 }
 
 struct Scheduled<'a> {
@@ -785,7 +795,7 @@ fn prepare<'a>(
         distinct,
         substitute,
         sized,
-        controlled_events,
+        event_mode,
     } in selected
     {
         let mut reasons = Vec::new();
@@ -845,15 +855,19 @@ fn prepare<'a>(
             let controlled = plan.mode == "substitute"
                 && group.iter().any(|agent| agent.0.supports("hold-turn"))
                 && group.iter().any(|agent| agent.0.supports("defer-receipt"));
-            let run_events = controlled || !controlled_events;
-            if !run_events {
+            let unavailable = match event_mode {
+                EventMode::Controlled if !controlled => {
+                    Some("requires controlled turn and Receipt signals")
+                }
+                EventMode::Real if plan.mode != "real" => Some("requires real agents"),
+                _ => None,
+            };
+            if let Some(reason) = unavailable {
                 for event in events {
-                    println!(
-                        "EVENT {context} | {event} | SKIP requires controlled turn and Receipt signals"
-                    );
+                    println!("EVENT {context} | {event} | SKIP {reason}");
                 }
             }
-            let events: &[String] = if run_events { events } else { &[] };
+            let events: &[String] = if unavailable.is_none() { events } else { &[] };
             planned.push(Scheduled {
                 suite,
                 name,

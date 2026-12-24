@@ -164,7 +164,7 @@ impl TeamPanes {
     ) -> Result<()> {
         self.check_roles(
             team,
-            other,
+            Some(other),
             other_team,
             previous,
             foreign_inputs,
@@ -176,24 +176,28 @@ impl TeamPanes {
     pub(super) async fn check_roles(
         &mut self,
         team: &FormedTeam,
-        other: &Self,
+        other: Option<&Self>,
         other_team: Option<&FormedTeam>,
         previous: &[&str],
         foreign_inputs: &[&str],
         roles: [&str; MEMBER_WINDOWS],
     ) -> Result<()> {
         let [first, second] = &mut self.members;
-        let other_windows = [
-            &other.lead.member,
-            &other.members[0].member,
-            &other.members[1].member,
-        ];
+        let other_windows = other.map(|other| {
+            [
+                &other.lead.member,
+                &other.members[0].member,
+                &other.members[1].member,
+            ]
+        });
         let other_teams: Vec<_> = other_team
             .into_iter()
             .map(|team| team.id.as_str())
             .collect();
         let mut check = TeamCheck::new(&team.id);
-        check.other_windows = &other_windows;
+        check.other_windows = other_windows
+            .as_ref()
+            .map_or(&[], |windows| windows.as_slice());
         check.other_teams = &other_teams;
         check.previous_teams = previous;
         check.foreign_inputs = foreign_inputs;
@@ -206,6 +210,11 @@ impl TeamPanes {
             ],
         )
         .await
+    }
+
+    pub(super) async fn check_alone(&mut self, team: &FormedTeam) -> Result<()> {
+        self.check_roles(team, None, None, &[], &[], MEMBER_ROLES)
+            .await
     }
 
     pub(super) async fn dissolve(&mut self, team: &str) -> Result<()> {
