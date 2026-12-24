@@ -1880,10 +1880,8 @@ impl Storage {
             let Some((kind, unoffered_notice)) = row else {
                 return Ok((false, None, false));
             };
-            if !matches!(
-                outcome,
-                DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::ReconcilingCodex
-            ) && let Some(reason) = failure
+            if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
+                && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
@@ -1998,15 +1996,53 @@ async fn suppress_unoffered_notice(
     Ok(())
 }
 
+fn disconnected_messages(postgres: bool) -> String {
+    let workers = if postgres {
+        "SELECT jsonb_array_elements_text($1::text::jsonb)"
+    } else {
+        "SELECT value FROM json_each($1)"
+    };
+    format!(
+        "SELECT d.delivery_id FROM azami_delivery_seats s
+         CROSS JOIN azami_direct_deliveries d
+         JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE s.node_id NOT IN ({workers}) AND d.team_id = s.team_id AND d.member_id = s.member_id
+           AND d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
+           AND d.started_ms IS NULL AND d.input_unknown <> 2
+           AND (d.outcome_ms IS NULL OR d.reason = $2) AND d.reason IS DISTINCT FROM $3
+           AND m.source_member IS NOT NULL AND m.expires_ms > $4"
+    )
+}
+
 impl Storage {
-    /// End read-only reconciliation after the recipient's Worker lease lapses.
+    /// Settle direct Messages without an input outcome after the Worker's lease lapses.
     ///
     /// # Errors
     /// Returns a storage error if the bounded batch cannot be committed.
     pub async fn notice_disconnected_messages<G: Send>(
         &self,
+        protected: &[String],
         protect_workers: impl Future<Output = Option<(G, Vec<String>)>> + Send,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
+        let mut read = self.begin_ledger_read().await?;
+        let candidates =
+            disconnected_messages(matches!(read.connection(), LedgerConnection::Postgres(_)));
+        let sql = format!("SELECT EXISTS ({candidates})");
+        let protected = encode(&protected)?;
+        let now = read.database_time_ms().await?;
+        let due = query!(&mut read, |conn| {
+            sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(protected)
+                .bind(CODEX_RECONCILING)
+                .bind(CODEX_QUEUED)
+                .bind(now)
+                .fetch_one(conn)
+        });
+        read.finish(Ok(())).await?;
+        if !due? {
+            return Ok(Vec::new());
+        }
+
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let Some((guard, protected)) = protect_workers.await else {
             return finish(tx, Ok(Vec::new()), false).await;
@@ -2014,30 +2050,16 @@ impl Storage {
         let result = async {
             let protected = encode(&protected)?;
             let now = database_time_ms(&mut tx).await?;
-            let workers = match tx.connection() {
-                LedgerConnection::Sqlite(_) => "SELECT value FROM json_each($1)",
-                LedgerConnection::Postgres(_) => "SELECT jsonb_array_elements_text($1::text::jsonb)",
-            };
             let sql = format!(
-                "WITH due AS (
-                     SELECT d.delivery_id FROM azami_delivery_seats s
-                     JOIN azami_direct_deliveries d ON d.team_id = s.team_id AND d.member_id = s.member_id
-                     JOIN azami_messages m ON m.sequence = d.message_sequence
-                     WHERE s.node_id NOT IN ({workers})
-                       AND d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
-                       AND d.started_ms IS NULL AND d.input_unknown = 1 AND d.reason = $2
-                       AND m.source_member IS NOT NULL AND m.expires_ms > $3
-                       AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries notice
-                           WHERE notice.delivery_id = 'non-delivery:' || d.delivery_id)
-                     ORDER BY d.message_sequence LIMIT $4
-                 )
-                 UPDATE azami_direct_deliveries SET reason = $5, outcome_ms = $3
+                "WITH due AS ({candidates} ORDER BY d.message_sequence LIMIT $5)
+                 UPDATE azami_direct_deliveries SET reason = $6, outcome_ms = $4, input_unknown = 1
                  WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id"
             );
             let deliveries: Vec<String> = query!(&mut tx, |conn| {
                 sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(protected)
                     .bind(CODEX_RECONCILING)
+                    .bind(CODEX_QUEUED)
                     .bind(now)
                     .bind(CLEANUP_BATCH)
                     .bind(CODEX_WORKER_DISCONNECTED)
@@ -2073,7 +2095,6 @@ pub(super) async fn notice_expired_messages(
          FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
          JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
          WHERE d.state = 'waiting' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
-           AND (m.announcement = 0 OR d.reason = $3 OR (d.offer_route = 'direct' AND d.input_unknown <> 2))
            AND (d.offer_route = 'direct' OR (d.offer_route IS NULL AND d.input_unknown = 0))
            AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                            WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')",

@@ -14,8 +14,13 @@ prevention SHALL continue to apply.
 
 #### Scenario: Reconciliation ends without confirmation
 
-- **WHEN** no Receipt confirms the input and the check ends, the disconnected Worker fails to renew its connection before its existing lease lapses, or the existing retention deadline is reached
+- **WHEN** a direct offer remains unconfirmed when the check ends or the disconnected Worker's lease lapses, including when no outcome report was received
 - **THEN** the sender can see the unknown outcome and receives at most one notification
+
+#### Scenario: A Message body expires
+
+- **WHEN** a Message body expires without delivery evidence, including an announcement recipient whose offer never started
+- **THEN** the sender receives at most one notification for that delivery
 
 #### Scenario: A Worker reconnects within its lease
 

@@ -26,9 +26,12 @@ pub(super) enum DirectOfferOutcome {
 
 impl WorkerTransport {
     pub(crate) async fn sweep_disconnected_messages(&self, now: Instant) {
+        let Some(protected) = self.connections.workers_with_direct_lease(now) else {
+            return;
+        };
         match self
             .storage
-            .notice_disconnected_messages(async {
+            .notice_disconnected_messages(&protected, async {
                 // Keep generation publication outside the notice transaction.
                 let guard = self.connections.create_observations.read().await;
                 self.connections

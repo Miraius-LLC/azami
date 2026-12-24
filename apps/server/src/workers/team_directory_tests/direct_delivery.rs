@@ -1976,13 +1976,18 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
 
             let long = send("run:b", "Worker does not reconnect").await;
             let offer = next_for(&mut resumed, &format!("delivery:{long}")).await;
-            reconcile_at(generation, &offer, true).await;
+            let queued = send("run:b", "An accepted Codex queue entry").await;
+            let queued_offer = next_for(&mut resumed, &format!("delivery:{queued}")).await;
+            report_with_reference(
+                generation, &queued_offer.delivery_id, "recipient-window",
+                DirectDeliveryOutcome::CodexAwaitingPickup, "",
+                queued_offer.direct_offer_reference.as_deref(),
+            ).await.error_for_status().unwrap();
             let before = rows().await;
             let disconnected_at = Instant::now();
             transport.connections.request_disconnect("node", generation);
             transport.sweep_disconnected_messages(disconnected_at + Duration::from_secs(2)).await;
             assert_eq!(rows().await, before);
-            assert_stored_stage(&long, "awaiting_confirmation").await;
             for _ in 0..2 {
                 transport.sweep_disconnected_messages(disconnected_at + lease).await;
                 assert_eq!(rows().await, before + 1);
@@ -1991,8 +1996,31 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             let generation = "reconnected-after-notice";
             let mut resumed = connect(generation);
             observe(generation, 1, "run:b", "run:b", "recipient-window").await;
-            let notice = next_for(&mut resumed, &format!("non-delivery:{}", offer.delivery_id)).await;
+            let notice_id = format!("non-delivery:{}", offer.delivery_id);
+            let mut retry = None;
+            let notice = loop {
+                let frame = next(&mut resumed).await;
+                if frame.delivery_id == notice_id {
+                    break frame;
+                }
+                if frame.delivery_id == offer.delivery_id {
+                    retry = Some(frame);
+                }
+            };
             assert!(notice.message.body.contains("Worker disconnected before confirming input"));
+            let retry = match retry {
+                Some(retry) => retry,
+                None => next_for(&mut resumed, &offer.delivery_id).await,
+            };
+            assert!(retry.retransmission);
+            assert_eq!(retry.short_reference, offer.short_reference);
+            reconcile_at(generation, &retry, true).await;
+            assert_stored_stage(&long, "awaiting_confirmation").await;
+            let disconnected_at = Instant::now();
+            transport.connections.request_disconnect("node", generation);
+            transport.sweep_disconnected_messages(disconnected_at + lease).await;
+            assert_stored_stage(&long, "unknown").await;
+            assert_eq!(rows().await, before + 1);
         }).await;
         return;
     }

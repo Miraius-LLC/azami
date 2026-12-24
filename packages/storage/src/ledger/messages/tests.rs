@@ -1675,6 +1675,20 @@ async fn formation_messages_use_each_committed_seat(storage: &Storage) {
 
 async fn contract(storage: Storage) {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
+    Box::pin(async {
+        let writer = storage.begin_ledger_write().await.unwrap();
+        let notices = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            storage
+                .notice_disconnected_messages(&[], std::future::ready(None::<((), Vec<String>)>)),
+        )
+        .await
+        .expect("an empty sweep must not wait for the writer")
+        .unwrap();
+        assert!(notices.is_empty());
+        writer.finish(Ok(())).await.unwrap();
+    })
+    .await;
     let _reader = storage.register_ledger_reader().await.unwrap();
     worker(&storage, "node-a", 1).await;
     worker(&storage, "node-b", 2).await;
@@ -2681,9 +2695,25 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
         .await
         .unwrap();
     assert!(early_notice.is_none());
-    crate::test_fixtures::expire_fixture_message(storage, &delivery)
+    let unoffered = storage
+        .message_inbox(different_pane.scope(), None, None)
         .await
         .unwrap();
+    let [unoffered] = unoffered.messages.as_slice() else {
+        panic!("expected one unoffered announcement");
+    };
+    let unoffered = format!("delivery:{}", unoffered.receipt.id);
+    assert_eq!(
+        crate::test_fixtures::direct_input_evidence(storage, &unoffered)
+            .await
+            .unwrap(),
+        (0, false, None)
+    );
+    for id in [&delivery, &unoffered] {
+        crate::test_fixtures::expire_fixture_message(storage, id)
+            .await
+            .unwrap();
+    }
     let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
     assert_eq!(
         notified
@@ -2692,14 +2722,16 @@ async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &St
                 |sender| sender.team == lead.team() && sender.member == lead.placement.seat.member
             )
             .count(),
-        1
+        2
     );
-    let notice = format!("non-delivery:{delivery}");
-    assert!(
-        crate::test_fixtures::direct_input_evidence(storage, &notice)
-            .await
-            .is_ok()
-    );
+    for id in [&delivery, &unoffered] {
+        let notice = format!("non-delivery:{id}");
+        assert!(
+            crate::test_fixtures::direct_input_evidence(storage, &notice)
+                .await
+                .is_ok()
+        );
+    }
     assert!(
         storage
             .sweep_messages_with_notices()
