@@ -792,6 +792,10 @@ async fn terminal_round_trip(
     let health = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = api.local_addr().unwrap().port();
     let health_port = health.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    #[cfg(not(feature = "bundled-herdr"))]
+    assert!(!reconnect, "the reconnect scenario uses the Herdr fixture");
+    #[cfg(feature = "bundled-herdr")]
     let (cut, origin) = if reconnect {
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", proxy.local_addr().unwrap());
@@ -816,7 +820,7 @@ async fn terminal_round_trip(
         });
         (Some(cut), origin)
     } else {
-        (None, format!("http://127.0.0.1:{port}"))
+        (None, origin)
     };
     let database_url = postgres_url.map_or_else(
         || format!("sqlite://{}/ledger.db?mode=rwc", root.path().display()),
