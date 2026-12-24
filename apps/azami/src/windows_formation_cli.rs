@@ -366,9 +366,15 @@ async fn exercise() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
-    let team = operator.start_run(StartRunRequest {
+    let source = azami_cli::formation::enrolled_create_source(
+        (PANE, &pane.pane.session.session_id),
+        &"windows-seat-fixture",
+    )
+    .unwrap();
+    let team = worker.start_run(StartRunRequest {
         command_id: "windows-seat-fixture".into(), team_name: "windows-seat-fixture".into(),
         formation_toml: "version = 1\nid = 'windows-fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n".into(),
+        worker_create: source.into(),
         initial_seats: vec![SeatAdd {
             role_id: "lead".into(), member_id: "lead".into(),
             target: SeatTarget {
