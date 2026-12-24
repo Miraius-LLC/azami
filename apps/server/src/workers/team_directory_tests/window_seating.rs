@@ -374,7 +374,7 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 format!("delivery:{}", message.message_id)
             );
             assert_eq!(offer.pane_id, "rebooted");
-            assert_eq!(offer.session_id, session("rebooted"));
+            assert_eq!(offer.expected_session_id, session("rebooted"));
             assert_eq!(offer.window_id.as_deref(), Some("new-window"));
             assert_eq!(offer.message.body, "Deliver after reboot");
             observe("after-reboot", 2, snapshot)

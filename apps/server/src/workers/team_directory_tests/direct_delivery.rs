@@ -5001,7 +5001,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
 
         let offered = next_for(&mut deliveries, &delivery).await;
         assert_eq!(offered.pane_id, target);
-        assert_eq!(offered.session_id, target);
+        assert_eq!(offered.expected_session_id, target);
         assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
         assert_eq!(
             offered.action.as_known(),
