@@ -353,7 +353,7 @@ impl Window {
     }
 }
 
-async fn split(host: &Session, pane: &str) -> Result<String> {
+pub(super) async fn split(host: &Session, pane: &str) -> Result<String> {
     let response = host
         .invoke(&["pane", "split", pane, "--direction", "right", "--no-focus"])
         .await?;

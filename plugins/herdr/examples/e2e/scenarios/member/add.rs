@@ -10,7 +10,7 @@ use azami_e2e::{
 };
 
 use crate::{
-    formation::{TeamPanes, Window},
+    formation::{TeamPanes, Window, split},
     real::Session,
 };
 
@@ -139,6 +139,18 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             let mut world = World::start(binary, peer).await?;
+            let repository = world
+                .command(Path::new("/usr/bin/git"))?
+                .args(["init", "--quiet"])
+                .output()
+                .await?;
+            if !repository.status.success() {
+                return Err(io::Error::other(format!(
+                    "Picker fixture could not create its repository: {}",
+                    String::from_utf8_lossy(&repository.stderr)
+                ))
+                .into());
+            }
             let host = Session::start(herdr, world.root(), world.deadline).await?;
             host.enable_worker(&world)?;
             world.start_worker().await?;
@@ -174,7 +186,7 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
             world.stop_worker().await?;
             host.invoke(&["pane", "close", &windows.members[1].pane])
                 .await?;
-            let replacement_pane = host.workspace_pane(world.root()).await?;
+            let replacement_pane = split(&host, source).await?;
             world.start_worker().await?;
             let replacement = Window::start(
                 &world,
@@ -201,6 +213,7 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
                 "A selected window or the seating plan changed.",
             )
             .await?;
+            println!("Picker refused the stale seat review after Worker replacement");
             let status = windows
                 .lead
                 .member
@@ -243,21 +256,28 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
 }
 
 async fn review_second_seat(host: &Session, pane: &str) -> Result<()> {
-    host.invoke(&["pane", "send-keys", pane, "l"]).await?;
     visible(host, pane, "--match", "picker-c").await?;
-    // The fixture contains the coordinator, one seated Member, and one
-    // unseated pane. Navigate by the visible label on the focused row.
-    for (before, after) in [("picker-a", "picker-b"), ("picker-b", "picker-c")] {
-        let screen = host
-            .output(&["pane", "read", pane, "--source", "visible"])
-            .await?;
-        if String::from_utf8_lossy(&screen.stdout)
-            .lines()
-            .any(|row| row.contains('❯') && row.contains(before))
-        {
-            host.invoke(&["pane", "send-keys", pane, "down"]).await?;
-            visible(host, pane, "--regex", &format!("❯[^\\n]*{after}")).await?;
-        }
+    let screen = host
+        .output(&["pane", "read", pane, "--source", "visible"])
+        .await?;
+    let screen = String::from_utf8_lossy(&screen.stdout);
+    let rows: Vec<_> = screen
+        .lines()
+        .filter(|row| {
+            row.split_whitespace()
+                .any(|word| word.starts_with('#') || word.starts_with("❯#"))
+        })
+        .collect();
+    let current = rows.iter().position(|row| row.contains('❯'));
+    let target = rows.iter().position(|row| row.contains("picker-c"));
+    let (Some(current), Some(target)) = (current, target) else {
+        return Err(io::Error::other(format!("Picker selection is missing: {screen}")).into());
+    };
+    if current != target {
+        let direction = if current < target { "down" } else { "up" };
+        let mut keys = vec!["pane", "send-keys", pane];
+        keys.extend(std::iter::repeat_n(direction, current.abs_diff(target)));
+        host.invoke(&keys).await?;
     }
     visible(host, pane, "--regex", "❯[^\\n]*picker-c").await?;
     host.invoke(&["pane", "send-keys", pane, "n"]).await?;
