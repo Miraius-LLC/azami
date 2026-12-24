@@ -115,19 +115,10 @@ moving the separate v0.0.1 working-directory deployment file.
 
 ### Keep credentials separate
 
-Keep Client and Worker token values out of both configuration files.
-Configured Operator commands can use the login Keychain on macOS or Secret
-Service on Linux. Workers use owner-only files, independent of a desktop session.
-A Client without a usable keyring can use an existing owner-only
-file for the configured origin. These files are under
-`$XDG_DATA_HOME/azami/credentials` when `XDG_DATA_HOME` is absolute,
-or `$HOME/.local/share/azami/credentials` otherwise. There is no
-credential path to configure. The protected store binds saved credentials
-to the server origin and the Client or Worker scope.
-
-On Linux, a session bus can run without Secret Service. With either a
-missing bus or a bus without Secret Service, Node registration can use the
-protected directory with mode `0700` and files with mode `0600`.
+Keep the Node credential out of both configuration files. The protected
+store binds it to the Server origin. On macOS and Linux, owner-only files
+use mode `0600` under an owner-only directory. On Windows, Azami uses
+Credential Manager. There is no credential path to configure.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 

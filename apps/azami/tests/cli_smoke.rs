@@ -3941,67 +3941,77 @@ mod worker_connection {
         server.kill().await.unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[tokio::test]
-    async fn manual_operator_credential_commands_are_retired() {
-        use super::pairing_terminal::Terminal;
-        let fixture = ServerFixture::new("operator-save");
-        let server = fixture.start_without_saved_operator().await;
-        let invoke = |args: &[&str]| {
+    async fn former_operator_credential_cannot_authorize_formation() {
+        let fixture = ServerFixture::new("retired-operator-credential");
+        let server = fixture.start().await;
+        let invoke = async |args: &[&str], token: Option<&str>| {
             let mut command = tokio::process::Command::from(fixture.directory.azami());
             command
                 .args(["--lang", "en", "--json"])
                 .args(args)
                 .env("AZAMI_SERVER_URL", &fixture.origin)
-                .env(
-                    "XDG_RUNTIME_DIR",
-                    fixture.directory.0.join("no-session-bus"),
-                )
                 .kill_on_drop(true);
-            command
+            if let Some(token) = token {
+                command.env("AZAMI_TOKEN", token);
+            }
+            command.output().await.unwrap()
         };
         for verb in ["save", "forget"] {
-            let retired = invoke(&["operator", verb]).output().await.unwrap();
+            let retired = invoke(&["operator", verb], None).await;
             assert_eq!(retired.status.code(), Some(2), "{verb}: {retired:?}");
             assert!(retired.stdout.is_empty());
         }
-        assert!(!fixture.directory.0.join("data").exists());
 
-        let _saved = super::fixture_operator::FixtureOperator::save(
-            &fixture.directory.0,
-            &fixture.origin,
-            OPERATOR,
+        for token in [None, Some(OPERATOR)] {
+            let retired = invoke(&["team", "list", "--operator"], token).await;
+            assert_eq!(retired.status.code(), Some(2), "{retired:?}");
+            assert!(retired.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&retired.stderr).contains(OPERATOR));
+        }
+
+        let former =
+            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+        let result = former
+            .read_picker_view(Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            result,
+            azami_client::ClientError::RemoteAuthenticationRejected
         );
-        let operator = ["team", "list", "--operator"];
-        let output = invoke(&operator).output().await.unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let terminal = Terminal::new();
-        let output = invoke(&operator)
-            .stdin(terminal.slave.try_clone().unwrap())
-            .output()
+        let result = former
+            .start_run(azami_client::StartRunRequest {
+                team_name: "retired-authority".into(),
+                command_id: "retired-authority".into(),
+                formation_toml:
+                    "version = 1\nid = 'example'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                        .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            result,
+            azami_client::ClientError::RemoteAuthenticationRejected
+        );
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let output = invoke(&operator)
-            .env("AZAMI_TOKEN", OPERATOR)
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(output.status.code(), Some(78), "{output:?}");
-        let output = invoke(&operator)
-            .stdin(terminal.slave.try_clone().unwrap())
-            .env("AZAMI_TOKEN", "synthetic-invalid-override")
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(output.status.code(), Some(78), "{output:?}");
-
+        assert!(
+            storage
+                .read_run_events(&azami_formation::RunId("run:retired-authority".into()))
+                .await
+                .unwrap()
+                .is_empty()
+        );
         server.abort();
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn fresh_origin_uses_the_new_operator_token_and_distinguishes_worker_rejection() {
+    async fn fresh_origin_ignores_retired_tokens_and_distinguishes_worker_rejection() {
         use azami_config::{
             CredentialScope, CredentialStore, CredentialTarget, ExposeSecret as _, OsKeyring,
         };
@@ -4035,7 +4045,7 @@ mod worker_connection {
         };
         let old_token = "synthetic-operator-from-old-server";
         let output = invoke(&["team", "list", "--operator"], Some(old_token)).await;
-        assert_eq!(output.status.code(), Some(78), "{output:?}");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains(old_token));
         let output = invoke(&["config", "show"], Some(old_token)).await;
         assert!(output.status.success(), "{output:?}");
@@ -4047,8 +4057,6 @@ mod worker_connection {
         );
         assert!(explanation["result"].get("credential_source").is_none());
         assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
-        let output = invoke(&["team", "list", "--operator"], None).await;
-        assert!(output.status.success(), "{output:?}");
 
         let store = CredentialStore::new(
             Some(fixture.directory.0.join("data/azami/credentials")),

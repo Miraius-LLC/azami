@@ -1007,7 +1007,7 @@ fn team_create_unknown_keeps_its_new_id_in_member_mode() {
     assert_eq!(report.actor.unwrap()["team_id"], "run:source");
     assert_eq!(report.next_commands, ["azami team show 'run:new-team'"]);
     assert!(report.message.contains("Node that created it"));
-    assert!(report.message.contains("same Team ID"));
+    assert!(report.message.contains("original Team ID"));
 
     let japanese = failure.terminal_report(Language::Japanese);
     assert!(japanese.message.contains("元のチーム ID"));

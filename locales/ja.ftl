@@ -680,7 +680,7 @@ cli-command-task-wait =
     対象を絞るには Task ID を指定します。-p を省くと Result だけを待ちます。同じ席と条件で最後の報告を照合できれば、同じコマンドで続けられます。Task ID の指定にかかわらず、先頭から読むには --after=0 を付けます。
     報告を読み直すときや届いたか分からないときは task read を使ってください。
 
-cli-example-member-add = 窓のラベルは azami pane list で確かめます。識別待ちの場合は、その窓で 1 ターン終えてから見直します。
+cli-example-member-add = 窓のラベルは azami pane list で確かめます。識別待ち（identity_pending）の場合は、その窓で 1 ターン終えてから見直します。
 cli-examples-member-add =
     既存の空き Role に配席
       azami member add review@review-pane

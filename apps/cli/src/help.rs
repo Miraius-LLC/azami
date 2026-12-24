@@ -45,7 +45,6 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("hooks"),
         PossibleValue::new("config"),
         PossibleValue::new("plugin"),
-        PossibleValue::new("operator"),
         PossibleValue::new("setup"),
     ])
 }
