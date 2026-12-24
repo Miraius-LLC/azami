@@ -217,10 +217,6 @@ fn api(hashes: TokenHashes) -> Router {
                 "/azami.v1.FormationService/ListMemberPanes",
                 post(retired_formation_rpc),
             )
-            .route(
-                "/azami.v1.FormationService/CloseAssignment",
-                post(retired_formation_rpc),
-            )
             .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
         hashes,
     )
@@ -1618,24 +1614,30 @@ mod tests {
             ),
         ] {
             phase.send_replace(server_phase);
-            for rpc in ["ListMemberPanes", "CloseAssignment"] {
-                let response = client
-                    .post(format!("{base}/azami.v1.FormationService/{rpc}"))
-                    .bearer_auth(token)
-                    .header(header::CONTENT_TYPE, "application/proto")
-                    .header("connect-protocol-version", "1")
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(response.status(), status, "{rpc}");
-                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-                let error: serde_json::Value =
-                    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-                assert_eq!(error["code"], code, "{rpc}");
-            }
+            let rpc = "ListMemberPanes";
+            let response = client
+                .post(format!("{base}/azami.v1.FormationService/{rpc}"))
+                .bearer_auth(token)
+                .header(header::CONTENT_TYPE, "application/proto")
+                .header("connect-protocol-version", "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{rpc}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            let error: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(error["code"], code, "{rpc}");
         }
         phase.send_replace(ServerPhase::Ready);
-        for rpc in ["AbandonDeliveryInput", "UnknownMethod"] {
+        for rpc in [
+            "AbandonDeliveryInput",
+            "CancelAssignment",
+            "CloseAssignment",
+            "CreateAssignment",
+            "SubmitReport",
+            "UnknownMethod",
+        ] {
             let response = client
                 .post(format!("{base}/azami.v1.FormationService/{rpc}"))
                 .bearer_auth(token)
