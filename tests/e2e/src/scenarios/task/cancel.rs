@@ -11,7 +11,7 @@ pub async fn run(
     let mut team = seat(world, provider, lead, reviewer).await?;
     let summary = "Task cancel request marker";
     let task = create::issue(lead, &team.recipient(), summary).await?;
-    reviewer.await_input_line(summary).await?;
+    crate::team::await_task_delivery(lead, reviewer, &team.id, &task, summary).await?;
     let canceled = lead.invoke(&["task", "cancel", &task], None).await?;
     team.check(lead, reviewer).await?;
     assert_eq!(canceled["result"]["task_id"], task, "{canceled}");

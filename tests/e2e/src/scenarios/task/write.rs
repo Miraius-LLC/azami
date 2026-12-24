@@ -23,7 +23,7 @@ pub async fn run(
     let mut team = seat(world, provider, lead, reviewer).await?;
     let summary = "Task write request marker";
     let task = create::issue(lead, &team.recipient(), summary).await?;
-    reviewer.await_input_line(summary).await?;
+    crate::team::await_task_delivery(lead, reviewer, &team.id, &task, summary).await?;
 
     let progress = "Task write progress marker";
     let args = [
