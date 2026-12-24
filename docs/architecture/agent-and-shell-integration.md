@@ -65,14 +65,9 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 ### Manual Tasks in an owned Codex conversation
 
-Use a dedicated Herdr pane with a connected, enrolled Worker. On Linux
-and macOS, select the owned conversation with
-`azami agent create codex --team TEAM-ID`. On Windows, run
-`azami agent create codex`. On Windows 11 x64, start the Worker with
-`azami worker start` as a standard user in a separate pane in the same Herdr
-session. When the pane reports that the conversation is ready, use the
-Formation picker from a separate coordinator seat on Linux or macOS to
-seat it as a Member.
+Use a connected, enrolled Worker and [open Codex for seating](../getting-started.md#open-codex-for-seating).
+Use `azami pane list` to find the ready window and `azami member add` to
+seat it. In Herdr, the Formation Picker also works.
 
 The conversation can list its assigned Tasks and submit a Result through
 its two tools. The coordinator reads the Result and closes the Task from
@@ -82,13 +77,15 @@ Worker and an eligible owned launch can also receive Tasks automatically and
 record a turn-start Receipt. Windows continues to use the manual tools. See
 the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 
-If the pane has more than one Member placement, launch it with
+If the window has more than one Member placement, launch it with
 `azami agent create codex --team TEAM-ID --member MEMBER-ID` and seat that
 launch. The first successful selection fixes the placement until you exit.
 A restarted conversation needs a fresh seating selection.
 
 #### Try the installed Windows Worker
 
+See the [Windows seating requirements](../getting-started.md#open-codex-for-seating).
+This walkthrough uses the coordinator's Picker.
 Use a Windows x64 build from the same commit as the Server and coordinator.
 On Windows 11 x64, follow the
 [native Windows toolchain setup](../development.md#verify-on-native-windows),
@@ -111,9 +108,8 @@ publishes Linux and macOS archives.
    Keep the code and phrase out of shell history.
 3. Run `azami worker start` in that pane and leave it running. To restart it,
    run the same command with the saved enrollment.
-4. In a dedicated pane in the same Windows Herdr session, run
-   `azami agent create codex`. On Linux or macOS, prepare a vacant agent window
-   for the coordinator on an enrolled Worker with the Herdr picker enabled.
+4. [Open Codex for seating](../getting-started.md#open-codex-for-seating).
+   On Linux or macOS, prepare a coordinator window with the Picker enabled.
    Once the Windows conversation is ready, follow
    [Create a Team from Picker](#create-a-team-from-picker) from that
    coordinator window. Assign the Windows pane to a Member Role and keep
@@ -310,8 +306,9 @@ left the settings file unchanged.
 
 ## Claude Code native input on macOS
 
-Herdr's Claude Code integration must report a native Claude session
-for the pane. The Worker and Claude Code must run as the same OS user.
+In an ordinary terminal, the Worker identifies the foreground Claude Code
+process. In a Herdr pane, Herdr's Claude Code integration must report the
+native session. The Worker and Claude Code must run as the same OS user.
 Claude Code must expose its PID-named session socket in the provider's
 default private socket directory, owned by that user. The Worker selects the
 one eligible socket in the foreground process group. Claude may share that
@@ -368,12 +365,12 @@ foreground attachment before using a prompt.
 
 ## Start Codex with a dedicated App Server
 
-On macOS or Linux, run `azami agent create codex` in a Herdr pane.
-Use `azami agent create codex -- resume THREAD_ID` to reopen a conversation
-in any foreground terminal.
+[Open Codex for seating](../getting-started.md#open-codex-for-seating).
+On macOS or Linux, append
+`-- resume THREAD_ID` to reopen a conversation.
 Azami starts a private listener and closes it with the terminal session.
-Herdr is optional for launch. Azami currently uses Herdr observation to
-route Messages to this listener, including while a Codex turn is active.
+The Worker uses the registered conversation to route Messages to the
+listener, including while an eligible Codex turn is active.
 When the Codex job is suspended, Azami restores the shell's terminal modes.
 Use `fg` to resume the same job in an interactive shell with job control.
 
@@ -406,12 +403,9 @@ generation, and diagnostics.
 
 ## First-run setup
 
-Run `azami setup` to select local skills, receipt hooks, the Herdr plugin,
-and the Worker service. Follow [Getting started](../getting-started.md) for
-the end-to-end flow. The [CLI conventions](../conventions/cli.md#installation-and-updates)
-describe non-interactive setup and provider selection.
-See the [Herdr walkthrough](../../plugins/herdr/README.md) for seating and
-exchanging work through the plugin.
+Use `azami setup` to select local integrations. See [Getting started](../getting-started.md)
+for the full flow, or the [CLI conventions](../conventions/cli.md#installation-and-updates)
+for non-interactive setup.
 
 ## Herdr Formation picker
 
@@ -500,8 +494,8 @@ Receipts are recorded by the existing Worker and agent hook path.
 
 Top-level `azami --help` explains Task reporting and links to the optional
 role guides. The delivery includes the commands needed to begin work from
-a verified seat. See the [first Task walkthrough](../../plugins/herdr/README.md#create-write-read-and-close-a-task)
-for the receiving pane's steps.
+a verified seat. See the [first Task walkthrough](../getting-started.md#create-a-team-and-finish-a-task)
+for the receiving conversation's steps.
 
 ## Bundled role skills
 

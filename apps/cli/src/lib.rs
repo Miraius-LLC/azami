@@ -263,7 +263,7 @@ pub enum HooksCommand {
 pub enum PaneCommand {
     /// List verified targets before choosing seats.
     List {
-        /// Limit panes to this immutable Node ID.
+        /// Limit agent windows to this immutable Node ID.
         #[arg(long, value_parser = parse_node_id)]
         node: Option<String>,
     },
