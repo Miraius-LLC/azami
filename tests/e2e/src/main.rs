@@ -19,6 +19,7 @@ const SCENARIOS: &[&str] = &[
     "team/close",
     "worker/start",
     "worker/restart",
+    "server/restart",
 ];
 
 fn main() -> ExitCode {
@@ -35,11 +36,12 @@ fn main() -> ExitCode {
             }
             if scenario.starts_with("member/")
                 || scenario.starts_with("worker/")
+                || *scenario == "server/restart"
                 || *scenario == "team/close"
             {
                 print!("\t@substitute");
             }
-            if *scenario == "member/move" {
+            if matches!(*scenario, "member/move" | "server/restart") {
                 print!("\t@distinct");
             }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -69,7 +71,7 @@ fn main() -> ExitCode {
 fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
     use azami_e2e::{
         providers,
-        scenarios::{departures, message, task, team::create::exercises, worker},
+        scenarios::{departures, message, server, task, team::create::exercises, worker},
         world::{AgentMode, World},
     };
     let result = tokio::runtime::Builder::new_current_thread()
@@ -84,7 +86,10 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
-                if matches!(selection, "worker/start" | "worker/restart") {
+                if matches!(
+                    selection,
+                    "worker/start" | "worker/restart" | "server/restart"
+                ) {
                     if selection == "worker/start" {
                         let mut world = World::start(binary, &peer).await?;
                         let outcome =
@@ -92,6 +97,8 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                                 .await;
                         let finish = world.finish().await;
                         outcome.and(finish)?;
+                    } else if selection == "server/restart" {
+                        server::restart::run(binary, &peer, &available).await?;
                     } else {
                         worker::restart::run(binary, &peer, available[0], available[1]).await?;
                     }
