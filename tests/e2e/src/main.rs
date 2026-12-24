@@ -199,7 +199,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result: azami_e2e::Result<()> = runtime.block_on(async {
+    let result: azami_e2e::Result<ExitCode> = runtime.block_on(async {
         use azami_e2e::{World, providers::SUBSTITUTE, windows_team_create};
         let runner = env::current_exe()?;
         let default_binary = runner.with_file_name("azami.exe");
