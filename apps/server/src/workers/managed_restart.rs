@@ -25,6 +25,7 @@ pub(super) struct ManagedLaunches {
 struct ParentConnection {
     parent: String,
     id: String,
+    worker_generation: Option<String>,
     live: Weak<()>,
     launch: Option<Launch>,
 }
@@ -194,6 +195,9 @@ impl WorkerTransport {
         let node = self.authenticate(&ctx).await?;
         let id = Uuid::new_v4().to_string();
         let live = Arc::new(());
+        let worker_generation = self
+            .connections
+            .with_active_projection(&node, |generation, _| generation.to_owned());
         let mut parents = self
             .managed_launches
             .lock()
@@ -206,6 +210,7 @@ impl WorkerTransport {
             ParentConnection {
                 parent: request.parent_id,
                 id: id.clone(),
+                worker_generation,
                 live: Arc::downgrade(&live),
                 launch: None,
             },
@@ -248,10 +253,26 @@ impl WorkerTransport {
             parent: request.parent_id,
             session: binding.session_id.clone(),
         };
+        let native_exit = request.phase.as_known() == Some(ManagedClaudePhase::Exited)
+            && azami_formation::PlainClaudeSession::parse(&key.session).is_some();
+        let exit_generation = if native_exit {
+            let Some(generation) = self
+                .connections
+                .with_active_projection(&node, |generation, _| generation.to_owned())
+            else {
+                return Ok(phase("unobserved"));
+            };
+            Some(generation)
+        } else {
+            None
+        };
         let is_current = |connection: &ParentConnection| {
             connection.parent == key.parent
                 && connection.id == request.parent_connection
                 && connection.live.strong_count() != 0
+                && exit_generation.as_ref().is_none_or(|generation| {
+                    connection.worker_generation.as_ref() == Some(generation)
+                })
         };
         let parent_live = || {
             self.managed_launches
@@ -307,7 +328,7 @@ impl WorkerTransport {
                     if connection
                         .launch
                         .as_ref()
-                        .is_some_and(|launch| launch.session != key.session)
+                        .map_or(native_exit, |launch| launch.session != key.session)
                     {
                         return Ok(phase("unobserved"));
                     }
@@ -318,34 +339,52 @@ impl WorkerTransport {
                 }
                 let saved = self
                     .storage
-                    .claim_managed_restart(&node, (origin, &digest), &key, |parent, coordinator| {
-                        let node = &node;
-                        let key = &key;
-                        let binding = &binding;
-                        async move {
-                            let guard = self.connections.create_observations.read().await;
-                            (parent_live()
-                                && discovery_revision(&self.connections, &coordinator).is_some()
-                                && self
-                                    .managed_launches
-                                    .lock()
-                                    .expect("managed launch registry")
-                                    .exited(binding)
-                                    .is_ok_and(|launch| launch.parent == parent)
-                                && self.connections.with_active_projection(
-                                    node,
-                                    |_, projection| match projection.pane(&binding.pane_id) {
-                                        PaneView::Current(pane) => {
-                                            pane.observation.session.as_ref().is_none_or(
-                                                |session| session.session_id == key.session,
-                                            )
-                                        }
-                                        PaneView::Stale(_) | PaneView::Unavailable => false,
-                                    },
-                                ) == Some(true))
-                            .then_some(guard)
-                        }
-                    })
+                    .claim_managed_restart(
+                        (&node, &binding.pane_id),
+                        (origin, &digest),
+                        &key,
+                        |parent, coordinator| {
+                            let node = &node;
+                            let key = &key;
+                            let binding = &binding;
+                            let exit_generation = &exit_generation;
+                            async move {
+                                let guard = self.connections.create_observations.read().await;
+                                (parent_live()
+                                    && discovery_revision(&self.connections, &coordinator)
+                                        .is_some()
+                                    && self
+                                        .managed_launches
+                                        .lock()
+                                        .expect("managed launch registry")
+                                        .exited(binding)
+                                        .is_ok_and(|launch| launch.parent == parent)
+                                    && self.connections.with_active_projection(
+                                        node,
+                                        |generation, projection| {
+                                            if exit_generation
+                                                .as_deref()
+                                                .is_some_and(|expected| expected != generation)
+                                            {
+                                                return false;
+                                            }
+                                            match projection.pane(&binding.pane_id) {
+                                                PaneView::Current(pane) => {
+                                                    pane.observation.session.as_ref().is_none_or(
+                                                        |session| session.session_id == key.session,
+                                                    )
+                                                }
+                                                PaneView::Unavailable => {
+                                                    native_exit && projection.is_current()
+                                                }
+                                                PaneView::Stale(_) => false,
+                                            }
+                                        },
+                                    ) == Some(true))
+                                .then_some(guard)
+                            }
+                        },
+                    )
                     .await
                     .map_err(ledger_error)?;
                 Ok(saved.map_or_else(
@@ -424,6 +463,103 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn native_exit_refuses_a_stale_generation_and_a_different_launch() {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+        storage
+            .migrate(azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let origin = "http://127.0.0.1:8000";
+        let secret = "managed-exit-fixture";
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "node",
+            origin,
+            &digest(secret),
+        )
+        .await
+        .unwrap();
+        let transport = WorkerTransport::new(
+            storage,
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+            crate::config::TokenHashes {
+                client: None,
+                worker: None,
+            },
+        );
+        transport
+            .connections
+            .connect("node", "current", Default::default(), vec![]);
+        let parent = "10000000-0000-4000-8000-000000000001";
+        let session = "20000000-0000-4000-8000-000000000001";
+        let binding = format!("claude:tty:42:123:{session}");
+        let pane = ("node".into(), "native".into());
+        let live = Arc::new(());
+        let report = async |binding_session_id: String| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {secret}").parse().unwrap(),
+            );
+            let mut extensions = axum::http::Extensions::new();
+            extensions.insert(RequestOrigin(origin.into()));
+            transport
+                .report_managed_claude(
+                    RequestContext::new(headers).with_extensions(extensions),
+                    ReportManagedClaudeRequest {
+                        pane_id: "native".into(),
+                        parent_id: parent.into(),
+                        parent_connection: "watch".into(),
+                        phase: ManagedClaudePhase::Exited.into(),
+                        session_id: session.into(),
+                        binding_session_id,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .phase
+        };
+        for (generation, reported) in [
+            ("retired", binding.clone()),
+            ("current", "claude:tty:42:123:another-session".into()),
+        ] {
+            transport.managed_launches.lock().unwrap().by_pane.insert(
+                pane.clone(),
+                ParentConnection {
+                    parent: parent.into(),
+                    id: "watch".into(),
+                    worker_generation: Some(generation.into()),
+                    live: Arc::downgrade(&live),
+                    launch: Some(Launch {
+                        session: binding.clone(),
+                        exited_at: None,
+                    }),
+                },
+            );
+            assert_eq!(report(reported).await, "unobserved");
+            assert!(
+                transport
+                    .managed_launches
+                    .lock()
+                    .unwrap()
+                    .exited(&SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: "native".into(),
+                        session_id: binding.clone(),
+                        window_id: None,
+                    })
+                    .is_err_and(|error| matches!(error, LedgerError::ManagedChildRunning))
+            );
+        }
+    }
 
     #[tokio::test]
     async fn managed_restart_rolls_back_when_the_replacement_observation_becomes_continuity_only() {
@@ -529,7 +665,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             storage
-                .claim_managed_restart("node", worker, &launch, |_, _| async { Some(()) })
+                .claim_managed_restart(("node", "member"), worker, &launch, |_, _| async {
+                    Some(())
+                })
                 .await
                 .unwrap()
                 .unwrap()
