@@ -38,7 +38,7 @@
 - [x] 3.3.2 Recover identical seating intent after a Role is vacated without appending events. Cover changed intents, legacy records, and reader admission.
 
 Controlled measurements from task 3.4 moved to
-[Formation CLI measurements](../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations).
+[Formation CLI measurements](../../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations).
 
 ## 4. Explain pane readiness in v0.0.3
 
@@ -68,4 +68,4 @@ work or include Member self-discovery or authentication recovery.
 - [ ] 3.2b (v0.0.3) Test generated completion and verify equivalent CLI and picker outcomes for shared intents.
 
 CLI and MCP outcome parity from task 3.2a moved to
-[MCP tools task 2.4](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
+[MCP tools task 2.4](../../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).

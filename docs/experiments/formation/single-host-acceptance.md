@@ -363,10 +363,10 @@ unconfirmed even when the local listing shows both session identities.
 ## Start and seat the Run
 
 **Prerequisites.** The connection step must pass. Use
-[Run lifecycle tasks 6.2 and 6.2.1](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#6-shared-application-and-seating)
+[Run lifecycle tasks 6.2 and 6.2.1](../../../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md#6-shared-application-and-seating)
 for atomic seating and binding checks and the Run and seating command
 portions of
-[`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
+[`expose-formation-cli` 1.3 and 2.1](../../../openspec/changes/archive/2026-12-24-expose-formation-cli/tasks.md#1-wire-formation-operations).
 
 **Commands.** Use `fixture_operator` from the previous step in the
 fixture's Operator terminal. The following example uses the unique pane
@@ -502,8 +502,8 @@ verify each Receipt, and record the result under
 
 **Prerequisites.** Use the write, Member identity, and status or inbox
 portions of
-[`expose-formation-cli` 1.1.2, 1.2.2, 1.4.2, and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md#1-wire-formation-operations).
-Use [`establish-formation-run-lifecycle` 3.1, 3.3, and 3.4](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#3-assignment-delivery-reporting-and-closure)
+[`expose-formation-cli` 1.1.2, 1.2.2, 1.4.2, and 2.1](../../../openspec/changes/archive/2026-12-24-expose-formation-cli/tasks.md#1-wire-formation-operations).
+Use [`establish-formation-run-lifecycle` 3.1, 3.3, and 3.4](../../../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md#3-assignment-delivery-reporting-and-closure)
 for dispatch, reporting, and coordinator closure. The live server must
 dispatch Assignments to the Worker and the
 [`add-message-delivery` 2.1 and 2.3](../../../openspec/changes/add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation)
@@ -608,9 +608,9 @@ reconciliation and visible deferral paths in
 Use the reconnect path in
 [`connect-workers-to-server` 2.1](../../../openspec/changes/connect-workers-to-server/tasks.md#2-connect-and-project)
 and the Run end and Delivery fencing work in
-[Run lifecycle tasks 7.3 and 7.3.2](../../../openspec/changes/establish-formation-run-lifecycle/tasks.md#7-candidate-and-run-completion).
+[Run lifecycle tasks 7.3 and 7.3.2](../../../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md#7-candidate-and-run-completion).
 The CLI must expose status, inbox, and the end operation under
-[`expose-formation-cli` 1.4.2 and 2.1](../../../openspec/changes/expose-formation-cli/tasks.md).
+[`expose-formation-cli` 1.4.2 and 2.1](../../../openspec/changes/archive/2026-12-24-expose-formation-cli/tasks.md).
 
 **Commands.** Stop the server after a handoff and before the final Receipt
 is stored. Reuse the fixture, configuration, and Ledger with the

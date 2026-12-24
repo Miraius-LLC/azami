@@ -52,7 +52,7 @@ server view. A change to an affected binding, seating, or an affected
 Member's open Assignments invalidates the plan without a partial write.
 Standalone commands can resolve a single authorized context from the
 system. If several contexts are eligible, require selection of the
-intended logical Run or Assignment. Follow the [CLI organization change](../archive/2026-12-15-organize-cli-by-noun/proposal.md)
+intended logical Run or Assignment. Follow the [CLI organization change](../2026-12-15-organize-cli-by-noun/proposal.md)
 for object groups, short agent operations, and Advanced help presentation.
 
 ### Explain pane readiness from existing observations
@@ -60,7 +60,7 @@ for object groups, short agent operations, and Advanced help presentation.
 The v0.0.3 follow-up extends `pane list` using the existing picker response.
 It adds no RPC, protocol field, credential path, or Ledger write. Reuse
 pending-identity detection and guidance from
-[Worker connection task 2.3.1](../connect-workers-to-server/tasks.md).
+[Worker connection task 2.3.1](../../connect-workers-to-server/tasks.md).
 
 Derive a per-pane seating status in this order:
 
@@ -166,7 +166,7 @@ empty editable-path list
 could also explicitly say that the Assignment is read-only. Both are
 display proposals. The Assignment in the Ledger supplies the values
 shown in the terminal and JSON. See the
-[Formation CLI renderer](../../../apps/cli/src/formation.rs).
+[Formation CLI renderer](../../../../apps/cli/src/formation.rs).
 
 ## Risks / Trade-offs
 
@@ -174,7 +174,7 @@ shown in the terminal and JSON. See the
   Revalidate current authority and seating preconditions server-side.
 - Lost responses can conceal a successful mutation. Preserve the
   command identity and expose a recorded outcome where available.
-- Use the [Formation CLI measurement plan](../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations)
+- Use the [Formation CLI measurement plan](../../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations)
   to isolate startup, shared client calls, and Ledger operations from
   human selection and asynchronous Delivery.
 

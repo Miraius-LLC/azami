@@ -5,8 +5,8 @@
 The lifecycle connects Formation validation, Assignment rules, and
 versioned storage into a durable Run workflow. The server exposes the
 workflow to clients and Workers. The scope includes seating, Delivery
-evidence, Report recovery, and authorized Run reads. Use [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md)
-for dependency boundaries and the [Formation glossary](../../../CONTEXT.md#formation)
+evidence, Report recovery, and authorized Run reads. Use [ADR 0002](../../../../docs/adr/0002-layout-and-boundaries.md)
+for dependency boundaries and the [Formation glossary](../../../../CONTEXT.md#formation)
 for domain vocabulary.
 
 ## Goals / Non-Goals
@@ -17,7 +17,7 @@ for domain vocabulary.
   the real receipt and reconnect paths with a Member on each of the three
   Nodes in the acceptance Run.
 - Defer pane spawning, session recycling, and external plugin loading.
-  [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+  [ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
   leaves check scheduling and Git integration to repository tools.
 
 - Preserve Assignment identity, authorship, and history across a change of
@@ -34,8 +34,8 @@ The CLI and Worker use the shared client and protocol packages. Route
 validated server calls through the application use cases. These use cases
 check the caller's Role and the target Member's Run, apply the domain rules,
 and call the storage adapter. Use the published
-[CLI conventions](../../../docs/conventions/cli.md) for the command surface
-and the [protocol and authentication contract](../../../docs/adr/0003-protocol-transport-and-auth.md)
+[CLI conventions](../../../../docs/conventions/cli.md) for the command surface
+and the [protocol and authentication contract](../../../../docs/adr/0003-protocol-transport-and-auth.md)
 for enrollment, handshake, and request transport. Check effective session
 and pane identity against recorded observations.
 
@@ -54,7 +54,7 @@ together. This also protects the boundary between a completed write and a
 lost response. Clients do not supply a ledger revision.
 
 Use the common envelope and lifecycle facts in
-[ADR 0004](../../../docs/adr/0004-delivery-and-state.md#phase-1-ledger-data).
+[ADR 0004](../../../../docs/adr/0004-delivery-and-state.md#phase-1-ledger-data).
 Keep separately retained content and redaction data out of the
 replay-critical metadata. The server exposes current state and evidence
 ordered by the ledger's global sequence. Exercise a rebuild after content
@@ -85,7 +85,7 @@ Test domain rules, transactional writes, projections, retries, and restart
 boundaries with a deterministic fixture. Separately exercise real Worker and
 Herdr connections, agent hooks, and independent clients on the specified
 tailnet. Use the Passing evidence table in
-[ADR 0007](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+[ADR 0007](../../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
 The three-Node test uses the normal install, setup, and enrollment flow.
 In each restart trial, verify that the coordinator can still retrieve
 the original Delivery identity and recorded evidence. Complete handoff
@@ -100,7 +100,7 @@ submitting more input.
   introduces no settings of its own. Its authority, one-occupant rule, and closure
   prerequisites are invariants, and the version and error codes are
   compatibility contracts.
-- Follow [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md).
+- Follow [ADR 0002](../../../../docs/adr/0002-layout-and-boundaries.md).
   Keep seating, Assignment ownership, and Run invariants in
   `domain/formation`. Create `packages/application` in v0.0.2 for command orchestration
   and authorization shared by the server operations. Keep versioned encoding, command results, and
@@ -386,7 +386,7 @@ open Assignment, or an unfilled coordinator Role. Run the same transfer
 contract against normalized sessions from different adapters and compare
 the resulting Events and failures.
 
-The [Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle)
+The [Run lifecycle measurement plan](../../measure-formation-workflow/tasks.md#5-measure-run-lifecycle)
 defines the controlled fixtures and procedure. For a single host and a
 warmed SQLite ledger with up to 1,000 Events per Run, use provisional
 p95 targets of 250 ms for start, removal, transfer, reseat, applying a plan
@@ -605,7 +605,7 @@ Ledger Receipt for each stage and zero additional native submissions.
 ## Migration Plan
 
 Add lifecycle storage using the versioned adapter migrations described in
-[ADR 0005](../../../docs/adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
+[ADR 0005](../../../../docs/adr/0005-storage-and-speed.md#migrations-and-version-compatibility).
 Verify a fresh SQLite deployment and upgrade from the existing initial
 schema. Keep recorded ledger data readable across supported versions so
 server and Worker replacement can proceed without draining the Run.
