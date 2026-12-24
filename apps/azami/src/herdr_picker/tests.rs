@@ -1,3 +1,7 @@
+use std::fs;
+
+use azami_plugin_herdr::picker::panes::place_windows;
+
 use azami_client::{ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue};
 
 use super::*;

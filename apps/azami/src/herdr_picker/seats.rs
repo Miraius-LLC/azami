@@ -10,6 +10,7 @@ use azami_client::{
 use super::{Binding, Enrolled, Pane};
 use crate::MemberConfiguration;
 use azami_config::ResolvedSettings;
+use azami_plugin_herdr::picker::panes::RoleChoices;
 use tokio::time::{Instant, timeout_at};
 
 pub(super) struct Team {
@@ -17,8 +18,7 @@ pub(super) struct Team {
     origin: crate::MemberConnectionBinding,
     pub(super) status: ReadRunStatusResponse,
     revision: Option<String>,
-    choices: Vec<(Binding, String)>,
-    new_roles: bool,
+    choices: RoleChoices,
 }
 
 impl Team {
@@ -57,8 +57,7 @@ impl Team {
             origin,
             revision: Self::add_revision(&status),
             status,
-            choices: Vec::new(),
-            new_roles: false,
+            choices: RoleChoices::default(),
         };
         if !team.is_coordinator() || team.revision.is_some() {
             return Ok((Some(team), false));
@@ -102,8 +101,7 @@ impl Team {
                     origin: origin.clone(),
                     revision: Self::add_revision(&status),
                     status,
-                    choices: Vec::new(),
-                    new_roles: false,
+                    choices: RoleChoices::default(),
                 };
                 Some((seat, team))
             })
@@ -232,108 +230,47 @@ impl Team {
     }
 
     pub(super) fn selected_bindings(&self) -> impl Iterator<Item = &Binding> {
-        self.choices.iter().map(|(binding, _)| binding)
+        self.choices.selected_bindings()
     }
 
     pub(super) fn selected(&self, binding: &Binding) -> Option<&str> {
-        self.choices
-            .iter()
-            .find(|(target, _)| target == binding)
-            .map(|(_, role)| role.as_str())
+        self.choices.selected(binding)
     }
 
     pub(super) fn toggle(&mut self, pane: &Pane) -> bool {
-        let Some(target) = pane.binding.as_ref().filter(|_| self.can_add()) else {
-            return false;
-        };
-        if let Some(index) = self
-            .choices
-            .iter()
-            .position(|(binding, _)| binding == target)
-        {
-            self.choices.remove(index);
-            if self.choices.is_empty() {
-                self.new_roles = false;
-            }
-            false
-        } else if !self.new_roles
-            && let Some(role) = self
-                .status
-                .vacant_role_ids
-                .iter()
-                .find(|role| !self.choices.iter().any(|(_, chosen)| chosen == *role))
-        {
-            self.choices.push((target.clone(), role.clone()));
-            false
-        } else {
-            self.choices.is_empty() || self.new_roles
-        }
+        let can_add = self.can_add();
+        self.choices
+            .toggle(pane, can_add, &self.status.vacant_role_ids)
     }
 
     pub(super) fn can_name_role(&self, pane: &Pane) -> bool {
-        self.can_add() && pane.binding.is_some() && (self.new_roles || self.choices.is_empty())
+        self.choices.can_name_role(pane, self.can_add())
     }
 
     pub(super) fn set_new_role(&mut self, pane: &Pane, role: &str) -> bool {
-        let Some(binding) = pane.binding.as_ref().filter(|_| self.can_name_role(pane)) else {
-            return false;
-        };
-        if role.trim().is_empty()
-            || role.contains('@')
-            || self
-                .status
-                .vacant_role_ids
-                .iter()
-                .any(|known| known == role)
+        let can_add = self.can_add();
+        let known = self
+            .status
+            .vacant_role_ids
+            .iter()
+            .any(|known| known == role)
             || self
                 .status
                 .member_overview
                 .as_option()
                 .is_some_and(|overview| {
                     overview.members.iter().any(|member| member.role_id == role)
-                })
-            || self
-                .choices
-                .iter()
-                .any(|(target, chosen)| target != binding && chosen == role)
-        {
-            return false;
-        }
-        self.choices.retain(|(target, _)| target != binding);
-        self.choices.push((binding.clone(), role.into()));
-        self.new_roles = true;
-        true
+                });
+        self.choices.set_new_role(pane, role, can_add, known)
     }
 
     pub(super) fn cycle(&mut self, pane: &Pane, forward: bool) {
-        let Some((_, current)) = self
-            .choices
-            .iter_mut()
-            .find(|(binding, _)| Some(binding) == pane.binding.as_ref())
-        else {
-            return;
-        };
-        let roles = &self.status.vacant_role_ids;
-        let Some(index) = roles.iter().position(|role| role == current) else {
-            return;
-        };
-        let next = if forward {
-            (index + 1) % roles.len()
-        } else {
-            (index + roles.len() - 1) % roles.len()
-        };
-        let old = std::mem::replace(current, roles[next].clone());
-        if let Some((_, role)) = self
-            .choices
-            .iter_mut()
-            .find(|(binding, role)| Some(binding) != pane.binding.as_ref() && role == &roles[next])
-        {
-            *role = old;
-        }
+        self.choices
+            .cycle(pane, forward, &self.status.vacant_role_ids);
     }
 
     pub(super) fn review(&self, panes: &[Pane], language: azami_cli::Language) -> Option<Addition> {
-        if self.choices.is_empty() {
+        if self.choices.rows.is_empty() {
             return None;
         }
         let command = enrolled_create_id();
@@ -341,7 +278,7 @@ impl Team {
         let mut intent = Vec::new();
         let mut changes = Vec::new();
         let mut rows = Vec::new();
-        for (index, (binding, role)) in self.choices.iter().enumerate() {
+        for (index, (binding, role)) in self.choices.rows.iter().enumerate() {
             let pane = panes
                 .iter()
                 .find(|pane| pane.binding.as_ref() == Some(binding))?;
@@ -351,7 +288,7 @@ impl Team {
             let option = format!("{role}@{}", pane.label)
                 .parse::<MemberAddition>()
                 .ok()?;
-            intent.push(if self.new_roles {
+            intent.push(if self.choices.new_roles {
                 option.new_role()
             } else {
                 option
@@ -525,8 +462,7 @@ mod tests {
                 ..Default::default()
             },
             revision: Some("revision".into()),
-            choices: Vec::new(),
-            new_roles: false,
+            choices: RoleChoices::default(),
         };
         let binding = Binding {
             node: "node".into(),
