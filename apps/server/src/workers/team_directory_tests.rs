@@ -45,9 +45,16 @@ impl Fixture {
         use futures_util::FutureExt as _;
 
         // Keep large scenario futures off the native test thread's stack.
-        let result = std::panic::AssertUnwindSafe(Box::pin(check(&mut self)))
-            .catch_unwind()
-            .await;
+        // Scenarios wait for signals, so one distant limit turns a missing signal into a failure.
+        let scenario = async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(120),
+                Box::pin(check(&mut self)),
+            )
+            .await
+            .expect("the scenario stopped before its next signal");
+        };
+        let result = std::panic::AssertUnwindSafe(scenario).catch_unwind().await;
         if self.server.is_some() {
             Self::stop_http(&mut self.server).await;
         }

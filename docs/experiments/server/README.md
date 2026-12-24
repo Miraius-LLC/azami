@@ -23,6 +23,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Diagnose the PostgreSQL reoffer query plan switch | Adopted | ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one, with no new index or setting. | [Record](../server/current-recovery-contention.md#reoffer-plan) |
+| 2026-12-24 | Latency | Resolve Node directory Team starts once | Adopted | On the analyzed copy, the median for the enrolled Team directory fell from 1,798.360 to 0.312 ms. The separate local Node inventory and revocation queries fell from about 9 ms to about 1 ms. | [Record](../server/current-recovery-contention.md#node-directory) |
 | 2026-12-24 | Latency | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |
 | 2026-12-21 | Latency | Accept eight Tasks on one Worker subscription | Adopted | Eight initial offers in all three pairs; median simulated handoff wait fell from 14.07 s to 28.56 ms. | [Record](../server/eight-task-worker-burst.md) |
 | 2026-12-21 | Latency | Resume the ninth through twelfth Tasks on capacity release | Adopted | All four overflow offers skipped scheduled recovery in each pair; median simulated handoff wait fell from 8.06 s to 45.39 ms. | [Record](../server/eight-task-worker-burst.md#capacity-wake-twelve-tasks) |
@@ -42,6 +44,10 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Separate reoffer discovery from other recovery offers | Declined | The cold read exceeded 20 ms, but the lead declined scheduling separation. Ordinary delivery uses another path, and the measured delay does not yet justify roughly 50 added lines of concurrency in recovery. | [Record](../server/current-recovery-contention.md#scheduling) |
+| 2026-12-24 | Latency | Index the current cancellation discovery query | Declined | At 65,000 Events PostgreSQL 19 discovery p95 improved from 4.700 to 0.226 ms, below the threshold that justifies adding migration policy and write overhead. | [Record](../server/current-recovery-contention.md#index) |
+| 2026-12-24 | Latency | Measure unpaused reoffer history on PostgreSQL 19 | Declined | The cold read exceeded 20 ms but the lead declined scheduling separation after the query-plan correction. Ordinary delivery uses another path. | [Record](../server/current-recovery-contention.md#unpaused-reoffer) |
+| 2026-12-24 | Diagnosis | Check related PostgreSQL statements for generic-plan regressions | Declined | None of the 15 statement variants met both the fivefold and 20 ms slowdown thresholds. The enrolled directory was slow in both modes and did not qualify for the same rewrite. | [Record](../server/current-recovery-contention.md#related-plans) |
 | 2026-12-24 | Latency | Measure Message input with retained history and pending recovery notices | Declined | With 20,000 Events and 64 pending notices, CLI-to-input p95 rose by 37 ms on SQLite and fell by 40 ms on PostgreSQL 19. Neither reached the preregistered 50 ms regression threshold. | [Record](../server/quick-message-delivery.md#results) |
 | 2026-12-21 | Latency | Eight-offer burst | Declined | The historical proposal moved the shared boundary to the ninth eligible offer. That decision belongs to this trial. The pinned develop uses eight stream slots with later recovery work. | [Record](../server/historical-recovery-and-concurrency.md#eight-offer-burst) |
 | 2026-12-21 | Latency | Message notice overlap | Declined | Immediate notice wake did not qualify under busy-worker overlap in the historical fixture. The Ready wake trial has its own decision. | [Record](../server/historical-recovery-and-concurrency.md#message-notice-overlap) |
@@ -93,6 +99,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Diagnosis | Start a local PostgreSQL cancellation-index cohort | Stopped | Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host. | [Record](../server/current-recovery-contention.md#stopped) |
 | 2026-12-21 | Latency | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
 | 2026-12-21 | Latency | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
 | 2026-12-21 | Latency | Start the first Message fixture through the Bun shim | Stopped | The scripted provider did not accept warm-up input before the fixture deadline. No intervals were recorded. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
@@ -111,6 +118,11 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Separate reoffer discovery from other recovery offers** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#scheduling))
+- **Index the current cancellation discovery query** — Reopen if the same cancellation discovery query exceeds 20 ms p95 on a representative Ledger. Recheck write overhead and rehearse an additive migration. ([Record](../server/current-recovery-contention.md#index))
+- **Start a local PostgreSQL cancellation-index cohort** — Use a complete local PostgreSQL 19 distribution and repeat the exact fixture if a macOS PostgreSQL result is needed. ([Record](../server/current-recovery-contention.md#stopped))
+- **Measure unpaused reoffer history on PostgreSQL 19** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#unpaused-reoffer))
+- **Check related PostgreSQL statements for generic-plan regressions** — Measure the enrolled directory separately if its latency is observed in normal Node-scoped reads. ([Record](../server/current-recovery-contention.md#related-plans))
 - **Measure Message input with retained history and pending recovery notices** — Repeat on the same direct Message path with a measured overlapping cold replay or active due Task or cancellation work. Require a regression and a candidate gain of at least 50 ms at p95 beyond A/A variation. ([Record](../server/quick-message-delivery.md#results))
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))

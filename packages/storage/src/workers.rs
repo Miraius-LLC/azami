@@ -145,6 +145,8 @@ pub struct NodeInventoryPage {
 
 // The seat projection drops closed Teams. A rebind keeps its Role, so
 // follow its recorded placement back to the Event that assigned the Role.
+// Resolve the coordinator Role once per Team, even when several seats or
+// earlier placements refer to the same Team.
 macro_rules! coordinator_teams_sql {
     ($prefix:expr, $nodes:literal, $payload:literal, $start:literal, $select:literal) => {
         concat!(
@@ -157,21 +159,25 @@ macro_rules! coordinator_teams_sql {
                     FROM placement p JOIN azami_ledger_events e
                       ON e.run_id = p.team_id AND e.event_id = p.event_id
                     WHERE e.event_type = 'member_rebound'
+                ), team_starts AS MATERIALIZED (
+                    SELECT started.run_id, COALESCE(
+                        ", $start, " -> 'run_started_with_communication' -> 'start',
+                        ", $start, " -> 'start'
+                    ) -> 'definition' ->> 'coordinator' AS coordinator
+                    FROM azami_ledger_events started
+                    WHERE started.event_type IN ('run_started', 'run_started_with_communication', 'run_started_with_name')
+                      AND started.run_id IN (SELECT team_id FROM placement)
                 ), coordinator_teams AS (
                     SELECT p.node_id, names.name AS team_name, p.team_id AS run_id, p.member_id
                     FROM placement p
                     JOIN azami_ledger_events e ON e.run_id = p.team_id AND e.event_id = p.event_id
-                    JOIN azami_ledger_events started ON started.run_id = p.team_id
-                      AND started.event_type IN ('run_started', 'run_started_with_communication', 'run_started_with_name')
+                    JOIN team_starts started ON started.run_id = p.team_id
                     LEFT JOIN azami_active_team_names names ON names.run_id = p.team_id
                     WHERE CASE e.event_type
                         WHEN 'member_seated_with_actor' THEN ", $payload, " -> 'member_seated_with_actor' ->> 'role'
                         WHEN 'member_reseated' THEN ", $payload, " -> 'member_reseated' ->> 'destination'
                         WHEN 'member_transferred' THEN ", $payload, " -> 'member_transferred' ->> 'role'
-                    END = COALESCE(
-                        ", $start, " -> 'run_started_with_communication' -> 'start',
-                        ", $start, " -> 'start'
-                    ) -> 'definition' ->> 'coordinator'
+                    END = started.coordinator
                 ) ", $select
         )
     };

@@ -1,9 +1,20 @@
 //! Skill commands must never rely on the developer's provider directories.
+#[path = "support/skill_discovery.rs"]
+mod skill_discovery;
+
 use std::{
     fs,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
-fn run(root: &std::path::Path, args: &[&str]) -> Output {
+fn isolated_home(root: &Path) -> PathBuf {
+    skill_discovery::isolate_skill_discovery(root);
+    let home = root.join("home");
+    fs::create_dir(&home).unwrap();
+    home
+}
+
+fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_azami"))
         .env_clear()
         .env("HOME", root)
@@ -16,8 +27,9 @@ fn run(root: &std::path::Path, args: &[&str]) -> Output {
 }
 #[test]
 fn isolated_cli_lifecycle_and_offline_display() {
-    let home = tempfile::tempdir().unwrap();
-    let root = home.path();
+    let temp = tempfile::tempdir().unwrap();
+    let home = isolated_home(temp.path());
+    let root = home.as_path();
     let shown = run(root, &["skills", "read", "member"]);
     assert!(shown.status.success(), "{:?}", shown);
     let body = String::from_utf8(shown.stdout).unwrap();
@@ -87,20 +99,20 @@ fn isolated_cli_lifecycle_and_offline_display() {
 }
 #[test]
 fn isolated_both_provider_detection_and_localized_help() {
-    let home = tempfile::tempdir().unwrap();
-    fs::create_dir(home.path().join(".codex")).unwrap();
-    fs::create_dir(home.path().join(".claude")).unwrap();
-    assert!(run(home.path(), &["skills", "install"]).status.success());
+    let temp = tempfile::tempdir().unwrap();
+    let home = isolated_home(temp.path());
+    fs::create_dir(home.join(".codex")).unwrap();
+    fs::create_dir(home.join(".claude")).unwrap();
+    assert!(run(&home, &["skills", "install"]).status.success());
     for dir in [".agents", ".claude"] {
         assert!(
-            home.path()
-                .join(dir)
+            home.join(dir)
                 .join("skills/azami-coordinator/SKILL.md")
                 .exists()
         );
     }
     let help = run(
-        home.path(),
+        home.as_path(),
         &["--lang", "ja", "skills", "install", "--help"],
     );
     assert!(help.status.success());
@@ -109,15 +121,16 @@ fn isolated_both_provider_detection_and_localized_help() {
 
 #[test]
 fn missing_codex_home_explains_how_to_restore_skill_status() {
-    let home = tempfile::tempdir().unwrap();
-    let codex_home = home.path().join("custom-codex");
+    let temp = tempfile::tempdir().unwrap();
+    let home = isolated_home(temp.path());
+    let codex_home = home.join("custom-codex");
     let status = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
-            .env("HOME", home.path())
+            .env("HOME", &home)
             .env("CODEX_HOME", &codex_home)
             .env("PATH", "")
-            .current_dir(home.path())
+            .current_dir(&home)
             .args(options)
             .args(["skills", "show"])
             .output()
@@ -151,18 +164,19 @@ fn missing_codex_home_explains_how_to_restore_skill_status() {
 #[test]
 fn linked_provider_parent_explains_preservation_and_offline_alternative() {
     for (parent, agent) in [(".claude", "claude"), (".agents", "codex")] {
-        let home = tempfile::tempdir().unwrap();
-        let target = home.path().join("linked-target");
+        let temp = tempfile::tempdir().unwrap();
+        let home = isolated_home(temp.path());
+        let target = home.join("linked-target");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("keep"), "unchanged").unwrap();
-        std::os::unix::fs::symlink(&target, home.path().join(parent)).unwrap();
+        std::os::unix::fs::symlink(&target, home.join(parent)).unwrap();
         for (prefix, needle) in [
             (vec!["--json"], "symbolic link"),
             (vec!["--lang", "ja"], "シンボリックリンク"),
         ] {
             let mut args = prefix;
             args.extend(["skills", "install", "--agent", agent]);
-            let output = run(home.path(), &args);
+            let output = run(&home, &args);
             assert!(!output.status.success());
             let diagnostic = String::from_utf8(output.stderr).unwrap();
             assert!(diagnostic.contains(needle), "{diagnostic}");

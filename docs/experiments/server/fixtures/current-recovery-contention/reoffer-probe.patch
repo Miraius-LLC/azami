@@ -1,0 +1,273 @@
+diff --git a/apps/server/src/workers/registry.rs b/apps/server/src/workers/registry.rs
+index 995006fa7..b20c2437b 100644
+--- a/apps/server/src/workers/registry.rs
++++ b/apps/server/src/workers/registry.rs
+@@ -66,6 +66,8 @@ pub struct WorkerConnections {
+     #[cfg(test)]
+     pub(super) recovery_commit_pause:
+         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
++    #[cfg(test)]
++    pub(super) contention_probe: Mutex<Option<(bool, Arc<std::sync::atomic::AtomicU8>)>>,
+     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
+     recovery_unavailable: Mutex<HashSet<DeliveryId>>,
+     owned_delivery_events_active: AtomicBool,
+@@ -400,6 +402,8 @@ impl WorkerConnections {
+             recovery_checks: Mutex::default(),
+             #[cfg(test)]
+             recovery_commit_pause: Mutex::default(),
++            #[cfg(test)]
++            contention_probe: Mutex::default(),
+             recovery_schedule: Mutex::default(),
+             recovery_unavailable: Mutex::default(),
+             owned_delivery_events_active: AtomicBool::new(false),
+@@ -761,6 +765,7 @@ impl WorkerConnections {
+             gate_retry: None,
+             candidates: VecDeque::new(),
+             scanned_through: 0,
++            reoffer_scan: tokio::task::JoinSet::new(),
+             unreadable_teams: HashSet::new(),
+             next_scan: Instant::now(),
+             in_flight: None,
+@@ -2633,6 +2638,8 @@ pub(super) async fn measure_reoffer_wait(
+     }
+ }
+
++type ReofferPage = Result<(i64, Vec<DeliveryReoffer>, HashSet<RunId>), LedgerError>;
++
+ struct DeliveryRecovery {
+     connections: Arc<WorkerConnections>,
+     storage: Arc<Storage>,
+@@ -2645,6 +2652,7 @@ struct DeliveryRecovery {
+     gate_retry: Option<Duration>,
+     candidates: VecDeque<DeliveryReoffer>,
+     scanned_through: i64,
++    reoffer_scan: tokio::task::JoinSet<ReofferPage>,
+     unreadable_teams: HashSet<RunId>,
+     next_scan: Instant,
+     in_flight: Option<InFlightReoffer>,
+@@ -2680,31 +2688,29 @@ impl DeliveryRecovery {
+                 .capabilities(&self.node, &self.generation)?
+                 .iter()
+                 .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
++            if let Some(page) = self.reoffer_scan.try_join_next() {
++                self.accept_reoffer_page(page.map_err(|_| recovery_error(LedgerError::Read))?)?;
++            }
+             if Instant::now() >= self.next_scan {
+-                if supports_task_recovery {
+-                    let (through, candidates) = self
+-                        .storage
+-                        .pending_delivery_reoffers(
+-                            &self.node,
+-                            &self.generation,
+-                            self.scanned_through,
+-                            &mut self.unreadable_teams,
+-                        )
+-                        .await
+-                        .map_err(recovery_error)?;
+-                    self.scanned_through = through;
+-                    if !candidates.is_empty() {
+-                        let refreshed: HashSet<_> = candidates
+-                            .iter()
+-                            .map(|candidate| (&candidate.run, &candidate.delivery))
+-                            .collect();
+-                        self.candidates.retain(|candidate| {
+-                            !refreshed.contains(&(&candidate.run, &candidate.delivery))
+-                        });
+-                        self.candidates.extend(candidates);
++                self.next_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
++                if supports_task_recovery && self.reoffer_scan.is_empty() {
++                    let scan = self.read_reoffer_page();
++                    #[cfg(test)]
++                    let serial = self
++                        .connections
++                        .contention_probe
++                        .lock()
++                        .unwrap()
++                        .as_ref()
++                        .is_some_and(|(serial, _)| *serial);
++                    #[cfg(not(test))]
++                    let serial = false;
++                    if serial {
++                        self.accept_reoffer_page(scan.await)?;
++                    } else {
++                        self.reoffer_scan.spawn(scan);
+                     }
+                 }
+-                self.next_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
+             }
+             // A Worker can finish without recording admission or an outcome.
+             // Bound how long that Delivery can hold up others on this stream.
+@@ -2748,12 +2754,13 @@ impl DeliveryRecovery {
+                 || self
+                     .connections
+                     .recovery_check_pending(&self.node, &self.generation)
++                || !self.reoffer_scan.is_empty()
+                 || self.candidates.is_empty()
+             {
+                 if let Some(offer) = self.next_message_notice().await? {
+                     return Ok(Some(offer));
+                 }
+-                if !self.wait_for_scan_or_observation().await {
++                if !self.wait_for_scan_or_observation().await? {
+                     return Ok(None);
+                 }
+                 continue;
+@@ -2919,13 +2926,51 @@ impl DeliveryRecovery {
+             if let Some(offer) = self.next_message_notice().await? {
+                 return Ok(Some(offer));
+             }
+-            if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await {
++            if self.gate_retry.is_none() && !self.wait_for_scan_or_observation().await? {
+                 return Ok(None);
+             }
+         }
+     }
+
+-    async fn wait_for_scan_or_observation(&mut self) -> bool {
++    fn read_reoffer_page(&self) -> impl Future<Output = ReofferPage> + Send + 'static + use<> {
++        let storage = Arc::clone(&self.storage);
++        let node = self.node.clone();
++        let generation = self.generation.clone();
++        let cursor = self.scanned_through;
++        let mut unreadable = self.unreadable_teams.clone();
++        #[cfg(test)]
++        let probe = self.connections.contention_probe.lock().unwrap().clone();
++        async move {
++            #[cfg(test)]
++            if let Some((_, complete)) = probe {
++                complete.store(1, Ordering::SeqCst);
++                sleep(Duration::from_millis(75)).await;
++                complete.store(2, Ordering::SeqCst);
++            }
++            let (through, candidates) = storage
++                .pending_delivery_reoffers(&node, &generation, cursor, &mut unreadable)
++                .await?;
++            Ok((through, candidates, unreadable))
++        }
++    }
++
++    fn accept_reoffer_page(&mut self, result: ReofferPage) -> Result<(), ConnectError> {
++        let (through, candidates, unreadable) = result.map_err(recovery_error)?;
++        self.scanned_through = through;
++        self.unreadable_teams.extend(unreadable);
++        if !candidates.is_empty() {
++            let refreshed: HashSet<_> = candidates
++                .iter()
++                .map(|candidate| (&candidate.run, &candidate.delivery))
++                .collect();
++            self.candidates
++                .retain(|candidate| !refreshed.contains(&(&candidate.run, &candidate.delivery)));
++            self.candidates.extend(candidates);
++        }
++        Ok(())
++    }
++
++    async fn wait_for_scan_or_observation(&mut self) -> Result<bool, ConnectError> {
+         #[cfg(test)]
+         self.connections.recovery_scan_idle.notify_waiters();
+         let deadline = if self
+@@ -2942,8 +2987,12 @@ impl DeliveryRecovery {
+                 })
+         };
+         tokio::select! {
+-            () = sleep_until(deadline.min(self.next_message_scan)) => true,
+-            changed = self.observations_changed.changed() => changed.is_ok(),
++            () = sleep_until(deadline.min(self.next_message_scan)) => Ok(true),
++            changed = self.observations_changed.changed() => Ok(changed.is_ok()),
++            Some(page) = self.reoffer_scan.join_next(), if !self.reoffer_scan.is_empty() => {
++                self.accept_reoffer_page(page.map_err(|_| recovery_error(LedgerError::Read))?)?;
++                Ok(true)
++            }
+         }
+     }
+ }
+@@ -3034,6 +3083,7 @@ mod tests {
+             gate_retry: None,
+             candidates: VecDeque::new(),
+             scanned_through: 0,
++            reoffer_scan: tokio::task::JoinSet::new(),
+             unreadable_teams: HashSet::new(),
+             next_scan: now + Duration::from_secs(2),
+             in_flight: None,
+@@ -3048,9 +3098,8 @@ mod tests {
+             recovery.wait_for_scan_or_observation(),
+         )
+         .await;
+-        assert_eq!(
+-            woke,
+-            Ok(true),
++        assert!(
++            matches!(woke, Ok(Ok(true))),
+             "an eligible Message scan must wake the stream"
+         );
+         assert!(Instant::now() >= recovery.next_message_scan);
+diff --git a/apps/server/src/workers/tests.rs b/apps/server/src/workers/tests.rs
+index 828099ca2..55cd5e22d 100644
+--- a/apps/server/src/workers/tests.rs
++++ b/apps/server/src/workers/tests.rs
+@@ -6347,6 +6347,22 @@ async fn postgres_cancellation_notice_preserves_optional_task_details() {
+     }
+ }
+
++#[tokio::test]
++async fn measure_cancellation_during_reoffer_scan() {
++    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
++        .await
++        .unwrap();
++    cancellation_notice_worker(
++        fixture.url(),
++        Some(azami_protocol::azami::v1::DeliveryAction::FencedHandOff),
++        true,
++    )
++    .await;
++    fixture
++        .close()
++        .expect("remove the disposable SQLite fixture");
++}
++
+ async fn cancellation_notice_worker(
+     database_url: &str,
+     expected_action: Option<azami_protocol::azami::v1::DeliveryAction>,
+@@ -6517,6 +6533,13 @@ id = 'lead'
+         WORKER_CANCELLATION_NOTICE_CAPABILITY, WORKER_DIRECT_DELIVERY_CAPABILITY,
+         azami::v1::DeliveryAction,
+     };
++    let probe = std::env::var("AZAMI_RECOVERY_ARM").ok().map(|arm| {
++        assert!(matches!(arm.as_str(), "A" | "B"));
++        let phase = Arc::new(std::sync::atomic::AtomicU8::new(0));
++        *after.connections.contention_probe.lock().unwrap() =
++            Some((arm == "A", Arc::clone(&phase)));
++        (arm, phase)
++    });
+     let mut capabilities = vec![
+         WORKER_OBSERVATIONS_CAPABILITY,
+         WORKER_DELIVERY_REOFFER_CAPABILITY,
+@@ -6524,6 +6547,9 @@ id = 'lead'
+         WORKER_DELIVERY_INPUT_CAPABILITY,
+         WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+     ];
++    if probe.is_some() {
++        capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
++    }
+     if expected_action.is_some() {
+         capabilities.push(WORKER_CANCELLATION_NOTICE_CAPABILITY);
+     }
+@@ -6660,11 +6686,18 @@ id = 'lead'
+         );
+         return;
+     };
++    let requested = Instant::now();
+     let offer = tokio::time::timeout(Duration::from_secs(2), recovery.next())
+         .await
+         .unwrap()
+         .unwrap()
+         .unwrap();
++    if let Some((arm, phase)) = probe {
++        let elapsed = requested.elapsed().as_micros();
++        let phase = phase.load(std::sync::atomic::Ordering::SeqCst);
++        assert_ne!(phase, 0, "the scan must start before measuring the offer");
++        println!("CONTENTION {arm} {elapsed} {phase}");
++    }
+     assert_eq!(offer.delivery_id, "delivery:cancel:cancel");
+     assert_eq!(offer.pane_id, binding.pane_id);
+     assert_eq!(offer.expected_session_id, binding.session_id);

@@ -1,0 +1,28 @@
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -2566,16 +2566,18 @@
+             }
+
+             const RUNS: &str = "SELECT changed.run_id,
+-                    (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
+-                     WHERE latest.run_id = changed.run_id)
+-                FROM azami_ledger_events AS changed
+-                WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
+-                AND changed.sequence > $4
+-                AND NOT EXISTS (
++                       (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
++                        WHERE latest.run_id = changed.run_id)
++                FROM (
++                    SELECT DISTINCT run_id FROM azami_ledger_events
++                    WHERE node_id = $1
++                      AND event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
++                      AND sequence > $4
++                ) AS changed
++                WHERE NOT EXISTS (
+                     SELECT 1 FROM azami_ledger_events AS ended
+                     WHERE ended.run_id = changed.run_id AND ended.event_type = $5
+                 )
+-                GROUP BY changed.run_id
+                 ORDER BY changed.run_id";
+             let registered = GatedEventKind::DeliveryRegistered.name();
+             let reserved = GatedEventKind::DeliveryFencedOfferReserved.name();

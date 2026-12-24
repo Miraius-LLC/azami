@@ -13,6 +13,8 @@
 
 ### Progress
 
+- **Reduce PostgreSQL delivery recovery scans.** Check whether each candidate Team ended once, even when many delivery Events refer to that Team.
+
 - **Omit targets that your seat already determines.** Create a Task for the only eligible recipient, fill the only vacant Role when one window is ready, check a recorded Message from a single seat, or rename the only Team you coordinate. When recovering a coordinator, the registered Node can supply its only matching Team.
 
 - **Use canonical selectors and command names.** Give the Member as a positional argument to `member show`. Task and Message history and the Team directory use their default page sizes and keep cursor-based continuation. Use `member move`, `node add SERVER`, and the canonical installation verbs.
