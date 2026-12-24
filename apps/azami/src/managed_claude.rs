@@ -13,7 +13,10 @@ use azami_client::{
     Client, ManagedClaudePhase, ManagedLaunchWatch, ManagedRestartStatus,
     ReportManagedClaudeRequest,
 };
-use azami_plugin::unix_process::{process_info, process_is_zombie, worker_effective_uid};
+use azami_plugin::{
+    TargetId,
+    unix_process::{process_info, process_is_zombie, worker_effective_uid},
+};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
@@ -471,8 +474,14 @@ async fn relay_parent(
         match phase {
             Some(ManagedClaudePhase::Running) => {}
             Some(ManagedClaudePhase::Exited)
-                if previous.is_some_and(|(uuid, _, child)| {
-                    uuid == &request.session_id && child.has_exited()
+                if previous.is_some_and(|(uuid, binding, child)| {
+                    uuid == &request.session_id
+                        && child.has_exited()
+                        && (azami_formation::PlainClaudeSession::parse(binding).is_none()
+                            || u32::try_from(parent.pid)
+                                .ok()
+                                .and_then(azami_worker::claude::native_foreground)
+                                .is_some_and(|(target, _)| target.0 == request.pane_id))
                 }) => {}
             Some(
                 ManagedClaudePhase::Started
@@ -537,7 +546,19 @@ async fn relay_parent(
                 }
                 let client = channel.as_ref()?;
                 if watch.is_none() {
-                    watch = client.watch(first.clone()).await.ok();
+                    // Restore only a Running report already verified and accepted on
+                    // this local parent connection. The parent frame is not evidence.
+                    let mut registration = ReportManagedClaudeRequest {
+                        pane_id: first.pane_id.clone(),
+                        parent_id: first.parent_id.clone(),
+                        ..Default::default()
+                    };
+                    if let Some((session, binding, _)) = previous {
+                        registration.phase = ManagedClaudePhase::Running.into();
+                        registration.session_id.clone_from(session);
+                        registration.binding_session_id.clone_from(binding);
+                    }
+                    watch = client.watch(registration).await.ok();
                 }
                 let current = watch.as_mut()?;
                 request.parent_connection.clone_from(&current.connection);
@@ -603,15 +624,12 @@ fn unobserved() -> ManagedRestartStatus {
 
 struct ManagedTerminal {
     stream: Mutex<Option<UnixStream>>,
-    pane: azami_plugin::TargetId,
+    pane: TargetId,
     parent_id: String,
 }
 
 impl ManagedTerminal {
-    async fn connect() -> Option<Self> {
-        let pane = std::env::var("HERDR_PANE_ID")
-            .ok()
-            .filter(|pane| !pane.is_empty())?;
+    async fn connect(pane: TargetId) -> Option<Self> {
         let receipt = azami_worker::hook_receipts::socket_path().ok()?;
         let stream = UnixStream::connect(relay_socket(&receipt)).await.ok()?;
         if !stream
@@ -622,7 +640,7 @@ impl ManagedTerminal {
         }
         Some(Self {
             stream: Mutex::new(Some(stream)),
-            pane: azami_plugin::TargetId(pane),
+            pane,
             parent_id: Uuid::new_v4().to_string(),
         })
     }
@@ -748,8 +766,11 @@ fn explain_relay_loss(claim: Option<&Claim>) -> io::Result<()> {
     }
 }
 
-pub async fn run() -> Result<(), LaunchError> {
+pub async fn run(target: Option<TargetId>) -> Result<(), LaunchError> {
     let terminal = Terminal::foreground()?;
+    let target = target.or_else(|| {
+        azami_worker::claude::native_foreground(std::process::id()).map(|(target, _)| target)
+    });
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut managed: Option<ManagedTerminal> = None;
     let mut claim: Option<Claim> = None;
@@ -772,8 +793,11 @@ pub async fn run() -> Result<(), LaunchError> {
         let establish = async {
             let verified = startup_verified(&reports, group, uuid).await;
             drop(reports);
-            if verified && managed.is_none() {
-                managed = ManagedTerminal::connect().await;
+            if verified
+                && managed.is_none()
+                && let Some(target) = target.as_ref()
+            {
+                managed = ManagedTerminal::connect(target.clone()).await;
             }
             let mut registered = None;
             if let Some(managed) = managed.as_ref() {

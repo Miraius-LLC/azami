@@ -51,7 +51,7 @@ with `azami pane list` and run
 `azami member move MEMBER PANE`.
 To restore your lost coordinator seat, run `azami member move MEMBER --team TEAM-ID` in the new window.
 
-On macOS or Linux, use `azami member move MEMBER --fresh` only for a managed Claude Code session. The human must exit Claude Code with no open Tasks or unresolved input.
+On macOS or Linux, use `azami member move MEMBER --fresh` for a Claude Code session started with `azami agent create claude`, including in an ordinary terminal. The human must exit Claude Code with no open Tasks or unresolved input.
 
 ## Accept evidence
 

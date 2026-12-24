@@ -65,6 +65,14 @@ receive a new Member ID in the same Role.
 - **AND** the selected ID and startup hook agree before the first turn
 - **AND** the Server seats the successor without erasing saved history or moving old Tasks
 
+#### Scenario: Restart in an ordinary Unix terminal
+
+- **GIVEN** a seated Claude Code session was launched with `azami agent create claude` in an ordinary macOS or Linux terminal
+- **WHEN** the child exits and the coordinator requests `azami member move MEMBER --fresh`
+- **THEN** the same local relay verifies the new child's foreground terminal and registered conversation
+- **AND** the verified successor takes the same Role in the same terminal and can receive new Tasks and Messages
+- **AND** a session started directly with `claude` does not acquire restart authority
+
 #### Scenario: Proof is absent or a seat changes
 
 - **WHEN** startup proof or ordinary observation is missing, stale or mismatched, or authority or placement changes before the transfer

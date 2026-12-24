@@ -1593,7 +1593,11 @@ async fn run_command(
             if json || team.is_some() || !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            managed_claude::run()
+            #[cfg(feature = "bundled-herdr")]
+            let target = composition::hook_target().map(azami_plugin::TargetId);
+            #[cfg(not(feature = "bundled-herdr"))]
+            let target = None;
+            managed_claude::run(target)
                 .await
                 .map_err(|error| Failure::AgentLaunch {
                     diagnostic: error.to_string(),
