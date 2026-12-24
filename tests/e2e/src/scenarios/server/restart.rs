@@ -1,6 +1,10 @@
 use std::{env, io, path::Path};
 
 use serde_json::Value;
+use tokio::{
+    net::TcpStream,
+    time::{Instant, timeout_at},
+};
 
 use crate::{
     Member, Result, World,
@@ -159,15 +163,14 @@ async fn exercise(
     );
 
     order.stop(world).await?;
+    assert_server_refuses_connections(world).await?;
     let outage_assignment = assignment(OUTAGE_TASK);
     let (message_failure, task_failure) = tokio::join!(
-        verifier.invoke_failure(&note, Some(OUTAGE_MESSAGE)),
-        lead.invoke_failure(&outage_assignment, None),
+        outage_failure(verifier, &note, Some(OUTAGE_MESSAGE), "Message"),
+        outage_failure(lead, &outage_assignment, None, "Task"),
     );
-    for (operation, failure) in [("Message", message_failure?), ("Task", task_failure?)] {
-        assert_eq!(failure["code"], "client_deadline_exceeded", "{failure}");
-        println!("REFUSED {operation} while Server was stopped: {failure}");
-    }
+    message_failure?;
+    task_failure?;
 
     order.resume(world).await?;
     tokio::try_join!(
@@ -230,6 +233,51 @@ async fn exercise(
     }
     let alive = team.check_alive(&mut windows, &[], &[], &[], &[]).await;
     pending.and(alive)
+}
+
+async fn assert_server_refuses_connections(world: &World) -> Result<()> {
+    let port: u16 = world
+        .origin()
+        .strip_prefix("https://localhost:")
+        .ok_or_else(|| io::Error::other("Server fixture has no loopback origin"))?
+        .parse()?;
+    let result = timeout_at(world.deadline, TcpStream::connect(("127.0.0.1", port))).await?;
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            println!("STOPPED Server exited and its API refused a connection");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+        Ok(_) => {
+            Err(io::Error::other("Server API still accepted connections after shutdown").into())
+        }
+    }
+}
+
+async fn outage_failure(
+    member: &mut Member,
+    args: &[&str],
+    input: Option<&str>,
+    operation: &str,
+) -> Result<()> {
+    let started = Instant::now();
+    let failure = member.invoke_failure(args, input).await?;
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(failure["code"], "client_deadline_exceeded", "{failure}");
+    assert!(
+        failure["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
+        "{failure}"
+    );
+    assert!(
+        failure["next_commands"]
+            .as_array()
+            .is_some_and(|commands| !commands.is_empty()),
+        "{failure}"
+    );
+    println!("REFUSED {operation} after {seconds:.3} s while Server was stopped: {failure}");
+    Ok(())
 }
 
 fn task_id(response: &Value) -> Result<String> {
