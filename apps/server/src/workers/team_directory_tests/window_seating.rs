@@ -1308,14 +1308,14 @@ async fn exercise_observed_rebind(url: &str) {
     ).await.unwrap(), Some((waiting_delivery.clone(), true)));
     assert_eq!(transport.connections.workers_with_direct_lease(sweep_at), Some(vec!["node".into()]));
     let sweep = || transport.sweep_disconnected_messages(sweep_at);
-    let notices = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
+    let notice_count = |delivery| azami_storage::test_fixtures::fixture_direct_message_notice_count(store, delivery);
     sweep().await;
-    assert_eq!(notices(&stalled_delivery).await.unwrap(), 0);
+    assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 0);
     azami_storage::test_fixtures::age_fixture_direct_outcome(store, &stalled_delivery).await.unwrap();
     for _ in 0..2 {
         sweep().await;
-        assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
-        assert_eq!(notices(&waiting_delivery).await.unwrap(), 0);
+        assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 1);
+        assert_eq!(notice_count(&waiting_delivery).await.unwrap(), 0);
     }
     assert_eq!(azami_storage::test_fixtures::fixture_direct_message_receipt_count(store, &waiting_delivery).await.unwrap(), 1);
     let reference = digest("10000011");
@@ -1588,7 +1588,7 @@ async fn exercise_observed_rebind(url: &str) {
         "a settled unknown outcome must prevent another input offer after rebind",
     );
     sweep().await;
-    assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
+    assert_eq!(notice_count(&stalled_delivery).await.unwrap(), 1);
     }).await;
 }
 
