@@ -123,6 +123,47 @@ impl Session {
         provider.start_in(world, name, &launch).await
     }
 
+    pub(super) async fn resume_member(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        session: &str,
+    ) -> Result<Member> {
+        let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            Box::pin(self.launch(pane, command))
+        };
+        provider
+            .start_in_session(world, name, &launch, session)
+            .await
+    }
+
+    pub(super) async fn report_conversation(
+        &self,
+        provider: &Provider,
+        pane: &str,
+        member: &Member,
+    ) -> Result<()> {
+        let agent = provider.terminal_agent();
+        let session = member
+            .session_id()
+            .ok_or_else(|| io::Error::other("missing fixture conversation"))?;
+        self.invoke(&[
+            "pane",
+            "report-agent-session",
+            pane,
+            "--source",
+            &format!("herdr:{agent}"),
+            "--agent",
+            agent,
+            "--agent-session-id",
+            session,
+        ])
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
         let command = command.as_std();
         let mut arguments = vec![
@@ -191,6 +232,14 @@ impl Session {
             return Err(io::Error::other("isolated Herdr did not close its socket"));
         }
         Ok(())
+    }
+
+    pub(super) async fn restart(self) -> io::Result<Self> {
+        let executable = self.executable.clone();
+        let root = self.root.clone();
+        let deadline = self.deadline;
+        self.stop().await?;
+        Self::start_server(executable, root, deadline).await
     }
 
     async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
