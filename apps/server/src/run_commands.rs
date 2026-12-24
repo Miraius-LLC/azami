@@ -1976,7 +1976,6 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
     let (version, mode, team, pairs): (u8, &str, &str, Vec<RolePane>) =
         serde_json::from_slice(intent).map_err(|_| invalid())?;
     let mut roles = std::collections::HashSet::new();
-    let mut labels = std::collections::HashSet::new();
     if version != SeatingIntentVersion::NewRoles as u8
         || mode != "member-add"
         || team != run.0
@@ -1986,7 +1985,6 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
                 || pair.role.chars().any(char::is_control)
                 || pair.label.trim().is_empty()
                 || !roles.insert(&pair.role)
-                || !labels.insert(&pair.label)
         })
     {
         return Err(invalid());
@@ -3281,6 +3279,25 @@ id = 'lead'
 }
 
 #[cfg(test)]
+#[test]
+fn new_role_intent_may_repeat_display_labels_but_not_roles() {
+    let run = RunId("run:team".into());
+    let intent = |role| {
+        serde_json::to_vec(&serde_json::json!([
+            azami_protocol::SeatingIntentVersion::NewRoles as u8,
+            "member-add",
+            run.0,
+            [
+                { "role": "first", "label": "Editor" },
+                { "role": role, "label": "Editor" },
+            ],
+        ]))
+        .unwrap()
+    };
+    assert!(role_add_intent(&intent("second"), &run).unwrap().is_some());
+    assert!(role_add_intent(&intent("first"), &run).is_err());
+}
+
 #[test]
 fn seating_intent_digest_keeps_the_legacy_encoding_distinct() {
     let legacy = seating_intent_digest(br#"[1,[],[],[]]"#).unwrap();

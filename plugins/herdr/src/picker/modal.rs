@@ -50,7 +50,7 @@ pub enum Modal<'a> {
     Edit(&'a Editing),
     Added(Option<&'a str>),
     Add {
-        seats: Vec<(&'a str, &'a str)>,
+        seats: Vec<(&'a str, Placement<'a>)>,
         next_commands: Vec<String>,
         preview: Option<String>,
         attempted: bool,
@@ -148,11 +148,10 @@ impl Modal<'_> {
                 attempted,
             } => {
                 let mut lines = vec![t("herdr-picker-add-review")];
-                lines.extend(
-                    seats
-                        .into_iter()
-                        .map(|(role, pane)| format!("{role}  →  {pane}")),
-                );
+                for (role, pane) in seats {
+                    lines.push(format!("{role}  →  {}", pane.label));
+                    lines.push(pane_identity(pane, text.plain));
+                }
                 lines.extend(next_commands);
                 append_preview(&mut lines, preview, text, width);
                 (

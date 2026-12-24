@@ -91,7 +91,10 @@ fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> boo
     modal::fits(
         width,
         height,
-        popup.addition.as_ref().map(|addition| addition.rows.len()),
+        popup
+            .addition
+            .as_ref()
+            .map(|addition| addition.rows.len() * 2),
         popup
             .review
             .as_ref()
@@ -405,11 +408,11 @@ fn review(
             let rows = addition
                 .rows
                 .iter()
-                .map(|(member, role, window, activity_value)| notice::Seat {
-                    member,
-                    role,
-                    window: Some(window),
-                    activity: activity(*activity_value),
+                .map(|row| notice::Seat {
+                    member: &row.member,
+                    role: &row.role,
+                    window: Some(&row.label),
+                    activity: activity(row.activity),
                 })
                 .collect::<Vec<_>>();
             let recorded = popup
@@ -428,7 +431,17 @@ fn review(
             seats: addition
                 .rows
                 .iter()
-                .map(|(_, role, pane, _)| (role.as_str(), pane.as_str()))
+                .map(|row| {
+                    (
+                        &*row.role,
+                        modal::Placement {
+                            label: &row.label,
+                            node: &row.binding.node,
+                            pane: &row.binding.pane,
+                            row: Some(row.row),
+                        },
+                    )
+                })
                 .collect(),
             next_commands: addition.failure.as_ref().map_or_else(Vec::new, |failure| {
                 // Keep retries inside the Picker so they retain the confirmed window bindings.

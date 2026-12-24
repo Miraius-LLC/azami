@@ -455,7 +455,7 @@ impl Popup {
         if let Err(message) = recheck_local_seats(
             self.origin.pane.as_deref(),
             enrolled.node(),
-            team.selected_bindings(),
+            addition.rows.iter().map(|row| &row.binding),
             "herdr-picker-add-changed",
         )
         .await

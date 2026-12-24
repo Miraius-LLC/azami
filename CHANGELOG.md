@@ -26,6 +26,7 @@
 
 ### Improvements
 
+- **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Stop or restart a local Server.** On Linux and macOS, use `server stop` or `server restart` with the running Server’s deployment configuration and local enrollment socket. Startup applies supported Ledger migrations. See [Server operations](docs/operations/server.md#stop-or-restart-a-local-server).
