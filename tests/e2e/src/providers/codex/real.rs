@@ -10,7 +10,14 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use std::{fs, io, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    collections::HashSet,
+    fs, io,
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::process::Command;
 
 pub const COMPACT_PROMPT: &str = "fixture-compact-summary";
@@ -29,10 +36,16 @@ async fn respond(
     State(state): State<Arc<ModelState>>,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
-    let latest: Vec<_> = body["input"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let input = body["input"].as_array().into_iter().flatten();
+    let trace_tools = std::env::var_os("AZAMI_E2E_TRACE_CODEX_TOOLS").is_some();
+    if trace_tools {
+        for item in input.clone() {
+            if item["type"] == "function_call_output" {
+                trace_tool(item, None, None);
+            }
+        }
+    }
+    let latest: Vec<_> = input
         .rev()
         .find(|item| item["role"] == "user")
         .into_iter()
@@ -41,10 +54,44 @@ async fn respond(
         .collect();
     let id = uuid::Uuid::new_v4().simple().to_string();
     let item = match state.next(&latest).await {
-        Some((_, command)) => responses::tool(&id, &command, 1000),
+        Some((marker, command)) => {
+            let item = responses::tool(&id, &command, 1000);
+            if trace_tools {
+                trace_tool(&item, Some(&marker), None);
+            }
+            item
+        }
         None => responses::text(&id, "Fixture complete."),
     };
     responses::response(&id, "fixture", item)
+}
+
+fn trace_tool(item: &Value, marker: Option<&str>, rollout_timestamp: Option<&Value>) {
+    static RECORDED: OnceLock<Mutex<HashSet<(String, &'static str)>>> = OnceLock::new();
+    let source = match (marker, rollout_timestamp) {
+        (Some(_), _) => "model_response",
+        (_, Some(_)) => "codex_rollout",
+        _ => "model_request",
+    };
+    let Some(call_id) = item["call_id"].as_str() else {
+        return;
+    };
+    if !RECORDED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap()
+        .insert((call_id.to_owned(), source))
+    {
+        return;
+    }
+    let utc_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    println!(
+        "CODEX_FIXTURE_TOOL {}",
+        json!({ "utc_ms": utc_ms, "source": source, "marker": marker, "rollout_timestamp": rollout_timestamp, "item": item })
+    );
 }
 
 pub fn configure(
@@ -174,12 +221,19 @@ pub async fn trust_fixture_hook(
 }
 
 pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
+    let trace_tools = std::env::var_os("AZAMI_E2E_TRACE_CODEX_TOOLS").is_some();
     let mut inputs = Vec::new();
     for path in rollout_files(&profile.join("sessions"))? {
         let mut turn = None;
         for entry in completed_lines(&fs::read_to_string(&path)?) {
             let entry = entry?;
             let payload = &entry["payload"];
+            if trace_tools
+                && entry["type"] == "response_item"
+                && payload["type"] == "function_call_output"
+            {
+                trace_tool(payload, None, entry.get("timestamp"));
+            }
             if entry["type"] == "event_msg" && payload["type"] == "task_started" {
                 turn = payload["turn_id"].as_str().map(str::to_owned);
             }

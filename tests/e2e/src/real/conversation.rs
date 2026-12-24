@@ -120,7 +120,14 @@ impl<'a> RealConversation<'a> {
             .state
             .command(marker.clone(), self.control.tool().into());
         timeout_at(self.deadline, (self.submit)(marker.clone())).await??;
-        prompt.seen("control prompt submitted to the terminal");
+        if std::env::var_os("AZAMI_E2E_TRACE_CODEX_TOOLS").is_some() {
+            let command = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+            prompt.seen(&format!(
+                "control prompt submitted to the terminal: {command}; {marker}"
+            ));
+        } else {
+            prompt.seen("control prompt submitted to the terminal");
+        }
         self.last_prompt = Some(marker.clone());
         self.control.invoke(args, stdin, self.deadline).await.map_err(|error| {
             let transcript = self.inputs().map(|inputs| inputs.iter().any(|input| input.text.contains(&marker)));
