@@ -398,23 +398,40 @@ pub async fn await_task_delivery(
         let status = task_delivery_status(sender, team, task).await;
         eprintln!("Task input missing for {task}; sender state: {status:?}");
         if let Ok(row) = status
-            && !task_has_receipt(&row)?
+            && !task_has_receipt(&row, false)?
         {
             Signal::begin("recorded Task in the assignee conversation")
                 .product_failed(&format!("Task {task} has no input or receipt"));
         }
         return Err(error);
     }
+    wait_for_task_receipt(
+        sender,
+        team,
+        task,
+        Instant::now() + Duration::from_secs(8),
+        false,
+    )
+    .await?;
+    check(
+        recipient.has_task_input(task, summary)?,
+        "the Task input was not present after its receipt",
+    )
+}
+
+pub(crate) async fn wait_for_task_receipt(
+    sender: &mut impl Conversation,
+    team: &str,
+    task: &str,
+    deadline: Instant,
+    require_started: bool,
+) -> Result<()> {
     let receipt = Signal::begin("public Task receipt");
-    timeout_at(Instant::now() + Duration::from_secs(8), async {
+    timeout_at(deadline, async {
         loop {
             let row = task_delivery_status(sender, team, task).await?;
-            if task_has_receipt(&row)? {
-                check(
-                    recipient.has_task_input(task, summary)?,
-                    "the Task input was not present after its receipt",
-                )?;
-                receipt.seen("sender sees the Task receipt");
+            if task_has_receipt(&row, require_started)? {
+                receipt.seen(&format!("sender sees the receipt for Task {task}"));
                 return Ok(());
             }
             tokio::task::yield_now().await;
@@ -450,12 +467,13 @@ async fn task_delivery_status(
     Ok(row.clone())
 }
 
-fn task_has_receipt(row: &Value) -> Result<bool> {
+fn task_has_receipt(row: &Value, require_started: bool) -> Result<bool> {
     Ok(rows(&row["delivery_receipts"])?.iter().any(|receipt| {
-        matches!(
-            receipt["stage_code"].as_str(),
-            Some("received" | "turn_started")
-        )
+        match receipt["stage_code"].as_str() {
+            Some("turn_started") => true,
+            Some("received") => !require_started,
+            _ => false,
+        }
     }))
 }
 

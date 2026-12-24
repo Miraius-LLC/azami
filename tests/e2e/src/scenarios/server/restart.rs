@@ -9,7 +9,7 @@ use tokio::{
 use crate::{
     Member, Result, World,
     providers::{Provider, input_body, task_input_matches},
-    team::Conversation,
+    team::{Conversation, wait_for_message_receipts, wait_for_task_receipt},
     trace::Signal,
     world::{departure::ready_target, formation::SeatedTeam},
 };
@@ -213,13 +213,25 @@ async fn exercise(
         ready_target(world, reviewer),
         ready_target(world, verifier),
     )?;
-    let release = Signal::begin("hold gate released the pre-shutdown Message and Task");
-    let released = gate.release().await.inspect_err(|_| release.missing())?;
-    expect_held_inputs(reviewer, &released, &pending_message, &pending_task)
-        .inspect_err(|_| release.missing())?;
-    release.seen(&format!(
-        "Message {pending_message_id} and Task {pending_task} released"
-    ));
+    let delivery_deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+    let pending = timeout_at(delivery_deadline, async {
+        let release = Signal::begin("hold gate released the pre-shutdown Message and Task");
+        let released = gate.release().await.inspect_err(|_| release.missing())?;
+        expect_held_inputs(reviewer, &released, &pending_message, &pending_task)
+            .inspect_err(|_| release.missing())?;
+        release.seen(&format!(
+            "Message {pending_message_id} and Task {pending_task} released"
+        ));
+        check_inputs(lead, reviewer, verifier, &pending_message, &pending_task, PENDING_TASK).await?;
+        let message_ids = [pending_message_id];
+        tokio::try_join!(
+            wait_for_message_receipts(verifier, &team.id, &message_ids, delivery_deadline, true, |_| Ok(())),
+            wait_for_task_receipt(lead, &team.id, &pending_task, delivery_deadline, true),
+        )?;
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+    }).await.map_err(|_| io::Error::other(format!(
+        "Message {pending_message_id} and Task {pending_task} did not both enter and start before the delivery deadline"
+    )))?;
 
     let messages = verifier
         .invoke(&["message", "list", "--team", &team.id], None)
@@ -260,15 +272,6 @@ async fn exercise(
     )
     .await?;
     println!("PASS refused inputs stayed absent until manually submitted");
-    let pending = check_inputs(
-        lead,
-        reviewer,
-        verifier,
-        &pending_message,
-        &pending_task,
-        PENDING_TASK,
-    )
-    .await;
     if pending.is_ok() {
         let received = reviewer
             .invoke(
@@ -286,7 +289,7 @@ async fn exercise(
                 }),
             "Received Message did not match its recorded ID and body"
         );
-        println!("PASS pre-shutdown inputs entered once after restart");
+        println!("PASS pre-shutdown inputs entered once and started after restart");
     }
     let alive = team.check_alive(&mut windows, &[], &[], &[], &[]).await;
     pending.and(alive)

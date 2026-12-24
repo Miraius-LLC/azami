@@ -122,7 +122,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 }
                 turns.lock().await[0]["status"] = json!("completed");
                 for params in &queue {
-                    add_turn(&turns, params).await?;
+                    start_queued_input(&session, &turns, params).await?;
                 }
                 let inputs: Vec<_> = queue
                     .iter()
