@@ -101,19 +101,20 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
 }
 
 pub(super) async fn cli_control() -> io::Result<()> {
-    cli_control_with(async |_| Err(invalid())).await
+    cli_control_with(|_| {}, async |_| Err(invalid())).await
 }
 
 pub(super) async fn cli_control_with(
+    configure: impl Fn(&mut Command),
     provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
 ) -> io::Result<()> {
     if env::var_os("AZAMI_E2E_CAPTURE_TERMINAL_INPUT").is_some() {
         tokio::select! {
-            result = serve_cli_control(provider_event) => result,
+            result = serve_cli_control(configure, provider_event) => result,
             result = capture_terminal_input() => result,
         }
     } else {
-        serve_cli_control(provider_event).await
+        serve_cli_control(configure, provider_event).await
     }
 }
 
@@ -151,14 +152,16 @@ fn read_terminal_input() -> io::Result<()> {
 }
 
 async fn serve_cli_control(
+    configure: impl Fn(&mut Command),
     provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
 ) -> io::Result<()> {
     let stream = UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?;
-    serve_control_stream(stream, provider_event).await
+    serve_control_stream(stream, configure, provider_event).await
 }
 
 async fn serve_control_stream(
     stream: UnixStream,
+    configure: impl Fn(&mut Command),
     mut provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
 ) -> io::Result<()> {
     let mut stream = BufReader::new(stream);
@@ -175,12 +178,12 @@ async fn serve_control_stream(
             let results = futures_util::future::try_join_all(
                 requests
                     .iter()
-                    .map(|request| invoke_cli(request, Some(&start))),
+                    .map(|request| invoke_cli(request, Some(&start), &configure)),
             )
             .await?;
             Value::Array(results)
         } else {
-            invoke_cli(&request, None).await?
+            invoke_cli(&request, None, &configure).await?
         };
         let mut response = output.to_string();
         response.push('\n');
@@ -190,10 +193,15 @@ async fn serve_control_stream(
     Ok(())
 }
 
-async fn invoke_cli(request: &Value, start: Option<&Barrier>) -> io::Result<Value> {
+async fn invoke_cli(
+    request: &Value,
+    start: Option<&Barrier>,
+    configure: &impl Fn(&mut Command),
+) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
     let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
     command.args(["--lang", "en", "--json"]);
+    configure(&mut command);
     for arg in args {
         command.arg(arg.as_str().ok_or_else(invalid)?);
     }
@@ -232,13 +240,17 @@ mod tests {
     async fn provider_events_reuse_the_peer_connection() -> crate::Result<()> {
         let (peer, control) = UnixStream::pair()?;
         let mut count = 0;
-        let server = serve_control_stream(peer, async |event| {
-            if event != "clear-session" {
-                return Err(invalid());
-            }
-            count += 1;
-            Ok(json!({"session": format!("fixture-session-{count}")}))
-        });
+        let server = serve_control_stream(
+            peer,
+            |_| {},
+            async |event| {
+                if event != "clear-session" {
+                    return Err(invalid());
+                }
+                count += 1;
+                Ok(json!({"session": format!("fixture-session-{count}")}))
+            },
+        );
         let client = async {
             let mut control = BufReader::new(control);
             for expected in ["fixture-session-1", "fixture-session-2"] {
