@@ -32,6 +32,15 @@ async fn interrupted_worker(
     let team = SeatedTeam::create(world, &mut windows, "worker-restart").await?;
     if world.agents() == AgentMode::Real {
         println!("SKIP sends while stopped: the real agent needs the Worker for its CLI context");
+        for (window, id) in windows
+            .iter_mut()
+            .zip(["lead", &team.reviewer_id, &team.verifier_id])
+        {
+            let identity = window
+                .invoke(&["member", "show", "--team", &team.id], None)
+                .await?;
+            assert_eq!(identity["result"]["contexts"][0]["actor"]["member_id"], id);
+        }
         for round in 1..=RESTART_ROUNDS {
             world.stop_worker_for_restart().await?;
             world.start_worker().await?;
