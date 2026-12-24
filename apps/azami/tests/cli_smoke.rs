@@ -4031,8 +4031,9 @@ mod worker_connection {
         let output = invoke(&["team", "list", "--operator"], Some(old_token)).await;
         assert_eq!(output.status.code(), Some(78), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains(old_token));
-        let output = invoke(&["config", "show"], None).await;
+        let output = invoke(&["config", "show"], Some(old_token)).await;
         assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(old_token));
         let explanation: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
             explanation["result"]["settings"]["server_url"]["value"],

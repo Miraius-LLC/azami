@@ -147,7 +147,6 @@ pub(crate) async fn register_node(
     json: bool,
     language: Language,
 ) -> std::result::Result<std::fs::File, Failure> {
-    Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     Failure::require_local_protected_state("azami setup --help")?;
     let next = canonical_hint(server).as_deref().map_or_else(
