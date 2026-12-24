@@ -50,12 +50,13 @@ async fn reject_second_create(
 
 pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider) -> Result<()> {
     println!("RUN J1 compose, close, and rebuild with a neighboring Team");
+    let neighbor_node = world.join_node().await?;
     let mut neighboring = [
-        member.start(world, "neighbor-a").await?,
-        coordinator.start(world, "neighbor-b").await?,
-        member.start(world, "neighbor-c").await?,
+        member.start(&neighbor_node, "neighbor-a").await?,
+        coordinator.start(&neighbor_node, "neighbor-b").await?,
+        member.start(&neighbor_node, "neighbor-c").await?,
     ];
-    let neighbor = SeatedTeam::create(world, &mut neighboring, "neighboring").await?;
+    let neighbor = SeatedTeam::create(&neighbor_node, &mut neighboring, "neighboring").await?;
     let neighboring_teams: [&str; NEIGHBOR_TEAMS] = [&neighbor.id];
     let mut windows = [
         coordinator.start(world, "team-a").await?,
@@ -167,5 +168,5 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     for window in windows.into_iter().chain(neighboring) {
         window.stop().await?;
     }
-    Ok(())
+    neighbor_node.finish().await
 }

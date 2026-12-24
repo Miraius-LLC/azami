@@ -83,7 +83,7 @@ impl AgentMode {
 
 /// Owns a disposable enrolled Server. The caller chooses when to start the Worker.
 pub struct World {
-    server: Child,
+    server: Option<Child>,
     worker: Option<Child>,
     connected: std::sync::Arc<tokio::sync::Notify>,
     binary: PathBuf,
@@ -116,44 +116,18 @@ impl World {
     }
 
     async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        let parent = PathBuf::from(
-            std::env::var_os("HOME").ok_or_else(|| io::Error::other("E2E requires a user home"))?,
-        );
-        #[cfg(not(target_os = "linux"))]
-        let parent = Path::new("/tmp");
-        // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
-        let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
+        let root = node_root()?;
         let path = root.path().canonicalize()?;
         let deadline = Instant::now()
             + match agents {
                 AgentMode::Substitute => crate::counts::SUBSTITUTE_SCENE_TIMEOUT,
                 AgentMode::Real => crate::counts::REAL_SCENE_TIMEOUT,
             };
-        for name in ["home", "config", "data", "runtime", "admin", "bin"] {
-            use std::os::unix::fs::DirBuilderExt as _;
-            fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
-        }
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
         if agents == AgentMode::Substitute {
             crate::providers::stage_substitutes(&path, &peer)?;
         }
-        #[cfg(target_os = "macos")]
-        fs::write(
-            path.join("sandbox.sb"),
-            format!(
-                r#"(version 1)
-(allow default)
-(deny network-outbound (remote ip))
-(allow network-outbound (remote ip "localhost:*"))
-(deny process-exec (literal "/bin/launchctl"))
-(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
-(deny file-write* (subpath {}))
-"#,
-                json!(std::env::var("HOME")?),
-            ),
-        )?;
         let api = TcpListener::bind("127.0.0.1:0")?;
         let health = TcpListener::bind("127.0.0.1:0")?;
         let port = api.local_addr()?.port();
@@ -192,7 +166,7 @@ impl World {
         )
         .await?;
         let world = Self {
-            server,
+            server: Some(server),
             worker: None,
             connected,
             binary,
@@ -207,8 +181,39 @@ impl World {
         if agents == AgentMode::Real {
             crate::providers::stage_real(&world)?;
         }
-        world.enroll().await?;
+        world.enroll(&world).await?;
         Ok(world)
+    }
+
+    /// Enroll a separate Node against this World's Server.
+    pub(crate) async fn join_node(&self) -> Result<Self> {
+        let root = node_root()?;
+        let path = root.path();
+        fs::copy(self.root().join("ca.pem"), path.join("ca.pem"))?;
+        let binary = stage(&self.binary, path.join("bin/azami"))?;
+        let peer = stage(&self.peer, path.join("bin/peer"))?;
+        if self.agents == AgentMode::Substitute {
+            crate::providers::stage_substitutes(path, &peer)?;
+        }
+        let mut node = Self {
+            server: None,
+            worker: None,
+            connected: self.connected.clone(),
+            binary,
+            peer,
+            deadline: self.deadline,
+            origin: self.origin.clone(),
+            agents: self.agents,
+            member_launcher: None,
+            postgres: None,
+            root,
+        };
+        if node.agents == AgentMode::Real {
+            crate::providers::stage_real(&node)?;
+        }
+        node.enroll(self).await?;
+        node.start_worker().await?;
+        Ok(node)
     }
 
     pub fn with_member_launcher(mut self, launcher: Box<crate::providers::MemberLauncher>) -> Self {
@@ -376,16 +381,24 @@ impl World {
     }
 
     pub(crate) async fn stop_server_for_restart(&mut self) -> Result<()> {
-        stop_process(&mut self.server, self.deadline, "Server").await
+        let server = self
+            .server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
+        stop_process(server, self.deadline, "Server").await
     }
 
     pub async fn restart_server(&mut self) -> Result<()> {
         let signal = Signal::begin("Server restart");
-        if self.server.id().is_some() {
-            self.server.kill().await?;
+        let server = self
+            .server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
+        if server.id().is_some() {
+            server.kill().await?;
         }
         self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
-        self.server = start_server(
+        *server = start_server(
             self.root.path(),
             &self.origin,
             &self.binary,
@@ -411,8 +424,10 @@ impl World {
 
     pub async fn finish(mut self) -> Result<()> {
         self.stop_worker().await?;
-        if self.server.id().is_some() {
-            self.server.kill().await?;
+        if let Some(server) = &mut self.server
+            && server.id().is_some()
+        {
+            server.kill().await?;
         }
         if let Some(postgres) = &mut self.postgres {
             if let Some(pid) = postgres
@@ -427,7 +442,7 @@ impl World {
         Ok(())
     }
 
-    async fn enroll(&self) -> Result<()> {
+    async fn enroll(&self, server: &Self) -> Result<()> {
         let (mut requester, master) = self.terminal(&self.binary)?;
         let mut request = requester
             .args(["--lang", "en", "node", "add", &self.origin, "--executable"])
@@ -450,7 +465,7 @@ impl World {
         let code = line("Approval code ")?;
         let phrase = line("Verification phrase ")?;
 
-        let (mut approver, master) = self.terminal(&self.binary)?;
+        let (mut approver, master) = server.terminal(&server.binary)?;
         let mut approve = approver
             .args([
                 "--lang",
@@ -657,6 +672,38 @@ async fn stop_process(child: &mut Child, deadline: Instant, label: &str) -> Resu
     } else {
         Err(io::Error::other(format!("{label} stopped with {status}")).into())
     }
+}
+
+fn node_root() -> Result<tempfile::TempDir> {
+    #[cfg(target_os = "linux")]
+    let parent = PathBuf::from(
+        std::env::var_os("HOME").ok_or_else(|| io::Error::other("E2E requires a user home"))?,
+    );
+    #[cfg(not(target_os = "linux"))]
+    let parent = Path::new("/tmp");
+    // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
+    let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
+    let path = root.path().canonicalize()?;
+    for name in ["home", "config", "data", "runtime", "admin", "bin"] {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
+    }
+    #[cfg(target_os = "macos")]
+    fs::write(
+        path.join("sandbox.sb"),
+        format!(
+            r#"(version 1)
+(allow default)
+(deny network-outbound (remote ip))
+(allow network-outbound (remote ip "localhost:*"))
+(deny process-exec (literal "/bin/launchctl"))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
+(deny file-write* (subpath {}))
+"#,
+            json!(std::env::var("HOME")?),
+        ),
+    )?;
+    Ok(root)
 }
 
 fn stage(source: &Path, destination: PathBuf) -> io::Result<PathBuf> {
