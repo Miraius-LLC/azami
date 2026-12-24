@@ -29,7 +29,7 @@ use azami_protocol::azami::v1::{
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
-use azami_storage::{LedgerError, SeatingAdmission, TaskOfferChecks};
+use azami_storage::{LedgerError, ObservedSeatingWindow, SeatingAdmission, TaskOfferChecks};
 use connectrpc::{
     ConnectError, ErrorDetail, RequestContext, Response, ServiceResult, handler::FnHandler,
 };
@@ -303,13 +303,9 @@ async fn start_run(
     };
     let communication_tag = match &recorded {
         Some(run) => run.communication_tag().map(str::to_owned),
-        None => request.formation_notice_language.filter(|tag| {
-            !tag.is_empty()
-                && tag.len() <= 64
-                && tag
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        }),
+        None => request
+            .formation_notice_language
+            .filter(|tag| azami_formation::valid_communication_tag(tag)),
     };
     check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
         ExternalSession::classify(&binding.session_id).is_owned_codex()
@@ -431,11 +427,9 @@ async fn start_run(
                 name,
                 principal.placement_event(),
                 SeatingAdmission {
-                    binding_is_current: Box::new(|_| {
+                    binding_window: Box::new(|binding| {
                         new_seating = true;
-                        confirmed
-                            .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-                            .is_ok()
+                        seating_window(workers, &plan.targets, &mut confirmed, binding)
                     }),
                     member: None,
                     derived_team_credential: credential
@@ -1714,11 +1708,9 @@ pub(crate) async fn apply_seating_with_authority(
     let admission = SeatingAdmission {
         member: member_admission.clone(),
         derived_team_credential: None,
-        binding_is_current: Box::new(|_| {
+        binding_window: Box::new(|binding| {
             new_seating = true;
-            confirmed
-                .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
-                .is_ok()
+            seating_window(workers, &plan.targets, &mut confirmed, binding)
         }),
         confirm_commit: workers.seating_commit(&plan.targets, member_admission),
     };
@@ -2320,9 +2312,30 @@ pub(crate) fn seating_revision_token(revision: &[usize]) -> String {
         .join(",")
 }
 
+type CheckedSeatingWindows = Result<Vec<Option<ObservedSeatingWindow>>, SeatingBindingRejection>;
+
+fn seating_window(
+    workers: &WorkerConnections,
+    targets: &[(SeatBinding, String)],
+    confirmed: &mut Option<CheckedSeatingWindows>,
+    binding: &SeatBinding,
+) -> Result<Option<ObservedSeatingWindow>, LedgerError> {
+    let windows = confirmed
+        .get_or_insert_with(|| workers.check_seating_windows(targets))
+        .as_ref()
+        .map_err(|_| LedgerError::TargetSessionIneligible)?;
+    let window = targets
+        .iter()
+        .zip(windows)
+        .find(|((target, _), _)| target == binding)
+        .ok_or(LedgerError::TargetSessionIneligible)?
+        .1;
+    Ok(window.clone())
+}
+
 fn seating_ledger_error(
     error: LedgerError,
-    confirmed: Option<Result<(), SeatingBindingRejection>>,
+    confirmed: Option<CheckedSeatingWindows>,
 ) -> ConnectError {
     if matches!(error, LedgerError::TargetSessionIneligible)
         && let Some(Err(rejection)) = confirmed
@@ -2400,6 +2413,19 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
             ConnectError::invalid_argument(error.code())
         }
         LedgerError::InvalidSeatingPlan(_) => ConnectError::failed_precondition(error.code()),
+        LedgerError::SeatingWindowOccupied {
+            ref member,
+            ref team,
+        } => {
+            ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
+                "azami.v1.SeatingWindowOccupied",
+                &azami_protocol::azami::v1::SeatingWindowOccupied {
+                    member_id: member.clone(),
+                    team_id: team.0.clone(),
+                    ..Default::default()
+                },
+            ))
+        }
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
         LedgerError::MemberObservationUnavailable => {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)

@@ -29,7 +29,17 @@ pub use run::{
 };
 pub use team_name::{TeamName, TeamNameError};
 
+/// Whether the tag can be recorded as a Team's communication language.
+pub fn valid_communication_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 /// Identifier of a formation.
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FormationId(pub String);
 

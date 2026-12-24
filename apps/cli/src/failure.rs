@@ -237,6 +237,10 @@ pub enum Failure {
         error: ClientError,
         command: String,
     },
+    SeatingWindowOccupied {
+        member: String,
+        delete_command: String,
+    },
     TaskInputUnresolved {
         delivery_id: String,
         inspect_command: String,
@@ -618,6 +622,10 @@ impl Failure {
                 ..
             }
             | Self::RunStatus { command, .. }
+            | Self::SeatingWindowOccupied {
+                delete_command: command,
+                ..
+            }
             | Self::TaskInputUnresolved {
                 inspect_command: command,
                 ..
@@ -1343,6 +1351,14 @@ impl Failure {
             let stage = product_message(language, stage_key).unwrap_or_default();
             let cause = product_message(language, &message_key_for_code(code)).unwrap_or_default();
             return format!("{stage} {cause}");
+        }
+        if let Self::SeatingWindowOccupied { member, .. } = self {
+            let member = crate::formation::escape_terminal_text(member, false);
+            return crate::diagnostics::render(
+                language,
+                "cli-error-seating-window-occupied-member",
+                &[("member", MessageValue::Text(&member))],
+            );
         }
         if let Self::ReportTooLarge { bytes, .. } = self {
             let bytes = bytes.to_string();

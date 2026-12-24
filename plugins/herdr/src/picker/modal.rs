@@ -57,6 +57,7 @@ pub enum Modal<'a> {
     Added(Option<&'a str>),
     Add {
         seats: Vec<(&'a str, Placement<'a>)>,
+        failure_message: Option<String>,
         next_commands: Vec<String>,
         preview: Option<String>,
         attempted: bool,
@@ -153,6 +154,7 @@ impl Modal<'_> {
             ),
             Self::Add {
                 seats,
+                failure_message,
                 next_commands,
                 preview,
                 attempted,
@@ -162,6 +164,7 @@ impl Modal<'_> {
                     lines.push(seat_line(role, &pane));
                     lines.push(pane_identity(pane, text.plain));
                 }
+                lines.extend(failure_message);
                 lines.extend(next_commands);
                 append_preview(&mut lines, preview, text, width);
                 (

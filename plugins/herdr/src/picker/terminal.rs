@@ -1733,6 +1733,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            failure_message: None,
             next_commands: Vec::new(),
             preview: None,
             attempted: false,

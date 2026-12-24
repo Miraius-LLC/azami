@@ -390,7 +390,7 @@ impl Storage {
                     actor: &actor,
                     expected_revision: Some(&revision),
                     intent_digest: None,
-                    binding_is_current: Box::new(|_| true),
+                    binding_window: Box::new(|_| Ok(None)),
                 }),
                 None,
             )

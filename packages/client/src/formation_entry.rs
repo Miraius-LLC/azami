@@ -660,7 +660,7 @@ impl PreparedFormationEntry {
             }
             let unsent = connect_failed_before_dispatch(&error);
             if completion {
-                *unresolved = super::unresolved_delivery(&error);
+                *unresolved = super::completion_failure_detail(&error);
             }
             if closure {
                 *corrections = super::closure_notice_refusal(&error);
@@ -733,7 +733,7 @@ impl PreparedFormationEntry {
         }
         let unsent = connect_failed_before_dispatch(&error);
         if let Some(unresolved) = unresolved {
-            *unresolved = super::unresolved_delivery(&error);
+            *unresolved = super::completion_failure_detail(&error);
         }
         let failure = if message_submit {
             super::team_messages::shared_rejection(&error)

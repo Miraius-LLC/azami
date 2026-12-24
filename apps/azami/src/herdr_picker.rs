@@ -494,6 +494,10 @@ impl Popup {
                 });
                 addition.failure = Some(addition.recovery(actor).failure(error));
             }
+            Err(error @ Failure::SeatingWindowOccupied { .. }) => {
+                self.message = None;
+                addition.failure = Some(error);
+            }
             Err(error) => {
                 self.message = Some("herdr-picker-source-unavailable");
                 addition.failure = Some(error);
@@ -731,14 +735,10 @@ impl Popup {
                     self.message = Some("herdr-picker-coordinator-local");
                     return;
                 }
-                let Ok(tag) = azami_cli::formation_communication_tag(
+                intent.communication = azami_cli::formation_communication_tag(
                     self.directory.as_deref(),
                     self.language,
-                ) else {
-                    self.message = Some("herdr-picker-settings-invalid");
-                    return;
-                };
-                intent.communication = tag;
+                );
                 self.review = Some(intent);
             }
             Err(error) => {

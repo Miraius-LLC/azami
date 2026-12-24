@@ -1363,6 +1363,12 @@ message ClosureNoticeRefusal {
   repeated string unconfirmed_correction_roles = 1;
 }
 
+// Identifies the existing Member that holds the requested window in this Team.
+message SeatingWindowOccupied {
+  string member_id = 1;
+  string team_id = 2;
+}
+
 // Identifies one unresolved input preventing a Run or Assignment from closing.
 message UnresolvedDeliveryInput {
   string delivery_id = 1;
