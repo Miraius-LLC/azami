@@ -1135,13 +1135,9 @@ cli-details-agent = 対象と権限: agent create は今の端末で Claude Code
 cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
 cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
 cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
-cli-operator-forgotten = { $origin } の保存済み Operator トークンをキーリングと保護ファイルから削除しました。
 cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
 cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
 cli-error-operator-credential-save-failed = Operator トークンを保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
-cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
-cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
-cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。
 
 cli-error-macos-keychain-save =
     Operator トークンを保存できませんでした。{ $stage ->

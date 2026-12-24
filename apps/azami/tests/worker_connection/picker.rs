@@ -663,7 +663,7 @@ pub(super) async fn exercise(
         tokio::task::block_in_place(|| seated.frame("Review seats to add"));
         let lost = proxy
             .expect("the supported English fixture has a response proxy")
-            .hold_next("POST /azami.v1.FormationService/ApplySeatingPlan ".into());
+            .hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
         seated.press(b"c");
         tokio::time::timeout(Duration::from_secs(5), lost.arrived)
             .await
@@ -701,7 +701,7 @@ pub(super) async fn exercise(
         change_addition_window(true);
         let lookup = proxy
             .unwrap()
-            .hold_next("POST /azami.v1.FormationService/ReadPickerView ".into());
+            .hold_next("POST /azami.v1.WorkerService/PrepareFormationEntry ".into());
         seated.press(b"c");
         tokio::time::timeout(Duration::from_secs(5), lookup.arrived)
             .await

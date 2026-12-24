@@ -394,39 +394,39 @@ impl Team {
         })
     }
 
-    pub(super) async fn recorded(
-        &self,
-        enrolled: &Enrolled,
-        addition: &Addition,
-    ) -> Result<bool, Failure> {
-        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
-        let client = enrolled
-            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
-            .await?;
-        let intent = addition
-            .request
-            .seating_intent
-            .as_deref()
+    pub(super) async fn recorded(&self, addition: &Addition) -> Result<bool, Failure> {
+        let proof = crate::formation_entry::prepare_picker_addition(
+            &self.actor,
+            &self.origin,
+            &addition.request,
+            true,
+        )
+        .await?;
+        let view = proof
+            .scope
+            .seating_view
+            .as_option()
             .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-        addition
-            .recovery(&self.actor)
-            .confirmed(&client, intent)
-            .await
+        addition.recovery(&self.actor).confirmed(view)
     }
 
-    pub(super) async fn confirm(
-        &self,
-        enrolled: &Enrolled,
-        addition: &Addition,
-    ) -> Result<Option<String>, Failure> {
-        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
-        let client = enrolled
-            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
-            .await?;
-        let result = client
-            .add_members(addition.request.clone())
+    pub(super) async fn confirm(&self, addition: &Addition) -> Result<Option<String>, Failure> {
+        use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
+
+        let proof = crate::formation_entry::prepare_picker_addition(
+            &self.actor,
+            &self.origin,
+            &addition.request,
+            false,
+        )
+        .await?;
+        let result = proof
+            .execute(addition.request.clone().into())
             .await
             .map_err(Failure::MemberConnection)?;
+        let Reply::AppliedSeating(result) = result else {
+            return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+        };
         if result.run_id != self.actor.run {
             return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
         }

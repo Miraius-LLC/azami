@@ -453,15 +453,6 @@ impl Failure {
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
             }
-            Self::OperatorCredentialForget(status) => {
-                use azami_config::RemovalStatus::Unconfirmed;
-                let code = match (status.keyring, status.protected_file) {
-                    (Unconfirmed, Unconfirmed) => "operator_credential_forget_unconfirmed",
-                    (Unconfirmed, _) => "operator_keyring_removal_unconfirmed",
-                    _ => "operator_file_removal_unconfirmed",
-                };
-                (code, false, "azami operator forget", 78)
-            }
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {

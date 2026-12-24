@@ -174,12 +174,6 @@ pub enum Command {
         #[command(subcommand)]
         action: PluginCommand,
     },
-    /// Manage the enrolled Operator credential for the configured server.
-    #[command(display_order = 103)]
-    Operator {
-        #[command(subcommand)]
-        action: OperatorCommand,
-    },
     /// Register and inspect the local Node.
     Node {
         #[command(subcommand)]
@@ -228,12 +222,6 @@ pub enum ManagedAgentRuntime {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Claude,
     Codex,
-}
-
-#[derive(Subcommand)]
-pub enum OperatorCommand {
-    /// Remove the saved Operator credential for the configured server.
-    Forget,
 }
 
 #[derive(Subcommand)]

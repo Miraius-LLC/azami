@@ -1135,13 +1135,9 @@ cli-details-agent = Targets and authority: agent create starts Claude Code in yo
 cli-command-operator = Manage the local Operator token for the configured server.
 cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
 cli-command-operator-forget = Remove the saved token for the configured server.
-cli-operator-forgotten = Cleared the saved Operator token for { $origin } from the keyring and protected file.
 cli-error-operator-token-invalid = Enter a token without whitespace or control characters.
 cli-error-operator-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
 cli-error-operator-credential-save-failed = The Operator token could not be saved. Check keyring access and the permissions of the local credential directory.
-cli-error-operator-keyring-removal-unconfirmed = Protected file cleared. Keyring removal is unconfirmed. From a session with keyring access, repeat azami operator forget.
-cli-error-operator-file-removal-unconfirmed = Keyring cleared. Protected file removal is unconfirmed. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget.
-cli-error-operator-credential-forget-unconfirmed = Removal is unconfirmed in both stores. Check HOME or an absolute XDG_DATA_HOME and the credential directory, then repeat azami operator forget with keyring access.
 
 cli-error-macos-keychain-save =
     Could not save the Operator token. Keychain failed while { $stage ->

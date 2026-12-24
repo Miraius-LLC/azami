@@ -2601,12 +2601,11 @@ impl MemberAddRecovery<'_> {
     }
 
     /// Look up the original command without resolving current panes or writing seats.
-    pub async fn confirmed(&self, client: &Client, intent: &[u8]) -> Result<bool, Failure> {
-        let view = self.read_view(client, None, intent).await?;
+    pub fn confirmed(&self, view: &ReadPickerViewResponse) -> Result<bool, Failure> {
         if view.committed_seating_run_id.is_none() {
             return Ok(false);
         }
-        self.recorded_additions(&view)
+        self.recorded_additions(view)
             .map(|_| true)
             .ok_or_else(|| self.failure(ClientError::OutcomeUnknown))
     }

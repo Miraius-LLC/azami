@@ -3965,7 +3965,7 @@ mod worker_connection {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn operator_forget_clears_the_disposable_headless_store_and_manual_save_is_retired() {
+    async fn manual_operator_credential_commands_are_retired() {
         use super::pairing_terminal::Terminal;
         let fixture = ServerFixture::new("operator-save");
         let server = fixture.start_without_saved_operator().await;
@@ -3982,12 +3982,11 @@ mod worker_connection {
                 .kill_on_drop(true);
             command
         };
-        let diagnostic = |output: &std::process::Output| {
-            serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap()
-        };
-        let retired = invoke(&["operator", "save"]).output().await.unwrap();
-        assert_eq!(retired.status.code(), Some(2), "{retired:?}");
-        assert!(retired.stdout.is_empty());
+        for verb in ["save", "forget"] {
+            let retired = invoke(&["operator", verb]).output().await.unwrap();
+            assert_eq!(retired.status.code(), Some(2), "{verb}: {retired:?}");
+            assert!(retired.stdout.is_empty());
+        }
         assert!(!fixture.directory.0.join("data").exists());
 
         let _saved = super::fixture_operator::FixtureOperator::save(
@@ -4019,23 +4018,6 @@ mod worker_connection {
             .unwrap();
         assert_eq!(output.status.code(), Some(78), "{output:?}");
 
-        let output = invoke(&["operator", "forget"]).output().await.unwrap();
-        assert_eq!(
-            diagnostic(&output)["code"],
-            "operator_keyring_removal_unconfirmed"
-        );
-        let error = diagnostic(&output);
-        assert_eq!(error["credential_removal"]["keyring"], "unconfirmed");
-        assert_eq!(error["credential_removal"]["protected_file"], "cleared");
-        let output = invoke(&operator)
-            .stdin(terminal.slave.try_clone().unwrap())
-            .output()
-            .await
-            .unwrap();
-        assert_eq!(
-            diagnostic(&output)["diagnostic"]["reason"],
-            "missing_local_credential"
-        );
         server.abort();
     }
 

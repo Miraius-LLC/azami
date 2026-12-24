@@ -175,6 +175,37 @@ struct EntryPreparation {
 }
 
 #[cfg(feature = "bundled-herdr")]
+pub(super) async fn prepare_picker_addition(
+    selector: &MemberArgs,
+    origin: &MemberConnectionBinding,
+    request: &azami_client::ApplySeatingPlanRequest,
+    lookup: bool,
+) -> Result<PreparedFormationEntry, Failure> {
+    let intent = request.seating_intent.as_deref().ok_or_else(incompatible)?;
+    let mut binding = Some(origin.clone());
+    let proof = prepare_entry(
+        selector,
+        Intent::MemberSeating(intent),
+        Some(&request.command_id),
+        false,
+        &mut binding,
+        deadline().await?,
+        EntryPreparation {
+            pane: Some(origin.pane.clone()),
+            seating_lookup: lookup.then(|| intent.to_vec()),
+            ..Default::default()
+        },
+    )
+    .await?
+    .ok_or_else(incompatible)?;
+    let selected = actor(&proof)?;
+    if selected.run != selector.run || selected.as_member != selector.as_member {
+        return Err(incompatible());
+    }
+    Ok(proof)
+}
+
+#[cfg(feature = "bundled-herdr")]
 pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,

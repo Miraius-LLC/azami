@@ -43,9 +43,9 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    NodeCommand, OperatorCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport,
-    TaskCommand, WorkerAction, WorkerCommand, explain_config, operator_client, quote_shell_word,
-    write_json, write_member_status, write_run_status,
+    NodeCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand,
+    WorkerAction, WorkerCommand, explain_config, operator_client, quote_shell_word, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -326,7 +326,6 @@ async fn run_invocation(
                 }
                 | Command::Config { .. }
                 | Command::Plugin { .. }
-                | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
@@ -1581,9 +1580,6 @@ async fn run_command(
         Command::Plugin { action } => {
             setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await
         }
-        Command::Operator {
-            action: OperatorCommand::Forget,
-        } => manage_operator_credential(json, language, output),
         Command::Run {
             action:
                 azami_cli::RunSubcommand::Status {
@@ -3039,47 +3035,6 @@ fn configured_operator_client() -> Result<Client, Failure> {
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
         .map_err(formation_configuration_failure)?;
     operator_client(&settings, &CredentialStore::from_environment())
-}
-
-fn manage_operator_credential(
-    json: bool,
-    language: Language,
-    mut output: impl Write,
-) -> Result<(), Failure> {
-    Failure::require_local_protected_state("azami operator forget --help")?;
-    let (local, environment) = operator_configuration()?;
-    let settings = resolve(local.inputs(), &environment, &Invocation::default())
-        .map_err(formation_configuration_failure)?;
-    let origin = settings
-        .server_url
-        .ok_or(Failure::MissingFormationServerOrigin)?;
-    let origin = origin.value.as_str();
-    let store = CredentialStore::from_environment();
-    let _lock = code_enrollment::lock_operator_store(&store, origin, "azami operator forget")?;
-    let removal = store
-        .forget_client(origin)
-        .map_err(formation_configuration_failure)?;
-    if !removal.confirmed() {
-        return Err(Failure::OperatorCredentialForget(removal));
-    }
-    let result = serde_json::json!({
-        "origin": origin, "operation": "forgotten", "credential_removal": removal
-    });
-    if json {
-        write_json(output, &SuccessReport { result })
-    } else {
-        let message = azami_cli::product_catalog(language)
-            .and_then(|catalog| {
-                catalog.render(
-                    "cli-operator-forgotten",
-                    &[("origin", azami_i18n::MessageValue::Text(origin))],
-                )
-            })
-            .map_err(io::Error::other)
-            .map_err(Failure::OutputFailed)?;
-        writeln!(output, "{message}")
-    }
-    .map_err(Failure::OutputFailed)
 }
 
 fn operator_create_origin(error: Failure, action: &azami_cli::RunSubcommand) -> Failure {

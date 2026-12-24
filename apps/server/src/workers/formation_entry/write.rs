@@ -174,9 +174,6 @@ impl WorkerTransport {
                     None,
                     Intent::MemberSeating(intent),
                 )?;
-                if request.formation_notice_language.is_some() {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                }
                 request.seating_intent =
                     Some(crate::run_commands::canonical_member_seating_intent(
                         intent,

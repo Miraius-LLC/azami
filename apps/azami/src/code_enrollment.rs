@@ -129,16 +129,6 @@ fn require_terminal(json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn lock_operator_store(
-    store: &CredentialStore,
-    origin: &str,
-    next: &str,
-) -> std::result::Result<Option<PendingEnrollmentSlot>, Failure> {
-    store
-        .lock_manual_operator(origin)
-        .map_err(|error| Error::from(error).failure(next.to_owned()))
-}
-
 fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
     #[cfg(windows)]

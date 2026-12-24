@@ -203,8 +203,6 @@ pub enum Failure {
         error: azami_config::CredentialError,
         resume: Option<String>,
     },
-    #[error("Could not confirm removal of the Operator credential.")]
-    OperatorCredentialForget(azami_config::CredentialRemoval),
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -510,8 +508,6 @@ pub struct FailureReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -882,10 +878,6 @@ impl Failure {
             retry_after_seconds,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
-                _ => None,
-            },
-            credential_removal: match self {
-                Self::OperatorCredentialForget(status) => Some(*status),
                 _ => None,
             },
             origin: None,
