@@ -71,7 +71,7 @@ cli-option-acceptance = State what must be true before accepting the result. Rep
 cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
-cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped.
+cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped. Use --after=0 to start from the beginning.
 cli-option-task-wait-timeout = Set the overall deadline in seconds. Canceled Tasks without Reports can time out.
 cli-option-task-wait-progress = Also return on unseen Progress. Task completion is separate.
 cli-option-task-read-history = Read Report history in Ledger order.
@@ -654,6 +654,7 @@ cli-command-member-delete = Remove explicit seats atomically and retain all reco
 
 cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
 cli-option-member-move-command-id = For a seat move or fresh launch, use the original Command ID only to look up the result. For a Role move, use the same ID and inputs to reconcile the batch.
+cli-option-member-move-role = Destination Role. Repeat once per Member, in the same order.
 cli-option-member-move-operator = Use explicit Operator authority for a Role move.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
@@ -673,7 +674,7 @@ cli-command-task-cancel = Cancel an explicit Task and record the reason.
 
 cli-command-task-wait =
     If Reports arrive in your conversation, end your turn while waiting. Use azami task wait -p from a coordinator seat without direct delivery, or to wait in a script. It includes Tasks added while waiting. Add --team if needed.
-    Name Task IDs to narrow the wait. Without -p, wait returns Results only. Repeat to resume when Azami can verify the last Report for the same seat and filter. Use --after=0 to replay after a restart that restores the seat.
+    Name Task IDs to narrow the wait. Without -p, wait returns Results only. Repeat to resume when Azami can verify the last Report for the same seat and filter. Use --after=0 to start from the beginning, with or without Task IDs.
     Use task read to reread Reports or check uncertain delivery.
 
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
@@ -750,6 +751,7 @@ cli-error-conflicting-target = The targets specified by position and { $flag } d
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
 cli-option-team-create-name = A unique active Team name within its owner’s Teams.
+cli-option-team-rename-name = The new Team name.
 cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
 
@@ -851,12 +853,13 @@ cli-example-message-write =
     Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
-    To reply across Teams, pass the source Team ID shown on the left as the destination:
+    Only coordinators can reply across Teams. Use the source Team ID shown on the left as the destination:
     azami message write run:original-source < reply.txt
     This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member id=MEMBER_ID --team TEAM < reply.txt.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
+cli-option-message-read-history = Browse received Messages in newest-first order.
 cli-option-message-page-size = Return 1 to 50 Messages per history page. The default history page size is 20.
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
 cli-option-message-member = Choose a recipient by Role or Member ID. Use id=MEMBER_ID to require an exact Member ID.
