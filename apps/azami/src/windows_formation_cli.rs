@@ -55,14 +55,8 @@ fn child(mode: &str) -> Command {
 
 fn cli() -> Command {
     // The product binary has the native Windows entry stack configured by build.rs.
-    let executable = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("azami.exe");
-    assert!(executable.is_file(), "build azami before running this test");
+    let executable = std::env::var_os("AZAMI_WINDOWS_CLI_FIXTURE_BINARY")
+        .expect("set AZAMI_WINDOWS_CLI_FIXTURE_BINARY to the cargo-built azami.exe");
     let mut command = Command::new(executable);
     command.arg("--json").kill_on_drop(true);
     command
