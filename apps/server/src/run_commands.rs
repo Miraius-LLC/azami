@@ -212,7 +212,6 @@ pub(crate) fn router(
         .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
-        .route_service(abandon.procedure, service.clone())
         .route_service(create.procedure, service.clone())
         .route_service(cancel.procedure, service.clone())
         .route_service(report.procedure, service.clone())
