@@ -166,10 +166,21 @@ async fn membership<C: Conversation>(
             placements.insert((node, pane)),
             "two Members share one seat",
         )?;
-        let identity = seat.conversation.invoke(&["member", "show"], None).await?;
-        let current = one(self::rows(&identity["result"]["seats"])?, "team_id", team)?;
+        let identity = seat
+            .conversation
+            .invoke(&["member", "show", "--team", team], None)
+            .await?;
+        let context = scoped_context(&identity, team)?;
+        let current = one(
+            self::rows(&context["result"]["member_overview"]["members"])?,
+            "member_id",
+            seat.id,
+        )?;
         check(
-            current["member_id"] == seat.id && current["role"] == row["role_id"],
+            context["actor"]["member_id"] == seat.id
+                && current["role_id"] == row["role_id"]
+                && current["seat"]["node_id"] == node
+                && current["seat"]["pane_id"] == pane,
             "the expected Member and Role were not verified in their conversation",
         )?;
     }
@@ -419,6 +430,10 @@ fn rows(value: &Value) -> Result<&[Value]> {
 }
 
 fn scoped<'a>(output: &'a Value, team: &str) -> Result<&'a Value> {
+    Ok(&scoped_context(output, team)?["result"])
+}
+
+fn scoped_context<'a>(output: &'a Value, team: &str) -> Result<&'a Value> {
     let contexts = rows(&output["result"]["contexts"])?;
     let mut matches = contexts
         .iter()
@@ -430,7 +445,7 @@ fn scoped<'a>(output: &'a Value, team: &str) -> Result<&'a Value> {
         matches.next().is_none(),
         "selected Team appears twice in the CLI response",
     )?;
-    Ok(&context["result"])
+    Ok(context)
 }
 
 fn one<'a>(rows: &'a [Value], field: &str, key: &str) -> Result<&'a Value> {
