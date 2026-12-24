@@ -4657,7 +4657,7 @@ mod worker_connection {
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
                                 {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
-                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":"test desk","cwd":cwd,"agent_status":"blocked","agent_session":{
+                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "renamed test desk" } else { "test desk" },"cwd":cwd,"agent_status":"blocked","agent_session":{
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
                                 }},

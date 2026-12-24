@@ -1,6 +1,9 @@
 //! Review, progress and outcome views for the Picker.
 
-use super::controls::{Edit, Editing};
+use super::{
+    controls::{Edit, Editing},
+    terminal::window_reference,
+};
 
 pub struct CloseReview<'a> {
     pub name: &'a str,
@@ -156,7 +159,7 @@ impl Modal<'_> {
             } => {
                 let mut lines = vec![t("herdr-picker-add-review")];
                 for (role, pane) in seats {
-                    lines.push(format!("{role}  →  {}", pane.label));
+                    lines.push(seat_line(role, &pane));
                     lines.push(pane_identity(pane, text.plain));
                 }
                 lines.extend(next_commands);
@@ -185,12 +188,7 @@ impl Modal<'_> {
                         lines.push(format!("{role} — {}", t("herdr-picker-review-unseated")));
                         continue;
                     };
-                    let label = if placement.label.is_empty() {
-                        "—"
-                    } else {
-                        placement.label
-                    };
-                    lines.push(format!("{role}  →  {label}"));
+                    lines.push(seat_line(role, &placement));
                     lines.push(pane_identity(placement, text.plain));
                 }
                 append_preview(&mut lines, preview, text, width);
@@ -335,15 +333,23 @@ fn pane_identity(placement: Placement<'_>, plain: fn(&str) -> String) -> String 
         tail.reverse();
         format!("{prefix}…{}", tail.into_iter().collect::<String>())
     };
-    let row = placement
-        .row
-        .map(|index| format!("#{}  ", index + 1))
-        .unwrap_or_default();
     format!(
-        "    {row}{} / {}",
+        "    {} / {}",
         compact(placement.node),
         compact(placement.pane)
     )
+}
+
+fn seat_line(role: &str, placement: &Placement<'_>) -> String {
+    let label = if placement.label.is_empty() {
+        "—"
+    } else {
+        placement.label
+    };
+    match placement.row {
+        Some(index) => format!("{}  {role}  →  {label}", window_reference(index)),
+        None => format!("{role}  →  {label}"),
+    }
 }
 
 fn notice_status(status: Option<&str>) -> &'static str {

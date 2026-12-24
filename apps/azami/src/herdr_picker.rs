@@ -731,20 +731,14 @@ impl Popup {
                     self.message = Some("herdr-picker-coordinator-local");
                     return;
                 }
-                intent.communication = if intent.formation_toml.is_empty() {
-                    self.language.tag().into()
-                } else {
-                    match azami_cli::formation_communication_tag(
-                        self.directory.as_deref(),
-                        self.language,
-                    ) {
-                        Ok(tag) => tag,
-                        Err(_) => {
-                            self.message = Some("herdr-picker-settings-invalid");
-                            return;
-                        }
-                    }
+                let Ok(tag) = azami_cli::formation_communication_tag(
+                    self.directory.as_deref(),
+                    self.language,
+                ) else {
+                    self.message = Some("herdr-picker-settings-invalid");
+                    return;
                 };
+                intent.communication = tag;
                 self.review = Some(intent);
             }
             Err(error) => {

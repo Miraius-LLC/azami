@@ -66,10 +66,12 @@ Command ID until the outcome is known.
 #### Scenario: The response is lost after confirmation
 
 - **WHEN** transport fails after the addition may have committed
-- **THEN** Picker reconciles the original Command ID and does not create another addition
+- **THEN** Picker reconciles the original Command ID against the confirmed targets, including after a window is renamed
+- **AND** the same Command ID with different Role-to-window assignments is rejected
 
 #### Scenario: Add distinct windows with the same label
 
 - **WHEN** the coordinator selects windows whose display labels match
 - **THEN** distinct Node and pane identities can be confirmed, and the review shows those identities beside the labels
+- **AND** both the window list and the review show the same row reference at the minimum review width
 - **AND** a repeated target cannot be confirmed

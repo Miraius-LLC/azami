@@ -1643,6 +1643,18 @@ pub(crate) async fn apply_seating_with_authority(
         .transpose()?
         .flatten();
     let plan = seating_changes(request.changes)?;
+    if let Some(intent) = request.seating_intent.as_deref()
+        && intent.starts_with(br#"[2,"member-add","#)
+    {
+        let invalid = || ConnectError::invalid_argument("Invalid seat addition intent");
+        let (_, _, _, _, _, pairs): (u8, &str, &str, &str, &str, Vec<RolePane>) =
+            serde_json::from_slice(intent).map_err(|_| invalid())?;
+        if pairs.iter().any(|pair| pair.target.is_some())
+            && !addition_matches_plan(&pairs, &plan.changes)
+        {
+            return Err(invalid());
+        }
+    }
     if plan
         .targets
         .iter()
@@ -1700,8 +1712,7 @@ pub(crate) async fn apply_seating_with_authority(
         confirm_commit: workers.seating_commit(&plan.targets, member_admission),
     };
     let outcome = if let Some(intent) = &role_add {
-        if intent.pairs.len() != plan.changes.len()
-            || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
+        if !addition_matches_plan(&intent.pairs, &plan.changes) {
             return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
         }
         lifecycle
@@ -1955,7 +1966,21 @@ fn confirm_role_add_actor(
 #[serde(deny_unknown_fields)]
 struct RolePane {
     role: String,
-    label: String,
+    label: Option<String>,
+    target: Option<(String, String, String, Option<String>)>,
+}
+
+fn addition_matches_plan(pairs: &[RolePane], changes: &[SeatingChange]) -> bool {
+    pairs.len() == changes.len()
+        && pairs.iter().zip(changes).all(|(pair, change)| {
+            matches!(change, SeatingChange::Add { role, binding, .. }
+            if role.0 == pair.role && pair.target.as_ref().is_none_or(|target| {
+                target.0 == binding.node_id
+                    && target.1 == binding.pane_id
+                    && target.2 == binding.session_id
+                    && target.3 == binding.window_id
+            }))
+        })
 }
 
 struct RoleAddIntent {
@@ -1983,7 +2008,11 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
         || pairs.iter().any(|pair| {
             pair.role.trim().is_empty()
                 || pair.role.chars().any(char::is_control)
-                || pair.label.trim().is_empty()
+                || match (&pair.label, &pair.target) {
+                    (Some(label), None) => label.trim().is_empty(),
+                    (None, Some(_)) => false,
+                    _ => true,
+                }
                 || !roles.insert(&pair.role)
         })
     {
@@ -2923,7 +2952,7 @@ id = 'lead'
         let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
-        const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
+        const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'observer'\n";
         let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
@@ -3259,6 +3288,103 @@ id = 'lead'
         assert!(seat.session_id.is_empty());
         assert_eq!(storage.read_run_events(&run).await.unwrap(), before_replay);
 
+        let principal = RunPrincipal::Operator {
+            operator_id: "operator".into(),
+        };
+        let picker_command = "picker-targeted-add";
+        let bindings = ["reviewer", "observer"].map(|role| SeatBinding {
+            node_id: "recorded-node".into(),
+            pane_id: format!("{role}-pane"),
+            session_id: format!("{role}-session"),
+            window_id: None,
+        });
+        let roles = ["reviewer", "observer"];
+        let intent_for = |indices: [usize; 2]| {
+            let pairs = roles.into_iter().zip(indices).map(|(role, index)| {
+                let binding = &bindings[index];
+                serde_json::json!({
+                    "role": role,
+                    "target": [&binding.node_id, &binding.pane_id, &binding.session_id, &binding.window_id],
+                })
+            }).collect::<Vec<_>>();
+            serde_json::to_vec(&serde_json::json!([
+                2,
+                "member-add",
+                run.0,
+                "operator",
+                "",
+                pairs
+            ]))
+            .unwrap()
+        };
+        let original = intent_for([0, 1]);
+        let swapped = intent_for([1, 0]);
+        let additions = roles
+            .into_iter()
+            .zip(&bindings)
+            .map(|(role, binding)| SeatingChange::Add {
+                role: RoleId(role.into()),
+                member: MemberId(format!("{role}-replacement")),
+                binding: binding.clone(),
+            })
+            .collect::<Vec<_>>();
+        let revision = lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .seating_revision(&additions);
+        lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: picker_command,
+                    occurred_at: 3,
+                },
+                &principal,
+                &revision,
+                &additions,
+                Some(seating_intent_digest(&original).unwrap()),
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        let conflict = read_committed_seating(
+            &lifecycle,
+            &principal,
+            &run,
+            picker_command,
+            &swapped,
+            || Ok(()),
+        )
+        .await
+        .expect_err("swapped targets must conflict");
+        assert_eq!(
+            conflict.message.as_deref(),
+            Some(LedgerError::CommandConflict.code())
+        );
+        let recorded = read_committed_seating(
+            &lifecycle,
+            &principal,
+            &run,
+            picker_command,
+            &original,
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (role, binding) in roles.into_iter().zip(&bindings) {
+            assert!(
+                recorded
+                    .seats
+                    .iter()
+                    .any(|seat| seat.role_id == role && seat.pane_id == binding.pane_id)
+            );
+        }
+        let before_close = storage.read_run_events(&run).await.unwrap();
+
         for _ in 0..2 {
             let response = request("fixture-operator").send().await.unwrap();
             assert!(response.status().is_success(), "{response:?}");
@@ -3269,7 +3395,7 @@ id = 'lead'
         let replay = seat_request(request_to_vacate).send().await.unwrap();
         assert!(replay.status().is_success(), "{replay:?}");
         let history = storage.read_run_events(&run).await.unwrap();
-        assert_eq!(history.len(), before_replay.len() + 1);
+        assert_eq!(history.len(), before_close.len() + 1);
         assert_eq!(
             history.last().unwrap().entry.event.transition,
             RunTransition::End
