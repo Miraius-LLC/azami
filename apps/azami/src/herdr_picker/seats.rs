@@ -360,10 +360,21 @@ impl Team {
         let client = enrolled
             .member_client(&configuration.resolve()?, &self.actor, &self.origin)
             .await?;
-        let result = client
-            .add_members(addition.request.clone())
-            .await
-            .map_err(Failure::MemberConnection)?;
+        let result =
+            client
+                .add_members(addition.request.clone())
+                .await
+                .map_err(|error| match error {
+                    azami_client::TaskCompletionError::Client(error) => {
+                        Failure::MemberConnection(error)
+                    }
+                    error => azami_cli::task_completion_failure(
+                        error,
+                        "member-add",
+                        &addition.request.command_id,
+                        azami_cli::team_inspection_command(&self.actor.run, false),
+                    ),
+                })?;
         if result.run_id != self.actor.run {
             return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
         }

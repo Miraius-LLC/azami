@@ -488,6 +488,10 @@ impl Popup {
                 });
                 addition.failure = Some(addition.recovery(actor).failure(error));
             }
+            Err(error @ Failure::SeatingWindowOccupied { .. }) => {
+                self.message = None;
+                addition.failure = Some(error);
+            }
             Err(error) => {
                 self.message = Some("herdr-picker-source-unavailable");
                 addition.failure = Some(error);

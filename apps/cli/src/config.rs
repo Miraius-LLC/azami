@@ -114,6 +114,7 @@ pub fn formation_communication_tag(directory: Option<&Path>, display: crate::Lan
     resolved()
         .ok()
         .flatten()
+        .filter(|tag| azami_formation::valid_communication_tag(tag))
         .unwrap_or_else(|| display.tag().into())
 }
 

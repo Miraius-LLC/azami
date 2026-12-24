@@ -5440,44 +5440,38 @@ mod worker_connection {
             "version=1\nid='custom'\ncoordinator='chair'\n[[roles]]\nid='chair'\n",
         );
         std::fs::create_dir(fixture.directory.0.join(".git")).unwrap();
-        fixture.directory.write(
-            ".azami.toml",
-            "version = 1\n[language]\ncommunication = 42\n",
-        );
-        let custom = call(
-            "test-pane",
-            &[
-                "team",
-                "create",
-                "formation-only",
-                "--formation",
-                "chair.toml",
-            ],
-        )
-        .await
-        .unwrap();
-        assert!(custom.status.success(), "{custom:?}");
-        let custom: serde_json::Value = serde_json::from_slice(&custom.stdout).unwrap();
         let storage = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();
-        let custom_id =
-            azami_formation::RunId(custom["result"]["team_id"].as_str().unwrap().into());
-        let custom_team = storage.read_run_events(&custom_id).await.unwrap();
-        let custom_team = azami_formation::Run::replay(
-            &custom_team
-                .into_iter()
-                .map(|event| event.entry.event)
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-        let lead = azami_formation::MemberId("lead".into());
-        assert_eq!(custom_team.member_role(&lead).unwrap().0, "chair");
-        assert_eq!(custom_team.communication_tag(), Some("ja"));
-        assert_eq!(
-            custom_team.seat_binding(&lead).unwrap().pane_id,
-            "test-pane"
-        );
+        for (pane, name, tag) in [
+            ("test-pane", "invalid-tag", r#""bad tag""#),
+            ("other-pane", "invalid-type", "42"),
+        ] {
+            fixture.directory.write(
+                ".azami.toml",
+                &format!("version = 1\n[language]\ncommunication = {tag}\n"),
+            );
+
+            let custom = call(pane, &["team", "create", name, "--formation", "chair.toml"])
+                .await
+                .unwrap();
+            assert!(custom.status.success(), "{custom:?}");
+            let custom: serde_json::Value = serde_json::from_slice(&custom.stdout).unwrap();
+            let custom_id =
+                azami_formation::RunId(custom["result"]["team_id"].as_str().unwrap().into());
+            let custom_team = storage.read_run_events(&custom_id).await.unwrap();
+            let custom_team = azami_formation::Run::replay(
+                &custom_team
+                    .into_iter()
+                    .map(|event| event.entry.event)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            let lead = azami_formation::MemberId("lead".into());
+            assert_eq!(custom_team.member_role(&lead).unwrap().0, "chair");
+            assert_eq!(custom_team.communication_tag(), Some("ja"));
+            assert_eq!(custom_team.seat_binding(&lead).unwrap().pane_id, pane);
+        }
 
         let invalid = call(
             "docs-pane",

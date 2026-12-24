@@ -1860,6 +1860,17 @@ pub fn task_completion_failure(
                 member_has_open_tasks,
             }
         }
+        TaskCompletionError::SeatingWindowOccupied { member, team } => {
+            let delete_command = format!(
+                "azami member delete {} --team {}",
+                crate::quote_shell_word(&member),
+                crate::quote_shell_word(&team),
+            );
+            Failure::SeatingWindowOccupied {
+                member,
+                delete_command,
+            }
+        }
         TaskCompletionError::Client(error) => Failure::RunWrite {
             error,
             subcommand,
@@ -2946,12 +2957,19 @@ impl MemberAddArgs {
                 .await
                 .map_err(|error| match error {
                     TaskCompletionError::Client(error) => recovery.failure(error),
-                    error => task_completion_failure(
-                        error,
-                        "member-add",
-                        &id,
-                        self.actor.status_command(),
-                    ),
+                    error => {
+                        let failure = task_completion_failure(
+                            error,
+                            "member-add",
+                            &id,
+                            self.actor.status_command(),
+                        );
+                        if self.operator {
+                            failure.for_operator()
+                        } else {
+                            failure
+                        }
+                    }
                 })?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
@@ -4139,7 +4157,7 @@ impl SeatingConnection<'_> {
     ) -> Result<azami_client::ApplySeatingPlanResponse, TaskCompletionError> {
         use azami_client::formation_entry::execute_formation_entry_response::Result as WireResult;
         match self {
-            Self::Direct(client) if add => client.add_members(request).await.map_err(Into::into),
+            Self::Direct(client) if add => client.add_members(request).await,
             Self::Direct(client) => client.apply_seating_plan_with_input_guidance(request).await,
             Self::Prepared(entry) => match entry.execute_task_completion(request.into()).await? {
                 WireResult::AppliedSeating(result) => Ok(*result),

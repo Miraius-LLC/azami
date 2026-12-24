@@ -253,7 +253,7 @@ impl MemberBindingFailure {
     }
 }
 
-/// Failure to close or cancel a Task, with the unresolved Delivery when supplied.
+/// A Task completion or seating failure with details supplied by the Server.
 #[derive(Debug, thiserror::Error)]
 pub enum TaskCompletionError {
     #[error("Delivery {delivery_id} has unresolved input.")]
@@ -262,6 +262,8 @@ pub enum TaskCompletionError {
         abandon_after_unix_ms: Option<i64>,
         member_has_open_tasks: bool,
     },
+    #[error("Member {member} already holds a seat in this window.")]
+    SeatingWindowOccupied { member: String, team: String },
     #[error(transparent)]
     Client(#[from] ClientError),
 }
@@ -297,10 +299,43 @@ fn unresolved_delivery(error: &ConnectError) -> Option<TaskCompletionError> {
     })
 }
 
+fn seating_window_occupied(error: &ConnectError) -> Option<TaskCompletionError> {
+    use azami_protocol::azami::v1::SeatingWindowOccupied;
+
+    if error.code != ErrorCode::FailedPrecondition
+        || error.message.as_deref() != Some("seating_window_occupied")
+    {
+        return None;
+    }
+    error.details.iter().find_map(|detail| {
+        if detail.type_url != SeatingWindowOccupied::FULL_NAME
+            && detail.type_url != SeatingWindowOccupied::TYPE_URL
+        {
+            return None;
+        }
+        let value = detail.value.as_ref()?;
+        let bytes = STANDARD_NO_PAD
+            .decode(value)
+            .or_else(|_| STANDARD.decode(value))
+            .ok()?;
+        let detail = SeatingWindowOccupied::decode_from_slice(&bytes).ok()?;
+        (!detail.member_id.is_empty() && !detail.team_id.is_empty()).then_some(
+            TaskCompletionError::SeatingWindowOccupied {
+                member: detail.member_id,
+                team: detail.team_id,
+            },
+        )
+    })
+}
+
+fn completion_failure_detail(error: &ConnectError) -> Option<TaskCompletionError> {
+    seating_window_occupied(error).or_else(|| unresolved_delivery(error))
+}
+
 fn task_completion_rejection<T>(
     error: ConnectError,
 ) -> Result<Result<T, TaskCompletionError>, ConnectError> {
-    match unresolved_delivery(&error) {
+    match completion_failure_detail(&error) {
         Some(rejection) => Ok(Err(rejection)),
         None => Err(error),
     }
@@ -384,6 +419,7 @@ impl RunRejection {
         "target_selection_changed",
         "role_occupant_changed",
         "seating_plan_conflict",
+        "seating_window_occupied",
         "member_has_open_assignments",
         "handover_set_changed",
         "coordinator_role_required",
@@ -2370,20 +2406,22 @@ impl Client {
             client
                 .start_run_with_options(request.clone(), options)
                 .await
-                .map(|response| response.into_owned())
+                .map(|response| Ok::<_, std::convert::Infallible>(response.into_owned()))
         };
-        self.replay_formation_write(policy, capability, send).await
+        self.replay_formation_write(policy, capability, send)
+            .await?
+            .map_err(|never| match never {})
     }
 
-    async fn replay_formation_write<T>(
+    async fn replay_formation_write<T, E>(
         &self,
         policy: ReplayPolicy,
         capability: Option<&str>,
         send: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
             CallOptions,
-        ) -> Result<T, ConnectError>,
-    ) -> Result<T, ClientError> {
+        ) -> Result<Result<T, E>, ConnectError>,
+    ) -> Result<Result<T, E>, ClientError> {
         let mut possibly_committed = false;
         let result = self
             .retry_unary(policy, async |deadline| {
@@ -2407,13 +2445,11 @@ impl Client {
             })
             .await;
         // A later refusal cannot settle an earlier write whose response was lost.
-        result.map_err(|error| {
-            if possibly_committed {
-                ClientError::OutcomeUnknown
-            } else {
-                error
-            }
-        })
+        match result {
+            Ok(Ok(response)) => Ok(Ok(response)),
+            _ if possibly_committed => Err(ClientError::OutcomeUnknown),
+            result => result,
+        }
     }
 
     /// Rename an explicitly identified Team as its Operator.
@@ -2484,7 +2520,7 @@ impl Client {
     pub async fn add_members(
         &self,
         request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, ClientError> {
+    ) -> Result<ApplySeatingPlanResponse, TaskCompletionError> {
         use azami_protocol::azami::v1::seating_change::Action;
 
         if request.command_id.trim().is_empty()
@@ -2495,21 +2531,22 @@ impl Client {
                 .iter()
                 .any(|change| !matches!(change.action, Some(Action::Add(_))))
         {
-            return Err(ClientError::InvalidConfiguration);
+            return Err(ClientError::InvalidConfiguration.into());
         }
         self.replay_formation_write(
             ReplayPolicy::IdempotentCommand {
                 has_command_id: true,
             },
             role_add_capability(request.seating_intent.as_deref()),
-            async |client, options| {
-                client
-                    .apply_seating_plan_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
+            async |client, options| match client
+                .apply_seating_plan_with_options(request.clone(), options)
+                .await
+            {
+                Ok(response) => Ok(Ok(response.into_owned())),
+                Err(error) => task_completion_rejection(error),
             },
         )
-        .await
+        .await?
     }
 
     /// End a Run as its Operator.

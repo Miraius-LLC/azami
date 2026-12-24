@@ -503,6 +503,7 @@ pub enum LedgerError {
     DeliveryCommitUnknown(Box<Run>),
     SeatingPlanStale { current_revision: Vec<usize> },
     InvalidSeatingPlan(SeatingPlanError),
+    SeatingWindowOccupied { member: String, team: RunId },
     RunActorRequired,
     SeatBindingChanged,
     FormationPreparationRejected,
@@ -548,6 +549,7 @@ impl LedgerError {
             Self::CommitUnknown | Self::DeliveryCommitUnknown(_) => "formation_outcome_unknown",
             Self::SeatingPlanStale { .. } => "seating_plan_stale",
             Self::InvalidSeatingPlan(error) => error.reason.code(),
+            Self::SeatingWindowOccupied { .. } => "seating_window_occupied",
             Self::RunActorRequired => "run_actor_required",
             Self::SeatBindingChanged => "seat_binding_changed",
             Self::FormationPreparationRejected => "formation_preparation_rejected",
@@ -633,6 +635,7 @@ impl std::fmt::Display for LedgerError {
                 f.write_str("Refresh the Run and confirm the seating plan again.")
             }
             Self::InvalidSeatingPlan(error) => error.fmt(f),
+            Self::SeatingWindowOccupied { member, .. } => write!(f, "Member {member} already holds a seat in this window."),
             Self::RunActorRequired => {
                 f.write_str("Use the owning Operator or current coordinator.")
             }
@@ -1506,7 +1509,7 @@ impl Storage {
             actor,
             intent_digest,
             expected_revision,
-            binding_is_current: admission.binding_is_current,
+            binding_window: admission.binding_window,
             notice,
         };
         append_command_with_admission(
@@ -1620,7 +1623,7 @@ impl Storage {
                     actor,
                     expected_revision: None,
                     intent_digest: None,
-                    binding_is_current: Box::new(|_| true),
+                    binding_window: Box::new(|_| Ok(None)),
                     notice: None,
                 }),
                 None,
@@ -4565,6 +4568,7 @@ async fn append_in_transaction(
         CommandWrite::WorkerEvidence { check_route, .. } => *check_route,
         _ => None,
     };
+    let mut added_windows = HashMap::new();
     let mut projection = match (entries, bind_projection) {
         ([entry], Some(projection)) => apply_delivery_event(projection, &entry.event)?,
         _ => {
@@ -4574,6 +4578,7 @@ async fn append_in_transaction(
                 write,
                 reserve_delivery.is_some(),
                 admitted_history,
+                &mut added_windows,
             )
             .await?
         }
@@ -4657,6 +4662,19 @@ async fn append_in_transaction(
             intent,
         )
         .await?;
+        if let Some(window) = added_windows.remove(&entry.event_id)
+            && let RunTransition::ChangeSeat(SeatingChange::Add { member, .. }) =
+                &entry.event.transition
+        {
+            messages::direct::record_seating_window(
+                transaction,
+                run,
+                member,
+                &entry.event_id,
+                &window,
+            )
+            .await?;
+        }
         if let Some(content) = content.as_ref() {
             content
                 .insert_in_connection(transaction.connection(), sequence)
@@ -4772,6 +4790,7 @@ async fn project_command(
     write: CommandWrite<'_>,
     task_delivery: bool,
     admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
+    added_windows: &mut HashMap<String, String>,
 ) -> Result<Run, LedgerError> {
     let run = &entries[0].event.run;
     let cached;
@@ -5015,7 +5034,9 @@ async fn project_command(
         }
         other => {
             if let CommandWrite::Seating(preconditions) = other {
-                validate_seating(transaction, entries, projection.as_ref(), preconditions).await?;
+                *added_windows =
+                    validate_seating(transaction, entries, projection.as_ref(), preconditions)
+                        .await?;
             }
             let proposed = entries
                 .iter()

@@ -1,5 +1,7 @@
 //! Transaction preconditions and envelope checks for seating batches.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use azami_formation::{
@@ -61,20 +63,36 @@ pub type SeatingCommitCheck<'a> = std::pin::Pin<
     >,
 >;
 
+/// A current window observed at the selected pane.
+#[derive(Clone)]
+pub struct ObservedSeatingWindow {
+    pub id: String,
+    /// Only unique windows can identify a placement again without its pane.
+    pub unique: bool,
+}
+
+/// Validate the observed binding and return its current window, if known.
+pub type SeatingBindingCheck<'a> =
+    Box<dyn FnMut(&SeatBinding) -> Result<Option<ObservedSeatingWindow>, LedgerError> + Send + 'a>;
+
 /// Initial binding validation and an optional final check for owned targets.
 pub struct SeatingAdmission<'a> {
     /// The prepared source to revalidate inside the same writer.
     pub member: Option<super::MemberWriteAdmission<'a>>,
-    pub binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
+    pub binding_window: SeatingBindingCheck<'a>,
     pub confirm_commit: Option<SeatingCommitCheck<'a>>,
 }
 
 impl<'a> SeatingAdmission<'a> {
     /// Use the ordinary binding check for a seating command with no owned targets.
-    pub fn new(check: impl FnMut(&SeatBinding) -> bool + Send + 'a) -> Self {
+    pub fn new(mut check: impl FnMut(&SeatBinding) -> bool + Send + 'a) -> Self {
         Self {
             member: None,
-            binding_is_current: Box::new(check),
+            binding_window: Box::new(move |binding| {
+                check(binding)
+                    .then_some(None)
+                    .ok_or(LedgerError::TargetSessionIneligible)
+            }),
             confirm_commit: None,
         }
     }
@@ -85,7 +103,7 @@ pub(super) struct SeatingPreconditions<'a> {
     pub(super) intent_digest: Option<[u8; 32]>,
     pub(super) expected_revision: Option<&'a [usize]>,
     pub(super) notice: Option<&'a super::FormationNotice>,
-    pub(super) binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
+    pub(super) binding_window: SeatingBindingCheck<'a>,
 }
 
 pub(super) async fn validate_seating(
@@ -93,7 +111,7 @@ pub(super) async fn validate_seating(
     entries: &[NewLedgerEvent],
     current: Option<&Run>,
     mut preconditions: SeatingPreconditions<'_>,
-) -> Result<(), LedgerError> {
+) -> Result<HashMap<String, String>, LedgerError> {
     match &entries[0].event.transition {
         RunTransition::StartWithSeating {
             start,
@@ -228,15 +246,44 @@ pub(super) async fn validate_seating(
     }) {
         return Err(LedgerError::ReservedMemberId);
     }
+    let mut added_windows = HashMap::new();
+    let mut occupied = None;
     for entry in entries {
-        if let RunTransition::ChangeSeat(change) = &entry.event.transition
-            && let Some(binding) = change.target_binding()
-            && !(preconditions.binding_is_current)(binding)
+        let RunTransition::ChangeSeat(change) = &entry.event.transition else {
+            continue;
+        };
+        let Some(binding) = change.target_binding() else {
+            continue;
+        };
+        let window = (preconditions.binding_window)(binding)?;
+        if let SeatingChange::Add { member, .. } = change
+            && let Some(window) = window
         {
-            return Err(LedgerError::TargetSessionIneligible);
+            if let Some(run) = current {
+                if occupied.is_none() {
+                    occupied = Some(
+                        super::enrolled_seats::current_team_seats(&mut transaction.0, run.id())
+                            .await?,
+                    );
+                }
+                if let Some(seat) = occupied.as_deref().unwrap_or_default().iter().find(|seat| {
+                    seat.member_id != member.0
+                        && seat.node_id == binding.node_id
+                        && seat.pane_id == binding.pane_id
+                        && seat.window_id.as_deref() == Some(window.id.as_str())
+                }) {
+                    return Err(LedgerError::SeatingWindowOccupied {
+                        member: seat.member_id.clone(),
+                        team: run.id().clone(),
+                    });
+                }
+            }
+            if window.unique && !binding.awaiting_session() {
+                added_windows.insert(entry.event_id.clone(), window.id);
+            }
         }
     }
-    Ok(())
+    Ok(added_windows)
 }
 
 pub(super) fn same_seating_actor(
