@@ -355,12 +355,6 @@ service FormationService {
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
 
-  // Create a bounded Assignment and schedule its Message for Delivery.
-  rpc CreateAssignment(CreateAssignmentRequest) returns (CreateAssignmentResponse);
-
-  // Record a progress or result report from the assigned Member.
-  rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
-
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
 
@@ -370,8 +364,6 @@ service FormationService {
   // End a Run once the lifecycle permits closure.
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
-
-  // Record an unknown input outcome once the admission has expired.
 
   // Read a Run's committed state visible to the authenticated caller.
   rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);

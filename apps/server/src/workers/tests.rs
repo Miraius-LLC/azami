@@ -2130,22 +2130,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .await
         .unwrap();
     assert_eq!(read.status(), StatusCode::OK);
-    let replay = unary("FormationService/CreateAssignment", token)
-        .body(
-            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::CreateAssignmentRequest {
-                command_id: "assign-fixture".into(),
-                run_id: run.0.clone(),
-                member_id: "other-member".into(),
-                summary: "Review the fixture".into(),
-                acceptance_criteria: vec!["Confirm the fixture".into()],
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(replay.status(), StatusCode::OK);
     assert!(
         transport
             .connections
@@ -2803,41 +2787,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     assert_eq!(ended.status(), StatusCode::FORBIDDEN);
     assert!(!ended.headers().contains_key(MEMBER_CREDENTIAL_HEADER));
 
-    for (rpc, request) in [
-        (
-            "FormationService/CreateAssignment",
-            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::CreateAssignmentRequest {
-                run_id: run_id.0.clone(),
-                command_id: "ended-assign".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        ),
-        (
-            "FormationService/SubmitReport",
-            connectrpc::codec::encode_proto(&azami_protocol::azami::v1::SubmitReportRequest {
-                assignment_id: "ended-assignment".into(),
-                command_id: "ended-report".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        ),
-        (
-            "FormationService/ListAssignmentReports",
+    let read_reports = unary("FormationService/ListAssignmentReports", coordinator)
+        .body(
             connectrpc::codec::encode_proto(&ListAssignmentReportsRequest {
                 run_id: run_id.0.clone(),
                 assignment_id: "ended-assignment".into(),
-                ..ListAssignmentReportsRequest::default()
+                ..Default::default()
             })
             .unwrap(),
-        ),
-    ] {
-        let rejected = unary(rpc, coordinator).body(request).send().await.unwrap();
-        assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED, "{rpc}");
-        let error = rejected.text().await.unwrap();
-        assert!(error.contains("run_ended"), "{rpc}: {error}");
-        assert!(error.contains("azami.v1.MemberRunEnded"), "{rpc}: {error}");
-    }
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read_reports.status(), StatusCode::UNAUTHORIZED);
+    let error = read_reports.text().await.unwrap();
+    assert!(error.contains("run_ended"), "{error}");
+    assert!(error.contains("azami.v1.MemberRunEnded"), "{error}");
     assert_eq!(
         transport.storage.read_run_events(&run_id).await.unwrap(),
         records

@@ -1363,18 +1363,19 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             session_id: SESSION.into(),
             ..Default::default()
         };
-        let member = replacement_fixture_member(&client, &origin, &binding).await;
-        let assigned = member
-            .create_task(CreateAssignmentRequest {
+        let assigned = replacement_fixture_create(
+            &client,
+            &binding,
+            CreateAssignmentRequest {
                 command_id: format!("{}:assign", run.0),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
                 summary: "x".repeat(131_000),
                 acceptance_criteria: vec!["Read the Assignment from inbox".into()],
                 ..Default::default()
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await;
         handled_offers
             .recv()
             .await
@@ -1403,6 +1404,16 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         );
         assert!(!Path::new(&marker).exists(), "queue input must not start");
 
+        let exchange = client.member_credential_exchange().await.unwrap();
+        let prepared = exchange
+            .prepare_member_credential(binding.clone())
+            .await
+            .unwrap();
+        let credential = exchange
+            .exchange_member_credential(binding, prepared)
+            .await
+            .unwrap();
+        let member = Client::new(&origin, RPC_DEADLINE_MS, credential).unwrap();
         let inbox = member
             .read_inbox(ReadInboxRequest {
                 run_id: run.0.clone(),
@@ -1756,18 +1767,19 @@ printf '%s\n' '{"id":2,"result":{}}'
             session_id: SESSION.into(),
             ..Default::default()
         };
-        let member = replacement_fixture_member(&client, &origin, &binding).await;
-        member
-            .create_task(CreateAssignmentRequest {
+        replacement_fixture_create(
+            &client,
+            &binding,
+            CreateAssignmentRequest {
                 command_id: format!("{}:assign", run.0),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
                 summary: SUMMARY.into(),
                 acceptance_criteria: vec!["The recovered offer yields one Receipt".into()],
                 ..Default::default()
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await;
         let (delivery, receipt_event) = received.await.unwrap();
         let events = storage.read_run_events(&run).await.unwrap();
         let receipts: Vec<_> = events
@@ -1998,18 +2010,19 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             session_id: SESSION.into(),
             ..Default::default()
         };
-        let member = replacement_fixture_member(&client, &origin, &binding).await;
-        let assignment = member
-            .create_task(CreateAssignmentRequest {
+        let assignment = replacement_fixture_create(
+            &client,
+            &binding,
+            CreateAssignmentRequest {
                 command_id: command_id("assignment"),
                 run_id: run.0.clone(),
                 member_id: "member".into(),
                 summary: "Check recovery".into(),
                 acceptance_criteria: vec!["The recovered Member can report".into()],
                 ..Default::default()
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await;
         let original_offer = tokio::time::timeout(Duration::from_secs(10), offers.recv())
             .await
             .unwrap()
@@ -2281,15 +2294,39 @@ fn assert_worker_reconnect_log(stderr: &str) {
 }
 
 #[cfg(unix)]
-async fn replacement_fixture_member(
+async fn replacement_fixture_create(
     worker: &Client,
-    origin: &str,
     binding: &azami_client::MemberCredentialBinding,
-) -> Client {
-    let exchange = worker.member_credential_exchange().await.unwrap();
-    let preparation = tokio::time::timeout(Duration::from_secs(10), async {
+    request: azami_client::CreateAssignmentRequest,
+) -> azami_client::CreateAssignmentResponse {
+    use azami_client::formation_entry::{
+        Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result as Reply,
+    };
+
+    let intent = Intent::TaskCreate {
+        recipient: &request.member_id,
+        summary: &request.summary,
+        editable_paths: &request.editable_paths,
+        acceptance: &request.acceptance_criteria,
+    };
+    let prepare = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        team_id: binding.run_id.clone(),
+        target_ids: vec![request.member_id.clone()],
+        command_id: request.command_id.clone(),
+        payload_digest: intent.payload_digest().to_vec(),
+        ..Default::default()
+    };
+    let prepared = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            match exchange.prepare_member_credential(binding.clone()).await {
+            match worker
+                .clone()
+                .prepare_formation_entry(prepare.clone())
+                .await
+            {
                 Err(
                     ClientError::Unavailable
                     | ClientError::MemberBinding(
@@ -2306,12 +2343,12 @@ async fn replacement_fixture_member(
     })
     .await
     .expect("the Worker must restore its observation snapshot")
-    .unwrap();
-    let credential = exchange
-        .exchange_member_credential(binding.clone(), preparation)
-        .await
-        .unwrap();
-    Client::new(origin, RPC_DEADLINE_MS, credential).unwrap()
+    .unwrap()
+    .expect("shared Formation entry is required");
+    let Reply::CreatedTask(task) = prepared.execute(request.into()).await.unwrap() else {
+        panic!("expected the recorded Task");
+    };
+    *task
 }
 
 #[cfg(unix)]

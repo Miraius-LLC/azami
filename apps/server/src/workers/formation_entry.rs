@@ -315,6 +315,7 @@ impl FormationPreparations {
         Ok(SecretString::from(token))
     }
 
+    #[cfg(test)]
     fn write_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, EntryError> {
         Arc::clone(&self.write_slots)
             .try_acquire_owned()
@@ -692,7 +693,8 @@ impl WorkerTransport {
             .await
     }
 
-    pub(crate) fn legacy_delivery_slot(
+    #[cfg(test)]
+    pub(crate) fn test_delivery_slot(
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, ConnectError> {
         self.formation_preparations

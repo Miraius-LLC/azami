@@ -4088,7 +4088,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     // Keep the wake blocked and occupy the other delivery slots. A reader can
     // still obtain and spend a proof through the same production router.
     let mut occupied = Vec::new();
-    while let Ok(slot) = transport.legacy_delivery_slot() {
+    while let Ok(slot) = transport.test_delivery_slot() {
         occupied.push(slot);
     }
     let intent = Intent::TaskRead {

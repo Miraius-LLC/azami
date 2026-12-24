@@ -5058,15 +5058,28 @@ mod worker_connection {
                 .await
                 .is_err()
         );
+        use azami_client::formation_entry::{Intent, PrepareFormationEntryRequest};
+        let intent = Intent::TaskCreate {
+            recipient: "leader",
+            summary: "Worker must prove a seated caller",
+            editable_paths: &[],
+            acceptance: &["Unchanged Ledger".into()],
+        };
         let denied_ledger_write = worker_client
-            .create_task(azami_client::CreateAssignmentRequest {
-                run_id: run.clone(),
+            .clone()
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: run.clone(),
+                pane_id: "unverified-window".into(),
+                session_id: "unverified-session".into(),
+                target_ids: vec!["leader".into()],
                 command_id: "forbidden-ledger-write".into(),
+                payload_digest: intent.payload_digest().to_vec(),
                 ..Default::default()
             })
-            .await
-            .unwrap_err();
-        assert_eq!(denied_ledger_write.code(), "client_authentication_failed");
+            .await;
+        assert!(denied_ledger_write.is_err());
         let status = operator
             .read_run_status(azami_client::ReadRunStatusRequest {
                 run_id: run,
@@ -9216,31 +9229,38 @@ mod worker_connection {
             .await
             .unwrap();
         let coordinator = Client::new(&fixture.origin, 4_000, credential).unwrap();
-        let wrong_team = coordinator
-            .create_task(azami_client::CreateAssignmentRequest {
-                run_id: "run:another-team".into(),
-                member_id: "reviewer".into(),
-                summary: "Unauthorized".into(),
-                acceptance_criteria: vec!["Unchanged ledger".into()],
-                command_id: "assign-outside-team".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(wrong_team.code(), "run_actor_required");
-        for command_id in ["invalid\ncommand-id", "invalid\tcommand-id", "  "] {
-            let error = coordinator
-                .create_task(azami_client::CreateAssignmentRequest {
+        use azami_client::formation_entry::{Intent, PrepareFormationEntryRequest};
+        let intent = Intent::TaskCreate {
+            recipient: "reviewer",
+            summary: "Review the change",
+            editable_paths: &[],
+            acceptance: &["Review recorded".into()],
+        };
+        let prepare = async |team: &str, command_id: &str| {
+            worker_client
+                .clone()
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.into(),
+                    pane_id: "lead-pane".into(),
+                    session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                    target_ids: vec!["reviewer".into()],
                     command_id: command_id.into(),
-                    run_id: run.into(),
-                    member_id: "reviewer".into(),
-                    summary: "Review the change".into(),
-                    acceptance_criteria: vec!["Review recorded".into()],
+                    payload_digest: intent.payload_digest().to_vec(),
                     ..Default::default()
                 })
                 .await
-                .unwrap_err();
-            assert_eq!(error.code(), "invalid_arguments");
+                .err()
+                .expect("the Server must refuse preparation")
+        };
+        let wrong_team = prepare("run:another-team", "assign-outside-team").await;
+        assert!(matches!(
+            wrong_team.code(),
+            "team_actor_required" | "member_selection_no_match"
+        ));
+        for command_id in ["invalid\ncommand-id", "invalid\tcommand-id", "  "] {
+            assert_eq!(prepare(run, command_id).await.code(), "invalid_arguments");
         }
         let after_rejection = operator_status().await;
         assert!(

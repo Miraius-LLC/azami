@@ -4,7 +4,7 @@ use azami_protocol::{
     FORMATION_PREPARATION_HEADER, WORKER_DIRECT_DELIVERY_CAPABILITY,
     WORKER_SEATING_NOTICE_CAPABILITY,
     azami::v1::{
-        ApplySeatingPlanRequest, CreateAssignmentRequest, CreateAssignmentResponse, DeliveryAction,
+        ApplySeatingPlanRequest, CreateAssignmentRequest, DeliveryAction,
         DeliveryDeferralReason as WireDeferralReason, ExecuteFormationEntryRequest,
         ExecuteFormationEntryResponse, ObservationContinuityLost, ObservationContinuityReason,
         PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage, SeatAdd,
@@ -1226,27 +1226,29 @@ async fn exercise_observed_rebind(url: &str) {
         .credential_for("kept-window", "leader", "kept-window", &kept)
         .await;
     assert!(inbox(&current).await.status().is_success());
-    let report = |token: &str| {
-        fixture.rpc("FormationService/SubmitReport", token).body(
-            encode_proto(&SubmitReportRequest {
-                command_id: "report-after-window-change".into(),
-                assignment_id: task.0.clone(),
-                kind: ReportKind::Result.into(),
-                body: "Read from the original window".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
+    let body = "Read from the original window";
+    let report = SubmitReportRequest {
+        command_id: "report-after-window-change".into(),
+        assignment_id: task.0.clone(),
+        kind: ReportKind::Result.into(),
+        body: body.into(),
+        ..Default::default()
     };
-    assert!(
-        report(&old)
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_client_error()
-    );
-    assert!(report(&current).send().await.unwrap().status().is_success());
+    let intent = Intent::TaskWrite {
+        task: Some(&task.0),
+        kind: ReportKind::Result,
+        body: body.as_bytes(),
+    };
+    let previous = write_for_window(
+        fixture, &RunId("kept-window".into()), ("kept-window", &next),
+        intent, &task.0, &report.command_id, report.clone().into(),
+    ).await;
+    assert!(!previous.status().is_success());
+    let current = write_for_window(
+        fixture, &RunId("kept-window".into()), ("kept-window", &kept),
+        intent, &task.0, &report.command_id, report.clone().into(),
+    ).await;
+    assert!(current.status().is_success());
     }).await;
 }
 
@@ -2466,29 +2468,37 @@ async fn exercise(url: &str, arrival: Arrival) {
             let seats = store.direct_seats_for_team(&run).await.unwrap();
             assert_eq!(seats["tester-member"].2.as_deref(), Some("w-tester"));
 
-            let credential = fixture
-                .credential_for(&run.0, "lead-member", "lead", "lead-session")
-                .await;
-            let task = fixture
-                .rpc("FormationService/CreateAssignment", &credential)
-                .body(
-                    encode_proto(&CreateAssignmentRequest {
-                        command_id: "waiting-task".into(),
-                        run_id: run.0.clone(),
-                        member_id: original_reader.0.clone(),
-                        summary: "Wait for the first turn".into(),
-                        acceptance_criteria: vec!["Read the task".into()],
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            let task: CreateAssignmentResponse =
-                decode_proto(&task.bytes().await.unwrap()).unwrap();
+            let request = CreateAssignmentRequest {
+                command_id: "waiting-task".into(),
+                run_id: run.0.clone(),
+                member_id: original_reader.0.clone(),
+                summary: "Wait for the first turn".into(),
+                acceptance_criteria: vec!["Read the task".into()],
+                ..Default::default()
+            };
+            let response = write_for_window(
+                fixture,
+                &run,
+                ("lead", "lead-session"),
+                Intent::TaskCreate {
+                    recipient: &request.member_id,
+                    summary: &request.summary,
+                    editable_paths: &request.editable_paths,
+                    acceptance: &request.acceptance_criteria,
+                },
+                &request.member_id,
+                &request.command_id,
+                request.clone().into(),
+            )
+            .await
+            .error_for_status()
+            .unwrap();
+            let response: ExecuteFormationEntryResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            let Some(execute_formation_entry_response::Result::CreatedTask(task)) = response.result
+            else {
+                panic!("expected recorded Task");
+            };
             assert_eq!(
                 task.delivery_deferral_reason.as_known(),
                 Some(WireDeferralReason::AwaitingFirstTurn)
@@ -2680,6 +2690,55 @@ async fn waiting_message(fixture: &Fixture, run: &RunId, member: &MemberId) -> S
     .await;
     assert_eq!(receipt.notice_state, "awaiting_first_turn");
     receipt.message_id
+}
+
+async fn write_for_window(
+    fixture: &Fixture,
+    run: &RunId,
+    (pane, session): (&str, &str),
+    intent: Intent<'_>,
+    target: &str,
+    command_id: &str,
+    command: Command,
+) -> reqwest::Response {
+    let prepared = fixture
+        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+        .body(
+            encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: run.0.clone(),
+                pane_id: pane.into(),
+                session_id: session.into(),
+                target_ids: vec![target.into()],
+                command_id: command_id.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    if !prepared.status().is_success() {
+        return prepared;
+    }
+    fixture
+        .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+        .header(
+            FORMATION_PREPARATION_HEADER,
+            prepared.headers()[FORMATION_PREPARATION_HEADER].clone(),
+        )
+        .body(
+            encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(command),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
 }
 
 async fn write_window_message(

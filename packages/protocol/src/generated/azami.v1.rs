@@ -103516,22 +103516,6 @@ pub type OwnedRenameTeamRequestView = ::buffa::view::OwnedView<
 pub type OwnedRenameTeamResponseView = ::buffa::view::OwnedView<
     __buffa::view::RenameTeamResponseView<'static>,
 >;
-///Shorthand for `OwnedView<CreateAssignmentRequestView<'static>>`.
-pub type OwnedCreateAssignmentRequestView = ::buffa::view::OwnedView<
-    __buffa::view::CreateAssignmentRequestView<'static>,
->;
-///Shorthand for `OwnedView<CreateAssignmentResponseView<'static>>`.
-pub type OwnedCreateAssignmentResponseView = ::buffa::view::OwnedView<
-    __buffa::view::CreateAssignmentResponseView<'static>,
->;
-///Shorthand for `OwnedView<SubmitReportRequestView<'static>>`.
-pub type OwnedSubmitReportRequestView = ::buffa::view::OwnedView<
-    __buffa::view::SubmitReportRequestView<'static>,
->;
-///Shorthand for `OwnedView<SubmitReportResponseView<'static>>`.
-pub type OwnedSubmitReportResponseView = ::buffa::view::OwnedView<
-    __buffa::view::SubmitReportResponseView<'static>,
->;
 ///Shorthand for `OwnedView<CancelAssignmentRequestView<'static>>`.
 pub type OwnedCancelAssignmentRequestView = ::buffa::view::OwnedView<
     __buffa::view::CancelAssignmentRequestView<'static>,
@@ -104342,70 +104326,6 @@ for __buffa::view::RenameTeamResponseView<'_> {
 }
 impl ::connectrpc::Encodable<RenameTeamResponse>
 for ::buffa::view::OwnedView<__buffa::view::RenameTeamResponseView<'static>> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
-impl ::connectrpc::Encodable<CreateAssignmentResponse>
-for __buffa::view::CreateAssignmentResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<CreateAssignmentResponse>
-for ::buffa::view::OwnedView<__buffa::view::CreateAssignmentResponseView<'static>> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
-impl ::connectrpc::Encodable<SubmitReportResponse>
-for __buffa::view::SubmitReportResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<SubmitReportResponse>
-for ::buffa::view::OwnedView<__buffa::view::SubmitReportResponseView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -108201,18 +108121,6 @@ pub const FORMATION_SERVICE_RENAME_TEAM_SPEC: ::connectrpc::Spec = ::connectrpc:
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `CreateAssignment` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.FormationService/CreateAssignment",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `SubmitReport` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const FORMATION_SERVICE_SUBMIT_REPORT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.FormationService/SubmitReport",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `CancelAssignment` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.FormationService/CancelAssignment",
@@ -108349,46 +108257,6 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 RenameTeamResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Create a bounded Assignment and schedule its Message for Delivery.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn create_assignment<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, CreateAssignmentRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                CreateAssignmentResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Record a progress or result report from the assigned Member.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn submit_report<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, SubmitReportRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                SubmitReportResponse,
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
@@ -108636,56 +108504,6 @@ impl<S: FormationService> FormationServiceExt for S {
                 },
             )
             .with_spec(FORMATION_SERVICE_RENAME_TEAM_SPEC)
-            .route_view(
-                FORMATION_SERVICE_SERVICE_NAME,
-                "CreateAssignment",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::CreateAssignmentRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                CreateAssignmentRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.create_assignment(ctx, sreq)
-                                .await?
-                                .encode::<CreateAssignmentResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC)
-            .route_view(
-                FORMATION_SERVICE_SERVICE_NAME,
-                "SubmitReport",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::SubmitReportRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                SubmitReportRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.submit_report(ctx, sreq)
-                                .await?
-                                .encode::<SubmitReportResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(FORMATION_SERVICE_SUBMIT_REPORT_SPEC)
             .route_view(
                 FORMATION_SERVICE_SERVICE_NAME,
                 "CancelAssignment",
@@ -108952,18 +108770,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         .with_spec(FORMATION_SERVICE_RENAME_TEAM_SPEC),
                 )
             }
-            "CreateAssignment" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC),
-                )
-            }
-            "SubmitReport" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(FORMATION_SERVICE_SUBMIT_REPORT_SPEC),
-                )
-            }
             "CancelAssignment" => {
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -109058,42 +108864,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         RenameTeamRequest,
                     >::from_parts(&req, &body);
                     svc.rename_team(ctx, req).await?.encode::<RenameTeamResponse>(format)
-                })
-            }
-            "CreateAssignment" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        CreateAssignmentRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::CreateAssignmentRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        CreateAssignmentRequest,
-                    >::from_parts(&req, &body);
-                    svc.create_assignment(ctx, req)
-                        .await?
-                        .encode::<CreateAssignmentResponse>(format)
-                })
-            }
-            "SubmitReport" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        SubmitReportRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::SubmitReportRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        SubmitReportRequest,
-                    >::from_parts(&req, &body);
-                    svc.submit_report(ctx, req)
-                        .await?
-                        .encode::<SubmitReportResponse>(format)
                 })
             }
             "CancelAssignment" => {
@@ -109443,84 +109213,6 @@ where
                 &self.transport,
                 &self.config,
                 FORMATION_SERVICE_RENAME_TEAM_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
-    /// Call the CreateAssignment RPC. Sends a request to /azami.v1.FormationService/CreateAssignment.
-    pub async fn create_assignment(
-        &self,
-        request: CreateAssignmentRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<
-                __buffa::view::CreateAssignmentResponseView<'static>,
-            >,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.create_assignment_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the CreateAssignment RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn create_assignment_with_options(
-        &self,
-        request: CreateAssignmentRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<
-                __buffa::view::CreateAssignmentResponseView<'static>,
-            >,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
-    /// Call the SubmitReport RPC. Sends a request to /azami.v1.FormationService/SubmitReport.
-    pub async fn submit_report(
-        &self,
-        request: SubmitReportRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::SubmitReportResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.submit_report_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the SubmitReport RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn submit_report_with_options(
-        &self,
-        request: SubmitReportRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<__buffa::view::SubmitReportResponseView<'static>>,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                FORMATION_SERVICE_SUBMIT_REPORT_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

@@ -1929,25 +1929,6 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     herdr.abort();
 }
 
-fn assert_route(trace: &RpcTrace, cli_new: bool, server_new: bool, legacy_body: &str) {
-    let paths = trace.take();
-    for (path, expected) in [
-        ("WorkerService/PrepareFormationEntry", cli_new),
-        ("WorkerService/ExecuteFormationEntry", cli_new && server_new),
-        (
-            "WorkerService/DiscoverMemberSeats",
-            !(cli_new && server_new),
-        ),
-        (
-            "WorkerService/ExchangeMemberCredential",
-            !(cli_new && server_new),
-        ),
-        (legacy_body, !(cli_new && server_new)),
-    ] {
-        assert_eq!(paths.contains(&path), expected, "{path}: {paths:?}");
-    }
-}
-
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn seated_list_parity_and_authority() {
@@ -7107,172 +7088,51 @@ async fn history_after_formation_notice(
     .await
 }
 
-async fn exercise_matrix_case(
-    bins: [&Path; 2],
-    [cli, server, worker]: [usize; 3],
-    postgres_url: Option<&str>,
-) -> (Option<i32>, serde_json::Value) {
-    let backend = if postgres_url.is_some() {
-        "postgres"
-    } else {
-        "sqlite"
-    };
-    let mut fixture = Fixture::start_with_database(bins[server], false, postgres_url, true).await;
-    let herdr = start_fake_herdr(&fixture.socket);
-    let operator = Client::new(
-        &fixture.origin,
-        4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
-    )
-    .unwrap();
-    register_worker(&fixture, &operator).await;
-    let (mut worker_process, seats) = start_worker(&fixture, bins[worker], &operator).await;
-    let team = operator.start_run(StartRunRequest {
-        team_name: "fixture-two".into(),
-        command_id: "entry-compat".into(),
-        formation_toml: "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-        initial_seats: seats,
-        ..Default::default()
-    }).await.unwrap();
-    assert_eq!(team.run_id, TEAM);
-    let trace = fixture.trace.as_ref().unwrap();
-    let (status, json) = fixture
-        .invoke_from(bins[cli], REVIEW_PANE, CREATE, None, false)
-        .await;
-    assert_eq!(
-        (status.code(), json["code"].as_str()),
-        (Some(6), Some("team_actor_required")),
-        "{backend} CLI={cli} Server={server} Worker={worker}: {json}"
-    );
-    trace.take();
-    let created = successful_member(&fixture, bins[cli], PANE, CREATE, None).await;
-    assert_eq!(created["result"]["task_id"], "task:matrix-task");
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/CreateAssignment",
-    );
-
-    let denied = fixture
-        .invoke_from(bins[cli], PANE, WRITE, Some(REPORT), false)
-        .await;
-    assert!(!denied.0.success());
-    let denial = (denied.0.code(), denied.1["code"].clone());
-    trace.take();
-    let written = successful_member(&fixture, bins[cli], REVIEW_PANE, WRITE, Some(REPORT)).await;
-    assert_eq!(written["result"]["report_id"], "report:matrix-report");
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/SubmitReport",
-    );
-
-    let reports = successful_member(&fixture, bins[cli], PANE, READ, None).await;
-    let rows = reports["result"]["reports"].as_array().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["report_id"], "report:matrix-report");
-    assert_eq!(rows[0]["task_id"], "task:matrix-task");
-    assert_eq!(rows[0]["member_id"], "reviewer");
-    assert_eq!(rows[0]["kind"], "result");
-    assert_eq!(rows[0]["body"], REPORT);
-    assert_route(
-        trace,
-        cli == 1,
-        server == 1,
-        "FormationService/ListAssignmentReports",
-    );
-
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn task_writes_never_send_a_direct_rpc_after_unimplemented_prepare() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let original = history(&storage).await;
-    for id in ["matrix-task", "matrix-report"] {
-        assert!(
-            original
-                .iter()
-                .any(|row| row.entry.command_id.as_deref() == Some(id))
+    let task_writes = async || {
+        use azami_formation::RunTransition;
+        history(&storage)
+            .await
+            .into_iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::IssueTask { .. } | RunTransition::RecordReport { .. }
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = task_writes().await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    for (pane, arguments, input) in [(PANE, CREATE, None), (REVIEW_PANE, WRITE, Some(REPORT))] {
+        trace.refuse(
+            PREPARE_ENTRY,
+            Refusal {
+                status: 501,
+                message: "fixture Prepare unavailable",
+            },
+            false,
         );
+        let (status, diagnostic) = fixture
+            .invoke_from(binary, pane, arguments, input, false)
+            .await;
+        assert_eq!(status.code(), Some(13), "{diagnostic}");
+        assert_eq!(diagnostic["code"], "client_protocol_incompatible");
+        assert_eq!(trace.take(), [PREPARE_ENTRY]);
     }
-    assert_eq!(
-        original
-            .iter()
-            .filter(|row| matches!(
-                row.entry.event.transition,
-                azami_formation::RunTransition::RecordReport { .. }
-            ))
-            .count(),
-        1,
-    );
-    eprintln!(
-        "{backend} CLI={cli} Server={server} Worker={worker}: commands passed; route={}; denied={}; exit={:?}",
-        if cli == 1 && server == 1 {
-            "shared"
-        } else {
-            "legacy"
-        },
-        denial.1,
-        denial.0,
-    );
-    stop(&mut worker_process).await;
-    if [cli, server, worker] == [1, 1, 1] {
-        fixture.restart(bins[0]).await;
-        let (mut old_worker, _) = start_worker(&fixture, bins[0], &operator).await;
-        let old_reports = successful_member(&fixture, bins[0], PANE, READ, None).await;
-        assert_eq!(reports, old_reports);
-        let replayed = successful_member(&fixture, bins[0], REVIEW_PANE, WRITE, Some(REPORT)).await;
-        assert_eq!(written, replayed);
-        assert_eq!(original, history(&storage).await);
-        stop(&mut old_worker).await;
-        eprintln!(
-            "{backend} rollback: preceding Server read candidate events; Report body and Command ID replay match"
-        );
-    }
+    assert_eq!(task_writes().await, before);
+    stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
-    denial
-}
-
-#[tokio::test]
-#[ignore = "requires pinned preceding and candidate binaries"]
-async fn shared_entry_sqlite_process_matrix_and_rollback() {
-    exercise_process_matrix(None).await;
-}
-
-#[tokio::test]
-#[ignore = "requires pinned binaries and eight independent disposable PostgreSQL databases"]
-async fn shared_entry_postgres_process_matrix_and_rollback() {
-    let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_SHARED_ENTRY_MATRIX_URL")
-        .expect("disposable PostgreSQL URL with an unused database-name prefix");
-    assert!(
-        base.ends_with("/shared_entry_matrix_"),
-        "use the dedicated matrix database prefix"
-    );
-    exercise_process_matrix(Some(&base)).await;
-}
-
-async fn exercise_process_matrix(postgres_base: Option<&str>) {
-    let old = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_DEVELOP").unwrap());
-    let new = PathBuf::from(std::env::var_os("AZAMI_TEST_COMPAT_CANDIDATE").unwrap());
-    let mut mismatches = Vec::new();
-    for (index, (cli, server, worker)) in (0..2)
-        .flat_map(|cli| {
-            (0..2).flat_map(move |server| (0..2).map(move |worker| (cli, server, worker)))
-        })
-        .enumerate()
-    {
-        let url = postgres_base.map(|base| format!("{base}{index}"));
-        let (exit, code) =
-            exercise_matrix_case([&old, &new], [cli, server, worker], url.as_deref()).await;
-        if exit != Some(6) || code != "team_actor_required" {
-            mismatches.push(([cli, server, worker], exit, code));
-        }
-    }
-    assert!(
-        mismatches.is_empty(),
-        "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
-    );
 }
 
 #[tokio::test]

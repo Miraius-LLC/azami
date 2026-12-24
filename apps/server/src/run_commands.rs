@@ -18,14 +18,13 @@ use azami_protocol::azami::v1::{
     CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
     DeliveryInputLeaseActive, EndRunRequest, EndRunResponse,
     FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC, FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC,
-    FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC, FORMATION_SERVICE_END_RUN_SPEC,
-    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
-    FORMATION_SERVICE_START_RUN_SPEC, FORMATION_SERVICE_SUBMIT_REPORT_SPEC,
-    ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
-    ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
+    FORMATION_SERVICE_END_RUN_SPEC, FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
+    FORMATION_SERVICE_RENAME_TEAM_SPEC, FORMATION_SERVICE_START_RUN_SPEC, ListMemberPanesResponse,
+    MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest,
+    ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse, ReportKind as WireReportKind,
+    SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice, StartRunRequest,
+    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
+    WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
@@ -83,9 +82,7 @@ pub(crate) fn router(
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
     let end = FORMATION_SERVICE_END_RUN_SPEC;
     let seat = FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC;
-    let create = FORMATION_SERVICE_CREATE_ASSIGNMENT_SPEC;
     let cancel = FORMATION_SERVICE_CANCEL_ASSIGNMENT_SPEC;
-    let report = FORMATION_SERVICE_SUBMIT_REPORT_SPEC;
     let service =
         connectrpc::Router::new()
             .route(
@@ -142,26 +139,6 @@ pub(crate) fn router(
                 }),
             )
             .route(
-                create.service(),
-                create.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move {
-                            let slot = legacy_delivery_slot(&context)?.map(Arc::new);
-                            let context = crate::hold_delivery_slot(context, slot);
-                            crate::run_delivery_write(async move {
-                                create_task(&lifecycle, &workers, hashes, context, request).await
-                            })
-                            .await
-                        }
-                    }
-                }),
-            )
-            .route(
                 cancel.service(),
                 cancel.method(),
                 FnHandler::new({
@@ -171,26 +148,6 @@ pub(crate) fn router(
                         let lifecycle = Arc::clone(&lifecycle);
                         let workers = Arc::clone(&workers);
                         async move { cancel_task(&lifecycle, &workers, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
-                report.service(),
-                report.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move {
-                            let slot = legacy_delivery_slot(&context)?.map(Arc::new);
-                            let context = crate::hold_delivery_slot(context, slot);
-                            crate::run_delivery_write(async move {
-                                submit_report(&lifecycle, &workers, hashes, context, request).await
-                            })
-                            .await
-                        }
                     }
                 }),
             )
@@ -212,9 +169,7 @@ pub(crate) fn router(
         .route_service(rename.procedure, service.clone())
         .route_service(view.procedure, service.clone())
         .route_service(end.procedure, service.clone())
-        .route_service(create.procedure, service.clone())
         .route_service(cancel.procedure, service.clone())
-        .route_service(report.procedure, service.clone())
         .route_service(seat.procedure, service)
 }
 
@@ -1134,31 +1089,6 @@ fn expected_seating_revision(
     ))
 }
 
-async fn create_task(
-    lifecycle: &RunLifecycle,
-    workers: &Arc<WorkerConnections>,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: CreateAssignmentRequest,
-) -> ServiceResult<CreateAssignmentResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
-    let dispatcher = context
-        .extensions()
-        .get::<Arc<crate::workers::WorkerTransport>>()
-        .map(Arc::as_ref);
-    create_task_with_authority(lifecycle, workers, principal, request, None, dispatcher).await
-}
-
-fn legacy_delivery_slot(
-    context: &RequestContext,
-) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, ConnectError> {
-    context
-        .extensions()
-        .get::<Arc<crate::workers::WorkerTransport>>()
-        .map(|transport| transport.legacy_delivery_slot())
-        .transpose()
-}
-
 pub(super) async fn create_task_with_authority(
     lifecycle: &RunLifecycle,
     workers: &Arc<WorkerConnections>,
@@ -1496,25 +1426,6 @@ pub(crate) async fn cancel_task_with_authority(
         assignment_id: task.0,
         ..Default::default()
     }))
-}
-
-async fn submit_report(
-    lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: SubmitReportRequest,
-) -> ServiceResult<SubmitReportResponse> {
-    let principal = authenticate_run_principal(hashes, &context).await?;
-    submit_report_with_authority(
-        lifecycle,
-        principal,
-        request,
-        None,
-        workers,
-        context.extensions(),
-    )
-    .await
 }
 
 pub(super) async fn submit_report_with_authority(
@@ -2488,73 +2399,20 @@ pub(crate) mod tests {
                 .header("content-type", "application/proto")
                 .header("connect-protocol-version", "1")
         };
-        let assign_procedure = "FormationService/CreateAssignment";
-        let assign_body = connectrpc::codec::encode_proto(&CreateAssignmentRequest {
-            command_id: "assign-fixture".into(),
-            run_id: "run:member-fixture".into(),
-            member_id: "other-member".into(),
-            summary: "Review the fixture".into(),
-            acceptance_criteria: vec!["Confirm the fixture".into()],
-            ..Default::default()
-        })
-        .unwrap();
-        let denied = unary(assign_procedure, assignee_token)
-            .body(assign_body.clone())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-        let assigned = unary(assign_procedure, coordinator_token)
-            .body(assign_body.clone())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(assigned.status(), StatusCode::OK);
-        let assigned: CreateAssignmentResponse =
-            connectrpc::codec::decode_proto(&assigned.bytes().await.unwrap()).unwrap();
-        let already_assigned = unary(assign_procedure, coordinator_token)
-            .body(assign_body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(already_assigned.status(), StatusCode::OK);
-        let already_assigned: CreateAssignmentResponse =
-            connectrpc::codec::decode_proto(&already_assigned.bytes().await.unwrap()).unwrap();
-        assert_eq!(assigned.assignment_id, "task:assign-fixture");
-        assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
-        assert_eq!(
-            assigned.delivery_status.as_known(),
-            Some(TaskCreateDeliveryStatus::Queued)
-        );
-        assert_eq!(
-            already_assigned.delivery_status.as_known(),
-            Some(TaskCreateDeliveryStatus::Unspecified)
-        );
-
-        let close_request = CloseAssignmentRequest {
-            command_id: "close-assignment-fixture".into(),
-            run_id: "run:member-fixture".into(),
-            assignment_id: assigned.assignment_id.clone(),
-            ..Default::default()
+        use azami_protocol::{
+            FORMATION_PREPARATION_HEADER,
+            azami::v1::{
+                ExecuteFormationEntryRequest, ExecuteFormationEntryResponse,
+                PrepareFormationEntryRequest, execute_formation_entry_request::Command,
+                execute_formation_entry_response::Result as Reply,
+            },
+            formation_entry::Intent,
         };
-        let retired = unary("FormationService/CloseAssignment", coordinator_token)
-            .body(connectrpc::codec::encode_proto(&close_request).unwrap())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(retired.status(), StatusCode::NOT_IMPLEMENTED);
-        let error: serde_json::Value =
-            serde_json::from_slice(&retired.bytes().await.unwrap()).unwrap();
-        assert_eq!(error["code"], "unimplemented");
-        let close = async |pane: &str, session: &str| {
-            use azami_protocol::{
-                FORMATION_PREPARATION_HEADER,
-                azami::v1::{ExecuteFormationEntryRequest, PrepareFormationEntryRequest},
-                formation_entry::Intent,
-            };
-            let intent = Intent::TaskClose {
-                task: &close_request.assignment_id,
-            };
+        let execute = async |(pane, session): (&str, &str),
+                             intent: Intent<'_>,
+                             target: &str,
+                             command_id: &str,
+                             command: Command| {
             let prepared = unary("WorkerService/PrepareFormationEntry", worker)
                 .body(
                     connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
@@ -2562,9 +2420,9 @@ pub(crate) mod tests {
                         route: i32::from(intent.route() as u8).into(),
                         pane_id: pane.into(),
                         session_id: session.into(),
-                        team_id: close_request.run_id.clone(),
-                        target_ids: vec![close_request.assignment_id.clone()],
-                        command_id: close_request.command_id.clone(),
+                        team_id: "run:member-fixture".into(),
+                        target_ids: vec![target.into()],
+                        command_id: command_id.into(),
                         payload_digest: intent.payload_digest().to_vec(),
                         ..Default::default()
                     })
@@ -2583,7 +2441,7 @@ pub(crate) mod tests {
                 )
                 .body(
                     connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
-                        command: Some(close_request.clone().into()),
+                        command: Some(command),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -2591,6 +2449,78 @@ pub(crate) mod tests {
                 .send()
                 .await
                 .unwrap()
+        };
+        let leader = ("pane", "session");
+        let assignee = ("other-pane", "other-session");
+
+        let assign = CreateAssignmentRequest {
+            command_id: "assign-fixture".into(),
+            run_id: "run:member-fixture".into(),
+            member_id: "other-member".into(),
+            summary: "Review the fixture".into(),
+            acceptance_criteria: vec!["Confirm the fixture".into()],
+            ..Default::default()
+        };
+        let create = |binding| {
+            execute(
+                binding,
+                Intent::TaskCreate {
+                    recipient: &assign.member_id,
+                    summary: &assign.summary,
+                    editable_paths: &assign.editable_paths,
+                    acceptance: &assign.acceptance_criteria,
+                },
+                &assign.member_id,
+                &assign.command_id,
+                assign.clone().into(),
+            )
+        };
+        assert_eq!(create(assignee).await.status(), StatusCode::FORBIDDEN);
+        let created = async |response: reqwest::Response| {
+            assert_eq!(response.status(), StatusCode::OK);
+            let result: ExecuteFormationEntryResponse =
+                connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+            let Some(Reply::CreatedTask(task)) = result.result else {
+                panic!("expected Task creation");
+            };
+            *task
+        };
+        let assigned = created(create(leader).await).await;
+        let already_assigned = created(create(leader).await).await;
+        assert_eq!(assigned.assignment_id, "task:assign-fixture");
+        assert_eq!(assigned.assignment_id, already_assigned.assignment_id);
+        assert_eq!(
+            assigned.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Queued)
+        );
+        // A prepared replay can report a current delivery outcome. The Event
+        // comparison below verifies that it did not create another Delivery.
+
+        let close_request = CloseAssignmentRequest {
+            command_id: "close-assignment-fixture".into(),
+            run_id: "run:member-fixture".into(),
+            assignment_id: assigned.assignment_id.clone(),
+            ..Default::default()
+        };
+        let retired = unary("FormationService/CloseAssignment", coordinator_token)
+            .body(connectrpc::codec::encode_proto(&close_request).unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retired.status(), StatusCode::NOT_IMPLEMENTED);
+        let error: serde_json::Value =
+            serde_json::from_slice(&retired.bytes().await.unwrap()).unwrap();
+        assert_eq!(error["code"], "unimplemented");
+        let close = |pane, session| {
+            execute(
+                (pane, session),
+                Intent::TaskClose {
+                    task: &close_request.assignment_id,
+                },
+                &close_request.assignment_id,
+                &close_request.command_id,
+                close_request.clone().into(),
+            )
         };
         let too_early = close("pane", "session").await;
         assert!(!too_early.status().is_success());
@@ -2602,39 +2532,38 @@ pub(crate) mod tests {
                 .contains("assignment_result_required")
         );
 
-        let report_procedure = "FormationService/SubmitReport";
         let report_body = "The fixture is verified.";
-        let report_request = connectrpc::codec::encode_proto(&SubmitReportRequest {
+        let report = SubmitReportRequest {
             command_id: "report-fixture".into(),
             assignment_id: assigned.assignment_id.clone(),
             kind: WireReportKind::Result.into(),
             body: report_body.into(),
             ..Default::default()
-        })
-        .unwrap();
-        let denied = unary(report_procedure, coordinator_token)
-            .body(report_request.clone())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-        let reported = unary(report_procedure, assignee_token)
-            .body(report_request.clone())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(reported.status(), StatusCode::OK);
-        let reported: SubmitReportResponse =
-            connectrpc::codec::decode_proto(&reported.bytes().await.unwrap()).unwrap();
-        let already_reported = unary(report_procedure, assignee_token)
-            .body(report_request)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(already_reported.status(), StatusCode::OK);
-        let already_reported: SubmitReportResponse =
-            connectrpc::codec::decode_proto(&already_reported.bytes().await.unwrap()).unwrap();
-        assert_eq!(reported.report_id, already_reported.report_id);
+        };
+        let write = |binding| {
+            execute(
+                binding,
+                Intent::TaskWrite {
+                    task: Some(&report.assignment_id),
+                    kind: WireReportKind::Result,
+                    body: report_body.as_bytes(),
+                },
+                &report.assignment_id,
+                &report.command_id,
+                report.clone().into(),
+            )
+        };
+        assert_eq!(write(leader).await.status(), StatusCode::FORBIDDEN);
+        for _ in 0..2 {
+            let response = write(assignee).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let result: ExecuteFormationEntryResponse =
+                connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+            let Some(Reply::WrittenTask(report)) = result.result else {
+                panic!("expected the recorded Report");
+            };
+            assert_eq!(report.report_id, "report:report-fixture");
+        }
 
         let run_id = RunId("run:member-fixture".into());
         let events = storage.read_run_events(&run_id).await.unwrap();
