@@ -6088,27 +6088,31 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[cfg(feature = "bundled-herdr")]
-    async fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
-        member_report_contract(
-            ServerFixture::new("reoffer"),
-            Addition::ReofferFailure,
-            None,
-        )
-        .await;
+    fn task_create_retry_keeps_recorded_id_if_reoffer_reservation_fails() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("reoffer"),
+                Addition::ReofferFailure,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[cfg(feature = "bundled-herdr")]
-    async fn unscoped_create_reconciliation_requires_the_original_delivery() {
-        member_report_contract(
-            ServerFixture::new("create-reconciliation"),
-            Addition::ReconcileCreate,
-            None,
-        )
-        .await;
+    fn unscoped_create_reconciliation_requires_the_original_delivery() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("create-reconciliation"),
+                Addition::ReconcileCreate,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]
