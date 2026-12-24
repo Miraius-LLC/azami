@@ -1,0 +1,257 @@
+A: current seat rows. B: borrowed projection. Durations in milliseconds.
+Excluded synthetic author setup SHA-256 afac588ac64632558b82e3f8479f7910ca8faf5a8b2f256f58bddaa2744ae991
+
+trace-a original log SHA-256 c5ffe2ec4a0d56044e9689a463ef40950711d026a689b3685ce941fa2a0c9b4d
+BEGIN list-explicit 0 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 0 execute
+DB recipient_seat_rows 13
+DB team_start_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+END list-explicit 0 379.363 383.724
+BEGIN list-explicit 1 prepare
+DB visible_history_rows 1
+BEGIN list-explicit 1 execute
+DB recipient_seat_rows 13
+DB team_start_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+END list-explicit 1 2.940 5.035
+BEGIN list-explicit 2 prepare
+DB visible_history_rows 1
+BEGIN list-explicit 2 execute
+DB recipient_seat_rows 13
+DB team_start_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+END list-explicit 2 3.702 6.799
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.70s
+
+trace-b original log SHA-256 6dbbf079c1d82d3e4ab2e383e34cc95e6c3cf0da7fe20eb30d3cd47cc65fe214
+BEGIN list-explicit 0 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 0 execute
+DB visible_history_rows 1
+END list-explicit 0 391.398 396.904
+BEGIN list-explicit 1 prepare
+DB visible_history_rows 1
+BEGIN list-explicit 1 execute
+DB visible_history_rows 1
+END list-explicit 1 3.988 8.143
+BEGIN list-explicit 2 prepare
+DB visible_history_rows 1
+BEGIN list-explicit 2 execute
+DB visible_history_rows 1
+END list-explicit 2 4.324 8.257
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.71s
+
+no-retain-a original log SHA-256 2e040f28cdccd067c3db4baed501cfd8509e486bc37e87fbdef6abf78a7e6186
+BEGIN list-explicit 0 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 0 execute
+DB recipient_seat_rows 13
+DB team_start_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+END list-explicit 0 462.902 504.377
+BEGIN list-explicit 1 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 1 execute
+DB recipient_seat_rows 13
+DB team_start_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+END list-explicit 1 449.733 534.909
+BEGIN list-explicit 2 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 2 execute
+DB recipient_seat_rows 13
+DB team_start_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+DB placement_event_rows 1
+END list-explicit 2 427.100 445.755
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 1.80s
+
+no-retain-b original log SHA-256 f5c942ad8643ede5721edc7050883800f8f6735002f76fff8fb5d1302ed578e8
+BEGIN list-explicit 0 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 0 execute
+DB complete_history_rows 46538
+END list-explicit 0 392.269 772.957
+BEGIN list-explicit 1 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 1 execute
+DB complete_history_rows 46538
+END list-explicit 1 408.247 854.166
+BEGIN list-explicit 2 prepare
+DB complete_history_rows 46538
+BEGIN list-explicit 2 execute
+DB complete_history_rows 46538
+END list-explicit 2 441.622 871.245
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 2.89s
+
+a1 original log SHA-256 955fa61b7679cee5bfd3514cc2991a47909cf98565e982746d550b9d2584a320
+END list-explicit 0 416.199 418.479
+END list-explicit 1 3.362 5.473
+END list-explicit 2 2.701 4.648
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.68s
+
+b1 original log SHA-256 ab96958e7466483bc010727ca74ffae508d55eae297db16eb1959a4f12cd8a71
+END list-explicit 0 391.389 394.500
+END list-explicit 1 3.797 7.425
+END list-explicit 2 4.013 7.301
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.64s
+
+b2 original log SHA-256 c6ab96ee7737fbe87e4fff0339116b7ed9b8c64f62f7652ed80f0ec567b43d1f
+END list-explicit 0 371.328 376.506
+END list-explicit 1 3.997 7.504
+END list-explicit 2 3.219 6.372
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.64s
+
+a2 original log SHA-256 a03036f19680f2d13ac7756629ed05902fd806421d362fd113aeb6112404e1c5
+END list-explicit 0 405.798 408.031
+END list-explicit 1 3.473 5.044
+END list-explicit 2 3.144 4.666
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.66s
+
+a3 original log SHA-256 1294f93d966ceb66e64b7f16a338e5720e28e14208476ef4806166073dd3f379
+END list-explicit 0 375.266 376.896
+END list-explicit 1 2.845 4.334
+END list-explicit 2 2.729 3.890
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.62s
+
+b3 original log SHA-256 3365dde3cb338225ccf97aa91557bf337e50c606f089c4deb175e610e740797d
+END list-explicit 0 428.105 431.234
+END list-explicit 1 2.298 4.119
+END list-explicit 2 1.758 3.566
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.67s
+
+b4 original log SHA-256 0621bee50f3c5d4be9650210eef22e99e0bf530cf42f70e814c8ff240ba41cfb
+END list-explicit 0 384.353 387.451
+END list-explicit 1 2.631 4.890
+END list-explicit 2 1.805 3.305
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.62s
+
+a4 original log SHA-256 ad0892248531dc9a526c49da7ffeea151bfd30668801c312893f05751fe92c02
+END list-explicit 0 387.635 390.230
+END list-explicit 1 3.135 5.081
+END list-explicit 2 3.307 6.078
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.61s
+
+a5 original log SHA-256 b2b5a6096494d1650a028b9d56fec765605dca9eebfdee88946e02257ef55b5a
+END list-explicit 0 373.638 375.571
+END list-explicit 1 3.347 4.732
+END list-explicit 2 2.850 4.324
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.63s
+
+b5 original log SHA-256 c57fda6bbe9da7f662c0c8b2965f13aaab746c7df32488a7a4f4074944784bd0
+END list-explicit 0 337.712 341.767
+END list-explicit 1 3.166 5.862
+END list-explicit 2 2.464 4.485
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.58s
+
+b6 original log SHA-256 bfb18673dca04b5d9c1b7f18f15fd72eb0c345bed9a47aa8eeb1820fbf740750
+END list-explicit 0 335.813 339.909
+END list-explicit 1 3.685 6.678
+END list-explicit 2 2.604 5.743
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.59s
+
+a6 original log SHA-256 d4ee67124f7429e405ddd3b70f417f06f720e3011090ab7a989b012b9a31b505
+END list-explicit 0 348.957 351.140
+END list-explicit 1 3.950 5.458
+END list-explicit 2 2.902 4.308
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.59s
+
+a7 original log SHA-256 1601c844052b4ac436dc576493eb1b260b79cadce59536b376f3f7e274cd08ca
+END list-explicit 0 384.186 406.249
+END list-explicit 1 3.653 5.410
+END list-explicit 2 2.920 4.334
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.64s
+
+b7 original log SHA-256 3af54c3848e5ae90c1215a7c9b8e1dd866e55ce4bbcdc2e7366d35000e561c5c
+END list-explicit 0 419.126 422.241
+END list-explicit 1 2.658 5.677
+END list-explicit 2 3.257 6.676
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.65s
+
+b8 original log SHA-256 dade8d0b8137e6681e7d7bb7116cde5483e6e8d173f78de7f0be74c6e4f71229
+END list-explicit 0 319.670 322.867
+END list-explicit 1 2.806 6.034
+END list-explicit 2 4.835 8.054
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 119 filtered out; finished in 0.56s
+
+a8 original log SHA-256 291e2e11a367eee3eaba870091474a495ac29c1c8a855f75a31f287e2288bc5e
+END list-explicit 0 337.227 339.287
+END list-explicit 1 2.852 4.480
+END list-explicit 2 2.435 3.488
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.55s
+a executable SHA-256 ea63166c4ca60b2b03df91471efc03871e9d36f26f25d21f81a25debe678b286
+b executable SHA-256 48cf7ee5e3b62cf8f02e239c02ce90724d8dca5d365a9102fb1d14257d0fe3d2
+Equal response SHA-256 ea2b0c1cc519815735e908f4b2aafec3a0c835f7d8a45c5309fd3e8393ffe15c

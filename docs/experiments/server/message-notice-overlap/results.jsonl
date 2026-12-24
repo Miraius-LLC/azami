@@ -1,0 +1,6 @@
+{"order":1,"arm":"baseline","exit":0,"duplicates":0,"held_retries":2,"inputs":[1,1,1,1],"last_from_first_write_ms":7990,"last_from_release_ms":1922,"missing":0,"receipts":0,"total_retries":2,"wrong_thread":0}
+{"order":2,"arm":"baseline","exit":0,"duplicates":0,"held_retries":2,"inputs":[1,1,1,1],"last_from_first_write_ms":7003,"last_from_release_ms":930,"missing":0,"receipts":0,"total_retries":2,"wrong_thread":0}
+{"order":3,"arm":"baseline","exit":0,"duplicates":0,"held_retries":2,"inputs":[1,1,1,1],"last_from_first_write_ms":6965,"last_from_release_ms":834,"missing":0,"receipts":0,"total_retries":2,"wrong_thread":0}
+{"order":4,"arm":"candidate","exit":0,"duplicates":0,"held_retries":3,"inputs":[1,1,1,1],"last_from_first_write_ms":7970,"last_from_release_ms":1867,"missing":0,"receipts":0,"total_retries":3,"wrong_thread":0}
+{"order":5,"arm":"candidate","exit":0,"duplicates":0,"held_retries":3,"inputs":[1,1,1,1],"last_from_first_write_ms":7975,"last_from_release_ms":1889,"missing":0,"receipts":0,"total_retries":3,"wrong_thread":0}
+{"order":6,"arm":"baseline","exit":0,"duplicates":0,"held_retries":2,"inputs":[1,1,1,1],"last_from_first_write_ms":6967,"last_from_release_ms":865,"missing":0,"receipts":0,"total_retries":2,"wrong_thread":0}
