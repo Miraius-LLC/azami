@@ -50,6 +50,8 @@ const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
+const REOPEN_TASK: &str = "task:reopened-owned-fixture-task";
+const REOPEN_TASK_LIST_CALL: &str = "fixture-reopened-task-list";
 const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
 const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
@@ -70,6 +72,8 @@ struct BusyTurn {
     released: AtomicBool,
     received: Notify,
     idle_received: Notify,
+    reopened_task_list: Mutex<Option<Value>>,
+    reopened_task_list_requested: AtomicBool,
 }
 
 impl BusyTurn {
@@ -93,6 +97,21 @@ async fn response(
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
+    if let Some(output) = body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|item| {
+            (item["type"] == "function_call_output" && item["call_id"] == REOPEN_TASK_LIST_CALL)
+                .then(|| item["output"].clone())
+        })
+    {
+        *busy.reopened_task_list.lock().unwrap() = Some(output);
+    }
+    let list_reopened_task = user_text.iter().any(|text| text.contains(REOPEN_TASK))
+        && !busy
+            .reopened_task_list_requested
+            .swap(true, Ordering::SeqCst);
     let holding = user_text.contains(&BUSY_PROMPT);
     if user_text.iter().any(|text| {
         text.contains(IDLE_MESSAGE)
@@ -133,6 +152,15 @@ async fn response(
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut response = json!({"id": id, "object": "response", "model": "gpt-6-sol", "output": []});
     let item = match command {
+        _ if list_reopened_task => {
+            json!({
+                "type":"function_call",
+                "namespace":format!("mcp__{}", azami_mcp::MEMBER_SERVER_NAME),
+                "name":azami_mcp::TASK_LIST,
+                "call_id":REOPEN_TASK_LIST_CALL,
+                "arguments":"{}"
+            })
+        }
         Some(cmd) => json!({"type":"function_call", "name":"exec_command", "call_id":id,
             "arguments":json!({"cmd":cmd, "login":false, "yield_time_ms":1000}).to_string()}),
         None => json!({"type":"message", "role":"assistant", "id":id,
@@ -668,29 +696,39 @@ async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerE
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn owned_codex_terminal_round_trip() {
-    terminal_round_trip(None, false).await;
+    terminal_round_trip(None, false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn message_reaches_busy_owned_codex_terminal() {
-    terminal_round_trip(None, true).await;
+    terminal_round_trip(None, true, None).await;
 }
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and native binaries in AZAMI_TEST_CODEX and AZAMI_TEST_HERDR"]
 async fn dedicated_codex_terminal_receives_the_first_task() {
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_some() {
+        Some(azami_storage::PostgresDatabase::create().await.unwrap())
+    } else {
+        None
+    };
     terminal_round_trip(
         Some(PathBuf::from(
             std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
         )),
         false,
+        database.as_ref().map(azami_storage::PostgresDatabase::url),
     )
     .await;
 }
 
-async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
+async fn terminal_round_trip(
+    herdr_binary: Option<PathBuf>,
+    check_busy: bool,
+    postgres_url: Option<&str>,
+) {
     let codex =
         fs::canonicalize(std::env::var_os("AZAMI_TEST_CODEX").expect("native Codex binary"))
             .unwrap();
@@ -720,7 +758,10 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     let port = api.local_addr().unwrap().port();
     let health_port = health.local_addr().unwrap().port();
     let origin = format!("http://127.0.0.1:{port}");
-    let database_url = format!("sqlite://{}/ledger.db?mode=rwc", root.path().display());
+    let database_url = postgres_url.map_or_else(
+        || format!("sqlite://{}/ledger.db?mode=rwc", root.path().display()),
+        str::to_owned,
+    );
     let settings = root.path().join("server.toml");
     fs::write(&settings, format!("listen = '127.0.0.1:{port}'\nhealth_port = {health_port}\ndatabase_url = '{database_url}'\n")).unwrap();
     let settings = settings.to_str().unwrap();
@@ -1389,7 +1430,75 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             },
         )
         .await;
-        assert_eq!(user_input_turns(&sessions, REOPEN_MESSAGE).len(), 1);
+        let reopened_thread = user_input_turns(&sessions, REOPEN_MESSAGE);
+        assert_eq!(reopened_thread.len(), 1);
+
+        let next = fixture
+            .step(
+                &mut lead,
+                "REOPEN-TASK",
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    TEAM,
+                    "reviewer",
+                    "--summary",
+                    "Read the next Task after reopening",
+                    "--acceptance",
+                    "Find the Task in the reopened conversation",
+                    "--command-id",
+                    "reopened-owned-fixture-task",
+                ],
+                None,
+            )
+            .await;
+        assert_eq!(next["result"]["task_id"], REOPEN_TASK);
+        let next_inbox = until("MCP Task list in the reopened conversation", async || {
+            busy.reopened_task_list.lock().unwrap().clone()
+        })
+        .await;
+        let tasks = next_inbox
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| serde_json::from_str::<Value>(part["text"].as_str()?).ok())
+            .find_map(|reply| reply["tasks"].as_array().cloned())
+            .expect("MCP returns a Task list");
+        let [task] = tasks.as_slice() else {
+            panic!("expected exactly one open Task: {tasks:?}");
+        };
+        assert_eq!(task["task_id"], REOPEN_TASK);
+        assert_eq!(task["summary"], "Read the next Task after reopening");
+        let next_receipts = until("start Receipt for the reopened Task", async || {
+            let matching = receipts(&storage, &team_id)
+                .await
+                .into_iter()
+                .filter(|row| {
+                    matches!(
+                        &row.entry.event.transition,
+                        RunTransition::RecordDeliveryReceipt { delivery, .. }
+                            if delivery.0 == "delivery:reopened-owned-fixture-task"
+                    )
+                })
+                .collect::<Vec<_>>();
+            (!matching.is_empty()).then_some(matching)
+        })
+        .await;
+        let [receipt] = next_receipts.as_slice() else {
+            panic!("expected one Receipt for the reopened Task: {next_receipts:?}");
+        };
+        assert!(matches!(
+            &receipt.entry.event.transition,
+            RunTransition::RecordDeliveryReceipt { receipt, .. }
+                if receipt.stage == DeliveryReceiptStage::TurnStarted
+                    && receipt.source == DeliveryReceiptSource::OwnedProvider
+        ));
+        let next_turns = user_input_turns(&sessions, REOPEN_TASK);
+        assert_eq!(next_turns.len(), 1);
+        assert_eq!(next_turns[0].0, reopened_thread[0].0);
+        assert!(next_turns[0].1.is_some());
+        eprintln!("REOPEN-TASK: one input, one owned start Receipt, one Task in MCP");
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
