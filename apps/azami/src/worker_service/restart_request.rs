@@ -6,12 +6,12 @@ use azami_cli::ServiceFailure as Error;
 
 pub(super) const OWNED_RESTART_REQUEST: &str = "owned-restart-request";
 
-pub(super) async fn stop(
+pub(super) async fn stop<T>(
     state: &Path,
     uid: u32,
     pid: Option<u32>,
-    stop: impl AsyncFnOnce() -> Result<(), Error>,
-) -> Result<(), Error> {
+    stop: impl AsyncFnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
     if let Some(pid) = pid {
         let _ = write_request(state, uid, pid);
     }

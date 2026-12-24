@@ -25,6 +25,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{managed_worker::InstallOutcome, private_state::ExclusiveFileLock};
 
+#[cfg(target_os = "macos")]
+mod child_exit;
 mod fixture_manager;
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
@@ -163,6 +165,32 @@ trait Manager {
 
 struct Launchctl;
 
+fn wait_for_child(
+    child: &mut std::process::Child,
+    budget: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    let deadline = Instant::now() + budget;
+    #[cfg(target_os = "macos")]
+    let result = child_exit::wait(child, deadline);
+    #[cfg(not(target_os = "macos"))]
+    let result = (|| {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
 impl Launchctl {
     fn output(&self, args: &[String]) -> Result<(bool, i32, String), Error> {
         // A private temporary file prevents a full pipe from blocking wait, and
@@ -185,18 +213,13 @@ impl Launchctl {
         } else {
             Duration::from_secs(10)
         };
-        let deadline = Instant::now() + budget;
-        let status = loop {
-            match child.try_wait().map_err(|_| Error::OperationFailed)? {
-                Some(status) => break status,
-                None if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::ManagerUnavailable);
-                }
-                None => std::thread::sleep(Duration::from_millis(20)),
+        let status = wait_for_child(&mut child, budget).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                Error::ManagerUnavailable
+            } else {
+                Error::OperationFailed
             }
-        };
+        })?;
         use std::io::{Seek, SeekFrom};
         let mut output = output;
         output
@@ -713,8 +736,19 @@ async fn stop_process(
     budget: Duration,
 ) -> Result<(), Error> {
     let (_, job) = owned(paths, manager)?;
+    stop_owned_process(paths, manager, budget, job)
+        .await
+        .map(|_| ())
+}
+
+async fn stop_owned_process(
+    paths: &Paths,
+    manager: &impl Manager,
+    budget: Duration,
+    job: Option<Job>,
+) -> Result<Option<Job>, Error> {
     let Some(job) = job else {
-        return Ok(());
+        return Ok(None);
     };
     if job.pid.is_none() && job.state != "stopped" {
         return Err(Error::ManagerUnavailable);
@@ -733,13 +767,13 @@ async fn stop_process(
             if Instant::now() >= deadline {
                 return Err(Error::StopTimeout);
             }
-            if observed.is_none_or(|job| job.pid.is_none()) {
-                break;
+            if observed.as_ref().is_none_or(|job| job.pid.is_none()) {
+                return Ok(observed);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    Ok(())
+    Ok(Some(job))
 }
 
 async fn stop(paths: &Paths, manager: &impl Manager, budget: Duration) -> Result<(), Error> {
@@ -753,14 +787,15 @@ async fn stop(paths: &Paths, manager: &impl Manager, budget: Duration) -> Result
     Ok(())
 }
 
-async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+async fn start(paths: &Paths, manager: &impl Manager) -> Result<Option<(Manifest, Job)>, Error> {
     if paths.platform == Platform::Linux {
-        return systemd::start(paths, manager).await;
+        systemd::start(paths, manager).await?;
+        return Ok(None);
     }
     let (manifest, job) = owned(paths, manager)?;
     let manifest = manifest.ok_or(Error::ConfigurationInvalid)?;
-    if job.is_some() {
-        return Ok(());
+    if let Some(job) = job {
+        return Ok(Some((manifest, job)));
     }
     if receipt_running(&checked_service_receipt_socket(&manifest.plan, true)?)? {
         return Err(Error::ForegroundWorker);
@@ -772,17 +807,16 @@ async fn start(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     manager
         .action(&["bootstrap".into(), paths.domain(), string(&paths.plist)?])
         .map_err(|_| Error::StartFailed)?;
-    wait_started(paths, manager).await
+    wait_started(paths, manager).await.map(Some)
 }
 
-async fn wait_started(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+async fn wait_started(paths: &Paths, manager: &impl Manager) -> Result<(Manifest, Job), Error> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if owned(paths, manager)?
-            .1
-            .is_some_and(|job| job.pid.is_some())
+        if let (Some(manifest), Some(job)) = owned(paths, manager)?
+            && job.pid.is_some()
         {
-            return Ok(());
+            return Ok((manifest, job));
         }
         if Instant::now() >= deadline {
             return Err(Error::StartFailed);
@@ -927,7 +961,7 @@ async fn finish_update(
     let started = if paths.platform == Platform::Linux {
         systemd::start_updated(paths, manager).await
     } else {
-        start(paths, manager).await
+        start(paths, manager).await.map(|_| ())
     };
     started.map_err(|error| match error {
         Error::StartFailed => Error::AdapterStartFailed,
@@ -942,7 +976,7 @@ async fn restore_update(
 ) -> Result<(), Error> {
     let (_, mut job) = validate_update(paths, manager, update)?;
     if job.as_ref().is_some_and(|job| job.pid.is_some()) {
-        stop_for_restart(paths, manager, job.as_ref(), RestartDefinition::Replace).await?;
+        stop_for_restart(paths, manager, job.as_ref()).await?;
         (_, job) = validate_update(paths, manager, update)?;
     }
     replace_update_definition(
@@ -1224,7 +1258,8 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
         desired
     };
     if desired == saved.plan {
-        return restart(paths, manager).await;
+        // No manager action has intervened since the ownership check.
+        return restart_owned(paths, manager, &saved, job).await;
     }
     if !paths.plist.exists() {
         return Err(Error::ConfigurationInvalid);
@@ -1234,7 +1269,7 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
     if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&receipt)? {
         return Err(Error::ForegroundWorker);
     }
-    stop_for_restart(paths, manager, job.as_ref(), RestartDefinition::Replace).await?;
+    stop_for_restart(paths, manager, job.as_ref()).await?;
     if receipt_running(&receipt)? {
         return Err(Error::ForegroundWorker);
     }
@@ -1258,29 +1293,19 @@ async fn preflight_adapter_restart(paths: &Paths, plan: &Plan) -> Result<(), Err
     verify_install_provider(paths, plan, true, None).await
 }
 
-#[derive(Clone, Copy)]
-enum RestartDefinition {
-    Keep,
-    Replace,
-}
-
 async fn stop_for_restart(
     paths: &Paths,
     manager: &impl Manager,
     job: Option<&Job>,
-    definition: RestartDefinition,
 ) -> Result<(), Error> {
     restart_request::stop(
         &paths.state,
         paths.uid,
         job.and_then(|job| job.pid),
-        async || match (paths.platform, definition) {
-            (Platform::Linux, _) if job.is_some() => systemd::stop(paths, manager).await,
-            (Platform::Linux, _) => Ok(()),
-            (Platform::Mac, RestartDefinition::Keep) => {
-                stop_process(paths, manager, STOP_BUDGET).await
-            }
-            (Platform::Mac, RestartDefinition::Replace) => stop(paths, manager, STOP_BUDGET).await,
+        async || match paths.platform {
+            Platform::Linux if job.is_some() => systemd::stop(paths, manager).await,
+            Platform::Linux => Ok(()),
+            Platform::Mac => stop(paths, manager, STOP_BUDGET).await,
         },
     )
     .await
@@ -1292,6 +1317,18 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     }
     let (saved, job) = owned(paths, manager)?;
     let saved = saved.ok_or(Error::ConfigurationInvalid)?;
+    restart_owned(paths, manager, &saved, job).await
+}
+
+async fn restart_owned(
+    paths: &Paths,
+    manager: &impl Manager,
+    saved: &Manifest,
+    job: Option<Job>,
+) -> Result<(), Error> {
+    if paths.platform == Platform::Linux {
+        return systemd::restart(paths, manager).await;
+    }
     if !paths.plist.exists() {
         return Err(Error::ConfigurationInvalid);
     }
@@ -1301,17 +1338,22 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
-    stop_for_restart(paths, manager, job.as_ref(), RestartDefinition::Keep).await?;
+    let pid = job.as_ref().and_then(|job| job.pid);
+    let stopped = restart_request::stop(&paths.state, paths.uid, pid, async || {
+        stop_owned_process(paths, manager, STOP_BUDGET, job).await
+    })
+    .await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
-    if manager.inspect(paths)?.is_some() {
+    // The stop loop has already checked ownership and confirmed there is no PID.
+    if stopped.is_some() {
         manager
             .action(&["kickstart".into(), paths.target()])
             .map_err(|_| Error::StartFailed)?;
-        wait_started(paths, manager).await
+        wait_started(paths, manager).await.map(|_| ())
     } else {
-        start(paths, manager).await
+        start(paths, manager).await.map(|_| ())
     }
 }
 
@@ -1802,6 +1844,16 @@ async fn describe_registration(
     } else {
         owned(paths, manager)?
     };
+    describe_observed_registration(paths, manager, view, (manifest, job), update.as_ref()).await
+}
+
+async fn describe_observed_registration(
+    paths: &Paths,
+    manager: &impl Manager,
+    view: RegistrationView,
+    (manifest, job): (Option<Manifest>, Option<Job>),
+    update: Option<&AdapterUpdate>,
+) -> Result<Status, Error> {
     let linger = if paths.platform == Platform::Linux {
         manager.linger(paths)?
     } else {
@@ -1830,9 +1882,7 @@ async fn describe_registration(
         None
     };
     let (adapter_settings, adapter_enabled) = manifest.as_ref().map_or((None, false), |manifest| {
-        let reference = update
-            .as_ref()
-            .map_or(&manifest.plan, |update| &update.previous.plan);
+        let reference = update.map_or(&manifest.plan, |update| &update.previous.plan);
         let Ok((desired, enabled)) = approved_plan(paths, reference) else {
             return (Some(AdapterSettings::Pending), false);
         };
@@ -2081,19 +2131,10 @@ fn executable_build(executable: &Path, path: &str) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let success = loop {
-        match child.try_wait().ok()? {
-            Some(status) => break status.success(),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
-    if !success {
+    if !wait_for_child(&mut child, Duration::from_secs(2))
+        .ok()?
+        .success()
+    {
         return None;
     }
     use std::io::{Seek, SeekFrom};
@@ -2321,7 +2362,7 @@ pub(super) async fn stop_for_plugin_uninstall() -> Result<PausedPluginWorker, Fa
     .map_err(Failure::Service)?;
     let restart = job.as_ref().is_some_and(|job| job.pid.is_some());
     if restart {
-        stop_for_restart(&paths, &manager, job.as_ref(), RestartDefinition::Replace)
+        stop_for_restart(&paths, &manager, job.as_ref())
             .await
             .map_err(Failure::Service)?;
     }
@@ -2561,7 +2602,20 @@ async fn apply_action(
             if needs_registration {
                 let definition_plan = saved.as_ref().map_or(&plan, |manifest| &manifest.plan);
                 prepare_files(paths, definition_plan).map_err(Failure::Service)?;
-                start(paths, manager).await.map_err(Failure::Service)?;
+                if let Some((manifest, job)) =
+                    start(paths, manager).await.map_err(Failure::Service)?
+                {
+                    // Use the owned job already checked after bootstrap.
+                    return describe_observed_registration(
+                        paths,
+                        manager,
+                        RegistrationView::Action,
+                        (Some(manifest), Some(job)),
+                        None,
+                    )
+                    .await
+                    .map_err(Failure::Service);
+                }
             } else {
                 let outcome = if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
                     let socket =
