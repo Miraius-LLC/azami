@@ -24,7 +24,7 @@ SHALL continue to require the reviewed seating revision.
 
 - **WHEN** a Role move preserves the Member's binding
 - **THEN** the same writer records the unique window observed for that binding when available
-- **AND** a conflicting observation prevents restoring an older window ID
+- **AND** when the window ID is absent or ambiguous, the placement remains without a window ID until delivery can verify a unique observation
 
 #### Scenario: The same seating plan vacates a conflicting seat
 

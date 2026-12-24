@@ -3173,7 +3173,10 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
 
 #[tokio::test]
 async fn member_add_rejects_a_second_seat_in_the_same_live_window() {
-    Fixture::sqlite(check_member_add_window_conflict).await;
+    Fixture::sqlite(async |fixture| {
+        check_member_add_window_conflict(fixture, ReseatWindow::Unique).await
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -3182,11 +3185,56 @@ async fn postgres_member_add_rejects_a_second_seat_in_the_same_live_window() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     Fixture::with_database(database.url())
         .await
-        .run(check_member_add_window_conflict)
+        .run(async |fixture| check_member_add_window_conflict(fixture, ReseatWindow::Unique).await)
         .await;
 }
 
-async fn check_member_add_window_conflict(fixture: &mut Fixture) {
+#[tokio::test]
+async fn reseat_waits_for_a_missing_window_id() {
+    Fixture::sqlite(async |fixture| {
+        check_member_add_window_conflict(fixture, ReseatWindow::Missing).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reseat_waits_for_a_unique_window_id() {
+    Fixture::sqlite(async |fixture| {
+        check_member_add_window_conflict(fixture, ReseatWindow::Duplicate).await
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_reseat_waits_for_a_missing_window_id() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| check_member_add_window_conflict(fixture, ReseatWindow::Missing).await)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_reseat_waits_for_a_unique_window_id() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| {
+            check_member_add_window_conflict(fixture, ReseatWindow::Duplicate).await
+        })
+        .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReseatWindow {
+    Unique,
+    Missing,
+    Duplicate,
+}
+
+async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: ReseatWindow) {
     use azami_formation::Run;
     use azami_protocol::azami::v1::{SeatReseat, SeatingWindowOccupied, seating_change::Action};
     use azami_protocol::{
@@ -3195,7 +3243,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
         },
     };
-    use futures_util::StreamExt as _;
+    use futures_util::{FutureExt as _, StreamExt as _};
     let transport = &fixture.transport;
     transport.connections.connect(
         "node",
@@ -3287,13 +3335,20 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
             pane("spare-pane", "other-window", "spare-session"),
         ];
         if sequence == 2 {
+            match scenario {
+                ReseatWindow::Unique => {}
+                ReseatWindow::Missing => panes[1].window_id = None,
+                ReseatWindow::Duplicate => {
+                    panes.push(pane("duplicate-pane", window, "alias-session"))
+                }
+            }
             panes.push(pane(
                 "old-pane",
                 "original-window",
                 "unrelated-conversation",
             ));
         }
-        if sequence == 3 {
+        if sequence == 3 && scenario == ReseatWindow::Unique {
             panes.push(pane("alias-pane", window, "alias-session"));
         }
         fixture
@@ -3412,6 +3467,23 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
     )
     .await;
     let delivery_id = format!("delivery:{}", receipt.message_id);
+    if scenario != ReseatWindow::Unique {
+        transport.push_direct_node("node", None).await;
+        while let Some(Some(delivery)) = deliveries.next().now_or_never() {
+            let delivery = delivery.unwrap();
+            assert_ne!(
+                delivery.delivery_id, delivery_id,
+                "Message offered to {}",
+                delivery.pane_id
+            );
+        }
+        let seats = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert_eq!(
+            seats[&original.0].2, None,
+            "uncertain window ID was written to the placement"
+        );
+        observe(3, "same-window", "old-conversation").await;
+    }
     let offer = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while let Some(delivery) = deliveries.next().await {
             let delivery = delivery.unwrap();
@@ -3449,6 +3521,9 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture) {
         .unwrap()
         .error_for_status()
         .unwrap();
+    if scenario != ReseatWindow::Unique {
+        return;
+    }
     observe(3, "same-window", "new-conversation").await;
     let fresh_revision =
         crate::run_commands::seating_revision_token(&project().await.seating_revision(&[]));

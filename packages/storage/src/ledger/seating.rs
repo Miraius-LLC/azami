@@ -278,52 +278,30 @@ pub(super) async fn validate_seating(
         ) {
             continue;
         }
-        if let Some(run) = current
-            && occupied.is_none()
-            && (observed.is_some() || matches!(change, SeatingChange::Reseat { .. }))
-        {
-            occupied = Some(
-                super::enrolled_seats::current_team_seats(&mut transaction.0, run.id()).await?,
-            );
-        }
-        let seats = occupied.as_deref().unwrap_or_default();
-        if let (SeatingChange::Add { .. }, Some(run), Some(window)) = (change, current, &observed)
-            && let Some(seat) = seats.iter().find(|seat| {
+        let Some(window) = observed else {
+            continue;
+        };
+        if let (SeatingChange::Add { .. }, Some(run)) = (change, current) {
+            if occupied.is_none() {
+                occupied = Some(
+                    super::enrolled_seats::current_team_seats(&mut transaction.0, run.id()).await?,
+                );
+            }
+            if let Some(seat) = occupied.as_deref().unwrap_or_default().iter().find(|seat| {
                 seat.member_id != member.0
                     && !removed.contains(seat.member_id.as_str())
                     && seat.node_id == binding.node_id
                     && seat.pane_id == binding.pane_id
                     && seat.window_id.as_deref() == Some(window.id.as_str())
-            })
-        {
-            return Err(LedgerError::SeatingWindowOccupied {
-                member: seat.member_id.clone(),
-                team: run.id().clone(),
-            });
+            }) {
+                return Err(LedgerError::SeatingWindowOccupied {
+                    member: seat.member_id.clone(),
+                    team: run.id().clone(),
+                });
+            }
         }
-        // A Role move preserves the binding, but the observed window ID can change.
-        let previous = if matches!(change, SeatingChange::Reseat { .. }) {
-            seats
-                .iter()
-                .find(|seat| {
-                    seat.member_id == member.0
-                        && seat.node_id == binding.node_id
-                        && seat.pane_id == binding.pane_id
-                        && seat.session_id == binding.session_id
-                })
-                .and_then(|seat| seat.window_id.clone())
-        } else {
-            None
-        };
-        let window = match observed {
-            Some(window) if window.unique => Some(window.id),
-            Some(window) => previous.filter(|previous| *previous == window.id),
-            None => previous,
-        };
-        if !binding.awaiting_session()
-            && let Some(window) = window
-        {
-            seating_windows.insert(entry.event_id.clone(), window);
+        if window.unique && !binding.awaiting_session() {
+            seating_windows.insert(entry.event_id.clone(), window.id);
         }
     }
     Ok(seating_windows)
