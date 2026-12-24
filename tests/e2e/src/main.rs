@@ -1,6 +1,15 @@
 use std::{env, process::ExitCode};
 
-const SCENARIOS: &[&str] = &["team/create"];
+const SCENARIOS: &[&str] = &[
+    "team/create",
+    "task/cancel",
+    "task/close",
+    "task/create",
+    "task/list",
+    "task/read",
+    "task/wait",
+    "task/write",
+];
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
@@ -12,22 +21,22 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    if selection
+    let selection = selection
         .as_deref()
-        .is_some_and(|value| value != SCENARIOS[0])
-        || args.next().is_some()
-    {
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(SCENARIOS[0]);
+    if !SCENARIOS.contains(&selection) || args.next().is_some() {
         eprintln!("Unknown ordinary-terminal scenario.");
         return ExitCode::FAILURE;
     }
-    run(binary.as_deref().map(std::path::Path::new))
+    run(binary.as_deref().map(std::path::Path::new), selection)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run(binary: Option<&std::path::Path>) -> ExitCode {
+fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
     use azami_e2e::{
         providers,
-        scenarios::team::create::seating_and_messages,
+        scenarios::{task, team::create::seating_and_messages},
         world::{AgentMode, World},
     };
     let result = tokio::runtime::Builder::new_current_thread()
@@ -42,7 +51,7 @@ fn run(binary: Option<&std::path::Path>) -> ExitCode {
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
                 if available.len() < 2 {
-                    println!("SKIP team/create: requires two registered {mode:?} agents.");
+                    println!("SKIP {selection}: requires two registered {mode:?} agents.");
                     return Ok(ExitCode::from(77));
                 }
                 for (index, provider_a) in available.iter().enumerate() {
@@ -60,7 +69,11 @@ fn run(binary: Option<&std::path::Path>) -> ExitCode {
                         let mut b = provider_b.start(&world, "b").await?;
                         world.start_worker().await?;
                         a.await_targets(2).await?;
-                        seating_and_messages(&mut a, &mut b).await?;
+                        if selection == "team/create" {
+                            seating_and_messages(&mut a, &mut b).await?;
+                        } else {
+                            task::run(selection, &world, provider_a, &mut a, &mut b).await?;
+                        }
                         a.stop().await?;
                         b.stop().await?;
                         world.finish().await?;
@@ -72,14 +85,14 @@ fn run(binary: Option<&std::path::Path>) -> ExitCode {
     match result {
         Ok(status) => status,
         Err(error) => {
-            eprintln!("team/create: {error}");
+            eprintln!("{selection}: {error}");
             ExitCode::FAILURE
         }
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn run(_: Option<&std::path::Path>) -> ExitCode {
-    println!("SKIP team/create: the harness requires Unix controlling terminals.");
+fn run(_: Option<&std::path::Path>, selection: &str) -> ExitCode {
+    println!("SKIP {selection}: the scenario runner has no Windows launch path yet.");
     ExitCode::from(77)
 }

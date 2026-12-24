@@ -17,7 +17,9 @@ pub(super) const PROVIDER: Provider = Provider {
     id: "claude-code",
     name: "Claude Code",
     substitute: "claude",
-    launch: |world, name, environment| Box::pin(start(world, name, environment)),
+    launch: |world, name, environment, launcher| {
+        Box::pin(start(world, name, environment, launcher))
+    },
     real: None,
     peer,
     task_prompt: None,
@@ -78,9 +80,14 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
     }
 }
 
-use crate::{Member, Result, World};
+use crate::{Member, Result, World, world::TerminalLauncher};
 
-pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> Result<Member> {
+pub async fn start(
+    world: &World,
+    name: &str,
+    environment: &[(&str, &str)],
+    launcher: Option<&TerminalLauncher<'_>>,
+) -> Result<Member> {
     let session = uuid::Uuid::new_v4().to_string();
     let socket = world.root().join(name).join("claude.sock");
     let socket = socket.to_str().ok_or_else(invalid)?;
@@ -95,6 +102,7 @@ pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> R
             &world.root().join("bin").join(PROVIDER.substitute),
             &["claude-peer"],
             &environment,
+            launcher,
         )
         .await
         .map(|member| member.with_identity("claude-code", session))

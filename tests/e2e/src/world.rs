@@ -1,7 +1,10 @@
 use std::{
-    fs, io,
+    fs,
+    future::Future,
+    io,
     net::TcpListener,
     path::{Path, PathBuf},
+    pin::Pin,
     process::Stdio,
     time::Duration,
 };
@@ -18,7 +21,9 @@ use tokio::{
 #[path = "../../support/pty.rs"]
 mod pty;
 
-pub use crate::Result;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type TerminalLauncher<'a> =
+    dyn Fn(Command) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentMode {
@@ -353,6 +358,7 @@ impl World {
         executable: &Path,
         args: &[&str],
         env: &[(&str, &str)],
+        launcher: Option<&TerminalLauncher<'_>>,
     ) -> Result<Member> {
         let directory = self.root().join(name);
         fs::create_dir(&directory)?;
@@ -360,7 +366,12 @@ impl World {
         let input = UnixListener::bind(directory.join("input.sock"))?;
         let transcript = directory.join("conversation.jsonl");
         let readiness = UnixListener::bind(&control)?;
-        let (mut command, master) = self.terminal(executable)?;
+        let (mut command, master) = if launcher.is_some() {
+            (self.command(executable)?, None)
+        } else {
+            let (command, master) = self.terminal(executable)?;
+            (command, Some(master))
+        };
         command
             .args(args)
             .envs(env.iter().copied())
@@ -373,13 +384,22 @@ impl World {
         if std::env::var("AZAMI_E2E_DROP_INPUT").as_deref() == Ok(name) {
             command.env("AZAMI_E2E_DROP_INPUT", "1");
         }
-        let mut child = command.spawn()?;
-        let stream = timeout_at(self.deadline, async {
-            tokio::select! {
-                result = readiness.accept() => result.map(|(stream, _)| stream),
-                status = child.wait() => Err(io::Error::other(format!(
-                    "{name} exited before opening its CLI: {}", status?
-                ))),
+        let (child, stream) = timeout_at(self.deadline, async {
+            if let Some(launcher) = launcher {
+                launcher(command).await?;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
+                    None,
+                    readiness.accept().await?.0,
+                ))
+            } else {
+                let mut child = command.spawn()?;
+                let stream = tokio::select! {
+                    result = readiness.accept() => result?.0,
+                    status = child.wait() => return Err(io::Error::other(format!(
+                        "{name} exited before opening its CLI: {}", status?
+                    )).into()),
+                };
+                Ok((Some(child), stream))
             }
         })
         .await
@@ -683,8 +703,8 @@ pub struct Member {
     provider: Option<&'static str>,
     session_id: Option<String>,
     pub pid: u32,
-    child: Child,
-    _terminal: fs::File,
+    child: Option<Child>,
+    _terminal: Option<fs::File>,
     cli: BufReader<UnixStream>,
     input: UnixListener,
     transcript: PathBuf,
@@ -784,17 +804,27 @@ impl Member {
     }
 
     pub async fn conversation_shows_once(&self, body: &str) -> Result<()> {
+        self.await_input(|| self.check_input_count(body), body)
+            .await
+    }
+
+    /// Wait for a whole one-line payload, including within a formatted input.
+    pub async fn await_input_line(&self, body: &str) -> Result<()> {
+        self.await_input(|| self.has_input_line(body), body).await
+    }
+
+    async fn await_input(&self, matches: impl Fn() -> Result<bool>, body: &str) -> Result<()> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
         timeout_at(deadline, async {
             loop {
-                if self.check_input_count(body)? {
+                if matches()? {
                     return Ok(());
                 }
                 self.input.accept().await?;
             }
         })
         .await
-        .map_err(|_| io::Error::other("recorded Message did not reach the conversation"))?
+        .map_err(|_| io::Error::other(format!("input {body:?} did not reach the conversation")))?
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
@@ -812,7 +842,12 @@ impl Member {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
         };
-        let count = transcript
+        // The peer may still be appending the last record. Its newline
+        // and the input event follow the complete JSON payload.
+        let Some((complete, _)) = transcript.rsplit_once('\n') else {
+            return Ok(false);
+        };
+        let count = complete
             .lines()
             .map(serde_json::from_str::<String>)
             .collect::<serde_json::Result<Vec<_>>>()?
@@ -827,7 +862,9 @@ impl Member {
     }
 
     pub async fn stop(mut self) -> Result<()> {
-        self.child.kill().await?;
+        if let Some(mut child) = self.child.take() {
+            child.kill().await?;
+        }
         Ok(())
     }
 }

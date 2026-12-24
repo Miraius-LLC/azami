@@ -19,7 +19,9 @@ pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
     name: "Codex",
     substitute: "codex",
-    launch: |world, name, environment| Box::pin(start(world, name, environment)),
+    launch: |world, name, environment, launcher| {
+        Box::pin(start(world, name, environment, launcher))
+    },
     real: None,
     peer,
     task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
@@ -120,9 +122,14 @@ async fn respond(
     Ok(())
 }
 
-use crate::{Member, Result, World};
+use crate::{Member, Result, World, world::TerminalLauncher};
 
-pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> Result<Member> {
+pub async fn start(
+    world: &World,
+    name: &str,
+    environment: &[(&str, &str)],
+    launcher: Option<&TerminalLauncher<'_>>,
+) -> Result<Member> {
     let session = uuid::Uuid::new_v4().to_string();
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
@@ -132,6 +139,7 @@ pub async fn start(world: &World, name: &str, environment: &[(&str, &str)]) -> R
             &world.root().join("bin/azami"),
             &["agent", "create", "codex", "--", "resume", &session],
             &environment,
+            launcher,
         )
         .await
         .map(|member| member.with_identity("codex", session))

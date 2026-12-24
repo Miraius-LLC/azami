@@ -2,6 +2,7 @@ use std::{
     io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
+    time::Instant,
 };
 
 use serde::Deserialize;
@@ -129,6 +130,7 @@ fn cargo() -> Command {
 }
 
 fn check(options: &Options) -> io::Result<bool> {
+    let started = Instant::now();
     let selector = options.selector.as_deref();
     if selector == Some("--help") {
         println!("{USAGE}");
@@ -237,6 +239,7 @@ fn check(options: &Options) -> io::Result<bool> {
         options.agents
     );
     let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+    let running = Instant::now();
     for (suite, name) in selected {
         let context = format!(
             "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
@@ -247,22 +250,24 @@ fn check(options: &Options) -> io::Result<bool> {
             std::env::consts::ARCH,
         );
         println!("RUN {context}");
+        let scene = Instant::now();
         let output = suite.command(&azami, &name, options).output();
+        let seconds = scene.elapsed().as_secs_f64();
         if let Ok(output) = &output {
             io::stdout().write_all(&output.stdout)?;
             io::stderr().write_all(&output.stderr)?;
         }
         match output {
             Ok(output) if output.status.success() => {
-                println!("PASS {context}");
+                println!("PASS {context} | {seconds:.3} s");
                 passed += 1;
             }
             Ok(output) if output.status.code() == Some(77) => {
-                println!("SKIP {context}");
+                println!("SKIP {context} | {seconds:.3} s");
                 skipped += 1;
             }
             outcome => {
-                eprintln!("FAIL {context}");
+                eprintln!("FAIL {context} | {seconds:.3} s");
                 if let Ok(output) = outcome {
                     let log = tempfile::Builder::new()
                         .prefix("azami-e2e-failed-")
@@ -297,7 +302,11 @@ fn check(options: &Options) -> io::Result<bool> {
             }
         }
     }
-    println!("{passed} passed, {failed} failed, {skipped} skipped.");
+    println!(
+        "{passed} passed, {failed} failed, {skipped} skipped | scenes {:.3} s | total {:.3} s.",
+        running.elapsed().as_secs_f64(),
+        started.elapsed().as_secs_f64()
+    );
     Ok(passed != 0 && failed == 0 && !discovery_failed)
 }
 

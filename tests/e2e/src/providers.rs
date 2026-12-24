@@ -1,12 +1,20 @@
 use std::{ffi::OsString, future::Future, io, path::Path, pin::Pin};
 
-use crate::{Member, Result, World, world::AgentMode};
+use crate::{
+    Member, Result, World,
+    world::{AgentMode, TerminalLauncher},
+};
 
 pub mod claude;
 pub mod codex;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
-type Launch = for<'a> fn(&'a World, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;
+type Launch = for<'a> fn(
+    &'a World,
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    Option<&'a TerminalLauncher<'a>>,
+) -> LaunchResult<'a>;
 type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 
 pub struct Provider {
@@ -33,7 +41,23 @@ impl Provider {
         let launch = self
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
-        launch(world, name, environment).await
+        launch(world, name, environment, None).await
+    }
+
+    pub async fn start_in<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
+        launch(world, name, &[], Some(launcher)).await
+    }
+
+    pub fn terminal_agent(&self) -> &'static str {
+        self.substitute
     }
 
     fn launcher(&self, mode: AgentMode) -> Option<Launch> {
