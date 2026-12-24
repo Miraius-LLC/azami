@@ -12,10 +12,11 @@ use crate::{
     real::{Control, LocalModel, TerminalConversation, sandbox, terminal::Launch},
 };
 
-pub async fn start_claude(
+async fn start_claude(
     world: &World,
     name: &str,
     executable: &Path,
+    seed: bool,
 ) -> Result<TerminalConversation> {
     let executable = executable.canonicalize()?;
     let root = world.root().canonicalize()?;
@@ -52,8 +53,11 @@ pub async fn start_claude(
         model.address,
         &hook,
         control.tool(),
+        &format!("'{}' claude-stop", world.peer.display()),
     )?;
-    command.arg("Prepare the disposable conversation.");
+    if seed {
+        command.arg("Prepare the disposable conversation.");
+    }
     let registration = profile.join("sessions");
     let socket = profile.join("message.sock");
     let submit = Box::new(move |prompt| {
@@ -73,6 +77,7 @@ pub async fn start_claude(
         control,
         deadline: world.deadline,
         submit: Some(submit),
+        turn_finished: claude::turn_finished,
     })
     .await
 }
@@ -102,4 +107,39 @@ async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<
         .write_all(format!("{frame}\n").as_bytes())
         .await?;
     Ok(())
+}
+
+pub(super) fn launch<'a>(
+    world: &'a World,
+    name: &'a str,
+    environment: &'a [(&'a str, &'a str)],
+    terminal: Option<crate::world::LaunchTerminal<'a>>,
+    session: Option<&'a str>,
+) -> crate::providers::LaunchResult<'a> {
+    Box::pin(async move {
+        if terminal.is_some() || session.is_some() || !environment.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "real Claude needs an ordinary, fresh terminal",
+            )
+            .into());
+        }
+        let executable = super::PROVIDER.real_executable()?;
+        let window = start_claude(world, name, &executable, true).await?;
+        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+    })
+}
+
+pub(super) fn launch_unprompted<'a>(
+    world: &'a World,
+    name: &'a str,
+    _: &'a [(&'a str, &'a str)],
+    _: Option<crate::world::LaunchTerminal<'a>>,
+    _: Option<&'a str>,
+) -> crate::providers::LaunchResult<'a> {
+    Box::pin(async move {
+        let executable = super::PROVIDER.real_executable()?;
+        let window = start_claude(world, name, &executable, false).await?;
+        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+    })
 }

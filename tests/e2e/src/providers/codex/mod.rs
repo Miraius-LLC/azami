@@ -26,7 +26,10 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },
-    real: None,
+    real: Some(ordinary::launch),
+    real_executable_override: "AZAMI_TEST_CODEX",
+    stage_real: Some(ordinary::stage_codex),
+    real_unprompted: ordinary::launch,
     peer,
     task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
     held_launch: Some(|world, name, prefix| {

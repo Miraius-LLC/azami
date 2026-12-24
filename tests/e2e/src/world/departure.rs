@@ -218,7 +218,7 @@ pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &
     .map_err(|_| io::Error::other("departed terminal remained ready"))?
 }
 
-fn target_rows(response: &Value) -> Result<&[Value]> {
+pub(crate) fn target_rows(response: &Value) -> Result<&[Value]> {
     let result = &response["result"];
     result["targets"]
         .as_array()

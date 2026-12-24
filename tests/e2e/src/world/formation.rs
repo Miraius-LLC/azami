@@ -35,6 +35,15 @@ impl SeatedTeam {
         let reviewer_target = ready_target(world, reviewer).await?;
         let verifier_target = ready_target(world, verifier).await?;
         let id = starts_team(lead, name).await?;
+        Self::add_members(lead, id, &reviewer_target, &verifier_target).await
+    }
+
+    pub(crate) async fn add_members(
+        lead: &mut Member,
+        id: String,
+        reviewer_target: &str,
+        verifier_target: &str,
+    ) -> Result<Self> {
         let reviewer_entry = format!("reviewer@{reviewer_target}");
         let verifier_entry = format!("verifier@{verifier_target}");
         let response = lead

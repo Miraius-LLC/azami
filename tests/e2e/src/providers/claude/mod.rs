@@ -24,7 +24,10 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },
-    real: None,
+    real: Some(ordinary::launch),
+    real_executable_override: "AZAMI_TEST_CLAUDE",
+    stage_real: None,
+    real_unprompted: ordinary::launch_unprompted,
     peer,
     task_prompt: None,
     held_launch: None,
@@ -36,7 +39,11 @@ pub(super) const PROVIDER: Provider = Provider {
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
-    (args.first()?.as_os_str() == "claude-peer").then(|| Box::pin(serve()) as PeerResult<'_>)
+    match args.first()?.to_str()? {
+        "claude-peer" => Some(Box::pin(serve())),
+        "claude-stop" => Some(Box::pin(async { real::record_stop() })),
+        _ => None,
+    }
 }
 
 #[path = "../../../../support/claude_peer.rs"]

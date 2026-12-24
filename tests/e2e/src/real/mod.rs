@@ -134,15 +134,16 @@ impl ModelState {
             } else {
                 None
             };
-            let marker = user_text
-                .iter()
-                .flat_map(|text| text.lines())
-                .find(|line| state.commands.contains_key(*line));
+            let marker = state
+                .commands
+                .keys()
+                .find(|marker| user_text.iter().any(|text| text.contains(marker.as_str())))
+                .cloned();
             let command = marker.and_then(|marker| {
                 state
                     .commands
-                    .remove(marker)
-                    .map(|command| (marker.to_owned(), command))
+                    .remove(&marker)
+                    .map(|command| (marker, command))
             });
             (hold, command)
         };

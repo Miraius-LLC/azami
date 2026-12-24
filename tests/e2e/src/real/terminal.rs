@@ -38,6 +38,7 @@ pub(crate) struct Launch<'a> {
     pub control: Control,
     pub deadline: Instant,
     pub submit: Option<Box<Submit<'static>>>,
+    pub turn_finished: super::conversation::TurnFinished,
 }
 
 impl TerminalConversation {
@@ -53,6 +54,7 @@ impl TerminalConversation {
             control,
             deadline,
             submit,
+            turn_finished,
         } = launch;
         tcsetwinsize(
             &terminal,
@@ -83,13 +85,18 @@ impl TerminalConversation {
                 })
             })
         });
-        let conversation = RealConversation::new(profile, inputs, model, control, submit, deadline);
+        let conversation = RealConversation::new(profile, inputs, model, control, submit, deadline)
+            .with_turn_completion(turn_finished);
         Ok(Self {
             conversation,
             model: state,
             child,
             output,
         })
+    }
+
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.id()
     }
 
     pub async fn stop(mut self) -> Result<()> {
