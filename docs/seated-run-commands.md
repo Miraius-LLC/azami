@@ -19,9 +19,9 @@ Replace example IDs and labels with your verified selections. In Member mode,
 create inherits the source Team's owner and requires the same Formation. It
 returns the new `team_id` separately from `source_team_id`. Existing Tasks and
 seats remain in the source Team. `team create` takes the new Team name as its
-first argument. Use `--team` to select the source by name or ID. An Operator
-bootstraps with `--operator` and supplies the name, Formation, and initial
-seating plan.
+first argument. Use `--team` to select the source by name or ID. To create
+an initial Team, run `azami team create NAME` from a verified window on a
+registered Node. Add colleagues from the coordinator seat.
 
 ## Add colleagues to vacant Roles
 
@@ -88,7 +88,7 @@ can arrive and start work unexpectedly.
   conversation Claude Code has selected.
 - **For Team-wide Delivery and Receipts**, run `azami team show TEAM`
   from the coordinator's seat. The owning Operator can use
-  `azami team show TEAM --operator`. Input may have arrived even if
+  `azami team show TEAM`. Input may have arrived even if
   there is no Receipt. Check the original Task's state with the coordinator.
   While acceptance is uncertain, avoid resending input or repeating work.
 
@@ -172,9 +172,21 @@ From the destination's registered window, run:
 azami member move leader --team 'run:example'
 ```
 
-Use the coordinator's Member ID and the immutable Team ID. Azami requires
-a current observation that establishes the old session has ended. If the
-old Node is unreachable, recovery waits for evidence of its session ending.
+Use the coordinator's Member ID and the immutable Team ID. Azami can move
+the seat when a current observation establishes that the old conversation
+ended.
+
+If the old machine was lost permanently:
+
+1. On the Server host, run `azami server node delete OLD-NODE` with the
+   immutable Node ID. This revokes the old machine's credential.
+2. In a verified window on another registered Node, run
+   `azami member move COORDINATOR --team TEAM-ID`. The Server checks the
+   old Node's explicit revocation in the transaction that moves the seat.
+   A disconnected Node or a missing observation alone is insufficient.
+3. As the restored coordinator, close reported Tasks with
+   `azami task close TASK --team TEAM-ID`. Finish or cancel other work and
+   resolve admitted inputs before running `azami team close TEAM-ID`.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to
 unexpired private Messages. If the result is uncertain, run the same command
@@ -187,10 +199,7 @@ azami team close 'run:example' --command-id close-team-1
 ```
 
 The target is required even with one seat. All Tasks must be terminal and input
-uncertainty resolved. For Operator use, add `--operator` and explicit scoped
-targets; missing Member authority never selects an available Operator token.
-Input abandonment is Operator-only and documented under
-[CLI recovery](conventions/cli.md#failure-codes-and-recovery).
+uncertainty resolved. Run it from the verified coordinator seat.
 
 After an uncertain write, inspect the selected Team and keep the command ID,
 content, authority and ordered selections unchanged. Do not blindly create a

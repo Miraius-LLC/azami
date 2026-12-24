@@ -16,14 +16,13 @@ use azami_protocol::azami::v1::{
     ApplySeatingPlanRequest, ApplySeatingPlanResponse, CancelAssignmentRequest,
     CancelAssignmentResponse, CloseAssignmentRequest, CloseAssignmentResponse,
     CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAction,
-    DeliveryInputLeaseActive, EndRunRequest, EndRunResponse, FORMATION_SERVICE_END_RUN_SPEC,
-    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_RENAME_TEAM_SPEC,
-    FORMATION_SERVICE_START_RUN_SPEC, ListMemberPanesResponse, MemberPane, Message,
-    ObservationFreshness, PickerSeat, PickerSeating, ReadPickerViewRequest, ReadPickerViewResponse,
-    RenameTeamRequest, RenameTeamResponse, ReportKind as WireReportKind, SeatTarget,
-    SeatingChange as WireSeatingChange, SeatingNotice, StartRunRequest, StartRunResponse,
-    SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus, WorkerCreateSource,
-    seating_change::Action,
+    DeliveryInputLeaseActive, EndRunRequest, EndRunResponse,
+    FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
+    ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
+    ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
+    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
+    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
@@ -77,9 +76,7 @@ pub(crate) fn router(
     renderer: Option<FormationNoticeRenderer>,
 ) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
-    let rename = FORMATION_SERVICE_RENAME_TEAM_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
-    let end = FORMATION_SERVICE_END_RUN_SPEC;
     let service =
         connectrpc::Router::new()
             .route(
@@ -99,6 +96,25 @@ pub(crate) fn router(
                 }),
             )
             .route(
+                view.service(),
+                view.method(),
+                FnHandler::new({
+                    let lifecycle = Arc::clone(&lifecycle);
+                    move |context, request| {
+                        let lifecycle = Arc::clone(&lifecycle);
+                        let workers = Arc::clone(&workers);
+                        async move {
+                            read_picker_view(&lifecycle, &workers, hashes, context, request).await
+                        }
+                    }
+                }),
+            );
+    #[cfg(test)]
+    let service = {
+        let rename = azami_protocol::azami::v1::FORMATION_SERVICE_RENAME_TEAM_SPEC;
+        let end = azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
+        service
+            .route(
                 rename.service(),
                 rename.method(),
                 FnHandler::new({
@@ -106,21 +122,6 @@ pub(crate) fn router(
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
                         async move { rename_team(&lifecycle, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
-                view.service(),
-                view.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move {
-                            read_picker_view(&lifecycle, &workers, hashes, context, request).await
-                        }
                     }
                 }),
             )
@@ -135,12 +136,22 @@ pub(crate) fn router(
                     }
                 }),
             )
-            .into_axum_service();
-    Router::new()
+    };
+    let service = service.into_axum_service();
+    let router = Router::new()
         .route_service(start.procedure, service.clone())
-        .route_service(rename.procedure, service.clone())
-        .route_service(view.procedure, service.clone())
-        .route_service(end.procedure, service)
+        .route_service(view.procedure, service.clone());
+    #[cfg(test)]
+    let router = router
+        .route_service(
+            azami_protocol::azami::v1::FORMATION_SERVICE_RENAME_TEAM_SPEC.procedure,
+            service.clone(),
+        )
+        .route_service(
+            azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC.procedure,
+            service,
+        );
+    router
 }
 
 async fn start_run(
@@ -528,6 +539,7 @@ fn start_response(run: &Run) -> Result<StartRunResponse, ConnectError> {
     })
 }
 
+#[cfg(test)]
 async fn rename_team(
     lifecycle: &RunLifecycle,
     hashes: TokenHashes,
@@ -1940,6 +1952,7 @@ fn seating_changes(
     Ok(ConfirmedSeatingChanges { changes, targets })
 }
 
+#[cfg(test)]
 async fn end_run(
     lifecycle: &RunLifecycle,
     hashes: TokenHashes,
@@ -2055,18 +2068,14 @@ fn render_end_notice(
     )
 }
 
+#[cfg(test)]
 async fn require_run_operator(
     hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<RunPrincipal, ConnectError> {
     match crate::bearer_principal(hashes, context.headers()) {
         Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-        Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
-        Err(_) => crate::workers_for_member(context.extensions())
-            .map_err(crate::workers::MemberAuthFailure::rpc_error)?
-            .enrolled_operator(context.headers(), context.extensions())
-            .await
-            .map_err(crate::workers::MemberAuthFailure::rpc_error),
+        _ => Err(ledger_error(LedgerError::RunActorRequired)),
     }
 }
 
@@ -2974,7 +2983,7 @@ id = 'lead'
         let request = |credential: &'static str| {
             http.post(format!(
                 "{origin}{}",
-                FORMATION_SERVICE_END_RUN_SPEC.procedure
+                azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC.procedure
             ))
             .bearer_auth(credential)
             .header("content-type", "application/proto")

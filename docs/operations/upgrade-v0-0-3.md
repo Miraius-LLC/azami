@@ -196,8 +196,7 @@ Update public JSON consumers from `run_id` and `source_run_id` to
 `team_id` and `source_team_id`. Consumers from v0.0.2 also use the new
 Task-shaped names such as `task_id` and `task_ids`. Use the new deployment's
 returned Team and Task IDs. Remove old actor selectors. Member mode resolves
-a verified seat, with `--team` to select among Teams. Use explicit
-`--operator` and target selectors for Operator commands.
+a verified seat, with `--team` to select among Teams. Register the Node once and use the verified window for daily commands.
 
 ## 5. Start the server, then clients
 
@@ -224,9 +223,7 @@ artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
 deployment in every Worker and CLI context. Preserve the old credentials,
-Worker configuration, and launch environment for rollback. In the new
-profile's shell, remove the inherited token with `unset AZAMI_TOKEN` before
-requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
+Worker configuration, and launch environment for rollback.
 
 1. Once the new Server is Ready, verify its HTTPS origin. For a private CA,
    [add it to the operating system trust store](../getting-started.md#register-with-a-live-approval-code)

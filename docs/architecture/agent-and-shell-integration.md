@@ -37,7 +37,7 @@ as `StartRun.source_run_id`. Start, seating and end retain their existing
 transaction-time authority checks, actor attribution and retry contracts.
 The shared client rejects an old server without the inventory capability using
 `client_protocol_incompatible`; compare versions and update through the original
-installation channel. The Operator view requires explicit `--operator`.
+installation channel.
 
 ## Provider usage limits
 
@@ -459,7 +459,6 @@ If an existing coordinator opens Picker, use Space to select vacant windows,
 the arrow keys to choose vacant Roles, or N to enter a new Role. Review the
 batch with Enter and confirm it with C. The notice for an addition lists
 only the added seats. The preview uses the same format as the Message.
-An Operator running `azami member add --operator` also sends one notice.
 A seated coordinator running `azami member add` sees the result directly
 in the terminal.
 
@@ -514,12 +513,9 @@ credentials, hooks, server, or Worker are configured.
 Use `/azami-member` or `/azami-coordinator` in Claude Code, or `$azami-member` or
 `$azami-coordinator` in Codex, explicitly after checking your assigned role. The
 skills request responses in your language; command names remain unchanged.
-When the user explicitly delegates an Operator-authorized Team start, the
-coordinator runs `azami team create NAME --operator` with the Formation file and
-initial seats. Azami resolves its configured credential. If that credential is
-unavailable, give the Operator the complete command and ask them once to run it.
-Never look for, request, display or transfer credentials. Reinvoke the role or
-reread `skills read` after losing context or conversation compaction.
+Create an initial Team from a verified window on a registered Node.
+Never look for, request, display or transfer credentials. Reinvoke the role
+or reread `skills read` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory

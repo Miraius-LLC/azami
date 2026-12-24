@@ -115,12 +115,9 @@ hyphen-leading token does not make it a value. The diagnostic offers this as a
 possible correction without guessing intent or copying the submitted text.
 A following `--touching` or `--help` is never consumed as acceptance text.
 
-A Member seat does not supply Operator credentials. If an Operator command finds
-no local credential, ask the Operator to perform it from their configured terminal;
-`azami config show` helps inspect local setup. Do not paste credentials into an
-agent conversation. A definitive remote rejection has a separate reason from
-local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
-An unusable local credential is not labeled as a remote rejection.
+Register the machine with `azami node add SERVER`. Use `azami node show`
+to inspect enrollment and `azami member show` to inspect the verified seat.
+Do not paste credentials into an agent conversation.
 
 Unknown Teams, mismatched Members, and unrecognized remote verification reasons
 share the opaque binding rejection, Worker recovery help and exit 15. Verified
@@ -293,9 +290,7 @@ Read from the beginning after changing seats or when you only have a ledger
 sequence.
 `azami team show` shows the latest cancellation visible to the caller, and JSON
 includes the visible count. Use `azami team close` once all Tasks are
-terminal and all admitted Delivery inputs are resolved. After the Team ends,
-the Team Operator can read the latest cancellation and its reason with
-`azami team show --operator <TEAM>`.
+terminal and all admitted Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -560,8 +555,7 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors are `--team`, `--member`, `--task`, `--node` and
-`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+The shared selectors include `--team`, `--member`, `--task` and `--node`. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
@@ -569,9 +563,8 @@ Member authority is the default. The Worker verifies the acting pane;
 `--member` is the target, never an actor override. Writes require exactly one
 verified seat; use `--team` to disambiguate. Read-only own-context operations
 can return multiple explicitly scoped results; `member show` with no selectors
-returns all verified own seats, including an empty list. `--operator` explicitly
-selects Operator authority only on supported commands; no failure switches
-credentials. Operators have no implicit own Team or Member.
+returns all verified own seats, including an empty list. The Node’s
+registration also supports scoped reads and initial Team creation.
 
 Task create requires an explicit recipient and accepts a Member ID or a Role
 ID. Member show also accepts a Role when that seat is visible to the caller.

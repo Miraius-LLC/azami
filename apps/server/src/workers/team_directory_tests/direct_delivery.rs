@@ -5073,7 +5073,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                         },
                         authority,
                         RebindDelivery::Native,
-                        async |_| Ok(((), Ok(Some(expected_window.into())))),
+                        async |_, _| Ok(((), Ok(Some(expected_window.into())))),
                     )
                     .await
                     .unwrap();

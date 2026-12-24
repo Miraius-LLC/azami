@@ -363,6 +363,16 @@ async fn prepare_entry(
                 "message_audience_empty" => super::team_messages::empty_announcement(candidates),
                 "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
                 "team_name_ambiguous" => ambiguous_team_ids(candidates),
+                "ledger_command_conflict"
+                    if matches!(intent, Intent::MemberSeating(_)) && !actor.run.is_empty() =>
+                {
+                    Failure::RunWrite {
+                        error,
+                        subcommand: "seat",
+                        command_id: command_id.map(str::to_owned),
+                        inspect_command: Some(azami_cli::team_inspection_command(&actor.run)),
+                    }
+                }
                 "member_selection_no_match" => {
                     Failure::MemberSelection(member_selection::SelectionError::NoMatch)
                 }
@@ -922,7 +932,7 @@ async fn complete_task(
             error,
             subcommand,
             id,
-            azami_cli::team_inspection_command(&selected.run, false),
+            azami_cli::team_inspection_command(&selected.run),
         )
         .for_member(&selected);
         let (task, reason) = match &command {
@@ -1081,11 +1091,11 @@ pub(super) async fn dispatch_team_mutation(
             }
             let error = match error.report().code {
                 "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
-                    inspect: azami_cli::team_inspection_command(&selector.run, true),
+                    inspect: azami_cli::team_inspection_command(&selector.run),
                 },
                 "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
                     inspect: format!(
-                        "azami team show --operator {}",
+                        "azami team show {}",
                         azami_cli::quote_shell_word(&selector.run)
                     ),
                 },
@@ -1099,7 +1109,7 @@ pub(super) async fn dispatch_team_mutation(
     let selected = actor(&prepared)?;
     let result = if rename {
         prepared.execute(request).await.map_err(|error| {
-            azami_cli::team_rename_failure(error, &selected.run, &id, false).for_member(&selected)
+            azami_cli::team_rename_failure(error, &selected.run, &id).for_member(&selected)
         })?
     } else {
         prepared
@@ -1116,7 +1126,6 @@ pub(super) async fn dispatch_team_mutation(
             &mut output,
             *result,
             id,
-            false,
             json,
             language,
         )?),
@@ -1168,7 +1177,7 @@ pub(super) async fn dispatch_single_task(
                 &mut output,
                 *result,
                 id,
-                azami_cli::team_inspection_command(&selected.run, false),
+                azami_cli::team_inspection_command(&selected.run),
                 json,
                 language,
             )
@@ -1201,7 +1210,7 @@ pub(super) async fn dispatch_single_task(
                 &mut output,
                 *result,
                 id,
-                azami_cli::team_inspection_command(&selected.run, false),
+                azami_cli::team_inspection_command(&selected.run),
                 json,
                 language,
             )
@@ -2263,7 +2272,7 @@ pub(super) async fn move_member(
             let seat = result.restored.as_option().ok_or_else(incompatible)?;
             let next = format!("azami task list --team {team}");
             let guidance = rebind_message(language, "continue");
-            let inspect = azami_cli::team_inspection_command(&selected.run, false);
+            let inspect = azami_cli::team_inspection_command(&selected.run);
             let registrations = &result.registered_deliveries;
             let mut next_commands = vec![&next];
             if !registrations.is_empty() {

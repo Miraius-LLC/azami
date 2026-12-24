@@ -53,7 +53,7 @@ fn zero_one_many_and_language_independent_json() {
             render(seats.clone(), true, Language::English)
         );
         let (english, japanese) = match seats.len() {
-            0 => ("No active seat", "有効な席がありません"),
+            0 => ("No active seat", "稼働中の席が見つかりません"),
             1 => ("One active seat", "有効な席が1つ"),
             _ => ("Several seats", "複数の席"),
         };
