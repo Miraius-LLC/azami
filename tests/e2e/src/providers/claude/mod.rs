@@ -21,6 +21,7 @@ use super::{InputGate, PeerResult, Provider, QueueReply, holds_input, write_turn
 pub(super) const PROVIDER: Provider = Provider {
     id: "claude-code",
     name: "Claude Code",
+    first_task_route: None,
     substitute: "claude",
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))

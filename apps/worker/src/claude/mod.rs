@@ -102,9 +102,12 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         tokio::task::spawn_blocking(move || native_codex::caller(Some(&root), std::process::id()))
             .await
             .ok()???;
-    (&route.identity.target == target
-        && crate::native_input::codex_only_loaded(&route.socket, &route.identity.id).await)
-        .then_some(route.identity.binding)
+    if &route.identity.target != target {
+        return None;
+    }
+    native_codex::current_conversation(&route.socket, target)
+        .await
+        .map(SessionId)
 }
 
 /// Verify a process is the foreground owner of an ordinary terminal.
@@ -544,10 +547,7 @@ impl WorkerHost for ClaudeHost {
             let Some(route) = candidate else {
                 return Some(false);
             };
-            Some(
-                route.identity.id == session
-                    && crate::native_input::codex_only_loaded(&route.socket, session).await,
-            )
+            Some(crate::native_input::codex_only_loaded(&route.socket, session).await)
         })
     }
 

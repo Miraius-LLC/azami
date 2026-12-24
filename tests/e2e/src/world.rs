@@ -339,13 +339,22 @@ impl World {
         self.wait_for_worker().await
     }
 
-    pub(crate) fn spawn_worker(&mut self, mut command: Command) -> Result<()> {
+    pub async fn start_worker_recording(&mut self, path: &Path) -> Result<()> {
+        self.spawn_worker_with_stderr(self.cli()?, fs::File::create_new(path)?.into())?;
+        self.wait_for_worker().await
+    }
+
+    pub(crate) fn spawn_worker(&mut self, command: Command) -> Result<()> {
+        self.spawn_worker_with_stderr(command, Stdio::inherit())
+    }
+
+    fn spawn_worker_with_stderr(&mut self, mut command: Command, stderr: Stdio) -> Result<()> {
         if self.worker.is_some() {
             return Err(io::Error::other("Worker is already running").into());
         }
         let worker = command
             .args(["worker", "start", "--json"])
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .stdout(Stdio::null())
             .spawn()?;
         self.worker = Some(worker);

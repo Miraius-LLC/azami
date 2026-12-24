@@ -9,7 +9,7 @@ use tokio::{
 use crate::{
     Member, Result, World,
     providers::{Provider, input_body, task_input_matches},
-    team::{Conversation, wait_for_message_receipts, wait_for_task_receipt},
+    team::{Conversation, TaskReceipt, wait_for_message_receipts, wait_for_task_receipt},
     trace::Signal,
     world::{departure::ready_target, formation::SeatedTeam},
 };
@@ -226,7 +226,7 @@ async fn exercise(
         let message_ids = [pending_message_id];
         tokio::try_join!(
             wait_for_message_receipts(verifier, &team.id, &message_ids, delivery_deadline, true, |_| Ok(())),
-            wait_for_task_receipt(lead, &team.id, &pending_task, delivery_deadline, true),
+            wait_for_task_receipt(lead, &team.id, &pending_task, delivery_deadline, TaskReceipt::Started),
         )?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     }).await.map_err(|_| io::Error::other(format!(

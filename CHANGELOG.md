@@ -12,6 +12,8 @@
 
 ### Progress
 
+- **Open Codex in its standard interface on macOS and Linux.** `azami agent create codex` starts a dedicated App Server. An enrolled Worker can verify and seat a fresh conversation before a human prompt, and the first Task uses that listener. See [dedicated Codex launches](docs/architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
+
 - **Close or rename a Team by name or eight-character reference.** Use `azami team close TEAM` or `azami team rename TEAM --name NAME` from its coordinator seat. Closure notices reach the seats that were current when the Team closed, without delaying the command for a receipt.
 
 - **Omit targets that your seat already determines.** Create a Task for the only eligible recipient, fill the only vacant Role when one window is ready, check a recorded Message from a single seat, or rename the only Team you coordinate. When recovering a coordinator, the registered Node can supply its only matching Team.

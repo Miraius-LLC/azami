@@ -24,6 +24,7 @@ pub struct TerminalConversation {
     pub conversation: RealConversation<'static>,
     pub model: Arc<ModelState>,
     child: Child,
+    pub(crate) provider_pid: Option<u32>,
     output: JoinHandle<io::Result<()>>,
 }
 
@@ -91,12 +92,13 @@ impl TerminalConversation {
             conversation,
             model: state,
             child,
+            provider_pid: None,
             output,
         })
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {
-        self.child.id()
+        self.provider_pid.or_else(|| self.child.id())
     }
 
     pub async fn stop(mut self) -> Result<()> {

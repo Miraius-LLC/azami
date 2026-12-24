@@ -394,11 +394,56 @@ pub async fn await_task_delivery(
     task: &str,
     summary: &str,
 ) -> Result<()> {
+    await_task_receipt(
+        sender,
+        recipient,
+        team,
+        task,
+        summary,
+        TaskReceipt::Received,
+    )
+    .await
+}
+
+pub(crate) async fn await_task_start(
+    sender: &mut impl Conversation,
+    recipient: &impl Conversation,
+    team: &str,
+    task: &str,
+    summary: &str,
+    delivery: &str,
+) -> Result<()> {
+    await_task_receipt(
+        sender,
+        recipient,
+        team,
+        task,
+        summary,
+        TaskReceipt::OriginalStart(delivery),
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TaskReceipt<'a> {
+    Received,
+    Started,
+    OriginalStart(&'a str),
+}
+
+async fn await_task_receipt(
+    sender: &mut impl Conversation,
+    recipient: &impl Conversation,
+    team: &str,
+    task: &str,
+    summary: &str,
+    expected: TaskReceipt<'_>,
+) -> Result<()> {
     if let Err(error) = recipient.await_task_input(task, summary).await {
         let status = task_delivery_status(sender, team, task).await;
         eprintln!("Task input missing for {task}; sender state: {status:?}");
         if let Ok(row) = status
-            && !task_has_receipt(&row, false)?
+            && !task_has_receipt(&row, expected)?
         {
             Signal::begin("recorded Task in the assignee conversation")
                 .product_failed(&format!("Task {task} has no input or receipt"));
@@ -410,7 +455,7 @@ pub async fn await_task_delivery(
         team,
         task,
         Instant::now() + Duration::from_secs(8),
-        false,
+        expected,
     )
     .await?;
     check(
@@ -424,13 +469,13 @@ pub(crate) async fn wait_for_task_receipt(
     team: &str,
     task: &str,
     deadline: Instant,
-    require_started: bool,
+    expected: TaskReceipt<'_>,
 ) -> Result<()> {
     let receipt = Signal::begin("public Task receipt");
     timeout_at(deadline, async {
         loop {
             let row = task_delivery_status(sender, team, task).await?;
-            if task_has_receipt(&row, require_started)? {
+            if task_has_receipt(&row, expected)? {
                 receipt.seen(&format!("sender sees the receipt for Task {task}"));
                 return Ok(());
             }
@@ -467,12 +512,15 @@ async fn task_delivery_status(
     Ok(row.clone())
 }
 
-fn task_has_receipt(row: &Value, require_started: bool) -> Result<bool> {
+fn task_has_receipt(row: &Value, expected: TaskReceipt<'_>) -> Result<bool> {
     Ok(rows(&row["delivery_receipts"])?.iter().any(|receipt| {
-        match receipt["stage_code"].as_str() {
-            Some("turn_started") => true,
-            Some("received") => !require_started,
-            _ => false,
+        let stage = receipt["stage_code"].as_str();
+        match expected {
+            TaskReceipt::Received => matches!(stage, Some("received" | "turn_started")),
+            TaskReceipt::Started => stage == Some("turn_started"),
+            TaskReceipt::OriginalStart(delivery) => {
+                receipt["delivery_id"] == delivery && stage == Some("turn_started")
+            }
         }
     }))
 }
@@ -562,8 +610,10 @@ async fn outcome(
         &task.command,
     )?;
     check(
-        row["task_id"] == task.id && row["status"] == "closed",
-        "sender cannot see the closed Task",
+        row["task_id"] == task.id
+            && row["status"] == "closed"
+            && task_has_receipt(row, TaskReceipt::Received)?,
+        "sender cannot see the closed Task and its confirmed delivery",
     )?;
     Ok(())
 }

@@ -86,7 +86,6 @@ struct Launch {
     server: u32,
     tui_start: NonZeroU64,
     server_start: NonZeroU64,
-    thread: String,
 }
 
 pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()> {
@@ -100,17 +99,12 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
             .map(|(start, _)| start)
             .ok_or(io::ErrorKind::NotFound)
     };
-    let Some(thread) = resumed_thread(tui) else {
-        // Only an explicit resume with a native thread ID names a conversation.
-        return Ok(());
-    };
     let launch = Launch {
         guardian,
         tui,
         server,
         tui_start: stamp(tui)?,
         server_start: stamp(server)?,
-        thread,
     };
     let mut file = OpenOptions::new()
         .write(true)
@@ -120,19 +114,9 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
     file.write_all(&serde_json::to_vec(&launch)?)
 }
 
-fn resumed_thread(tui: u32) -> Option<String> {
-    let args = process_arguments(tui)?;
-    args.windows(2).find_map(|pair| {
-        let thread = pair[1].to_str()?;
-        (pair[0] == "resume" && crate::native_input::codex_thread_id(thread))
-            .then(|| thread.to_owned())
-    })
-}
-
 pub(super) struct Route {
     pub identity: NativeSessionIdentity,
     pub socket: NativeSocket,
-    server: u32,
     tui: u32,
 }
 
@@ -160,7 +144,6 @@ fn read(directory: &Path) -> Option<Route> {
         || server_args.get(1).is_none_or(|arg| arg != "app-server")
         || server_args.get(2).is_none_or(|arg| arg != "--listen")
         || server_args.get(3).is_none_or(|arg| arg != address.as_str())
-        || resumed_thread(launch.tui).as_deref() != Some(launch.thread.as_str())
         || process_stamp(launch.tui, uid()) != Some((launch.tui_start, launch.guardian))
         || process_stamp(launch.server, uid()) != Some((launch.server_start, launch.guardian))
     {
@@ -169,9 +152,9 @@ fn read(directory: &Path) -> Option<Route> {
     let target = TargetId(TerminalWindow::foreground(launch.tui, uid())?.id());
     let identity = NativeSessionIdentity {
         target: target.clone(),
-        binding: SessionId(launch.thread.clone()),
+        binding: SessionId(String::new()),
         agent_label: "codex".into(),
-        id: launch.thread,
+        id: String::new(),
     };
     Some(Route {
         identity: identity.clone(),
@@ -182,9 +165,29 @@ fn read(directory: &Path) -> Option<Route> {
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        server: launch.server,
         tui: launch.tui,
     })
+}
+
+pub(super) async fn current_conversation(
+    socket: &NativeSocket,
+    target: &TargetId,
+) -> Option<String> {
+    let thread = tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        crate::native_input::codex_loaded_conversation(socket),
+    )
+    .await
+    .ok()??;
+    let directory = socket.path.parent()?.to_owned();
+    let launch = tokio::task::spawn_blocking(move || at(&directory))
+        .await
+        .ok()??;
+    (&launch.identity.target == target
+        && launch.socket.path == socket.path
+        && launch.socket.process_id == socket.process_id
+        && launch.socket.process_generation == socket.process_generation)
+        .then_some(thread)
 }
 
 pub(super) fn routes(root: &Path) -> impl Iterator<Item = Route> {
@@ -215,7 +218,7 @@ pub(super) fn caller(root: Option<&Path>, mut pid: u32) -> Option<Option<Route>>
                 return Some(
                     root.filter(|root| directory.parent() == Some(*root))
                         .and_then(|_| read(directory))
-                        .filter(|route| route.server == pid || route.tui == pid),
+                        .filter(|route| route.socket.process_id == pid || route.tui == pid),
                 );
             }
         }

@@ -196,7 +196,10 @@ In the working directory, run:
 azami agent create codex
 ```
 
-This registers the Codex window for the enrolled Worker to observe.
+On macOS and Linux, this opens the standard Codex interface with a dedicated
+App Server. An enrolled Worker can publish the fresh conversation before its
+first prompt. Use the current window in `azami pane list` to confirm that
+it is ready for seating.
 A plain `codex` launch alone does not register a seating candidate. On
 Windows, a seated conversation receives Messages and can list Tasks and
 submit Results. Pick up Tasks manually there.

@@ -302,6 +302,20 @@ registration, even before readiness or the first Task. If the previous
 build cannot open the Ledger, restore a verified pre-activation backup to a
 separate database and account for writes made after that backup.
 
+### Roll back a dedicated Codex launch
+
+An older CLI and Worker may reject a fresh dedicated Codex window that is
+still open after rollback. Its seat is still recorded in the Ledger. Before
+switching, make sure the conversation has saved history and keep its thread ID.
+After switching, exit Codex and run `azami agent create codex -- resume THREAD_ID`
+from the same terminal shell. Use `azami member show --team TEAM-ID` to verify
+the original seat before resuming Task and Message commands.
+
+A fresh conversation without saved history may return `No saved session found`.
+Keep the newer launch available until the conversation has saved history, or
+recover the seat explicitly with the coordinator after switching. Follow the
+[seat recovery procedure](../seated-run-commands.md#restore-a-members-seat).
+
 ## Roll back deliberately
 
 Pause commands and settle any uncertain operations with their originating

@@ -23,7 +23,7 @@ use tokio::{
     sync::Mutex,
     task::JoinSet,
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{accept_async, client_async, tungstenite::Message};
 
 use crate::peer::{discards_input, invalid, record_input, record_provider_socket, variable};
 
@@ -32,6 +32,9 @@ use super::{InputGate, PeerResult, Provider, QueueReply, holds_input, write_turn
 pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
     name: "Codex",
+    first_task_route: Some(|event, delivery| {
+        event["event"] == "codex_dedicated_input" && event["delivery_id"] == delivery
+    }),
     substitute: "codex",
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
@@ -75,9 +78,29 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
                 .get(2)
                 .and_then(|value| value.to_str())
                 .ok_or_else(invalid)?;
+            eprintln!("{SERVER_DIAGNOSTIC}");
             serve(address).await
         })),
-        "--remote" => Some(Box::pin(crate::peer::cli_control())),
+        "--remote" => Some(Box::pin(async {
+            if env::var_os(FRESH).is_some() {
+                let path = args.get(1).and_then(|value| value.to_str())
+                    .and_then(|address| address.strip_prefix("unix://")).ok_or_else(invalid)?;
+                let stream = UnixStream::connect(path).await?;
+                let (mut socket, _) = client_async("ws://localhost", stream).await.map_err(io::Error::other)?;
+                for request in [
+                    json!({"id":1,"method":"initialize"}),
+                    json!({"id":2,"method":"thread/start"}),
+                ] {
+                    socket.send(Message::Text(request.to_string().into())).await.map_err(io::Error::other)?;
+                    let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
+                    let reply: Value = serde_json::from_str(reply.to_text().map_err(io::Error::other)?)?;
+                    if reply["id"] != request["id"] || reply.get("result").is_none() {
+                        return Err(invalid());
+                    }
+                }
+            }
+            crate::peer::cli_control().await
+        })),
         "queue" => Some(Box::pin(async {
             println!("Add an item to the Codex queue");
             Ok(())
@@ -87,6 +110,9 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
 }
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
+const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
+pub(crate) const STARTUP_THREADS: &str = "AZAMI_E2E_CODEX_STARTUP_THREADS";
+const SERVER_DIAGNOSTIC: &str = "Azami E2E Codex App Server stderr";
 
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
@@ -94,6 +120,16 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
     let listener = UnixListener::bind(path)?;
     record_provider_socket(std::path::Path::new(path))?;
+    let loaded = Arc::new(AtomicBool::new(env::var_os(FRESH).is_none()));
+    let inventory = variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("loaded-threads.json");
+    if let Ok(count) = env::var(STARTUP_THREADS) {
+        let threads = match count.as_str() {
+            "0" => Vec::new(),
+            "2" => vec![session.clone(), uuid::Uuid::new_v4().to_string()],
+            _ => return Err(invalid()),
+        };
+        std::fs::write(&inventory, serde_json::to_vec(&threads)?)?;
+    }
     let turns = Arc::new(Mutex::new(Vec::new()));
     let held = Arc::new(Mutex::new(Some(Vec::new())));
     let release =
@@ -111,7 +147,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
         tokio::select! {
             result = listener.accept() => {
                 let (stream, _) = result?;
-                clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone(), drop_queue_reply.clone()));
+                clients.spawn(respond(stream, session.clone(), inventory.clone(), loaded.clone(), turns.clone(), held.clone(), drop_queue_reply.clone()));
             },
             gate = release.accept() => {
                 let (reply, _) = gate?;
@@ -146,6 +182,8 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
 async fn respond(
     stream: UnixStream,
     session: String,
+    inventory: std::path::PathBuf,
+    loaded: Arc<AtomicBool>,
     turns: Arc<Mutex<Vec<Value>>>,
     held: Arc<Mutex<Option<Vec<Value>>>>,
     drop_queue_reply: Arc<AtomicBool>,
@@ -157,7 +195,14 @@ async fn respond(
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text)?;
         let params = &request["params"];
-        if params.get("threadId").is_some_and(|id| id != &session) {
+        let threads: Vec<String> = match std::fs::read(&inventory) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if loaded.load(Ordering::Acquire) { vec![session.clone()] } else { Vec::new() }
+            }
+            Err(error) => return Err(error),
+        };
+        if params.get("threadId").is_some_and(|id| !threads.iter().any(|thread| id == thread)) {
             socket.send(Message::Text(json!({
                 "id": request["id"], "error": {"code": -32602, "message": "thread not found"}
             }).to_string().into())).await.map_err(io::Error::other)?;
@@ -172,11 +217,15 @@ async fn respond(
         let result = match request["method"].as_str().ok_or_else(invalid)? {
             "initialized" => continue,
             "initialize" => json!({}),
-            "thread/loaded/list" => json!({"data":[session]}),
+            "thread/start" => {
+                loaded.store(true, Ordering::Release);
+                json!({"thread":{"id":session}})
+            }
+            "thread/loaded/list" => json!({"data":threads}),
             "thread/read" => {
                 let turns = turns.lock().await;
                 let status = if busy { "active" } else { "idle" };
-                json!({"thread":{"id":session,"status":{"type":status},"turns": &*turns}})
+                json!({"thread":{"id":params["threadId"],"status":{"type":status},"turns": &*turns}})
             }
             "thread/turns/list" => {
                 let turns = turns.lock().await;
@@ -254,11 +303,11 @@ async fn respond(
             .await
             .map_err(io::Error::other)?;
         if let Some(params) = accepted {
-            start_queued_input(&session, &turns, &params).await?;
+            start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params).await?;
         }
     }
     if let Some(params) = queued {
-        start_queued_input(&session, &turns, &params).await?;
+        start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params).await?;
     }
     Ok(())
 }
@@ -318,14 +367,52 @@ pub(super) async fn start(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
-    world
+    let managed = ["agent", "create", "codex"];
+    let resume = ["agent", "create", "codex", "--", "resume", &session];
+    let fresh = requested_session.is_none() && terminal.is_none();
+    let arguments = if fresh {
+        environment.push((FRESH, "1"));
+        managed.as_slice()
+    } else {
+        resume.as_slice()
+    };
+    let member = world
         .member_in_terminal(
             name,
             &world.root().join("bin/azami"),
-            &["agent", "create", "codex", "--", "resume", &session],
+            arguments,
             &environment,
             terminal,
         )
-        .await
-        .map(|member| member.with_identity("codex", session))
+        .await?;
+    if fresh {
+        let window = world.root().join(name);
+        let marker: (u32, std::path::PathBuf) =
+            serde_json::from_slice(&std::fs::read(window.join("provider-socket"))?)?;
+        if !environment.iter().any(|(key, _)| *key == STARTUP_THREADS) {
+        let registration = marker.1.with_file_name("launch.json");
+        tokio::time::timeout_at(world.deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(8)), async {
+            loop {
+                match std::fs::read(&registration) {
+                    Ok(record) if serde_json::from_slice::<Value>(&record)
+                        .is_ok_and(|launch| launch["server"].as_u64() == Some(u64::from(marker.0))) => return Ok(()),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await.map_err(|_| io::Error::other("fresh Codex conversation was not registered"))??;
+        }
+        let diagnostics = std::fs::read_to_string(marker.1.with_file_name("app-server.stderr.log"))?;
+        if !diagnostics.contains(SERVER_DIAGNOSTIC)
+            || std::fs::read_to_string(window.join("stderr.log"))?.contains(SERVER_DIAGNOSTIC)
+            || std::fs::read_to_string(window.join("stdout.log"))?.contains(SERVER_DIAGNOSTIC)
+        {
+            return Err(io::Error::other("App Server diagnostics were not kept out of the terminal").into());
+        }
+        println!("App Server stderr stayed in the private log");
+    }
+    Ok(member.with_identity("codex", session))
 }

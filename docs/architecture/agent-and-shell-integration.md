@@ -366,11 +366,20 @@ foreground attachment before using a prompt.
 ## Start Codex with a dedicated App Server
 
 [Open Codex for seating](../getting-started.md#open-codex-for-seating).
-On macOS or Linux, append
-`-- resume THREAD_ID` to reopen a conversation.
-Azami starts a private listener and closes it with the terminal session.
-The Worker uses the registered conversation to route Messages to the
-listener, including while an eligible Codex turn is active.
+On macOS and Linux, `azami agent create codex` opens the standard Codex
+interface with a private App Server and closes the listener with the session.
+Append `-- resume THREAD_ID` to reopen a saved conversation. The enrolled
+Worker verifies the unique current conversation on the listener before
+offering it for seating. The same listener receives the first Task even
+before a human prompt. When Azami cannot identify a unique conversation,
+the interface remains available while the window is withheld from seating.
+The interface also opens when the launch cannot resolve an enrolled Worker
+scope. Check the Worker connection and reopen Codex before attempting to
+seat that window.
+
+If the App Server fails, Azami restores the terminal and reports the launch
+failure with a short diagnostic. Check the Codex configuration before running
+the same launch command again.
 When the Codex job is suspended, Azami restores the shell's terminal modes.
 Use `fg` to resume the same job in an interactive shell with job control.
 

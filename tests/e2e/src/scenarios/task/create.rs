@@ -74,7 +74,12 @@ pub fn check_seating_notice(recipient: &Member, team: &str) -> Result<()> {
 }
 
 /// The receiver gets no fixture prompt before the first Task.
-pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provider) -> Result<()> {
+pub async fn first_task(
+    world: &World,
+    coordinator: &Provider,
+    recipient: &Provider,
+    worker_log: &std::path::Path,
+) -> Result<()> {
     use tokio::time::{Duration, Instant, timeout_at};
 
     use crate::world::{
@@ -84,7 +89,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
 
     let mut lead = coordinator.start(world, "lead").await?;
     let mut verifier = recipient.start(world, "verifier").await?;
-    lead.await_targets(2).await?;
+    ready_target(world, &mut lead).await?;
     let verifier_target = ready_target(world, &mut verifier).await?;
     let team = starts_team(&mut lead, "first-task").await?;
     let before = lead.invoke(&["pane", "list"], None).await?;
@@ -111,7 +116,16 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
             "unprompted window not in public inventory: {last_inventory}"
         ))
     })??;
+    assert!(
+        reviewer.inputs()?.is_empty(),
+        "the recipient received input before seating"
+    );
     let seated = SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?;
+    let without_listener = recipient.first_task_route.is_some()
+        && std::env::var_os("AZAMI_E2E_FIRST_TASK_WITHOUT_LISTENER").is_some();
+    let parked = without_listener
+        .then(|| reviewer.pause_delivery())
+        .transpose()?;
     let body = "First Task without a human prompt.";
     let began = Instant::now();
     let task = issue(&mut lead, &format!("id={}", seated.reviewer_id), body).await?;
@@ -119,8 +133,39 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         "First Task advertised after {} ms: {task}",
         began.elapsed().as_millis()
     );
+    let delivery = format!(
+        "delivery:{}",
+        task.strip_prefix("task:").ok_or("invalid first Task ID")?
+    );
+    if let Some(on_dedicated_route) = recipient.first_task_route {
+        let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+        let observed = timeout_at(deadline, async {
+            loop {
+                let log = std::fs::read_to_string(worker_log)?;
+                if log
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .any(|event| on_dedicated_route(&event, &delivery))
+                {
+                    return Ok::<_, std::io::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        if let Some(parked) = parked {
+            parked.resume()?;
+        }
+        observed.map_err(|_| {
+            std::io::Error::other(format!(
+                "First Task {delivery} was not submitted through the dedicated listener"
+            ))
+        })??;
+        println!("First Task {delivery} submitted through the dedicated listener");
+    }
     let received =
-        crate::team::await_task_delivery(&mut lead, &reviewer, &seated.id, &task, body).await;
+        crate::team::await_task_start(&mut lead, &reviewer, &seated.id, &task, body, &delivery)
+            .await;
     println!(
         "First Task transcript after {} ms: {received:?}",
         began.elapsed().as_millis()
@@ -131,6 +176,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         println!("First Task sender state: {row}");
     }
     received?;
+    println!("First Task {delivery} has its original turn_started receipt");
     let assignments = list::get(&mut reviewer, false).await?;
     let match_row = list::entry(&assignments, &task)?;
     assert_eq!(match_row["summary"], body, "{match_row}");

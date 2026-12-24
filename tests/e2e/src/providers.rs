@@ -67,6 +67,7 @@ type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 pub struct Provider {
     id: &'static str,
     pub name: &'static str,
+    pub(crate) first_task_route: Option<fn(&serde_json::Value, &str) -> bool>,
     substitute: &'static str,
     launch: Launch,
     real: Option<Launch>,
@@ -205,7 +206,10 @@ impl Provider {
     }
 
     pub async fn start_unprompted(&self, world: &World, name: &str) -> Result<Member> {
-        (self.real_unprompted)(world, name, &[], None, None).await
+        match world.agents() {
+            AgentMode::Real => (self.real_unprompted)(world, name, &[], None, None).await,
+            AgentMode::Substitute => self.start(world, name).await,
+        }
     }
 
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {

@@ -238,3 +238,115 @@ async fn verify(
     let stopped = world.finish().await;
     checked.and(stopped)
 }
+
+/// Qualify the live native launch independently of closed-window resumes.
+pub(in crate::scenarios) async fn codex_lifecycle(
+    binary: &Path,
+    peer: &Path,
+    provider: &Provider,
+) -> Result<()> {
+    if provider.name != "Codex" {
+        return Err(io::Error::other("Codex lifecycle requires the Codex substitute").into());
+    }
+    let mut world = World::start(binary, peer).await?;
+    world.start_worker().await?;
+    let mut lead = provider.start(&world, "lead").await?;
+    let (mut reviewer, mut verifier) = tokio::try_join!(
+        provider.start(&world, "reviewer"),
+        provider.start(&world, "verifier"),
+    )?;
+    let mut windows = [lead, reviewer, verifier];
+    let team = SeatedTeam::create(&world, &mut windows, "codex-lifecycle").await?;
+    [lead, reviewer, verifier] = windows;
+
+    let parallel = async {
+        let review_body = "Concurrent Codex launch reviewer Message";
+        let verify_body = "Concurrent Codex launch verifier Message";
+        send(&mut lead, &team.id, &team.reviewer_id, review_body).await?;
+        send(&mut lead, &team.id, &team.verifier_id, verify_body).await?;
+        reviewer.conversation_shows_once(review_body).await?;
+        verifier.conversation_shows_once(verify_body).await?;
+        assert!(!reviewer.has_input_line(verify_body)?);
+        assert!(!verifier.has_input_line(review_body)?);
+        println!("PASS simultaneous Codex launches delivered each Message once");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    }
+    .await;
+
+    let unseatable = async {
+        use crate::providers::codex::STARTUP_THREADS;
+        use tokio::time::{Duration, Instant, sleep_until};
+        let (mut empty, mut multiple) = tokio::try_join!(
+            provider.start_with(&world, "empty", &[(STARTUP_THREADS, "0")]),
+            provider.start_with(&world, "multiple", &[(STARTUP_THREADS, "2")]),
+        )?;
+        let past_startup = Instant::now() + Duration::from_secs(11);
+        sleep_until(past_startup).await;
+        let public = lead.invoke(&["pane", "list"], None).await?;
+        let rows = target_rows(&public)?;
+        let empty_label = format!("Codex ({})", empty.provider_pid()?);
+        let multiple_label = format!("Codex ({})", multiple.provider_pid()?);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row["label"] == empty_label || row["label"] == multiple_label)
+        );
+        let mut closed = Vec::new();
+        for (name, member) in [("empty", &mut empty), ("multiple", &mut multiple)] {
+            if let Err(error) = member.cli_response(&["member", "show"], None).await {
+                closed.push(format!("{name}: TUI ended while awaiting a seat: {error}"));
+            }
+        }
+        if !closed.is_empty() {
+            return Err(io::Error::other(closed.join("; ")).into());
+        }
+        empty.stop().await?;
+        multiple.stop().await?;
+        println!("PASS zero and multiple conversations kept the TUI open");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    }
+    .await;
+    if let Err(error) = &unseatable {
+        eprintln!("FAIL unseatable Codex: {error}");
+    }
+
+    let switched = async {
+        let target = own_pane(&mut reviewer, &team.id, &team.reviewer_id).await?;
+        let paused = reviewer.pause_delivery()?;
+        let old_body = "Message addressed to the previous Codex conversation";
+        let pending = send(&mut lead, &team.id, &team.reviewer_id, old_body).await?;
+        waiting(&mut lead, &team.id, &team.reviewer_id, &pending).await?;
+        let fresh = uuid::Uuid::new_v4().to_string();
+        let path = world.root().join("reviewer/loaded-threads.json");
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, serde_json::to_vec(&[fresh])?)?;
+        std::fs::rename(temp, path)?;
+        paused.resume()?;
+        let label = format!("Codex ({})", reviewer.provider_pid()?);
+        lead.await_target_labels(&[&label]).await?;
+        let inventory = lead.invoke(&["pane", "list"], None).await?;
+        assert!(
+            target_rows(&inventory)?
+                .iter()
+                .any(|row| row["label"] == label && row["target_id"] == target),
+            "{inventory}"
+        );
+        assert_unseated(&mut reviewer).await?;
+        let current = "Verifier still receives Messages after the conversation change";
+        send(&mut lead, &team.id, &team.verifier_id, current).await?;
+        verifier.conversation_shows_once(current).await?;
+        let row = message_receipt(&mut lead, &team.id, &team.reviewer_id, &pending).await?;
+        assert_ne!(row["delivery_stage"], "started", "{row}");
+        assert!(!reviewer.has_input_line(old_body)?);
+        println!(
+            "PASS changed Codex conversation is visible without inheriting the old seat or Message"
+        );
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    }
+    .await;
+    if let Err(error) = &switched {
+        eprintln!("FAIL changed Codex conversation: {error}");
+    }
+    let finish = world.finish().await;
+    parallel.and(unseatable).and(switched).and(finish)
+}

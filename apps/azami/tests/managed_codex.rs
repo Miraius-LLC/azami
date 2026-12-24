@@ -28,32 +28,8 @@ mod pairing_terminal;
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for stop in ["group", "cooperative", "tui"] {
         let directory = tempfile::tempdir().unwrap();
-        let fake = directory.path().join("codex");
-        executable_fixture::write_executable(
-            &fake,
-            r#"#!/bin/sh
-export FIXTURE_MODE="$1"
-export FIXTURE_ADDRESS="${3-}"
-exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
-"#,
-            0o700,
-        );
         let mut terminal = pairing_terminal::Terminal::new();
-        let executable = std::env::current_exe().unwrap();
-        let mut supervisor = Command::new(&executable)
-            .args(["--exact", "codex_fixture_supervisor", "--nocapture"])
-            .env_clear()
-            .env("FIXTURE_TEST", &executable)
-            .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
-            .env("FIXTURE_STOP", stop)
-            .env("HOME", directory.path())
-            .env("PATH", directory.path())
-            .current_dir(directory.path())
-            .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
-            .stdout(Stdio::from(terminal.slave.try_clone().unwrap()))
-            .stderr(Stdio::from(terminal.slave.try_clone().unwrap()))
-            .spawn()
-            .unwrap();
+        let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", stop);
         terminal.wait_output(&mut supervisor, "Fixture launcher resumed");
         terminal.send(b"x");
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
@@ -67,13 +43,78 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
     }
 }
 
+#[test]
+fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
+    for failure in ["fresh", "resume"] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut terminal = pairing_terminal::Terminal::new();
+        let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_FAILURE", failure);
+        if failure == "resume" {
+            let before = terminal.wait_output(&mut supervisor, "Fixture failing TUI ready");
+            assert!(
+                !before.contains("invalid fixture configuration"),
+                "{before}"
+            );
+            fs::write(directory.path().join("fail"), []).unwrap();
+        }
+        let output = terminal.wait_output(&mut supervisor, "Fixture launcher failed and restored");
+        assert!(output.contains("exit status: 43"), "{output}");
+        assert!(output.contains("invalid fixture configuration"), "{output}");
+        assert!(output.contains("Check the Codex configuration"), "{output}");
+        assert_eq!(
+            output.matches("invalid fixture configuration").count(),
+            1,
+            "{output}"
+        );
+        assert!(pairing_terminal::finish(supervisor).status.success());
+    }
+}
+
+fn start_fixture(
+    directory: &Path,
+    terminal: &pairing_terminal::Terminal,
+    mode: &str,
+    value: &str,
+) -> Child {
+    executable_fixture::write_executable(
+        directory.join("codex"),
+        r#"#!/bin/sh
+export FIXTURE_MODE="$1"
+export FIXTURE_ADDRESS="${3-}"
+exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
+"#,
+        0o700,
+    );
+    let executable = std::env::current_exe().unwrap();
+    Command::new(&executable)
+        .args(["--exact", "codex_fixture_supervisor", "--nocapture"])
+        .env_clear()
+        .env("FIXTURE_TEST", &executable)
+        .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
+        .env(mode, value)
+        .env("HOME", directory)
+        .env("PATH", directory)
+        .current_dir(directory)
+        .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
+        .stdout(Stdio::from(terminal.slave.try_clone().unwrap()))
+        .stderr(Stdio::from(terminal.slave.try_clone().unwrap()))
+        .spawn()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn codex_fixture_supervisor() {
     if std::env::var_os("FIXTURE_AZAMI").is_none() {
         return;
     }
-    let stop = std::env::var("FIXTURE_STOP").unwrap();
-    println!("Codex PTY fixture stop: {stop}");
+    let failure = std::env::var("FIXTURE_FAILURE").ok();
+    let invocation = match failure.as_deref() {
+        Some("fresh") => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex"#,
+        Some("resume") => {
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
+        }
+        _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
+    };
     let tty = io::stdin();
     let shell = setsid().unwrap();
     ioctl_tiocsctty(&tty).unwrap();
@@ -89,10 +130,7 @@ async fn codex_fixture_supervisor() {
     let original = modes();
     let mut child_changes = signal(SignalKind::child()).unwrap();
     let child = Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
-        ])
+        .args(["-c", invocation])
         .process_group(0)
         .spawn()
         .unwrap();
@@ -101,6 +139,21 @@ async fn codex_fixture_supervisor() {
         .await;
     set_foreground(shell, job.launcher);
     kill_process(job.launcher, Signal::CONT).unwrap();
+    if let Some(failure) = failure {
+        if failure == "resume" {
+            wait_for("failing Codex TUI readiness", || {
+                Path::new("ready").exists().then_some(())
+            });
+            job.codex = Some(tcgetpgrp(&tty).unwrap());
+            println!("Fixture failing TUI ready");
+        }
+        assert!(!job.exit_status().success());
+        assert_eq!(modes(), original);
+        println!("Fixture launcher failed and restored");
+        return;
+    }
+    let stop = std::env::var("FIXTURE_STOP").unwrap();
+    println!("Codex PTY fixture stop: {stop}");
     let tui = wait_for("Codex TUI readiness", || {
         let pid = fs::read_to_string("ready").ok()?.parse().ok()?;
         Pid::from_raw(pid)
@@ -145,8 +198,18 @@ async fn codex_fixture_supervisor() {
 fn codex_fixture_process() {
     match std::env::var("FIXTURE_MODE").as_deref() {
         Ok("app-server") => {
+            let failure = std::env::var("FIXTURE_FAILURE").ok();
+            if failure.as_deref() == Some("fresh") {
+                fail_app_server();
+            }
             let address = std::env::var("FIXTURE_ADDRESS").unwrap();
             let _listener = UnixListener::bind(address.strip_prefix("unix://").unwrap()).unwrap();
+            if failure.as_deref() == Some("resume") {
+                wait_for("App Server failure request", || {
+                    Path::new("fail").exists().then_some(())
+                });
+                fail_app_server();
+            }
             loop {
                 thread::park();
             }
@@ -174,6 +237,11 @@ fn codex_fixture_process() {
         }
         _ => {}
     }
+}
+
+fn fail_app_server() -> ! {
+    eprintln!("invalid fixture configuration");
+    std::process::exit(43)
 }
 
 fn set_foreground(previous: Pid, next: Pid) {
@@ -245,9 +313,14 @@ impl FixtureJob {
     }
 
     fn wait_exit(&mut self) {
+        let status = self.exit_status();
+        assert!(status.success(), "{status}");
+    }
+
+    fn exit_status(&mut self) -> std::process::ExitStatus {
         let status = wait_for("launcher exit", || self.child.try_wait().unwrap());
         self.exited = true;
-        assert!(status.success(), "{status}");
+        status
     }
 }
 
