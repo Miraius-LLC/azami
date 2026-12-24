@@ -333,7 +333,7 @@ fn check(options: &Options) -> io::Result<bool> {
             azami.display(),
             plan.agents
         );
-        let (mut passed, mut failed) = (0, 0);
+        let (mut passed, mut failed, mut skipped) = (0, 0, 0);
         for (suite, name, events) in &selected {
             let context = format!(
                 "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
@@ -346,16 +346,27 @@ fn check(options: &Options) -> io::Result<bool> {
             let runs = plan.runs_for(name);
             let mut scene_passes = 0;
             let mut scene_checks = 0;
+            let mut scene_skips = 0;
             let mut event_totals = vec![RunCounts::default(); events.len()];
             for run in 1..=runs {
                 let attempt = format!("{context} | run {run}/{runs}");
-                let (passed, checked) = run_scene(
+                let (outcome, checked) = run_scene(
                     suite.command(&azami, name, plan),
                     &attempt,
                     events,
                     &mut event_totals,
                 )?;
-                scene_passes += usize::from(passed);
+                match outcome {
+                    SceneResult::Passed => scene_passes += 1,
+                    SceneResult::Skipped => scene_skips += 1,
+                    SceneResult::Failed => {
+                        let executable = azami.display().to_string().replace('\'', "'\\''");
+                        eprintln!(
+                            "  cargo xtask e2e {name} --azami '{executable}' --ledger {} --agents {}",
+                            plan.ledger, plan.agents,
+                        );
+                    }
+                }
                 scene_checks += usize::from(checked);
             }
             println!(
@@ -373,13 +384,14 @@ fn check(options: &Options) -> io::Result<bool> {
                 );
             }
             passed += scene_passes;
-            failed += runs - scene_passes;
+            failed += runs - scene_passes - scene_skips;
+            skipped += scene_skips;
         }
         println!(
-            "{passed} passed, {failed} failed | {ledger} | {}.",
+            "{passed} passed, {failed} failed, {skipped} skipped | {ledger} | {}.",
             plan.agents
         );
-        all_passed &= failed == 0;
+        all_passed &= failed == 0 && skipped == 0;
     }
     println!(
         "Scenes {:.3} s | total {:.3} s.",
@@ -455,19 +467,25 @@ fn record_events(stdout: &str, names: &[String], totals: &mut [RunCounts]) -> bo
     valid
 }
 
+enum SceneResult {
+    Passed,
+    Failed,
+    Skipped,
+}
+
 fn run_scene(
     mut command: Command,
     context: &str,
     events: &[String],
     event_totals: &mut [RunCounts],
-) -> io::Result<(bool, bool)> {
+) -> io::Result<(SceneResult, bool)> {
     println!("RUN {context}");
     let started = Instant::now();
     let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
             eprintln!("FAIL {context} | Could not start the scene: {error}");
-            return Ok((false, false));
+            return Ok((SceneResult::Failed, false));
         }
     };
     io::stdout().write_all(&output.stdout)?;
@@ -489,10 +507,15 @@ fn run_scene(
         .lines()
         .chain(stderr.lines())
         .find(|line| line.starts_with("SKIP "));
+    if output.status.code() == Some(77) {
+        let reason = omitted.unwrap_or("scene prerequisites are unavailable");
+        println!("SKIP {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
+        return Ok((SceneResult::Skipped, checked));
+    }
     if output.status.success() && checked && calls == healthy && omitted.is_none() && event_success
     {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
-        return Ok((true, checked));
+        return Ok((SceneResult::Passed, checked));
     }
     let reason = omitted.unwrap_or_else(|| {
         if !output.status.success() {
@@ -520,7 +543,7 @@ fn run_scene(
         Ok(path) => eprintln!("  Log: {}", path.display()),
         Err(error) => eprintln!("  Could not preserve the scene log: {error}"),
     }
-    Ok((false, checked))
+    Ok((SceneResult::Failed, checked))
 }
 
 fn valid_selector(value: &str) -> bool {

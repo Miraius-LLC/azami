@@ -122,6 +122,10 @@ scenes and to the product changes they lead to.
 - Delete an older test once a scene covers the same harm with the same
   events. Keep the faster test when it covers many orders a scene cannot.
 
+Do not recreate machine load such as CPU contention. For a defect first
+seen under load, use a signal to reproduce the order of events that causes
+the defect.
+
 ## Define each agent once
 
 More agents will be added. Adding one must not touch a scene.
@@ -228,18 +232,37 @@ failure with the step where it will be fixed.
 
 ## How many times
 
-The shared counts live in `tests/e2e/src/counts.rs`.
+Keep the run and scene counts in `tests/e2e/src/counts.rs` and use them
+from the runner and scenes.
 
-| Stage | Runs per selected scene |
+| Purpose | Runs |
 | --- | --- |
-| `quick` (default) | One run with substitutes and SQLite |
-| `confidence` | Five runs with substitutes and SQLite |
-| `release` | Confidence, then real agents with SQLite (three runs for creation, Messages, Tasks and restart or replacement scenes, one for other scenes), plus one substitute run with PostgreSQL 19 |
+| While writing a scene | 1 |
+| Claim a pass, record a baseline, or compare builds | 5 per build. Alternate builds when comparing. |
+| Estimate how often an intermittent scene passes | 10 |
+| After fixing the cause of an intermittent failure | 20 consecutive runs |
+| Before merging into develop | Run all scenes once. Run them 5 times for changes to windows, seats, delivery, or restart. |
+| With real Claude Code and Codex | 3 for formation, Messages, Tasks, and the workflow after restart. 1 for other scenes. |
 
-Use `--runs N` with an explicit or default Ledger and agent mode to run that
-combination a fixed number of times. Use 20 consecutive runs after fixing an
-intermittent failure. Every scheduled run must pass. Four passes out of five
-is a failure. Each run starts a fresh scene and no run is retried.
+Every required run must pass. Four passes out of five mean an intermittent
+failure. Keep each result and continue to the next scheduled run without
+retrying a failure.
+
+| What the scene exercises | Count |
+| --- | --- |
+| Team | 1 coordinator and 2 Members, with 1 neighboring Team |
+| Shared Team check | 4 Messages across 2 bidirectional pairs and 1 Task through Result and closure |
+| Messages | 10 in sequence, 14 simultaneous sends, and 13 overlapping replies |
+| Tasks | 3 in sequence, 1 next Task arriving during work, and 2 simultaneous Tasks for different Members |
+| Form, close, and form again | 3 cycles |
+| Restart or replacement | 3 consecutive events in the same scene |
+
+Increase a count only when the scene names the defect that requires it.
+
+The `quick` stage uses substitutes and SQLite once. The `confidence` stage
+uses the same setup five times. The `release` stage adds the real-agent
+runs above and one PostgreSQL 19 run with substitutes. Use `--runs N`
+to set the count for a single Ledger and agent combination.
 
 A scene that shares one launch across several events registers their names
 in its scenario file. It prints `EVENT BEGIN <name>` before the event,
@@ -249,15 +272,8 @@ the requested runs passed and how many reached the shared check, for both
 the scene and each named event. If the launch stops early, events that did
 not run stay in the denominator.
 
-| Inside a scene | Count |
-| --- | --- |
-| Team | One coordinator and two Members, with one neighboring Team when separation is at risk |
-| Compose, close, and rebuild | Three rounds |
-| Restart or replacement | Three rounds |
-| Messages | Ten sequential, fourteen concurrent, thirteen overlapping replies |
-| Tasks | Three sequential, two concurrent to separate Members, one arriving during work |
-
 ## Run it
+
 
 ```sh
 cargo xtask e2e --list            # names every scene
