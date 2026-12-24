@@ -1,6 +1,10 @@
 //! Launch real Codex on an ordinary terminal.
 
-use std::{fs, io::{self, Write as _}, path::Path};
+use std::{
+    fs,
+    io::{self, Write as _},
+    path::Path,
+};
 
 use super::real as codex;
 
@@ -41,12 +45,19 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
     let receipt = root.join("runtime/azami-hooks/receipt.sock");
     let credentials = root.join("data/azami/credentials");
     let origin = format!("{}/", world.origin());
-    for part in [receipt.as_os_str(), credentials.as_os_str(), origin.as_ref()] {
+    for part in [
+        receipt.as_os_str(),
+        credentials.as_os_str(),
+        origin.as_ref(),
+    ] {
         let bytes = part.as_encoded_bytes();
         digest.update(bytes.len().to_le_bytes());
         digest.update(bytes);
     }
-    let suffix = digest.finalize()[..10].iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let suffix = digest.finalize()[..10]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     let uid = rustix::process::geteuid().as_raw();
     let tmp = Path::new("/tmp").canonicalize()?;
     let native = tmp.join(format!("azami-cn-{uid}-{suffix}"));
@@ -57,7 +68,9 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
         serde_json::json!(tmp.join(format!("codex-daemon-{uid}"))),
     )?;
     writeln!(
-        fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
+        fs::OpenOptions::new()
+            .append(true)
+            .open(profile.join("config.toml"))?,
         "\n[tui]\ndisable_paste_burst = true",
     )?;
     install_hooks(world, &directory, &profile, &policy, &command, None).await?;
@@ -76,24 +89,43 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
         turn_finished: codex::turn_finished,
     })
     .await?;
-    let owner = window.pid().ok_or_else(|| io::Error::other("managed Codex exited"))?;
-    let deadline = world.deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(8));
-    window.provider_pid = Some(tokio::time::timeout_at(deadline, async {
+    let owner = window
+        .pid()
+        .ok_or_else(|| io::Error::other("managed Codex exited"))?;
+    let deadline = world
+        .deadline
+        .min(tokio::time::Instant::now() + std::time::Duration::from_secs(8));
+    let (pid, delivery_socket) = tokio::time::timeout_at(deadline, async {
         loop {
             for candidate in fs::read_dir(&native).into_iter().flatten().flatten() {
-                let Ok(record) = fs::read(candidate.path().join("launch.json")) else { continue };
-                let Ok(launch) = serde_json::from_slice::<serde_json::Value>(&record) else { continue };
-                if let (Some(guardian), Some(server)) = (launch["guardian"].as_u64(), launch["server"].as_u64()) {
+                let Ok(record) = fs::read(candidate.path().join("launch.json")) else {
+                    continue;
+                };
+                let Ok(launch) = serde_json::from_slice::<serde_json::Value>(&record) else {
+                    continue;
+                };
+                if let (Some(guardian), Some(server)) =
+                    (launch["guardian"].as_u64(), launch["server"].as_u64())
+                {
                     let parent = tokio::process::Command::new("/bin/ps")
-                        .args(["-p", &guardian.to_string(), "-o", "ppid="]).output().await?;
-                    if parent.status.success() && String::from_utf8_lossy(&parent.stdout).trim() == owner.to_string() {
-                        return u32::try_from(server).map_err(io::Error::other);
+                        .args(["-p", &guardian.to_string(), "-o", "ppid="])
+                        .output()
+                        .await?;
+                    if parent.status.success()
+                        && String::from_utf8_lossy(&parent.stdout).trim() == owner.to_string()
+                    {
+                        let pid = u32::try_from(server).map_err(io::Error::other)?;
+                        return Ok::<_, io::Error>((pid, candidate.path().join("app.sock")));
                     }
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-    }).await.map_err(|_| io::Error::other("managed Codex did not publish its App Server"))??);
+    })
+    .await
+    .map_err(|_| io::Error::other("managed Codex did not publish its App Server"))??;
+    window.provider_pid = Some(pid);
+    window.delivery_socket = Some(delivery_socket);
     Ok(window)
 }
 

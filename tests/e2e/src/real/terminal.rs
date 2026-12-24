@@ -25,6 +25,7 @@ pub struct TerminalConversation {
     pub model: Arc<ModelState>,
     child: Child,
     pub(crate) provider_pid: Option<u32>,
+    pub(crate) delivery_socket: Option<PathBuf>,
     output: JoinHandle<io::Result<()>>,
 }
 
@@ -93,6 +94,7 @@ impl TerminalConversation {
             model: state,
             child,
             provider_pid: None,
+            delivery_socket: None,
             output,
         })
     }

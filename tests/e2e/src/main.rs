@@ -39,10 +39,7 @@ fn main() -> ExitCode {
             if scenario.starts_with("task/") {
                 print!("\t@members");
             }
-            if scenario.starts_with("member/")
-                || *scenario == "worker/start"
-                || *scenario == "team/close"
-            {
+            if matches!(*scenario, "member/move" | "member/show" | "worker/start") {
                 print!("\t@substitute");
             }
             if *scenario == "member/move" {

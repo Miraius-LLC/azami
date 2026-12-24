@@ -60,13 +60,14 @@ async fn start_claude(
     }
     let registration = profile.join("sessions");
     let socket = profile.join("message.sock");
+    let delivery_socket = socket.clone();
     let submit = Box::new(move |prompt| {
         let registration = registration.clone();
         let socket = socket.clone();
         Box::pin(async move { send_prompt(&registration, &socket, prompt).await })
             as std::pin::Pin<Box<dyn Future<Output = Result<()>>>>
     });
-    TerminalConversation::start(Launch {
+    let mut window = TerminalConversation::start(Launch {
         command,
         terminal,
         ready: "❯",
@@ -79,7 +80,9 @@ async fn start_claude(
         submit: Some(submit),
         turn_finished: claude::turn_finished,
     })
-    .await
+    .await?;
+    window.delivery_socket = Some(delivery_socket);
+    Ok(window)
 }
 
 async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<()> {

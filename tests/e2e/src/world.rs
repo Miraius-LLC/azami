@@ -1380,10 +1380,14 @@ impl Member {
     }
 
     pub fn pause_delivery(&self) -> Result<PausedDelivery> {
-        let (_, endpoint) = self.provider_socket()?;
-        let parked = endpoint.with_extension("paused");
-        fs::rename(&endpoint, &parked)?;
-        Ok(PausedDelivery { endpoint, parked })
+        let endpoint = match &self.window {
+            MemberWindow::Real(window) => window
+                .delivery_socket
+                .clone()
+                .ok_or_else(|| io::Error::other("the terminal has no fixture delivery socket"))?,
+            _ => self.provider_socket()?.1,
+        };
+        PausedDelivery::park(endpoint)
     }
 
     pub async fn close_terminal(self) -> Result<()> {
@@ -1692,9 +1696,32 @@ pub struct PausedDelivery {
 }
 
 impl PausedDelivery {
+    fn park(endpoint: PathBuf) -> Result<Self> {
+        let parked = endpoint.with_extension("paused");
+        let kind = fs::symlink_metadata(&endpoint)?.file_type();
+        if !(kind.is_socket() || kind.is_symlink()) || parked.symlink_metadata().is_ok() {
+            return Err(io::Error::other("cannot park the fixture delivery socket").into());
+        }
+        // A connected terminal retains its file descriptor. Rename only the
+        // provider's listener path (or its private alias) for new submissions.
+        fs::rename(&endpoint, &parked)?;
+        Ok(Self { endpoint, parked })
+    }
+
     pub fn resume(self) -> Result<()> {
+        if self.endpoint.symlink_metadata().is_ok() {
+            return Err(io::Error::other("the fixture delivery socket was replaced").into());
+        }
         fs::rename(&self.parked, &self.endpoint)?;
         Ok(())
+    }
+}
+
+impl Drop for PausedDelivery {
+    fn drop(&mut self) {
+        if self.endpoint.symlink_metadata().is_err() {
+            let _ = fs::rename(&self.parked, &self.endpoint);
+        }
     }
 }
 

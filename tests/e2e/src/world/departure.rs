@@ -16,7 +16,7 @@ const AFTER: &str = "Departure fixture: received after the seat change.";
 
 use super::formation::SeatedTeam;
 pub(crate) use super::formation::{assert_unseated, target_rows};
-use crate::world::PausedDelivery;
+use crate::world::{AgentMode, PausedDelivery};
 
 pub struct Neighbor {
     team: SeatedTeam,
@@ -92,7 +92,10 @@ impl Fixture {
         sender: &Provider,
         receiver: &Provider,
     ) -> Result<Self> {
-        let mut world = World::start(binary, peer).await?;
+        let mut world = match AgentMode::selected()? {
+            AgentMode::Substitute => World::start(binary, peer).await?,
+            AgentMode::Real => World::start_real(binary, peer).await?,
+        };
         world.start_worker().await?;
         let neighbor = Neighbor::start(&world, sender, receiver).await?;
         let mut windows = [
