@@ -6,6 +6,7 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
+    process::ExitCode,
     time::Duration,
 };
 use tokio::time::Instant;
@@ -15,6 +16,36 @@ use crate::{Result, team::Conversation};
 
 #[path = "../../world/formation.rs"]
 pub mod formation;
+
+/// Pass only the scene to an isolated interactive logon when called from SSH.
+/// The dispatcher is staged by the operator in the isolated handoff directory.
+pub async fn dispatch_scene(runner: &Path, binary: &Path, scene: &str) -> Result<Option<ExitCode>> {
+    let Some(dispatch) = env::var_os("AZAMI_E2E_WINDOWS_DISPATCH") else {
+        return Ok(None);
+    };
+    let handoff = PathBuf::from(env::var_os("AZAMI_E2E_WINDOWS_HANDOFF").ok_or_else(|| {
+        io::Error::other("Windows scene dispatch requires an isolated Server handoff directory")
+    })?)
+    .canonicalize()?;
+    let dispatch = PathBuf::from(dispatch).canonicalize()?;
+    if dispatch.parent() != Some(handoff.as_path()) {
+        return Err(io::Error::other("Windows scene dispatcher must be inside its handoff").into());
+    }
+    let status = super::powershell()?
+        .arg("-File")
+        .arg(dispatch)
+        .arg(runner)
+        .arg(binary)
+        .arg(scene)
+        .status()
+        .await?;
+    Ok(Some(ExitCode::from(
+        status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .unwrap_or(1),
+    )))
+}
 
 pub struct World {
     pub root: PathBuf,

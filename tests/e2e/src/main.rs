@@ -204,6 +204,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
         let runner = env::current_exe()?;
         let default_binary = runner.with_file_name("azami.exe");
         let binary = binary.unwrap_or(&default_binary);
+        if let Some(status) =
+            azami_e2e::platform::windows::world::dispatch_scene(&runner, binary, selection).await?
+        {
+            return Ok(status);
+        }
         let peer = runner.with_file_name("azami-e2e-peer.exe");
         let mut world = World::start(binary, &peer).await?;
         let scene = async {
@@ -212,12 +217,13 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
         }
         .await;
         let finish = world.finish().await;
-        scene.and(finish)
+        scene.and(finish).map(|()| ExitCode::SUCCESS)
     });
-    if let Err(error) = result {
-        eprintln!("{selection}: {error}");
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+    match result {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("{selection}: {error}");
+            ExitCode::FAILURE
+        }
     }
 }
