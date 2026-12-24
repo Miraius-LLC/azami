@@ -223,10 +223,10 @@ cli-example =
     Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
-      azami task create --team team-id member-2 \
+      azami task create member-2 \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
-        --acceptance "指摘事項を報告する" --command-id assign-review-1
-cli-example-status = 例: azami team show team-id
+        --acceptance "指摘事項を報告する"
+cli-example-status = 例: azami team show
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -861,18 +861,18 @@ cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明
 cli-command-message-read = 最新の Message、完全な ID、または --history で履歴を読みます。JSON は result.messages。保存した出力は Server が本文を削除しても残ります。
 cli-example-message-write =
     コーディネーターは、別 Team のコーディネーターへの宛先を azami team list の team_name または team_id 列から選べます。
-    位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
+    位置引数に宛先 Team の名前か ID を指定します。自分の送信元 Team が複数ある場合は --team で選びます。
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
-    同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
-    azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID --team TEAM < reply.txt
-    ほかの宛先の役名と Member ID は azami member list TEAM で確認できます。
-    送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
+    同じ Team の役名に新しい Message を送る: azami message write member lead < message.txt
+    azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID < reply.txt
+    ほかの宛先の役名と Member ID は azami member list で確認できます。
+    送信結果の照合: azami message write -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team に返信できるのはコーディネーターだけです。左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
-    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID --team TEAM < reply.txt
+    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID < reply.txt
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。

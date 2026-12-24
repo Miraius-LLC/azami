@@ -51,7 +51,7 @@ and listings only when requested through an explicit option. The existing
 `--json` output contract applies independently of these display rules.
 
 To read Task reports before accepting a result, run
-`azami task read TASK --team TEAM --history`.
+`azami task read TASK --history`.
 The command uses the Member identity verified by the local Worker.
 Reports appear in ledger order. In JSON, a missing report body is
 `null`. Use the returned `next_page_token` as `--page-token` to read
@@ -342,12 +342,13 @@ See [Claude Code native Delivery approval](../architecture/agent-and-shell-integ
 
 ### Expand an active Team
 
-Use `azami member add --team TEAM --new-role helper@work-pane` to add a
+Use `azami member add --new-role helper@work-pane` to add a
 Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
 in the same batch. Check ready pane labels with `azami pane list`. Use the
 positional `ROLE@LABEL` form for existing vacant Roles in a separate batch.
 A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
-only one eligible window is free in that Team. If several windows qualify,
+only one eligible window is free in that Team. Use `azami member add` when
+the Team also has exactly one vacant Role. If several windows qualify,
 the CLI lists Node, pane, and label. If windows share a label, use the Node
 and pane to identify the intended window, give it a unique label, then use
 `ROLE@LABEL`.

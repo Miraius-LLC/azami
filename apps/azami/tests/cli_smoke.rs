@@ -937,8 +937,7 @@ fn executable_localizes_nested_assignment_close_help() {
             summary,
             acceptance,
             retry,
-            "azami task create --team team-id member-2",
-            "--command-id assign-review-1",
+            "azami task create member-2",
         ]
         .into_iter()
         .chain(example_text)

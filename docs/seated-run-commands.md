@@ -171,7 +171,7 @@ The current coordinator can inspect the recorded result without writing.
 
 On the Node where the Team is registered, start with `azami member move MEMBER`. Azami can infer the Team when its directory lists a single matching coordinator. For recovery on another Node, give the original Team ID.
 
-From the destination's registered window, run:
+From a registered window on another Node, run:
 
 ```sh
 azami member move leader --team 'run:example'
