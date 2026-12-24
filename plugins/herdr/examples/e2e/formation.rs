@@ -101,9 +101,17 @@ impl TeamPanes {
     }
 
     pub(super) async fn form(&mut self, name: &str) -> Result<FormedTeam> {
+        self.form_as(name, MEMBER_ROLES).await
+    }
+
+    pub(super) async fn form_as(
+        &mut self,
+        name: &str,
+        roles: [&str; MEMBER_WINDOWS],
+    ) -> Result<FormedTeam> {
         let team = starts_team(&mut self.lead.member, name).await?;
         let mut members = [String::new(), String::new()];
-        for ((window, role), member_id) in self.members.iter().zip(MEMBER_ROLES).zip(&mut members) {
+        for ((window, role), member_id) in self.members.iter().zip(roles).zip(&mut members) {
             let selection = format!("{role}@{}", window.label);
             let added = self
                 .lead
@@ -121,6 +129,11 @@ impl TeamPanes {
                 .to_owned();
         }
         Ok(FormedTeam { id: team, members })
+    }
+
+    pub(super) fn into_members(self) -> [Member; TEAM_WINDOWS] {
+        let [first, second] = self.members;
+        [self.lead.member, first.member, second.member]
     }
 
     pub(super) async fn check(

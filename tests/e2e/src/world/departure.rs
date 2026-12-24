@@ -15,12 +15,16 @@ const AFTER: &str = "Departure fixture: received after the seat change.";
 use super::formation::SeatedTeam;
 use crate::world::PausedDelivery;
 
-pub(crate) struct Neighbor {
+pub struct Neighbor {
     team: SeatedTeam,
     windows: [Member; 3],
 }
 
 impl Neighbor {
+    pub fn seated(team: SeatedTeam, windows: [Member; 3]) -> Self {
+        Self { team, windows }
+    }
+
     async fn start(world: &World, sender: &Provider, receiver: &Provider) -> Result<Self> {
         let mut windows = [
             receiver.start(world, "near-a").await?,
@@ -32,11 +36,23 @@ impl Neighbor {
     }
 
     pub(crate) async fn verify(
+        self,
+        world: World,
+        windows: [Member; 3],
+        team: SeatedTeam,
+        previous: &[String],
+    ) -> Result<()> {
+        self.verify_before_shutdown(world, windows, team, previous, async || Ok(()))
+            .await
+    }
+
+    pub(crate) async fn verify_before_shutdown(
         mut self,
         world: World,
         mut windows: [Member; 3],
         team: SeatedTeam,
         previous: &[String],
+        shutdown: impl AsyncFnOnce() -> Result<()>,
     ) -> Result<()> {
         team.check_alive(&mut windows, &self.windows, &[&self.team.id], previous, &[])
             .await?;
@@ -46,11 +62,12 @@ impl Neighbor {
         for window in windows.into_iter().chain(self.windows) {
             window.stop().await?;
         }
+        shutdown().await?;
         world.finish().await
     }
 }
 
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub world: World,
     pub a: Member,
     pub b: Member,
@@ -81,6 +98,15 @@ impl Fixture {
             sender.start(&world, "c").await?,
         ];
         let seated = SeatedTeam::create(&world, &mut windows, "departing").await?;
+        Self::from_seated(world, windows, seated, neighbor).await
+    }
+
+    pub async fn from_seated(
+        world: World,
+        windows: [Member; 3],
+        seated: SeatedTeam,
+        neighbor: Neighbor,
+    ) -> Result<Self> {
         let [mut a, mut b, c] = windows;
         let SeatedTeam {
             id: team,
