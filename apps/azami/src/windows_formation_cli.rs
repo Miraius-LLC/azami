@@ -366,7 +366,7 @@ async fn exercise() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
-    let source = azami_cli::formation::enrolled_create_source(
+    let source = azami_cli::enrolled_create_source(
         (PANE, &pane.pane.session.session_id),
         &"windows-seat-fixture",
     )
