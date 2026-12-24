@@ -752,6 +752,13 @@ impl crate::Storage {
             return Err(LedgerError::InvalidCommand);
         }
 
+        let mut read = self.begin_ledger_read().await?;
+        let pending = window_seats(read.0.connection(), binding, window, session).await;
+        if read.finish(pending).await?.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Use the committed view inside the writer for attachment and delivery.
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let pending = window_seats(tx.connection(), binding, window, session).await?;

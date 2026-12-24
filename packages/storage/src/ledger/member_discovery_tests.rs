@@ -737,6 +737,108 @@ async fn seed_placement(
 }
 
 #[tokio::test]
+async fn sqlite_window_session_checks_for_candidates_before_the_writer() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    window_session_candidates(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_window_session_checks_for_candidates_before_the_writer() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    window_session_candidates(database.url()).await;
+}
+
+async fn window_session_candidates(url: &str) {
+    use crate::writer_diagnostics::TEST_WRITER_ACQUIRING;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let storage = Storage::connect(url).await.unwrap();
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let origin = "https://window-session.example.test";
+    let digest = [43; 32];
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &digest)
+        .await
+        .unwrap();
+    let seat = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        window_id: Some("window".into()),
+        session_id: String::new(),
+    };
+    let member = MemberId("lead".into());
+    let initial = || {
+        [
+            RunTransition::StartWithSeating {
+                name: None,
+                start: Box::new(v1::fixture_start()),
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 1,
+            },
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: member.clone(),
+                binding: seat.clone(),
+            }),
+        ]
+    };
+    let attach = || {
+        storage.attach_window_session(
+            &seat,
+            "observed",
+            (origin, &digest),
+            std::future::ready(Some(())),
+            |_| None::<(String, bool, ())>,
+        )
+    };
+
+    // With no committed candidate, the observation completes while another
+    // transaction is preparing the first pending seat.
+    let first = RunId("first-window-session".into());
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(&mut writer, &first, &first.0, initial()).await;
+    let acquiring = Arc::new(Notify::new());
+    tokio::select! {
+        result = TEST_WRITER_ACQUIRING.scope(Arc::clone(&acquiring), attach()) => {
+            assert!(result.unwrap().is_empty());
+        }
+        () = acquiring.notified() => panic!("an empty candidate read tried to acquire the writer"),
+    }
+    writer.finish(Ok(())).await.unwrap();
+
+    // The next observation sees the first seat, but the second only becomes
+    // visible when the writer fence is released. Attach both under that fence.
+    let second = RunId("second-window-session".into());
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(&mut writer, &second, &second.0, initial()).await;
+    let pending = TEST_WRITER_ACQUIRING.scope(Arc::clone(&acquiring), attach());
+    tokio::pin!(pending);
+    tokio::select! {
+        result = &mut pending => panic!("attachment did not wait for the writer: {result:?}"),
+        () = acquiring.notified() => {}
+    }
+    writer.finish(Ok(())).await.unwrap();
+    assert!(pending.await.unwrap().is_empty(), "neither seat has a Task");
+    for team in [first, second] {
+        let events = storage.read_run_events(&team).await.unwrap();
+        assert!(matches!(
+            &events.last().unwrap().entry.event.transition,
+            RunTransition::MemberSessionAttached { member: attached, session_id, .. }
+                if attached == &member && session_id == "observed"
+        ));
+    }
+    crate::test_fixtures::close_pool(&storage).await;
+}
+
+#[tokio::test]
 async fn sqlite_team_directory_preserves_owner_node_and_lifecycle_scope() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     team_directory_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
