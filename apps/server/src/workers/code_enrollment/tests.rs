@@ -253,15 +253,15 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
         matches!(decision, Ok(Reply::Attempt(attempt)) if attempt.state == registry::State::Approved)
     );
 
+    let attempt_proof = CodeEnrollmentProofRequest {
+        attempt: Some(code_enrollment_proof_request::Attempt::AttemptId(
+            started.attempt.attempt_id.clone(),
+        )),
+        requester_proof: vec![7; 32],
+        ..Default::default()
+    };
     let complete_body = encode_proto(&CompleteCodeEnrollmentRequest {
-        proof: CodeEnrollmentProofRequest {
-            attempt: Some(code_enrollment_proof_request::Attempt::AttemptId(
-                started.attempt.attempt_id.clone(),
-            )),
-            requester_proof: vec![7; 32],
-            ..Default::default()
-        }
-        .into(),
+        proof: attempt_proof.clone().into(),
         candidates: vec![azami_protocol::azami::v1::CodeEnrollmentBearerProof {
             scope: EnrollmentScope::Worker.into(),
             bearer: candidate.as_bytes().to_vec(),
@@ -379,13 +379,21 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             .renew(local_node, generation)
             .is_err()
     );
-    let id = "credential:local-fixture";
-    azami_storage::test_fixtures::seed_enrolled_client(&storage, id, &origin, &[47; 32])
+    let poll = rpc(&tls_origin, "CodeEnrollmentService/Poll")
+        .body(encode_proto(&attempt_proof).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
         .await
         .unwrap();
-    assert_eq!(
-        storage.enrolled_client_status(&origin, id).await.unwrap(),
-        registry::ClientStatus::Active
+    let poll: CodeEnrollmentResponse = decode_proto(&poll).unwrap();
+    assert!(
+        matches!(poll.outcome, Some(code_enrollment_response::Outcome::Attempt(attempt))
+            if attempt.state == code_enrollment_attempt::State::Active
+                && attempt.effects == started.attempt.effects)
     );
     tls.abort();
     plain.abort();

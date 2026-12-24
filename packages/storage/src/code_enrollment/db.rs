@@ -206,45 +206,6 @@ pub(super) async fn authenticate_client(
     .map_err(|_| LedgerError::Read)
 }
 
-pub(super) async fn client_status(
-    storage: &Storage,
-    origin: &str,
-    id: &str,
-) -> Result<ClientStatus, LedgerError> {
-    macro_rules! query {
-        ($pool:expr) => {
-            sqlx::query_scalar::<_, bool>(
-                "SELECT revoked FROM azami_enrollment_clients WHERE origin = $1 AND credential_id = $2"
-            ).bind(origin).bind(id).fetch_optional($pool).await
-        };
-    }
-    let status = match &storage.pool {
-        Pool::Sqlite(pool) => query!(pool),
-        Pool::Postgres(pool) => query!(pool),
-    }
-    .map_err(|_| LedgerError::Read)?;
-    Ok(match status {
-        Some(false) => ClientStatus::Active,
-        Some(true) => ClientStatus::Revoked,
-        None => ClientStatus::Unknown,
-    })
-}
-
-pub(super) async fn revoke_client(
-    tx: &mut LedgerWriteTx,
-    origin: &str,
-    id: &str,
-) -> Result<bool, LedgerError> {
-    let changed = sql!(tx, |conn| sqlx::query_scalar::<_, String>(
-        "UPDATE azami_enrollment_clients SET revoked = TRUE
-         WHERE origin = $1 AND credential_id = $2 AND NOT revoked RETURNING credential_id"
-    )
-    .bind(origin)
-    .bind(id)
-    .fetch_optional(conn))?;
-    Ok(changed.is_some())
-}
-
 pub(super) async fn expire(
     tx: &mut LedgerWriteTx,
     now: i64,
