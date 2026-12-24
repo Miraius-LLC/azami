@@ -192,7 +192,11 @@ azami team close example
 Supply the Team name or its immutable `run:…` ID even with one seat.
 A coordinator can run `azami task close` for the only open Task in the selected
 Team with a Result from its current assignment. Supply a Task ID if there
-are several. Team closure requires all Tasks to be terminal and input
+are several. With a Command ID, `team close NAME` and `task close`
+without a Task ID only look up the recorded closure. If the lookup cannot
+confirm it, recover using the original immutable target ID.
+
+Team closure requires all Tasks to be terminal and input
 uncertainty resolved. Success confirms the Team closed. The Server withdraws
 old delivery offers separately. New claims cannot use the closed Team's seats.
 A Message offered before closure can still arrive until withdrawal.

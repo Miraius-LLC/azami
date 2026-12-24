@@ -66,7 +66,8 @@ impl SeatBinding {
             }
     }
 
-    fn overlaps_seating(&self, other: &Self) -> bool {
+    /// Check whether two placements would seat the same conversation or pending window.
+    pub fn overlaps_seating(&self, other: &Self) -> bool {
         self.session()
             .is_some_and(|session| Some(session) == other.session())
             || ((self.awaiting_session() || other.awaiting_session()) && self.overlaps(other))

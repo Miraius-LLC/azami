@@ -4031,12 +4031,61 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     .await;
     trace.take_all();
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
-    let closed = successful_member(&fixture, binary, PANE, &["task", "close"], None).await;
-    assert_eq!(closed["result"]["task_id"], "task:ready-a");
+    trace.refuse(PREPARE_ENTRY, PERMISSION_DENIED, false);
+    let (status, lost) = fixture
+        .invoke_from(binary, PANE, &["task", "close"], None, false)
+        .await;
+    assert!(!status.success(), "{lost}");
+    assert_eq!(lost["code"], "client_outcome_unknown");
     assert_eq!(
         trace.take_all(),
-        [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
+        [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY]
     );
+    let retry_prefix = format!("azami task close 'task:ready-a' --team='{TEAM}' --command-id='");
+    let task_command = lost["retry_same_command"]
+        .as_str()
+        .and_then(|next| next.strip_prefix(&retry_prefix))
+        .and_then(|id| id.strip_suffix("'"))
+        .unwrap_or_else(|| panic!("missing Task ID and Command ID in retry guidance: {lost}"));
+    let mut next_task = CREATE.to_vec();
+    next_task[6] = "Next ready Task";
+    *next_task.last_mut().unwrap() = "ready-next";
+    successful_member(&fixture, binary, PANE, &next_task, None).await;
+    let mut next_result = WRITE.to_vec();
+    next_result[4] = "task:ready-next";
+    *next_result.last_mut().unwrap() = "report-ready-next";
+    successful_member(&fixture, binary, REVIEW_PANE, &next_result, Some(REPORT)).await;
+    let retry = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "close", "--command-id", task_command],
+        None,
+    )
+    .await;
+    assert_eq!(retry["result"]["task_id"], "task:ready-a");
+    trace.take_all();
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["task", "close", "--command-id", "unrecorded-close"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "task_close_target_id_required");
+    assert_eq!(trace.take_all(), [PREPARE_ENTRY]);
+    let closing = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "close", "task:ready-next"],
+        None,
+    )
+    .await;
+    assert_eq!(closing["result"]["task_id"], "task:ready-next");
     successful_member(
         &fixture,
         binary,
@@ -4126,16 +4175,24 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     .await;
     assert_eq!(refilled["result"]["added"][0]["pane_id"], REVIEW_PANE);
 
-    let closed_team = successful_member(
-        &fixture,
-        binary,
-        PANE,
-        &["team", "close", "entry-compat"],
-        None,
-    )
-    .await;
-    assert_eq!(closed_team["result"]["team_id"], TEAM);
-    let command = closed_team["result"]["command_id"].as_str().unwrap();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let (status, lost) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["team", "close", "entry-compat"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{lost}");
+    assert_eq!(lost["code"], "client_outcome_unknown");
+    let retry_prefix = format!("azami team close '{TEAM}' --command-id='");
+    let command = lost["retry_same_command"]
+        .as_str()
+        .and_then(|next| next.strip_prefix(&retry_prefix))
+        .and_then(|id| id.strip_suffix("'"))
+        .unwrap_or_else(|| panic!("missing Team ID and Command ID in retry guidance: {lost}"));
     let repeat = successful_member(
         &fixture,
         binary,
@@ -4145,6 +4202,53 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     )
     .await;
     assert_eq!(repeat["result"]["team_id"], TEAM);
+    let created = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "create", "entry-compat"],
+        None,
+    )
+    .await;
+    let replacement = created["result"]["team_id"].as_str().unwrap();
+    assert_ne!(replacement, TEAM);
+    let repeat = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "close", "entry-compat", "--command-id", command],
+        None,
+    )
+    .await;
+    assert_eq!(repeat["result"]["team_id"], TEAM);
+    trace.take_all();
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "team",
+                "close",
+                "entry-compat",
+                "--command-id",
+                "unrecorded-team-close",
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "team_target_id_required");
+    assert_eq!(trace.take_all(), [PREPARE_ENTRY]);
+    let closed = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "close", replacement],
+        None,
+    )
+    .await;
+    assert_eq!(closed["result"]["team_id"], replacement);
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;

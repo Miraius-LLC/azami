@@ -287,6 +287,11 @@ impl WorkerTransport {
                         task: &request.assignment_id,
                     },
                 )?;
+                if pending.request.reconcile_only {
+                    return self
+                        .reconcile_prepared_write(pending, admission, &request.command_id)
+                        .await;
+                }
                 let response = close_task_with_authority(
                     &self.lifecycle,
                     &self.connections,

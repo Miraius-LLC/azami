@@ -19,7 +19,14 @@ the Ledger.
 - **THEN** the CLI closes that Task using its resolved Task ID
 - **AND** Progress and Results from earlier assignments do not count
 
+#### Scenario: Look up closure with a shorthand and a Command ID
+
+- **WHEN** the coordinator supplies a Command ID with `team close NAME` or with `task close` without a Task ID
+- **THEN** the CLI only looks up a matching recorded closure, without choosing a current Team by name or a new Task candidate
+- **AND** if no matching closure can be confirmed, it explains how to recover using the original immutable target ID
+
 #### Scenario: More than one Task is ready to close
+
 
 - **WHEN** multiple open Tasks in the selected Team have a current Result
 - **THEN** the CLI shows their IDs, summaries and assignees and does not close a Task
@@ -34,3 +41,4 @@ the Ledger.
 - **WHEN** a coordinator omits the window for a new or vacant Role and exactly one window can be seated
 - **THEN** the addition uses that verified window's identity
 - **AND** if several windows can be seated, the CLI shows the candidates and does not add a Member
+- **AND** if candidates share a label, the CLI explains how to choose one by giving it a unique label before using `ROLE@LABEL`

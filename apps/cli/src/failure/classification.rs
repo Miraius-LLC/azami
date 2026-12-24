@@ -80,6 +80,9 @@ impl Failure {
                 2,
             ),
             Self::TaskFullIdRequired { next } => ("task_full_id_required", false, next.as_str(), 5),
+            Self::TaskCloseTargetIdRequired { inspect } => {
+                ("task_close_target_id_required", false, inspect.as_str(), 2)
+            }
             Self::NoTaskReadyToClose => ("task_selection_no_match", false, "azami team show", 2),
             Self::TaskCloseAmbiguous { .. } | Self::ReadTaskAmbiguous { .. } => {
                 ("task_selection_ambiguous", false, "azami task list", 2)

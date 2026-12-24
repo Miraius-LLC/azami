@@ -92,14 +92,20 @@ pub(crate) fn unseated_targets(
     view.panes.iter().filter_map(|observation| {
         let target = verified_target(observation).ok()?;
         let pane = observation.pane.as_option()?;
+        let binding = azami_formation::SeatBinding {
+            node_id: target.node_id.clone(),
+            pane_id: target.pane_id.clone(),
+            session_id: target.session_id.clone().unwrap_or_default(),
+            window_id: pane.window_id.clone(),
+        };
         let already_seated = view.seating.as_option().is_some_and(|seating| {
             seating.seats.iter().any(|seat| {
-                seat.node_id == target.node_id
-                    && (seat.pane_id == target.pane_id
-                        || pane
-                            .window_id
-                            .as_ref()
-                            .is_some_and(|window| seat.window_id.as_ref() == Some(window)))
+                binding.overlaps_seating(&azami_formation::SeatBinding {
+                    node_id: seat.node_id.clone(),
+                    pane_id: seat.pane_id.clone(),
+                    session_id: seat.session_id.clone(),
+                    window_id: seat.window_id.clone(),
+                })
             })
         });
         (!already_seated).then_some((observation, target))
@@ -152,6 +158,48 @@ mod tests {
             target_by_label(&view, "w1:p2"),
             Err(TargetSelectionError::Invalid)
         ));
+    }
+
+    #[test]
+    fn available_windows_follow_the_seated_session_across_panes_on_the_same_node() {
+        let observed = |node: &str, pane: &str, session: &str| PickerPaneObservation {
+            node_id: node.into(),
+            pane: ObservedPane {
+                pane_id: pane.into(),
+                session: ObservedSession {
+                    session_id: session.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some("revision".into()),
+            ..Default::default()
+        };
+        let view = ReadPickerViewResponse {
+            panes: vec![
+                observed("node", "moved-pane", "seated"),
+                observed("node", "original-pane", "replacement"),
+                observed("other-node", "other-pane", "seated"),
+            ],
+            seating: azami_client::PickerSeating {
+                seats: vec![azami_client::PickerSeat {
+                    node_id: "node".into(),
+                    pane_id: "original-pane".into(),
+                    session_id: "seated".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let panes: Vec<_> = unseated_targets(&view)
+            .map(|(_, target)| target.pane_id)
+            .collect();
+        assert_eq!(panes, ["original-pane", "other-pane"]);
     }
 
     #[test]

@@ -1398,12 +1398,13 @@ cli-error-coordinator-recovery-ineligible = The old session has not been confirm
 cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window and try again.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
 
+cli-error-task-close-target-id-required = No closure was confirmed for this Command ID. Check the original Team and specify the original Task ID before repeating the command.
 cli-error-no-task-ready-to-close = No open Task in the selected Team has a Result from its current assignment.
 cli-error-task-close-candidates =
     More than one open Task has a current Result. Specify its Task ID.
     { $candidates }
-cli-option-task-close-target = Task ID. Omit it when exactly one open Task has a Result from its current assignment.
+cli-option-task-close-target = Task ID. Omit it when exactly one open Task has a current Result. With a Command ID, omission only looks up a recorded closure.
 cli-error-member-add-no-window = No eligible unseated window was found.
 cli-error-member-add-window-candidates =
-    More than one window can be seated. Specify ROLE@LABEL for the intended window.
+    More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.
     { $candidates }

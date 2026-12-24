@@ -1804,6 +1804,10 @@ pub struct CloseArgs {
 }
 
 impl CloseArgs {
+    pub fn reconcile_only(&self) -> bool {
+        self.command_id.is_some() && self.task.is_empty()
+    }
+
     pub fn prepare_request(&self) -> CloseAssignmentRequest {
         CloseAssignmentRequest {
             command_id: self

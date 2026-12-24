@@ -308,7 +308,8 @@ impl WorkerTransport {
                 .map_err(message_error)?;
         }
         let seating = std::sync::Mutex::new(HashMap::new());
-        let infer_close = scope.route == Route::TaskClose && scope.targets.is_empty();
+        let infer_close =
+            scope.route == Route::TaskClose && scope.targets.is_empty() && !scope.reconcile_only;
         let close_candidates = std::sync::Mutex::new(HashMap::new());
         let replay = scope
             .reconcile_only
@@ -465,7 +466,9 @@ impl WorkerTransport {
                         };
                         let mut scope = scope;
                         scope.team = Some(placement.seat.run.0.clone());
-                        if let RecordedMemberCommand::Report { task, .. } = &record {
+                        if let RecordedMemberCommand::Report { task, .. }
+                        | RecordedMemberCommand::TaskClose { task } = &record
+                        {
                             // Preserve explicit targets during validation.
                             let inferred = scope.targets.is_empty().then(|| task.0.clone());
                             if let Some(task) = inferred {

@@ -1398,12 +1398,13 @@ cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認でき
 cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。
 
+cli-error-task-close-target-id-required = この Command ID で完了した Task を確認できませんでした。元の Team を確認し、元の Task ID を指定して打ち直してください。
 cli-error-no-task-ready-to-close = 選択した Team に、現在の担当の Result が記録された未完了の Task はありません。
 cli-error-task-close-candidates =
     現在の担当の Result が記録された未完了の Task が複数あります。Task ID を指定してください。
     { $candidates }
-cli-option-task-close-target = Task ID。現在の担当の Result が記録された未完了の Task が 1 件だけなら省略できます。
+cli-option-task-close-target = Task ID。現在の担当の Result がある未完了 Task が 1 件だけなら省略できます。Command ID を指定して省略すると、記録済みの完了だけを照会します。
 cli-error-member-add-no-window = 着席できる空き窓がありません。
 cli-error-member-add-window-candidates =
-    着席できる窓が複数あります。ROLE@LABEL で窓を指定してください。
+    着席できる窓が複数あります。下の Node と窓 ID で目的の窓を確認してください。同じラベルの窓があるときは目的の窓に固有のラベルを付け、ROLE@LABEL で指定してください。
     { $candidates }

@@ -884,17 +884,44 @@ async fn complete_task(
     intent: Intent<'_>,
     id: &str,
     subcommand: &'static str,
+    reconcile_only: bool,
     request: impl FnOnce(&MemberArgs) -> WireCommand,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, String, WireResult), Failure> {
     let deadline = deadline().await?;
-    let prepared = prepare(selector, intent, Some(id), false, binding, deadline)
-        .await
-        .map_err(|error| Failure::SelectedActor {
+    let prepared = prepare(
+        selector,
+        intent,
+        Some(id),
+        reconcile_only,
+        binding,
+        deadline,
+    )
+    .await
+    .map_err(|error| {
+        let error = if reconcile_only
+            && matches!(
+                error,
+                Failure::MemberConnection(ClientError::OutcomeUnknown)
+            ) {
+            let inspect = if selector.run.starts_with("run:") {
+                format!(
+                    "azami task list --team={} --all",
+                    azami_cli::quote_shell_word(&selector.run)
+                )
+            } else {
+                "azami member show".into()
+            };
+            Failure::TaskCloseTargetIdRequired { inspect }
+        } else {
+            error
+        };
+        Failure::SelectedActor {
             mode: "member",
             error: Box::new(error),
-        })?
-        .ok_or_else(incompatible)?;
+        }
+    })?
+    .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
     let mut command = request(&selected);
     if let WireCommand::CloseTask(request) = &mut command
@@ -913,7 +940,9 @@ async fn complete_task(
     };
     let original = prepared.scope.clone();
     let result = match prepared.execute_task_completion(command.clone()).await {
-        Err(azami_client::TaskCompletionError::Client(ClientError::OutcomeUnknown)) => {
+        Err(azami_client::TaskCompletionError::Client(ClientError::OutcomeUnknown))
+            if !reconcile_only =>
+        {
             repeat_prepared_write(&original, command.clone(), intent, id, binding, deadline)
                 .await
                 .map_err(azami_client::TaskCompletionError::Client)
@@ -1090,6 +1119,13 @@ pub(super) async fn dispatch_team_mutation(
         _ => return Ok(false),
     };
     let rename = matches!(intent, Intent::TeamRename { .. });
+    let reconcile_only = matches!(
+        action,
+        RunSubcommand::End {
+            command_id: Some(_),
+            ..
+        }
+    ) && team_selector_is_name(&selector.run);
     let preparation_deadline = if rename {
         deadline().await?
     } else {
@@ -1099,7 +1135,7 @@ pub(super) async fn dispatch_team_mutation(
         &selector,
         intent,
         Some(&id),
-        false,
+        reconcile_only,
         binding,
         preparation_deadline,
     )
@@ -1111,6 +1147,9 @@ pub(super) async fn dispatch_team_mutation(
                 return error;
             }
             let error = match error.report().code {
+                "client_outcome_unknown" if reconcile_only => Failure::TeamTargetIdRequired {
+                    inspect: "azami member show".into(),
+                },
                 "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
                     inspect: azami_cli::team_inspection_command(&selector.run, true),
                 },
@@ -1188,6 +1227,7 @@ pub(super) async fn dispatch_single_task(
                 },
                 &request.command_id,
                 "close",
+                args.reconcile_only(),
                 |selected| {
                     let mut request = request.clone();
                     request.run_id.clone_from(&selected.run);
@@ -1221,6 +1261,7 @@ pub(super) async fn dispatch_single_task(
                 },
                 &request.command_id,
                 "cancel",
+                false,
                 |selected| {
                     let mut request = request.clone();
                     request.run_id.clone_from(&selected.run);

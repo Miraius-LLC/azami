@@ -129,7 +129,11 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         };
         let reconcilable = matches!(
             route,
-            Route::TaskCreate | Route::TaskWrite | Route::MemberRebind | Route::TeamClose
+            Route::TaskCreate
+                | Route::TaskWrite
+                | Route::TaskClose
+                | Route::MemberRebind
+                | Route::TeamClose
         );
         let writes = reconcilable || Self::spends_write_proof_on_refusal(route);
         let message_write = route == Route::MessageWrite;
@@ -151,7 +155,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || message_write != request.message_write.as_option().is_some()
             || (request.seating_lookup.is_some() && route != Route::MemberSeating)
             || (request.reconcile_only
-                && (!reconcilable || (request.team_name.is_some() && !task_create_id_only)))
+                && (!reconcilable
+                    || (request.team_name.is_some()
+                        && !task_create_id_only
+                        && !matches!(route, Route::TaskClose | Route::TeamClose))))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -996,6 +1003,20 @@ fn validate_recorded_intent(
                 azami_protocol::azami::v1::EndRunResponse {
                     run_id: team.into(),
                     closure_notices_reported: Some(false),
+                    ..Default::default()
+                },
+            )));
+        }
+        RecordedMemberCommand::TaskClose { task }
+            if scope.route == Route::TaskClose
+                && matches_target(&task.0)
+                && scope.payload_digest
+                    == (Intent::TaskClose { task: &task.0 }).payload_digest() =>
+        {
+            return Ok(WireResult::ClosedTask(Box::new(
+                azami_protocol::azami::v1::CloseAssignmentResponse {
+                    run_id: team.into(),
+                    assignment_id: task.0,
                     ..Default::default()
                 },
             )));

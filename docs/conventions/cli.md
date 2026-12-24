@@ -359,7 +359,9 @@ in the same batch. Check ready pane labels with `azami pane list`. Use the
 positional `ROLE@LABEL` form for existing vacant Roles in a separate batch.
 A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
 only one eligible window is free in that Team. If several windows qualify,
-the CLI lists Node, pane, and label so the coordinator can specify a window.
+the CLI lists Node, pane, and label. If windows share a label, use the Node
+and pane to identify the intended window, give it a unique label, then use
+`ROLE@LABEL`.
 The Team's existing Tasks and Deliveries keep their identities.
 
 After a lost response, the CLI resubmits the resolved seating request within

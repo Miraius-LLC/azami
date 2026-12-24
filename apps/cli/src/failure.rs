@@ -190,6 +190,9 @@ pub enum Failure {
     },
     TaskSelection(crate::task_selection::SelectionError),
     NoTaskReadyToClose,
+    TaskCloseTargetIdRequired {
+        inspect: String,
+    },
     TaskCloseAmbiguous {
         candidates: String,
     },
