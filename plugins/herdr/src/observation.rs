@@ -9,6 +9,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::{collections::btree_map::Entry, num::NonZeroU64};
+
 use crate::connection::{FirstRequestError, connect_and_write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::worker::{
@@ -21,8 +24,8 @@ use azami_plugin::claude_process::ProcessConversation;
 use azami_plugin::unix_process::{process_info, process_stamp, worker_effective_uid};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    NativeRouteRejection, NativeSocket, PaneQualifier, TerminalForeground, TerminalInventory,
-    TerminalPane, TerminalPeer, TerminalProcess,
+    NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory, TerminalPane,
+    TerminalPeer, TerminalProcess,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -220,20 +223,16 @@ async fn subscribe(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut dedicated_codex = BTreeMap::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut continuity_only = claude.continuity_only();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    continuity_only.extend(
-        verify_window_rebinds(
-            &socket,
-            &mut current,
-            &claude.evidence,
-            deadline,
-            codex_thread,
-            foreground_session,
-            &mut dedicated_codex,
-        )
-        .await,
-    );
+    let continuity_only = verify_window_rebinds(
+        &socket,
+        &mut current,
+        &claude,
+        deadline,
+        codex_thread,
+        foreground_session,
+        &mut dedicated_codex,
+    )
+    .await;
 
     Ok(Updates {
         socket,
@@ -281,28 +280,35 @@ async fn subscribe(
 async fn verify_window_rebinds(
     socket: &Path,
     current: &mut Panes,
-    claude: &BTreeMap<String, ClaudeEvidence>,
+    claude: &ClaudeReconciliation,
     deadline: Instant,
     codex_thread: Option<CodexThreadProbe>,
     foreground_session: Option<ForegroundSessionProbe>,
-    dedicated_codex: &mut BTreeMap<String, DedicatedCodexSession>,
+    dedicated_codex: &mut DedicatedSessions,
 ) -> BTreeSet<String> {
-    let mut continuity_only = BTreeSet::new();
+    let mut continuity_only = claude.continuity_only();
     dedicated_codex.retain(|id, _| current.contains_key(id));
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
-        let mut confirmed = dedicated_codex.remove(id);
-        if qualify_observed_dedicated_codex(socket, pane, codex_thread, limit, &mut confirmed).await
+        if !qualify_observed_dedicated_codex(
+            socket,
+            pane,
+            codex_thread,
+            limit,
+            Some((dedicated_codex, &mut continuity_only)),
+        )
+        .await
         {
-            if let Some(confirmed) = confirmed {
-                if confirmed.continuity_only {
-                    continuity_only.insert(id.clone());
-                }
-                dedicated_codex.insert(id.clone(), confirmed);
-            }
-            continue;
+            dedicated_codex.remove(id);
+            reconcile_window_session(
+                socket,
+                pane,
+                claude.evidence.get(id),
+                limit,
+                foreground_session,
+            )
+            .await;
         }
-        reconcile_window_session(socket, pane, claude.get(id), limit, foreground_session).await;
     }
     continuity_only
 }
@@ -345,8 +351,21 @@ pub(crate) async fn qualify_dedicated_codex(
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
 ) -> bool {
-    qualify_observed_dedicated_codex(socket, pane, probe, deadline, &mut None).await
+    qualify_observed_dedicated_codex(socket, pane, probe, deadline, None).await
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type SocketProcess = (u32, NonZeroU64);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct DedicatedCodexSession {
+    window: String,
+    id: SessionId,
+    process: SocketProcess,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type DedicatedSessions = BTreeMap<String, DedicatedCodexSession>;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn qualify_observed_dedicated_codex(
@@ -354,10 +373,9 @@ async fn qualify_observed_dedicated_codex(
     pane: &mut PaneObservation,
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
-    confirmed: &mut Option<DedicatedCodexSession>,
+    observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
 ) -> bool {
-    let Some(probe) = probe else { return false };
-    let Some(window) = pane.window_id.as_deref() else {
+    let (Some(probe), Some(window)) = (probe, pane.window_id.as_deref()) else {
         return false;
     };
     let Some(directory) = codex_launch_directory(window) else {
@@ -373,105 +391,85 @@ async fn qualify_observed_dedicated_codex(
         return false;
     }
 
-    let target = &pane.target;
-    let discover = || dedicated_codex_socket(socket, target, window);
-    let verify = async |endpoint: &NativeSocket| {
-        window_id_at(socket, target).await.ok().flatten().as_deref() == Some(window)
-            && discover().await.ok().flatten().as_ref() == Some(endpoint)
-    };
-    let reported = pane.session.take();
-    if confirmed.as_ref().is_some_and(|old| {
-        old.window != window
-            || reported
-                .as_ref()
-                .is_some_and(|session| session.id != old.id)
-    }) {
-        *confirmed = None;
+    let discover = || dedicated_codex_socket(socket, &pane.target, window);
+    let mut awaiting_reply = None;
+    let mut verified = None;
+    if Instant::now() < deadline {
+        verified = tokio::time::timeout_at(deadline, async {
+            let endpoint = discover().await.ok()??;
+            let process = (endpoint.process_id, endpoint.process_generation);
+            awaiting_reply = Some(process);
+            let id = probe(&endpoint).await;
+            awaiting_reply = None;
+            let id = id?;
+            (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
+                && discover().await.ok()?.as_ref() == Some(&endpoint))
+            .then(|| (process, session_binding("herdr:codex", "codex", &id)))
+        })
+        .await
+        .ok()
+        .flatten();
     }
-    let activity = reported.and_then(|session| session.activity);
-    probe_dedicated_session(
-        confirmed,
-        window,
-        deadline,
-        discover(),
-        async |endpoint| probe(endpoint).await,
-        verify,
-    )
-    .await;
-    pane.session = confirmed
-        .as_ref()
-        .map(|proof| dedicated_session(proof.id.clone(), activity));
+
+    let reported = pane.session.take();
+    let id = if let Some((sessions, continuity_only)) = observations {
+        update_dedicated_session(
+            sessions.entry(pane.target.0.clone()),
+            window,
+            reported.as_ref().map(|session| &session.id),
+            verified,
+            awaiting_reply,
+            continuity_only,
+        )
+    } else {
+        verified.map(|(_, id)| id)
+    };
+    pane.session = id.map(|id| SessionObservation {
+        window_rebind_verified: false,
+        id,
+        agent_label: Some("codex".into()),
+        activity: reported.and_then(|session| session.activity),
+    });
     true
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-struct DedicatedCodexSession {
-    endpoint: NativeSocket,
-    id: SessionId,
-    window: String,
-    continuity_only: bool,
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn probe_dedicated_session(
-    confirmed: &mut Option<DedicatedCodexSession>,
+fn update_dedicated_session(
+    entry: Entry<'_, String, DedicatedCodexSession>,
     window: &str,
-    deadline: Instant,
-    discover: impl Future<Output = Result<Option<NativeSocket>, NativeRouteRejection>>,
-    probe: impl AsyncFnOnce(&NativeSocket) -> Option<String>,
-    verify: impl AsyncFnOnce(&NativeSocket) -> bool,
-) {
-    let previous = confirmed.take();
-    if Instant::now() >= deadline {
-        return;
+    reported: Option<&SessionId>,
+    verified: Option<(SocketProcess, SessionId)>,
+    awaiting_reply: Option<SocketProcess>,
+    continuity_only: &mut BTreeSet<String>,
+) -> Option<SessionId> {
+    if let Some((process, id)) = verified {
+        entry.insert_entry(DedicatedCodexSession {
+            window: window.to_owned(),
+            id: id.clone(),
+            process,
+        });
+        return Some(id);
     }
-    let Ok(Ok(Some(endpoint))) = tokio::time::timeout_at(deadline, discover).await else {
-        return;
+    let Entry::Occupied(old) = entry else {
+        return None;
     };
-    match tokio::time::timeout_at(deadline, probe(&endpoint)).await {
-        Ok(Some(id))
-            if matches!(
-                tokio::time::timeout_at(deadline, verify(&endpoint)).await,
-                Ok(true)
-            ) =>
-        {
-            *confirmed = Some(DedicatedCodexSession {
-                endpoint,
-                id: session_binding("herdr:codex", "codex", &id),
-                window: window.to_owned(),
-                continuity_only: false,
-            });
-        }
-        Err(_) => {
-            // A stalled App Server cannot renew delivery authority. Keep only
-            // continuity, and only while the verified process is still alive.
-            *confirmed = previous.filter(|old| {
-                old.window == window
-                    && old.endpoint == endpoint
-                    && worker_effective_uid()
-                        .zip(process_info(endpoint.process_id))
-                        .is_some_and(|(uid, process)| {
-                            process.uid == uid
-                                && process.generation == endpoint.process_generation
-                                && !process.exited
-                        })
-            });
-            if let Some(old) = confirmed {
-                old.continuity_only = true;
-            }
-        }
-        Ok(_) => {}
+    let proof = old.get();
+    // A stalled App Server can preserve continuity but cannot authorize delivery.
+    if let Some((pid, generation)) = awaiting_reply
+        && proof.window == window
+        && proof.process == (pid, generation)
+        && reported.is_none_or(|id| id == &proof.id)
+        && worker_effective_uid()
+            .zip(process_info(pid))
+            .is_some_and(|(uid, process)| {
+                process.uid == uid && process.generation == generation && !process.exited
+            })
+    {
+        continuity_only.insert(old.key().clone());
+        return Some(proof.id.clone());
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn dedicated_session(id: SessionId, activity: Option<String>) -> SessionObservation {
-    SessionObservation {
-        window_rebind_verified: false,
-        id,
-        agent_label: Some("codex".into()),
-        activity,
-    }
+    old.remove();
+    None
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -563,7 +561,7 @@ struct Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     claude: ClaudeReconciliation,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    dedicated_codex: BTreeMap<String, DedicatedCodexSession>,
+    dedicated_codex: DedicatedSessions,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     continuity_only: BTreeSet<String>,
     reported_continuity: BTreeSet<String>,
@@ -635,19 +633,16 @@ impl Updates {
                     )
                     .await;
             }
-            let mut continuity_only = self.claude.continuity_only();
-            continuity_only.extend(
-                verify_window_rebinds(
-                    &self.socket,
-                    &mut refreshed,
-                    &self.claude.evidence,
-                    deadline,
-                    self.codex_thread,
-                    self.foreground_session,
-                    &mut self.dedicated_codex,
-                )
-                .await,
-            );
+            let continuity_only = verify_window_rebinds(
+                &self.socket,
+                &mut refreshed,
+                &self.claude,
+                deadline,
+                self.codex_thread,
+                self.foreground_session,
+                &mut self.dedicated_codex,
+            )
+            .await;
             self.pending = differences(&self.current, &refreshed);
             for id in refreshed.keys() {
                 let old = self.reported_claude.get(id);
@@ -2773,110 +2768,96 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_probe_deadline_keeps_the_verified_conversation() {
-        let process_id = std::process::id();
-        let (process_generation, _) =
-            process_stamp(process_id, worker_effective_uid().unwrap()).unwrap();
-        let endpoint = NativeSocket {
-            path: PathBuf::from("test-codex.sock"),
-            process_id,
-            process_generation,
-            #[cfg(target_os = "macos")]
-            identity: NativeSessionIdentity {
-                target: TargetId("pane".into()),
-                binding: SessionId("previous".into()),
-                agent_label: "codex".into(),
-                id: "previous".into(),
-            },
-        };
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let process = (pid, generation);
+        let target = "pane";
+        let previous = session_binding("herdr:codex", "codex", "previous");
+        let replacement = session_binding("herdr:codex", "codex", "replacement");
+        let mut sessions = BTreeMap::new();
+        let mut continuity = BTreeSet::new();
         let budget = Duration::from_millis(150);
-        let seed = async || {
-            let mut confirmed = None;
-            let started = Instant::now();
-            probe_dedicated_session(
-                &mut confirmed,
+        let deadline = Instant::now() + budget;
+        let request_seen = tokio::sync::Notify::new();
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout_at(deadline, async {
+                request_seen.notify_one();
+                std::future::pending::<()>().await
+            }),
+            async {
+                request_seen.notified().await;
+                tokio::time::advance(budget).await;
+            }
+        );
+        assert!(result.is_err());
+        assert_eq!(Instant::now(), deadline);
+
+        for (known, window, reported, observed_process, kept) in [
+            (true, "window", &previous, process, true),
+            (false, "window", &previous, process, false),
+            (true, "new-window", &previous, process, false),
+            (true, "window", &replacement, process, false),
+            (
+                true,
                 "window",
-                started + budget,
-                std::future::ready(Ok(Some(endpoint.clone()))),
-                async |_| Some("previous".into()),
-                async |_| true,
-            )
-            .await;
-            assert_eq!(Instant::now(), started);
-            assert!(!confirmed.as_ref().unwrap().continuity_only);
-            confirmed
-        };
-        let expired = async |mut confirmed, window: &str, discovered| {
-            let deadline = Instant::now() + budget;
-            let request_seen = tokio::sync::Notify::new();
-            let probe = probe_dedicated_session(
-                &mut confirmed,
+                &previous,
+                (pid, generation.checked_add(1).unwrap()),
+                false,
+            ),
+        ] {
+            sessions.clear();
+            continuity.clear();
+            if known {
+                assert_eq!(
+                    update_dedicated_session(
+                        sessions.entry(target.into()),
+                        "window",
+                        None,
+                        Some((process, previous.clone())),
+                        None,
+                        &mut continuity,
+                    ),
+                    Some(previous.clone())
+                );
+                assert!(!continuity.contains(target));
+            }
+            let observed = update_dedicated_session(
+                sessions.entry(target.into()),
                 window,
-                deadline,
-                std::future::ready(Ok(Some(discovered))),
-                async |_| {
-                    request_seen.notify_one();
-                    std::future::pending().await
-                },
-                async |_| panic!("App Server did not answer"),
+                Some(reported),
+                None,
+                Some(observed_process),
+                &mut continuity,
             );
-            tokio::join!(
-                async {
-                    request_seen.notified().await;
-                    tokio::time::advance(budget).await;
-                },
-                probe
-            );
-            assert_eq!(Instant::now(), deadline);
-            confirmed
-        };
-        let observed = expired(seed().await, "window", endpoint.clone())
-            .await
-            .expect("keep the previously verified session");
-        assert_eq!(
-            observed.id,
-            session_binding("herdr:codex", "codex", "previous")
-        );
-        assert!(observed.continuity_only);
-        assert!(expired(None, "window", endpoint.clone()).await.is_none());
-        assert!(
-            expired(seed().await, "new-window", endpoint.clone())
-                .await
-                .is_none()
-        );
-        let replaced = NativeSocket {
-            process_generation: process_generation.checked_add(1).unwrap(),
-            ..endpoint.clone()
-        };
-        assert!(expired(seed().await, "window", replaced).await.is_none());
+            assert_eq!(observed.as_ref(), kept.then_some(&previous));
+            assert_eq!(sessions.contains_key(target), kept);
+            assert_eq!(continuity.contains(target), kept);
+        }
 
-        let mut confirmed = seed().await;
-        probe_dedicated_session(
-            &mut confirmed,
-            "window",
-            Instant::now() + budget,
-            std::future::ready(Ok(None)),
-            async |_| panic!("the process is gone"),
-            async |_| panic!("the process is gone"),
-        )
-        .await;
-        assert!(confirmed.is_none());
-
-        let mut confirmed = seed().await;
-        probe_dedicated_session(
-            &mut confirmed,
-            "window",
-            Instant::now() + budget,
-            std::future::ready(Ok(Some(endpoint.clone()))),
-            async |_| Some("replacement".into()),
-            async |_| true,
-        )
-        .await;
-        let replacement = confirmed.unwrap();
         assert_eq!(
-            replacement.id,
-            session_binding("herdr:codex", "codex", "replacement")
+            update_dedicated_session(
+                sessions.entry(target.into()),
+                "window",
+                Some(&previous),
+                Some((process, replacement.clone())),
+                None,
+                &mut continuity,
+            ),
+            Some(replacement)
         );
-        assert!(!replacement.continuity_only);
+        assert!(!continuity.contains(target));
+        assert_eq!(
+            update_dedicated_session(
+                sessions.entry(target.into()),
+                "window",
+                None,
+                None,
+                None,
+                &mut continuity,
+            ),
+            None
+        );
+        assert!(sessions.is_empty());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2926,7 +2907,7 @@ mod tests {
                 verify_window_rebinds(
                     &socket,
                     &mut panes,
-                    &BTreeMap::new(),
+                    &ClaudeReconciliation::default(),
                     Instant::now() + Duration::from_secs(2),
                     None,
                     Some(probe),
