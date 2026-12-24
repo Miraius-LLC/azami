@@ -76,6 +76,12 @@ pub fn quote_shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Quote a literal for PowerShell.
+#[cfg(windows)]
+pub fn quote_powershell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 #[derive(Parser)]
 #[cfg_attr(windows, command(bin_name = "azami"))]
 #[command(

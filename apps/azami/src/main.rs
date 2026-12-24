@@ -1196,23 +1196,56 @@ async fn move_to_calling_window(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    if args.team.starts_with("run:") {
+    use azami_cli::{member_current::ReconnectFailure, quote_powershell_word};
+
+    let error = if args.team.starts_with("run:") {
         let result = move_coordinator(&args, binding, json, language).await;
         if !matches!(&result, Err(Failure::MemberConnection(error)) if error.code() == "run_actor_required")
         {
             return result;
         }
-    }
+        ReconnectFailure::Unsupported
+    } else {
+        ReconnectFailure::CoordinatorTeamIdRequired
+    };
     Err(Failure::Reconnect {
-        error: azami_cli::member_current::ReconnectFailure::Unsupported,
+        error,
         no_response: false,
         command: format!(
             "azami member move {} --team {}",
-            quote_shell_word(&args.member),
-            quote_shell_word(&args.team),
+            quote_powershell_word(&args.member),
+            quote_powershell_word(&args.team),
         ),
         next: vec!["azami member move --help".into()],
     })
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn windows_move_here_with_team_name_explains_both_recovery_routes() {
+    let failure = move_to_calling_window(
+        azami_cli::MoveHere {
+            team: "fixture".into(),
+            member: "lead".into(),
+            command_id: "recovery-fixture".into(),
+            reconcile: false,
+        },
+        &mut None,
+        true,
+        Language::English,
+    )
+    .await
+    .unwrap_err();
+    for (language, member_help) in [
+        (Language::English, "ask the coordinator"),
+        (Language::Japanese, "Member の席は司令塔に"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "reconnect_coordinator_team_id_required");
+        assert!(report.message.contains("--team"));
+        assert!(report.message.contains("run:"));
+        assert!(report.message.contains(member_help));
+    }
 }
 
 #[cfg(unix)]

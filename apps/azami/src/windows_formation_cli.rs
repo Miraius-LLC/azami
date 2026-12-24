@@ -161,6 +161,7 @@ async fn provider() {
     gates.next_line().await.unwrap().unwrap();
     let _tool = child("tool").spawn().unwrap();
     gates.next_line().await.unwrap().unwrap();
+    message_lookup().await;
     for (arguments, body) in [
         (
             vec![
@@ -204,6 +205,60 @@ async fn provider() {
     }
 }
 
+async fn message_lookup() {
+    let sent = input_command(
+        &["message", "write", "coordinator", "--team", TEAM],
+        "Windows Message",
+    )
+    .await;
+    assert!(sent.status.success(), "{sent:?}");
+    let receipt = json_output(&sent.stdout);
+    let receipt = &receipt["result"];
+    let command_id = receipt["command_id"].as_str().unwrap();
+    let message_id = receipt["message_id"].as_str().unwrap();
+    let lookup = ["message", "write", "--team", TEAM, "-c", command_id];
+
+    let null = cli(&lookup).stdin(Stdio::null()).output().await.unwrap();
+    let empty_pipe = input_command(&lookup, "").await;
+    for output in [null, empty_pipe] {
+        assert!(output.status.success(), "{output:?}");
+        let actual = json_output(&output.stdout);
+        assert_eq!(actual["result"]["command_id"], command_id);
+        assert_eq!(actual["result"]["message_id"], message_id);
+    }
+
+    let with_body = input_command(&lookup, "Windows Message").await;
+    assert!(!with_body.status.success(), "{with_body:?}");
+    assert!(
+        String::from_utf8_lossy(&with_body.stderr)
+            .contains("cannot be combined with a destination or body input"),
+        "{with_body:?}"
+    );
+    let with_destination = cli(&[lookup.as_slice(), &["coordinator"]].concat())
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!with_destination.status.success(), "{with_destination:?}");
+    let error = String::from_utf8_lossy(&with_destination.stderr);
+    assert!(error.contains("ArgumentConflict"), "{with_destination:?}");
+}
+
+async fn input_command(args: &[&str], body: &str) -> std::process::Output {
+    let mut child = cli(args).stderr(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(body.as_bytes()).await.unwrap();
+    drop(input);
+    child.wait_with_output().await.unwrap()
+}
+
+fn json_output(output: &[u8]) -> serde_json::Value {
+    String::from_utf8_lossy(output)
+        .lines()
+        .find_map(|line| serde_json::from_str(line).ok())
+        .expect("CLI returned JSON")
+}
+
 async fn execute() {
     let args: Vec<String> =
         serde_json::from_str(&std::env::var("AZAMI_WINDOWS_CLI_ARGUMENTS").unwrap()).unwrap();
@@ -223,6 +278,15 @@ async fn execute() {
         .unwrap();
     let result = azami_client::formation_entry::with_invocation_deadline(deadline, async {
         let mut binding = None;
+        if let azami_cli::Command::Message(args) = command {
+            return Box::pin(crate::team_messages::run(
+                args,
+                true,
+                azami_cli::Language::English,
+            ))
+            .await
+            .map(|()| true);
+        }
         match &command {
             azami_cli::Command::Run { .. } => {
                 Box::pin(crate::formation_entry::dispatch_team_mutation(
