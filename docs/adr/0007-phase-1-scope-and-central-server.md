@@ -88,7 +88,7 @@ this milestone.
 
 Azami becomes public with v0.0.2. The full Phase 1 acceptance Team remains a
 separate milestone. Its open checks are listed in the
-[Phase 1 tasks](../../openspec/changes/establish-formation-run-lifecycle/tasks.md#5-phase-1-acceptance).
+[Phase 1 tasks](../../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md#5-phase-1-acceptance).
 The [v0.0.3 roadmap](../roadmap/v0-0-3.md) gives the current release criteria.
 See the [v0.0.2 known limitations](../release/v0-0-2.md#known-limitations)
 for the checks still pending at release.

@@ -9,7 +9,7 @@ follow it consistently.
 
 ## What Changes
 
-- Follow the [Stage 1 table](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table), with team/member/task/pane/skills object navigation and verb descriptions in object help.
+- Follow the [Stage 1 table](../2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table), with team/member/task/pane/skills object navigation and verb descriptions in object help.
 - Use task list/write/read, member show and team create/show/close; do not advertise removed forms or Stage 2 features. Display only canonical names, not hidden input aliases.
 - Separate short -h from detailed --help. Use -v/--version, never -V. Describe options on a flag line followed by an indented explanation, including placement restrictions such as root-only --lang immediately after azami.
 - End help with role-specific skills read commands, member show for unknown seats, and permission to skip rereading an already loaded skill.
@@ -34,3 +34,7 @@ This task edits design artifacts and skill Markdown only. Rust, locales and
 Worker delivery implementation belong to the CLI owner; design contains proposed
 English/Japanese catalog text for later integration. No services or user settings
 are changed. New-agent evaluation remains pending with the coordinator.
+
+## Closure
+
+Keep the existing object help, clap-derived arguments, and bundled role skills as the current interface. The Stage 1 help layout proposal and draft skill copies are superseded. Keep checking that existing guidance leads to valid commands.

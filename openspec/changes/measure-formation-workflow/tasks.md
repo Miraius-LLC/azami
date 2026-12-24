@@ -86,7 +86,7 @@ Use the
 ## 4. Measure Formation CLI operations
 
 Use the
-[CLI design](../expose-formation-cli/design.md). The
+[CLI design](../archive/2026-12-24-expose-formation-cli/design.md). The
 [CLI presentation record](../../../docs/experiments/cli/startup/cli-presentation-startup.md)
 provides startup evidence for help output.
 
@@ -108,7 +108,7 @@ provides startup evidence for help output.
 ## 5. Measure Run lifecycle
 
 Use the
-[provisional lifecycle budgets](../establish-formation-run-lifecycle/design.md#verification-and-latency).
+[provisional lifecycle budgets](../archive/2026-12-24-establish-formation-run-lifecycle/design.md#verification-and-latency).
 The [SQLite replay record](../../../docs/experiments/formation/run-lifecycle-replay.md)
 records the functional replay checks.
 

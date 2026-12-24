@@ -39,3 +39,7 @@ MCP operations follow after v0.0.2.
 `packages/application` owns shared Formation use cases and transaction
 orchestration. This change consumes the existing Run and Worker
 contracts. Message routing and Integration outcomes are separate changes.
+
+## Closure
+
+The canonical CLI and shared Formation command entry supersede the Run, inbox, report, and Operator entry points in this proposal. Keep the current clap help, completion, and public CLI and Picker acceptance checks.

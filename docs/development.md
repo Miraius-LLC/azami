@@ -302,7 +302,7 @@ specification exists for each modified or removed requirement. Strict
 validation of pending changes and eligibility to archive a dependent
 change are separate checks. Archive the accepted change establishing
 the base before the changes that modify it. See the
-[Team lifecycle example](../openspec/changes/establish-formation-run-lifecycle/tasks.md).
+[Team lifecycle example](../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md).
 
 ## Rehearse restoring both sides of the Ledger cutover
 

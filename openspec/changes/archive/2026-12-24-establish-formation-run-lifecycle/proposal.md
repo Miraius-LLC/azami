@@ -20,7 +20,7 @@ proposal specifies the durable lifecycle and how to verify it in Phase 1.
   server and Worker restarts.
 - Verify the slice with one SQLite-backed deployment and a Member on each
   of three Nodes on the same Tailscale tailnet for
-  [Phase 1 acceptance](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
+  [Phase 1 acceptance](../../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance).
 - Start a Run with its initial seating in one atomic command. Apply confirmed
   seating plans with additions, removals, explicit transfers, and reseats.
 - Vacate a Role once the Member's open work is resolved, or hand over open
@@ -50,7 +50,11 @@ None. This proposal includes the requirements previously developed in
 
 The Formation domain, application use cases, storage adapter, protocol and
 client packages, server, CLI, Worker, and bundled Herdr plugin gain work in
-the implementation phase. [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md)
-defines their dependency boundaries. [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+the implementation phase. [ADR 0002](../../../../docs/adr/0002-layout-and-boundaries.md)
+defines their dependency boundaries. [ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
 leaves Git integration to repository tools. Pane spawning and recycling
 are outside this change.
+
+## Closure
+
+The v0.0.3 Ledger baseline and current Run Ledger and Task specifications define the shipped lifecycle. The older Assignment projection, staged migration, and reader rollout plan are superseded. Retained history, cross-backend replay, and authorized reads remain covered by Ledger contract checks and independent replacement and pagination tests.

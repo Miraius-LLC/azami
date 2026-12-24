@@ -56,7 +56,7 @@
     Verify coordinator authority, matching retries, and Run end ordering.
   - [x] 3.4.2 Expose closure in the CLI and verify the coordinator workflow.
 
-Closed task 3.5 under [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+Closed task 3.5 under [ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
 because repository tools own Git evidence and Integration.
 
 ## 4. Observation and recovery
@@ -66,7 +66,7 @@ because repository tools own Git evidence and Integration.
   projections from the same Events and repeat the comparison after eligible
   report bodies expire.
 - [ ] 4.2 Add ledger-backed Delivery reconciliation. Use the
-  [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for v0.0.2 evidence.
+  [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for v0.0.2 evidence.
   In ledger fixtures, restart a Worker after a native handoff with no pane
   Receipt and verify that replay preserves the identity and recorded
   stages. Restart the server with a report in flight and verify an
@@ -76,12 +76,12 @@ because repository tools own Git evidence and Integration.
 
 - [ ] 5.1 Follow the documented install and setup flow on one x86-64 Linux
   Node and two Arm64 macOS Nodes on one Tailscale network (tailnet). Run the
-  [Phase 1 acceptance checks](../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
+  [Phase 1 acceptance checks](../../../../docs/adr/0007-phase-1-scope-and-central-server.md#phase-1-acceptance)
   against one SQLite server with at least one Member in an existing Herdr
   session on each Node. Capture the Run, seating, cross-Node Delivery, report,
   closure, and repository evidence as seen from two clients. In separate
   server and Worker restart trials, apply the
-  [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) recovery criteria
+  [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) recovery criteria
   to in-flight Deliveries across Nodes.
 
 ## 6. Shared application and seating
@@ -89,7 +89,7 @@ because repository tools own Git evidence and Integration.
 - [x] 6.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI and picker clients.
 
 The Model Context Protocol (MCP) lifecycle entry points are tracked in
-[MCP tools task 2.1](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
+[MCP tools task 2.1](../../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
 
 - [x] 6.2 Implement atomic initial seating and apply-plan commands with authenticated Operator and Member identities, per-seat observation checks, explicit transfers and reseats, and scoped seating-plan revisions. Exercise the Member identity boundary with test inputs.
 - [x] 6.2.1 Exercise seating with issued Member tokens, verified bindings, and repository authorization in a server integration test.
@@ -97,7 +97,7 @@ The Model Context Protocol (MCP) lifecycle entry points are tracked in
 - [x] 6.4 Exercise replay, command retries, plan failures, swaps, and final seating invariants. Make start, apply-plan, and session observation available in the application independently of Delivery results and candidate Events.
 
 Popup integration is tracked in
-[Herdr picker tasks 1.2 and 1.3](../archive/2026-12-21-add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-review-and-create-a-named-team).
+[Herdr picker tasks 1.2 and 1.3](../2026-12-21-add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-review-and-create-a-named-team).
 
 ## 7. Candidate and Run completion
 
@@ -115,19 +115,19 @@ Popup integration is tracked in
 - [x] 8.1 Expose stable typed failures with actionable commands in CLI terminal and JSON output. Update the shared CLI failure classification.
 - [x] 8.2 Verify configuration and adapter boundaries with provider-neutral session fixtures.
 - [x] 8.2.1 Expose Operator input abandonment with a required reason, show the server deadline on an early rejection, and mark Receipts recorded after Run end in CLI status.
-- [x] 8.4 Run the [SQLite replay fixture](../../../docs/experiments/formation/run-lifecycle-replay.md) for the ledger and application portion of single-host acceptance. Reopen the ledger after losing an Assignment reply and verify that command retries preserve the recorded result without appending another Event.
-- [ ] 8.4.1 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks)
+- [x] 8.4 Run the [SQLite replay fixture](../../../../docs/experiments/formation/run-lifecycle-replay.md) for the ledger and application portion of single-host acceptance. Reopen the ledger after losing an Assignment reply and verify that command retries preserve the recorded result without appending another Event.
+- [ ] 8.4.1 Use the [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks)
   for interrupted Delivery, Receipt reconciliation, and deferral. The
-  [isolated recovery retest](../../../docs/experiments/formation/single-host-acceptance.md#isolated-recovery-retest-at-11179531)
+  [isolated recovery retest](../../../../docs/experiments/formation/single-host-acceptance.md#isolated-recovery-retest-at-11179531)
   records the four SQLite recovery cases.
 
 The controlled measurements are specified in the
-[Run lifecycle measurement plan](../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
+[Run lifecycle measurement plan](../../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
 
 This change introduces `formation-run-lifecycle`. Once its acceptance
 criteria are satisfied, archive it before changes that add, modify, or
 remove requirements for that capability. For example,
-[`cancel-formation-assignments`](../archive/2026-12-21-cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
+[`cancel-formation-assignments`](../2026-12-21-cancel-formation-assignments/specs/formation-run-lifecycle/spec.md)
 adds requirements and follows this change in the archive order.
 
 During the `5b1e5050` audit, strict validation passed for the historical
