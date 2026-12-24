@@ -218,3 +218,15 @@ Both fixture test gates closed, the isolated Server was stopped, the
 disposable PG19 container was removed, and the isolated readiness
 listener no longer responded. The original dump and private logs were
 retained. No runtime resources remain reserved.
+
+## Installed 4e47e7368 follow-up
+
+Compare the same warm 20-sample forms and exit groups against the
+first trial. Record load and compiler processes at both boundaries and
+serialize timed cohorts through the shared runner. Use the live deployment
+only for reads. Repeat writes on the analyzed PostgreSQL 19 copy, and
+report read-only SQL for the destructive Node operation separately.
+For the Picker, record process launch to the first Picker frame and
+tab selection to the first populated (or explicitly empty) Teams frame.
+Record plain-shell and unseated-pane outcomes separately from Member
+and administrative results.

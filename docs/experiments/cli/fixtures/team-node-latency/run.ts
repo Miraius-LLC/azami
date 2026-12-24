@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const [mode, cli, output] = process.argv.slice(2);
-if (!mode || !cli || !output) throw Error("Usage: bun run.ts live|local CLI OUTPUT");
+if (!mode || !cli || !output) throw Error("Usage: bun run.ts live|unseated|local|service-component CLI OUTPUT");
 const privateRoot = process.env.AZAMI_SURVEY_HOME;
 type Case = [string, string[]];
 const cases: Case[] = [];
@@ -16,6 +16,16 @@ if (mode === "live") {
   add("node-show-service", "--json", "node", "show");
   if (process.env.AZAMI_SURVEY_TEAM_ID) add("team-show-explicit-id", "--json", "team", "show", process.env.AZAMI_SURVEY_TEAM_ID);
   add("team-show-unknown", "--json", "team", "show", "azami-latency-no-such-team");
+  if (process.env.AZAMI_SURVEY_INCLUDE_MEMBER === "1") {
+    add("member-show-seated", "--json", "member", "show");
+    add("member-list-seated", "--json", "member", "list");
+  }
+} else if (mode === "unseated") {
+  add("team-list", "--json", "team", "list");
+  add("member-list", "--json", "member", "list");
+  if (process.env.AZAMI_SURVEY_TEAM_ID) {
+    add("member-list-explicit-id", "--json", "member", "list", process.env.AZAMI_SURVEY_TEAM_ID);
+  }
 } else if (mode === "local") {
   if (!privateRoot) throw Error("AZAMI_SURVEY_HOME is required");
   add("root-empty");
