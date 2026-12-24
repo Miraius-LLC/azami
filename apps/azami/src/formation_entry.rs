@@ -1153,9 +1153,6 @@ pub(super) async fn dispatch_team_mutation(
     let Some(mut selector) = action.member_actor() else {
         return Ok(false);
     };
-    if action.unconfirmed_target().is_some() {
-        return Ok(false);
-    }
     if let Some(mut seating) = action.member_seating(&selector)? {
         let deadline = deadline().await?;
         if seating.needs_role() {
@@ -1231,11 +1228,20 @@ pub(super) async fn dispatch_team_mutation(
         publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)?;
         return Ok(true);
     }
+    let uses_team_selector = team_selector_is_name(&selector.run);
     let (intent, id, mut request) = match action {
         RunSubcommand::Rename {
             name, command_id, ..
         } => {
             action.validate_proposed_name()?;
+            if command_id.is_some()
+                && uses_team_selector
+                && azami_formation::ShortReference::parse(&selector.run).is_none()
+            {
+                return Err(Failure::TeamTargetIdRequired {
+                    inspect: "azami member show".into(),
+                });
+            }
             let command_id = azami_cli::team_rename_command_id(command_id.as_deref());
             (
                 Intent::TeamRename { name },
@@ -1267,7 +1273,7 @@ pub(super) async fn dispatch_team_mutation(
             command_id: Some(_),
             ..
         }
-    ) && team_selector_is_name(&selector.run);
+    ) && uses_team_selector;
     let preparation_deadline = if rename {
         deadline().await?
     } else {
@@ -1309,6 +1315,7 @@ pub(super) async fn dispatch_team_mutation(
             }
         })?;
     let selected = actor(&prepared)?;
+    let team_name = prepared.scope.actors[0].team_name.clone();
     match &mut request {
         WireCommand::CloseTeam(request) => request.run_id.clone_from(&selected.run),
         WireCommand::RenameTeam(request) => request.team_id.clone_from(&selected.run),
@@ -1333,7 +1340,14 @@ pub(super) async fn dispatch_team_mutation(
             language,
         )?),
         WireResult::ClosedTeam(result) if !rename => {
-            azami_cli::write_run_end_notice_result(&mut output, &result, &id, json, language)?;
+            azami_cli::write_run_end_notice_result(
+                &mut output,
+                &result,
+                team_name.as_deref(),
+                &id,
+                json,
+                language,
+            )?;
             None
         }
         _ => return Err(incompatible().for_member(&selected)),

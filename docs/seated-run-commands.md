@@ -205,11 +205,11 @@ with `--command-id` and the original ID from the same window.
 azami team close example
 ```
 
-Supply the Team name or its immutable `run:…` ID even with one seat.
+Supply the Team name, eight-digit reference, or immutable `run:…` ID even with one seat.
 A coordinator can run `azami task close` for the only open Task in the selected
 Team with a Result from its current assignment. Supply a Task ID if there
-are several. With a Command ID, `team close NAME` and `task close`
-without a Task ID only look up the recorded closure. If the lookup cannot
+are several. With a Command ID, closing by Team name or eight-digit reference,
+or closing without a Task ID, only looks up the recorded closure. If the lookup cannot
 confirm it, recover using the original immutable target ID.
 
 Run Team closure from the verified coordinator seat. All Tasks must be terminal and input

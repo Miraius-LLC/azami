@@ -1168,7 +1168,7 @@ async fn committed_member_command(
     .map_err(|_| LedgerError::InvalidEvent)?;
     if query
         .team_name
-        .is_some_and(|name| projection.name() != Some(name))
+        .is_some_and(|name| !name.matches_selector(&team, projection.name()))
     {
         return Ok(None);
     }

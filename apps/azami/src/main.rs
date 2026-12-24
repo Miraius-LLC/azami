@@ -549,17 +549,6 @@ fn select_team_seats(
     }
 }
 
-async fn inspect_unconfirmed_team(team: &str) -> Result<(), Failure> {
-    if !team_selector_is_name(team) {
-        return Err(Failure::InvalidArguments);
-    }
-    let mut seats = configured_member_seats_with_binding(&mut None).await?;
-    select_team_seats(&mut seats, Some(team))?;
-    Err(Failure::TeamTargetIdRequired {
-        inspect: azami_cli::team_inspection_command(&seats[0].run_id),
-    })
-}
-
 #[cfg(unix)]
 fn reject_task_create_input() -> Result<(), Failure> {
     use rustix::fs::{FileType, SeekFrom, fstat, seek};
@@ -905,9 +894,6 @@ async fn run_with_context(
         } else {
             member_seats
         };
-        if let Some(team) = action.unconfirmed_target() {
-            return inspect_unconfirmed_team(team).await;
-        }
         if let Some(mut actor) = action.member_actor() {
             if let Some(seats) = member_seats {
                 resolve_member_selection_from_seats(&mut actor, seats)?;

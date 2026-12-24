@@ -216,7 +216,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("node") && name == "add" && id == "server" => "node-add-server",
             _ if parent == Some("node") && name == "add" && id == "replace" => "node-add-replace",
             _ if parent == Some("node") && name == "add" && id == "config" => "worker-config",
-            _ if parent == Some("team") && name == "close" && id == "run" => "team-close-target",
+            _ if parent == Some("team")
+                && matches!(name.as_str(), "close" | "rename")
+                && id == "run" =>
+            {
+                "team-write-target"
+            }
             Some("MEMBER") if parent == Some("message") && name == "write" => "message-member",
             Some("MEMBER") if parent == Some("member") && name == "show" => "member-show-target",
             _ if parent == Some("agent") && name == "create" && id == "team" => "agent-create-team",

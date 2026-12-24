@@ -93,8 +93,7 @@ help precedes generic help without duplicates. Command names come from the same
 clap metadata as parsing, rather than copies in translated messages.
 
 For example, `azami team close` without a Team is a usage error and points to
-`azami team close --help`. Supply the full Team ID even when one own seat exists. Names and eight-digit
-references identify the Team for inspection. Text is localized; JSON diagnostic prose remains English.
+`azami team close --help`. Supply a Team name, eight-digit reference, or immutable ID even when one own seat exists. Text is localized; JSON diagnostic prose remains English.
 The exact missing-argument list follows clap's positional/flag contract rather
 than a separately maintained example transcript.
 

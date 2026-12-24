@@ -13,6 +13,8 @@
 
 ### Progress
 
+- **Close or rename a Team by name or eight-digit reference.** Run `azami team close TEAM` or `azami team rename TEAM --name NAME` from its coordinator seat. Closure text identifies the Team by name and short reference.
+
 - **Reduce PostgreSQL delivery recovery scans.** Check whether each candidate Team ended once, even when many delivery Events refer to that Team.
 
 - **Omit targets that your seat already determines.** Create a Task for the only eligible recipient, fill the only vacant Role when one window is ready, check a recorded Message from a single seat, or rename the only Team you coordinate. When recovering a coordinator, the registered Node can supply its only matching Team.

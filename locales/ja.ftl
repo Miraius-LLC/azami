@@ -657,8 +657,8 @@ cli-example-team-create =
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
-cli-command-team-rename = 確認済みの席にある Team、または不変の Team ID で指定した Team の名前を変更します。
-cli-command-team-close = 完全な Team ID で閉じます。名前か 8 桁を指定すると確認の手順を案内します。
+cli-command-team-rename = 確認済みの席にある Team、または名前・8 桁・ID で指定した Team の名前を変更します。
+cli-command-team-close = 名前・8 桁・ID で指定した Team を閉じます。
  成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
@@ -784,7 +784,7 @@ cli-option-node = 不変の Node ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限: 読み取りは確認済みの席か Node の範囲です。rename は席が一つなら省略できます。close には完全な Team ID が必要です。list は Node ID で絞れます。
+cli-details-team = 対象と権限: 読み取りは確認済みの席か Node の範囲です。rename は席が一つなら対象を省略できます。close は Team の指定が必要です。list は Node ID で絞れます。
 cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞れます。add は空き Role と使える窓が一つずつなら Role を省略できます。
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create は自分以外の着席済み Member が一人なら宛先を省略できます。close は完了できる Result が一つなら Task ID を省略できます。cancel では Task ID を指定します。
@@ -981,10 +981,10 @@ cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run:
 cli-error-team-create-inspect-owner = 作成した Node の確認済みの窓で、元のチーム ID を指定して確かめてください。
 cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
 cli-error-team-name-conflict = 同じ範囲の稼働中のチームに同名があります。別の名前を選んでください。
-cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。azami team list で名前を確認するか、Team ID を選んでください。
+cli-error-team-name-not-found = 指定に一致する、参照可能な稼働中の Team がありません。一覧にある名前か ID を使ってください。
 cli-error-team-name-ambiguous = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。
 cli-error-team-name-ambiguous-candidates = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。候補: { $candidates }
-cli-error-team-target-id-required = 書き込みは送信されていません。Team を ID で確認してください。以前の試行を調べる場合は、その試行の Team ID と Command ID を使ってください。元の ID が分からなければ記録を確認してください。
+cli-error-team-target-id-required = 書き込みは送信されていません。以前の試行を確認するには、その試行の Team ID と Command ID を使ってください。元の Team が分からなければ記録を確認してください。
 cli-error-team-rename-authority-lost = 元の司令塔の席は認可されなくなりました。現在の司令塔の窓から確かめてください。
 cli-error-team-rename-unknown = Command ID { $command } の結果は未確認です。元の Team ID、Command ID、資格の種類、新しい名前で照合してください。現在の名前だけでは確定を判断できません。
 cli-error-operator-create-origin-required = 接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。
@@ -1417,7 +1417,7 @@ cli-error-member-add-window-candidates =
     着席できる窓が複数あります。下の Node と窓 ID で目的の窓を確認してください。同じラベルの窓があるときは目的の窓に固有のラベルを付け、ROLE@LABEL で指定してください。
     { $candidates }
 
-cli-option-team-close-target = 閉じるには完全な Team ID を指定します。名前か 8 桁は対象の確認に使えます。
+cli-option-team-write-target = 対象の Team を名前・8 桁・ID で指定します。
 cli-option-executable = ログイン時のサービスで使う Worker の実行ファイルを指定します。
 cli-option-working-directory = ログイン時の Worker サービスの作業ディレクトリを指定します。
 cli-option-member-show-target = 閲覧できる Member を ID・Role・8 桁で選びます。

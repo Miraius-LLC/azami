@@ -657,8 +657,8 @@ cli-example-team-create =
 
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
-cli-command-team-rename = Rename the Team from your verified seat, or select it by immutable Team ID.
-cli-command-team-close = Close a Team by full ID. A name or short reference opens inspection guidance.
+cli-command-team-rename = Rename the Team from your verified seat or select it by name, eight-digit reference, or ID.
+cli-command-team-close = Close a Team by name, eight-digit reference, or ID.
  Success confirms closure while withdrawal of old deliveries continues.
 
 cli-command-team-list = List active same-owner Teams across machines.
@@ -784,7 +784,7 @@ cli-option-node = Filter by immutable Node ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: Reads use your verified seat or Node. Rename can use your unique seat. Close requires a full Team ID. Team list can filter by Node ID.
+cli-details-team = Targets and authority: Reads use your verified seat or Node. Rename can use your unique seat. Close needs an explicit Team. Team list can filter by Node ID.
 cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add can omit the Role when one vacant Role and one eligible window remain.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit the recipient when exactly one other Member is seated. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.
@@ -981,10 +981,10 @@ cli-error-invalid-team-selector = Use an exact active Team name or an immutable 
 cli-error-team-create-inspect-owner = Check the original Team ID from a verified window on the Node that created it.
 cli-error-team-name-invalid = Use 1 to 63 lowercase ASCII letters or digits with single hyphens between segments.
 cli-error-team-name-conflict = An active Team in the current scope already uses that name. Choose a different name.
-cli-error-team-name-not-found = No authorized active Team matches that name. Use azami team list to check the spelling or choose a Team ID.
+cli-error-team-name-not-found = No authorized active Team matches that reference. Check your Teams and use a listed name or ID.
 cli-error-team-name-ambiguous = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one.
 cli-error-team-name-ambiguous-candidates = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one. Candidates: { $candidates }
-cli-error-team-target-id-required = The write was not submitted. Inspect the Team by ID. To recover an earlier attempt, use only its original verified Team ID and Command ID. If the original ID is unknown, inspect the original records.
+cli-error-team-target-id-required = The write was not submitted. To recover an earlier attempt, use its original Team ID and Command ID. If the original Team is unknown, inspect the original records.
 cli-error-team-rename-authority-lost = The original coordinator placement is no longer authorized. Inspect the Team from the current coordinator window.
 cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconfirmed. Use its original Team ID, Command ID, actor mode, and new name to reconcile. The current Team name alone does not confirm this command committed.
 cli-error-operator-create-origin-required = No server address is set. To use the address saved for this machine's Worker, run the command below.
@@ -1417,7 +1417,7 @@ cli-error-member-add-window-candidates =
     More than one window can be seated. Find the intended Node and pane below. If its label is shared, give that window a unique label, then specify ROLE@LABEL.
     { $candidates }
 
-cli-option-team-close-target = Supply the full Team ID to close. A name or eight digits only identifies the Team for inspection.
+cli-option-team-write-target = Select the Team by name, eight-digit reference, or ID.
 cli-option-executable = Use this Worker executable for the login service.
 cli-option-working-directory = Set the Worker login service's starting directory.
 cli-option-member-show-target = Select a visible Member by ID, Role, or eight digits.
