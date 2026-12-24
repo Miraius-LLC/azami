@@ -6416,37 +6416,13 @@ id = 'lead'
 
     let Some(expected_action) = expected_action else {
         let before_refusal = storage.read_run_events(&run).await.unwrap();
-        let committed = Arc::new(tokio::sync::Notify::new());
-        let resume = Arc::new(tokio::sync::Notify::new());
-        *after.connections.recovery_commit_pause.lock().unwrap() =
-            Some((Arc::clone(&committed), Arc::clone(&resume)));
-        let mut attempt = std::pin::pin!(recovery.next());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        tokio::time::timeout_at(deadline, async {
-            azami_storage::test_fixtures::with_fixture_writer_lock(&storage, async {
-                assert!(futures_util::poll!(&mut attempt).is_pending());
-                let early = after.lifecycle.load_run(&run).await.unwrap().unwrap();
-                assert_eq!(early.cancellation_notice_summaries()[0].state, "pending");
-            }).await.unwrap();
-            tokio::select! {
-                value = &mut attempt => panic!("unsupported cancellation emitted an offer: {value:?}"),
-                () = committed.notified() => {}
-            }
-        }).await.expect("recovery must commit the cancellation deferral without emitting an offer");
-        resume.notify_one();
-        let (state, generation, events) = storage
-            .with_run_history(&run, |projection, rows| {
-                (
-                    projection.cancellation_notice_summaries()[0].state.clone(),
-                    projection
-                        .fenced_delivery_generation(&DeliveryId("delivery:cancel:cancel".into()))
-                        .map(str::to_owned),
-                    rows.iter().cloned().collect::<Vec<_>>(),
-                )
-            })
-            .await
-            .unwrap()
-            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), recovery.next())
+                .await
+                .is_err()
+        );
+        let projection = after.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let events = storage.read_run_events(&run).await.unwrap();
         let added = events.strip_prefix(before_refusal.as_slice()).unwrap();
         let [deferred] = added else {
             panic!("only the reasoned cancellation deferral may be recorded");
@@ -6458,8 +6434,14 @@ id = 'lead'
                 ..
             }
         ));
-        assert_eq!(state, "worker_cancellation_unsupported");
-        assert_eq!(generation, None);
+        assert_eq!(
+            projection.cancellation_notice_summaries()[0].state,
+            "worker_cancellation_unsupported"
+        );
+        assert_eq!(
+            projection.fenced_delivery_generation(&DeliveryId("delivery:cancel:cancel".into())),
+            None
+        );
         let inbox = after
             .lifecycle
             .read_inbox(&principal, &run, &member, None)

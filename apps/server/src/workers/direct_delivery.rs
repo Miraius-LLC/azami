@@ -572,33 +572,14 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
-        self.direct_dispatcher().push_node(node, pane, None).await;
-        self.wake_pending_window_notices(node, pane);
-    }
-
-    pub(super) fn recover_pending_window_notices(&self, node: &str, generation: &str) {
-        if self
-            .connections
-            .take_pending_window_notice_failure(node, generation)
-        {
-            // Also wake already committed delivery if the notice write lost its reply.
-            self.direct_dispatcher().retry_node(node, generation, None);
-            self.wake_pending_window_notices(node, None);
-        }
-    }
-
-    fn wake_pending_window_notices(&self, node: &str, pane: Option<&str>) {
+        let dispatcher = self.direct_dispatcher();
+        dispatcher.push_node(node, pane, None).await;
         if let Some(render) = self.window_task_notice_renderer {
-            let dispatcher = self.direct_dispatcher();
-            let generation = self
-                .connections
-                .direct_gate(node)
-                .map(|(generation, _)| generation);
             let node = node.to_owned();
             let pane = pane.map(str::to_owned);
             tokio::spawn(async move {
                 #[cfg(test)]
-                let settled = {
+                {
                     let gate = dispatcher
                         .state
                         .before_pending_window_notice
@@ -607,31 +588,16 @@ impl WorkerTransport {
                         .take();
                     if let Some(gate) = gate {
                         let (release, wait) = tokio::sync::oneshot::channel();
-                        let (settled, result) = tokio::sync::oneshot::channel();
-                        if gate.send((release, result)).is_ok() {
+                        if gate.send(release).is_ok() {
                             let _ = wait.await;
                         }
-                        Some(settled)
-                    } else {
-                        None
                     }
-                };
-                let addressed = dispatcher
+                }
+                match dispatcher
                     .storage
                     .address_pending_window_notices(&node, pane.as_deref(), render)
-                    .await;
-                if addressed.is_err()
-                    && let Some(generation) = generation.as_deref()
+                    .await
                 {
-                    dispatcher
-                        .connections
-                        .mark_pending_window_notice_failed(&node, generation);
-                }
-                #[cfg(test)]
-                if let Some(settled) = settled {
-                    let _ = settled.send(addressed.is_ok());
-                }
-                match addressed {
                     Ok(recipients) => {
                         for recipient in recipients {
                             dispatcher.push_to(&recipient, None).await;
@@ -669,12 +635,6 @@ struct DirectDispatcher {
     state: Arc<DirectDispatchState>,
 }
 
-#[cfg(test)]
-pub(super) type WindowNoticeAttempt = (
-    tokio::sync::oneshot::Sender<()>,
-    tokio::sync::oneshot::Receiver<bool>,
-);
-
 #[derive(Default)]
 pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
@@ -682,7 +642,7 @@ pub(super) struct DirectDispatchState {
     pub(super) logged_malformed: AtomicBool,
     #[cfg(test)]
     pub(super) before_pending_window_notice:
-        Mutex<Option<tokio::sync::oneshot::Sender<WindowNoticeAttempt>>>,
+        Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]
