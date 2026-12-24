@@ -1,5 +1,20 @@
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+//! Herdr popup entry, observations and interaction.
+
+pub mod controls;
+pub mod draft;
+pub mod modal;
+pub mod panes;
+pub mod reads;
 pub mod terminal;
+
+/// Localized messages owned by the popup.
+pub fn catalog_source(language: &str) -> &'static str {
+    if language == "ja" {
+        include_str!("../locales/ja.ftl")
+    } else {
+        include_str!("../locales/en.ftl")
+    }
+}
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -98,6 +113,13 @@ fn configured_open_shortcuts(config: &str) -> Option<Vec<String>> {
     Some(shortcuts)
 }
 
+/// Use the endpoint approved by the application for local Picker observations.
+pub fn host(socket: PathBuf) -> Result<HerdrWorkerHost, &'static str> {
+    HerdrWorkerProvider::new(socket)
+        .host(None)
+        .map_err(|_| "herdr-picker-create-connect")
+}
+
 /// The context of the window that opened the picker.
 #[derive(Clone, Default, Deserialize)]
 pub struct PickerOrigin {
@@ -122,6 +144,56 @@ impl PickerOrigin {
         self.focused_pane_cwd
             .as_deref()
             .or(self.workspace_cwd.as_deref())
+    }
+
+    /// Run an authorized read between observations of the same popup source.
+    ///
+    /// # Errors
+    /// Returns the read diagnostic or the reason the source could not be observed.
+    pub async fn read_from_source<T>(
+        &self,
+        host: &HerdrWorkerHost,
+        deadline: Instant,
+        read: impl AsyncFnOnce(&SessionId) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let before = self
+            .snapshot(host, deadline, |_| {})
+            .await
+            .map_err(PickerSnapshotError::diagnostic)?;
+        let session = before
+            .source_session()
+            .ok_or("herdr-picker-source-unavailable")?;
+        let result = read(session).await?;
+        let after = self
+            .snapshot(host, deadline, |_| {})
+            .await
+            .map_err(PickerSnapshotError::diagnostic)?;
+        if after.source_session() != Some(session) {
+            return Err("herdr-picker-source-unavailable");
+        }
+        Ok(result)
+    }
+
+    /// Publish the local windows while the caller reads its authorized view.
+    ///
+    /// # Errors
+    /// Returns the reason the source snapshot could not be started.
+    pub async fn load_windows<T>(
+        &self,
+        host: HerdrWorkerHost,
+        deadline: Instant,
+        show: impl Fn(Vec<PickerWindow>, bool),
+        read: impl AsyncFnOnce(Option<SessionId>, HerdrWorkerHost) -> T,
+    ) -> Result<T, PickerSnapshotError> {
+        let snapshot = self
+            .snapshot(&host, deadline, |windows| show(windows, false))
+            .await?;
+        let session = snapshot.source_session().cloned();
+        let (_, result) = tokio::join!(
+            async { show(snapshot.windows(deadline).await, true) },
+            read(session, host),
+        );
+        Ok(result)
     }
 
     /// Read the picker from the same Herdr socket used by the Worker.
@@ -307,6 +379,39 @@ pub enum PickerSnapshotError {
     Unavailable,
     #[error("The launching Herdr session differs from the Worker's session")]
     DifferentHost,
+}
+
+impl PickerSnapshotError {
+    /// The popup message for this observation failure.
+    pub fn diagnostic(self) -> &'static str {
+        match self {
+            Self::DifferentHost => "herdr-picker-herdr-mismatch",
+            Self::TimedOut => "herdr-picker-read-timeout",
+            Self::Unavailable => "herdr-picker-herdr-unavailable",
+        }
+    }
+}
+
+/// Verify local selections against the currently running terminal.
+///
+/// # Errors
+/// Returns a popup diagnostic if the observations changed or could not be read.
+pub async fn recheck_selections<'a>(
+    host: &HerdrWorkerHost,
+    node: &str,
+    selected: impl Iterator<Item = &'a panes::Binding>,
+    changed: &'static str,
+) -> Result<(), &'static str> {
+    let seats = selected
+        .filter(|binding| binding.node == node)
+        .map(panes::Binding::selected)
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    match selected_sessions_match(host, &seats, deadline).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(changed),
+        Err(error) => Err(error.diagnostic()),
+    }
 }
 
 async fn same_socket(opening: &Path, worker: &Path) -> Result<bool, PickerSnapshotError> {

@@ -717,7 +717,7 @@ impl Failure {
             let roles = corrections?;
             let title = crate::formation::render_run_message(
                 language,
-                "herdr-picker-close-correction-unconfirmed",
+                "cli-team-close-correction-unconfirmed",
                 &[],
             )?;
             let roles = roles
