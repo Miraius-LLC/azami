@@ -126,7 +126,7 @@ pub(super) fn launch<'a>(
         }
         let executable = super::PROVIDER.real_executable()?;
         let window = start_claude(world, name, &executable, true).await?;
-        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+        crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
 
@@ -140,7 +140,7 @@ pub(super) fn launch_unprompted<'a>(
     Box::pin(async move {
         let executable = super::PROVIDER.real_executable()?;
         let window = start_claude(world, name, &executable, false).await?;
-        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+        crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
 

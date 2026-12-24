@@ -68,7 +68,7 @@ pub(super) fn launch<'a>(
             .into());
         }
         let window = start_codex(world, name).await?;
-        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+        crate::Member::real_conversation(super::PROVIDER.id, window, world)
     })
 }
 async fn install_hooks(

@@ -564,7 +564,7 @@ impl Session {
             deadline,
         )
         .with_turn_completion(launch.finish_turn);
-        Ok(provider.external_conversation(conversation, pid, deadline))
+        Ok(provider.external_conversation(conversation, pid, world))
     }
 
     pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {

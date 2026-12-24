@@ -497,11 +497,13 @@ fn failure_evidence(stdout: &str) -> String {
     let mut pending = BTreeMap::new();
     let mut last_seen = None;
     let mut blocked = None;
+    let mut seat_failure = None;
     for line in stdout.lines() {
         if line.starts_with("EVENT BEGIN ") || line.starts_with("EVENT PASS ") {
             pending.clear();
             last_seen = None;
             blocked = None;
+            seat_failure = None;
         }
         let Some(record) = line
             .strip_prefix("TRACE ")
@@ -519,17 +521,27 @@ fn failure_evidence(stdout: &str) -> String {
             }
             "missing" | "tool" | "product" => {
                 pending.remove(&record.id);
+                if (record.signal == "seat temporarily unavailable" && record.state == "product")
+                    || (record.signal == "seated conversation" && record.state == "tool")
+                {
+                    seat_failure = Some((record.clone(), last_seen.clone()));
+                }
                 blocked = Some((record, last_seen.clone()));
             }
             _ => {}
         }
     }
-    let (unresolved, observed) = match &blocked {
+    let (unresolved, observed) = match seat_failure.as_ref().or(blocked.as_ref()) {
         Some((failure, observed)) => (Some(failure), observed.as_ref()),
         None => (pending.values().next_back(), last_seen.as_ref()),
     };
     let class = match unresolved.map(|record| record.state.as_str()) {
         Some("tool") => "tool",
+        Some("product")
+            if unresolved.is_some_and(|record| record.signal == "seat temporarily unavailable") =>
+        {
+            "product (rebuild stage 2)"
+        }
         Some("product") => "product",
         _ => "undetermined",
     };
@@ -636,6 +648,26 @@ fn matches_selector(name: &str, selector: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seat_failure_keeps_its_class_when_a_dependent_wait_is_missing() {
+        let stderr_trace = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":10,\"signal\":\"CLI member/show result\",\"state\":\"seen\",\"detail\":\"exit 15\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":11,\"signal\":\"seat temporarily unavailable\",\"state\":\"product\",\"detail\":\"previously verified seat refused the CLI\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":12,\"signal\":\"window publication\",\"state\":\"missing\",\"detail\":\"\"}\n",
+        );
+        let result = failure_evidence(stderr_trace);
+        assert!(result.starts_with("product (rebuild stage 2)"));
+        assert!(result.contains("previously verified seat refused the CLI"));
+        assert!(
+            failure_evidence(&format!("{stderr_trace}EVENT BEGIN another\n"))
+                .starts_with("undetermined")
+        );
+        let fixture = stderr_trace
+            .replace("seat temporarily unavailable", "seated conversation")
+            .replace("\"state\":\"product\"", "\"state\":\"tool\"");
+        assert!(failure_evidence(&fixture).starts_with("tool |"));
+    }
 
     #[test]
     fn failure_evidence_distinguishes_unseen_publication_from_a_failed_fixture_tool() {
