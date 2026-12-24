@@ -12,9 +12,13 @@ use serde::Deserialize;
 #[allow(dead_code, reason = "the scenario sizes are used by the E2E crate")]
 mod counts;
 
-use counts::{CONFIDENCE_RUNS, QUICK_RUNS, REAL_RUNS};
+#[path = "e2e_inventory.rs"]
+mod inventory;
 
-const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents substitute|real] [--runs N | --stage quick|confidence|release]";
+use counts::{CONFIDENCE_RUNS, QUICK_RUNS, REAL_RUNS};
+use inventory::{Installed, Tool};
+
+const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents NAME[,NAME...]] [--real | --substitute] [--runs N | --stage quick|confidence|release]";
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     match Options::parse(args).and_then(|options| check(&options)) {
@@ -30,13 +34,15 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
 struct Options {
     selector: Option<String>,
     azami: Option<PathBuf>,
+    agents: Option<Vec<String>>,
     plans: Vec<Plan>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     ledger: String,
-    agents: String,
+    mode: &'static str,
+    mixed_only: bool,
     runs: usize,
     repeat_core_only: bool,
 }
@@ -62,9 +68,10 @@ impl Options {
         let mut options = Self {
             selector: None,
             azami: None,
+            agents: None,
             plans: Vec::new(),
         };
-        let (mut ledger, mut agents, mut runs, mut stage) = (None, None, None, None);
+        let (mut ledger, mut mode, mut runs, mut stage) = (None, None, None, None);
         let invalid = || io::Error::other(USAGE);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -76,13 +83,12 @@ impl Options {
                             .ok_or_else(invalid)?,
                     );
                 }
-                "--agents" => {
-                    agents = Some(
-                        args.next()
-                            .filter(|value| matches!(value.as_str(), "substitute" | "real"))
-                            .ok_or_else(invalid)?,
-                    );
+                "--agents" if options.agents.is_none() => {
+                    let names = args.next().ok_or_else(invalid)?;
+                    options.agents = Some(names.split(',').map(str::to_owned).collect());
                 }
+                "--real" if mode.is_none() => mode = Some("real"),
+                "--substitute" if mode.is_none() => mode = Some("substitute"),
                 "--runs" if runs.is_none() => {
                     runs = Some(
                         args.next()
@@ -105,33 +111,41 @@ impl Options {
                 _ => return Err(invalid()),
             }
         }
-        if stage.is_some() && (runs.is_some() || ledger.is_some() || agents.is_some()) {
-            return Err(io::Error::other(
-                "--stage defines --runs, --ledger and --agents",
-            ));
+        if stage.is_some() && runs.is_some() {
+            return Err(io::Error::other("--stage defines --runs"));
         }
-        let plan = |ledger: &str, agents: &str, runs, repeat_core_only| Plan {
+        let plan = |ledger: &str, mode, runs, repeat_core_only, mixed_only| Plan {
             ledger: ledger.into(),
-            agents: agents.into(),
+            mode,
             runs,
             repeat_core_only,
+            mixed_only,
         };
+        let runs = runs.unwrap_or(QUICK_RUNS);
         options.plans = match stage.as_deref() {
-            None => vec![Plan {
-                ledger: ledger.unwrap_or_else(|| "sqlite".into()),
-                agents: agents.unwrap_or_else(|| "substitute".into()),
-                runs: runs.unwrap_or(QUICK_RUNS),
-                repeat_core_only: false,
-            }],
-            Some("quick") => vec![plan("sqlite", "substitute", QUICK_RUNS, false)],
-            Some("confidence") => vec![plan("sqlite", "substitute", CONFIDENCE_RUNS, false)],
+            None => vec![
+                plan("sqlite", "substitute", runs, false, false),
+                plan("sqlite", "real", runs, false, false),
+                plan("postgres", "substitute", runs, false, true),
+            ],
+            Some("quick") => vec![plan("sqlite", "substitute", QUICK_RUNS, false, true)],
+            Some("confidence") => vec![plan("sqlite", "substitute", CONFIDENCE_RUNS, false, false)],
             Some("release") => vec![
-                plan("sqlite", "substitute", CONFIDENCE_RUNS, false),
-                plan("sqlite", "real", REAL_RUNS, true),
-                plan("postgres", "substitute", QUICK_RUNS, false),
+                plan("sqlite", "substitute", CONFIDENCE_RUNS, false, false),
+                plan("sqlite", "real", REAL_RUNS, true, false),
+                plan("postgres", "substitute", QUICK_RUNS, false, false),
             ],
             Some(_) => return Err(invalid()),
         };
+        options.plans.retain(|plan| {
+            ledger.as_ref().is_none_or(|ledger| *ledger == plan.ledger)
+                && mode.is_none_or(|mode| mode == plan.mode)
+        });
+        if options.plans.is_empty() {
+            return Err(io::Error::other(
+                "No E2E plan matches the requested filters",
+            ));
+        }
         Ok(options)
     }
 }
@@ -183,7 +197,7 @@ impl Suite {
             .arg(azami)
             .arg(selection)
             .env("AZAMI_E2E_LEDGER", &plan.ledger)
-            .env("AZAMI_E2E_AGENTS", &plan.agents);
+            .env("AZAMI_E2E_AGENTS", plan.mode);
         command
     }
 
@@ -204,10 +218,6 @@ fn cargo() -> Command {
 fn check(options: &Options) -> io::Result<bool> {
     let started = Instant::now();
     let selector = options.selector.as_deref();
-    if selector == Some("--help") {
-        println!("{USAGE}");
-        return Ok(true);
-    }
     let metadata = cargo()
         .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
         .output()?;
@@ -250,6 +260,8 @@ fn check(options: &Options) -> io::Result<bool> {
     );
 
     let mut selected = Vec::new();
+    let mut registrations = Vec::new();
+    let mut hosts = BTreeMap::new();
     let mut discovery_failed = false;
     for suite in &suites {
         let output = suite
@@ -262,11 +274,32 @@ fn check(options: &Options) -> io::Result<bool> {
             continue;
         }
         let list = String::from_utf8(output.stdout).map_err(io::Error::other)?;
-        for name in list.lines().map(str::trim).filter(|name| !name.is_empty()) {
+        for name in list.lines().filter(|name| !name.is_empty()) {
             let mut fields = name.split('\t');
             let scenario = fields.next().unwrap_or_default();
+            if scenario == "@agent" {
+                registrations.push(Tool::parse(&fields.collect::<Vec<_>>())?);
+                continue;
+            }
+            if scenario == "@host" {
+                hosts.insert(suite.label(), Tool::parse(&fields.collect::<Vec<_>>())?);
+                continue;
+            }
+            let mut distinct = false;
+            let mut substitute = false;
             let mut events = Vec::new();
             for event in fields {
+                match event {
+                    "@distinct" => {
+                        distinct = true;
+                        continue;
+                    }
+                    "@substitute" => {
+                        substitute = true;
+                        continue;
+                    }
+                    _ => {}
+                }
                 if !valid_selector(event) || event.contains('/') || events.contains(&event) {
                     return Err(io::Error::other(format!(
                         "Invalid or duplicate event {event:?} in {scenario} from {}",
@@ -281,28 +314,108 @@ fn check(options: &Options) -> io::Result<bool> {
                     suite.label()
                 )));
             }
-            if selector
-                .is_none_or(|filter| filter == "--list" || matches_selector(scenario, filter))
-            {
+            if selector.is_none_or(|filter| {
+                matches!(filter, "--list" | "--help") || matches_selector(scenario, filter)
+            }) {
                 selected.push((
                     suite,
                     scenario.to_owned(),
                     events.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                    distinct,
+                    substitute,
                 ));
             }
         }
+    }
+    let names = registrations
+        .iter()
+        .map(|tool| tool.executable.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if selector == Some("--help") {
+        println!("{USAGE}\nAgents: {names}");
+        return Ok(!discovery_failed);
     }
     if selected.is_empty() {
         eprintln!("No end-to-end scenarios matched.");
         return Ok(false);
     }
     if selector == Some("--list") {
-        for (suite, name, events) in selected {
-            println!("{name}\t{}", suite.label());
+        println!(
+            "Agents: {names} (--agents NAME[,NAME...]); use --real or --substitute to select a mode."
+        );
+        for (suite, name, events, distinct, substitute) in selected {
+            let distinct = if distinct { " | distinct agents" } else { "" };
+            let substitute = if substitute { " | substitute only" } else { "" };
+            println!("{name}\t{}{distinct}{substitute}", suite.label());
             for event in events {
                 println!("  {event}");
             }
         }
+        return Ok(!discovery_failed);
+    }
+    let agents = registrations
+        .iter()
+        .map(|tool| (tool, tool.probe()))
+        .collect::<Vec<_>>();
+    let requested = options.agents.as_deref();
+    if let Some(requested) = requested {
+        for name in requested {
+            match agents.iter().find(|(tool, _)| &tool.executable == name) {
+                None => {
+                    return Err(io::Error::other(format!(
+                        "Unknown agent {name:?}. Choose from: {names}"
+                    )));
+                }
+                Some((_, Err(reason))) => return Err(io::Error::other(reason.to_string())),
+                Some(_) => {}
+            }
+        }
+    }
+    for (tool, probe) in &agents {
+        print_tool(&tool.executable, probe);
+    }
+    let active = agents
+        .iter()
+        .filter_map(|(tool, probe)| {
+            requested
+                .is_none_or(|names| names.contains(&tool.executable))
+                .then(|| probe.as_ref().ok().map(|installed| (*tool, installed)))
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    if active.is_empty() {
+        return Err(io::Error::other("No registered agent CLI is installed."));
+    }
+    let hosts = hosts
+        .iter()
+        .map(|(suite, tool)| {
+            let probe = tool.probe();
+            print_tool(&tool.executable, &probe);
+            (*suite, probe)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let postgres = options
+        .plans
+        .iter()
+        .any(|plan| plan.ledger == "postgres")
+        .then(inventory::postgres);
+    if let Some(probe) = &postgres {
+        print_tool("PostgreSQL 19", probe);
+    }
+    let running = Instant::now();
+    let mut prepared = Vec::new();
+    for plan in &options.plans {
+        prepared.push(prepare(
+            &selected,
+            &hosts,
+            postgres.as_ref(),
+            &active,
+            requested.is_some(),
+            plan,
+        ));
+    }
+    if prepared.iter().all(|(_, runs, _)| runs.is_empty()) {
         return Ok(!discovery_failed);
     }
     if options.azami.is_none()
@@ -320,79 +433,87 @@ fn check(options: &Options) -> io::Result<bool> {
         ));
     }
     let version = String::from_utf8(version.stdout).map_err(io::Error::other)?;
-    let running = Instant::now();
     let mut all_passed = !discovery_failed;
-    for plan in &options.plans {
-        let ledger = if plan.ledger == "postgres" {
-            "PostgreSQL 19"
-        } else {
-            "SQLite"
-        };
-        println!(
-            "Azami: {} ({}) | Ledger: {ledger} | Agents: {}",
-            version.trim(),
-            azami.display(),
-            plan.agents
-        );
-        let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-        for (suite, name, events) in &selected {
-            let context = format!(
-                "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
-                version.trim(),
-                plan.agents,
-                suite.label(),
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-            );
-            let runs = plan.runs_for(name);
+    for (plan, (ledger, planned, skipped)) in options.plans.iter().zip(prepared) {
+        let database = postgres.as_ref().filter(|_| plan.ledger == "postgres");
+        let mut passed = 0;
+        let mut failed = 0;
+        for Scheduled {
+            suite,
+            name,
+            events,
+            context,
+            team,
+            group,
+            runs,
+            controlled,
+        } in planned
+        {
             let mut scene_passes = 0;
             let mut scene_checks = 0;
-            let mut scene_skips = 0;
             let mut event_totals = vec![RunCounts::default(); events.len()];
             for run in 1..=runs {
-                let attempt = format!("{context} | run {run}/{runs}");
-                let (outcome, checked) = run_scene(
-                    suite.command(&azami, name, plan),
-                    &attempt,
-                    events,
-                    &mut event_totals,
-                )?;
-                match outcome {
-                    SceneResult::Passed => scene_passes += 1,
-                    SceneResult::Skipped => scene_skips += 1,
-                    SceneResult::Failed => {
-                        let executable = azami.display().to_string().replace('\'', "'\\''");
-                        eprintln!(
-                            "  cargo xtask e2e {name} --azami '{executable}' --ledger {} --agents {}",
-                            plan.ledger, plan.agents,
-                        );
-                    }
+                let attempt = format!(
+                    "{context} | {} | {}/{} | run {run}/{runs}",
+                    version.trim(),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
+                let mut command = suite.command(&azami, name, plan);
+                command
+                    .env(
+                        "AZAMI_E2E_TEAM",
+                        group
+                            .iter()
+                            .map(|agent| agent.0.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    )
+                    .env("AZAMI_E2E_CONTROLLED", if controlled { "1" } else { "0" });
+                for (tool, installed) in group {
+                    command.env(&tool.override_key, &installed.path);
+                }
+                if let Some(Ok(host)) = hosts.get(suite.label()) {
+                    command.env("AZAMI_E2E_HOST", &host.path);
+                }
+                if let Some(Ok(database)) = database {
+                    command.env("AZAMI_E2E_POSTGRES_BIN", &database.path);
+                }
+                let (outcome, checked) = run_scene(command, &attempt, events, &mut event_totals)?;
+                if matches!(outcome, SceneResult::Passed) {
+                    scene_passes += 1;
+                } else {
+                    let executable = azami.display().to_string().replace('\'', "'\\''");
+                    let mode = plan.mode;
+                    let agents = if group[0].0.name == group[1].0.name {
+                        group[0].0.executable.as_str()
+                    } else {
+                        &team
+                    };
+                    eprintln!(
+                        "  cargo xtask e2e {name} --azami '{executable}' --ledger {} --{mode} --agents {agents}",
+                        plan.ledger
+                    );
                 }
                 scene_checks += usize::from(checked);
             }
             println!(
-                "SCENE {name} | {} | {ledger} | {} | {scene_passes}/{runs} passed | reached team_alive {scene_checks}/{runs}",
-                suite.label(),
-                plan.agents,
+                "SCENE {context} | {scene_passes}/{runs} passed | reached team_alive {scene_checks}/{runs}"
             );
             for (event, totals) in events.iter().zip(event_totals) {
                 println!(
-                    "EVENT {name}/{event} | {} | {ledger} | {} | {}/{runs} passed | reached team_alive {}/{runs}",
-                    suite.label(),
-                    plan.agents,
-                    totals.passed,
-                    totals.checked,
+                    "EVENT {context}/{event} | {}/{runs} passed | reached team_alive {}/{runs}",
+                    totals.passed, totals.checked
                 );
             }
             passed += scene_passes;
-            failed += runs - scene_passes - scene_skips;
-            skipped += scene_skips;
+            failed += runs - scene_passes;
         }
         println!(
-            "{passed} passed, {failed} failed, {skipped} skipped | {ledger} | {}.",
-            plan.agents
+            "{passed} passed, {failed} failed, {skipped} unexecuted | {ledger} | {}.",
+            plan.mode
         );
-        all_passed &= failed == 0 && skipped == 0;
+        all_passed &= failed == 0;
     }
     println!(
         "Scenes {:.3} s | total {:.3} s.",
@@ -400,6 +521,143 @@ fn check(options: &Options) -> io::Result<bool> {
         started.elapsed().as_secs_f64()
     );
     Ok(all_passed)
+}
+
+type Scenario<'a> = (&'a Suite, String, Vec<String>, bool, bool);
+
+struct Scheduled<'a> {
+    suite: &'a Suite,
+    name: &'a str,
+    events: &'a [String],
+    context: String,
+    team: String,
+    group: [Agent<'a>; 2],
+    runs: usize,
+    controlled: bool,
+}
+
+fn prepare<'a>(
+    selected: &'a [Scenario<'a>],
+    hosts: &BTreeMap<&str, io::Result<Installed>>,
+    postgres: Option<&io::Result<Installed>>,
+    active: &[Agent<'a>],
+    explicit: bool,
+    plan: &Plan,
+) -> (&'static str, Vec<Scheduled<'a>>, usize) {
+    let groups = groups(active, plan, explicit);
+    let ledger = if plan.ledger == "postgres" {
+        "PostgreSQL 19"
+    } else {
+        "SQLite"
+    };
+    let database = postgres.filter(|_| plan.ledger == "postgres");
+    let mut planned = Vec::new();
+    let mut skipped = 0;
+    for (suite, name, events, distinct, substitute) in selected {
+        let mut reasons = Vec::new();
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            reasons.push("the scenario runner requires Unix controlling terminals".into());
+        }
+        let host = hosts.get(suite.label());
+        for probe in [host, database].into_iter().flatten() {
+            if let Err(reason) = probe {
+                reasons.push(reason.to_string());
+            }
+        }
+        if *substitute && plan.mode == "real" {
+            reasons.push("the scene needs controlled substitute inputs".into());
+        }
+        if groups.is_empty() {
+            reasons.push("no selected agent supports this execution mode".into());
+        }
+        let groups = if groups.is_empty() {
+            vec![None]
+        } else {
+            groups.iter().map(Some).collect()
+        };
+        for group in groups {
+            let runs = plan.runs_for(name);
+            let team = group
+                .map(|group| format!("{},{}", group[0].0.executable, group[1].0.executable))
+                .unwrap_or_else(|| "none".into());
+            let context = format!(
+                "{name} | {} | {ledger} | {} | agents {team}",
+                suite.label(),
+                plan.mode,
+            );
+            let mut missing = reasons.clone();
+            if *distinct && group.is_some_and(|group| group[0].0.name == group[1].0.name) {
+                missing.push("the scene requires two different agents".into());
+            }
+            if !missing.is_empty() {
+                println!(
+                    "SCENE {context} | SKIP {} | {runs} unexecuted",
+                    missing.join("; ")
+                );
+                skipped += runs;
+                continue;
+            }
+            let group = group.expect("an available team was selected");
+            let controlled = plan.mode == "substitute"
+                && group.iter().any(|agent| agent.0.supports("hold-turn"))
+                && group.iter().any(|agent| agent.0.supports("defer-receipt"));
+            if !controlled {
+                for event in events {
+                    println!(
+                        "EVENT {context} | {event} | SKIP requires controlled turn and Receipt signals"
+                    );
+                }
+            }
+            let events: &[String] = if controlled { events } else { &[] };
+            planned.push(Scheduled {
+                suite,
+                name,
+                events,
+                context,
+                team,
+                group: *group,
+                runs,
+                controlled,
+            });
+        }
+    }
+    println!(
+        "PLAN {ledger} | {} | {} attempts | {skipped} unexecuted",
+        plan.mode,
+        planned.iter().map(|attempt| attempt.runs).sum::<usize>()
+    );
+    (ledger, planned, skipped)
+}
+
+fn print_tool(name: &str, probe: &io::Result<Installed>) {
+    match probe {
+        Ok(tool) => println!("AVAILABLE {name} | {}", tool.version),
+        Err(reason) => println!("UNAVAILABLE {name} | {reason}"),
+    }
+}
+
+type Agent<'a> = (&'a Tool, &'a Installed);
+
+fn groups<'a>(installed: &[Agent<'a>], plan: &Plan, explicit: bool) -> Vec<[Agent<'a>; 2]> {
+    let agents = installed
+        .iter()
+        .copied()
+        .filter(|(tool, _)| plan.mode != "real" || tool.supports("real"))
+        .collect::<Vec<_>>();
+    if explicit && agents.len() != installed.len() {
+        return Vec::new();
+    }
+    if let [agent] = agents.as_slice() {
+        return vec![[*agent, *agent]];
+    }
+    let mut groups = Vec::new();
+    if !explicit && !plan.mixed_only {
+        groups.extend(agents.iter().map(|&agent| [agent, agent]));
+    }
+    for (index, &agent) in agents.iter().enumerate() {
+        groups.extend(agents[index + 1..].iter().map(|&peer| [agent, peer]));
+    }
+    groups
 }
 
 #[derive(Clone, Default)]
@@ -471,7 +729,6 @@ fn record_events(stdout: &str, names: &[String], totals: &mut [RunCounts]) -> bo
 enum SceneResult {
     Passed,
     Failed,
-    Skipped,
 }
 
 #[derive(Clone, Deserialize)]
@@ -561,7 +818,6 @@ fn run_scene(
     io::stdout().write_all(&output.stdout)?;
     io::stderr().write_all(&output.stderr)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
     let calls = stdout
         .lines()
         .filter(|line| *line == "CHECK team_alive BEGIN")
@@ -573,15 +829,6 @@ fn run_scene(
     let event_success = record_events(&stdout, events, event_totals);
     let checked = calls != 0;
     let seconds = started.elapsed().as_secs_f64();
-    let omitted = stdout
-        .lines()
-        .chain(stderr.lines())
-        .find(|line| line.starts_with("SKIP "));
-    if output.status.code() == Some(77) || (output.status.success() && omitted.is_some()) {
-        let reason = omitted.unwrap_or("scene prerequisites are unavailable");
-        println!("SKIP {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
-        return Ok((SceneResult::Skipped, checked));
-    }
     if output.status.success() && checked && calls == healthy && event_success {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
         return Ok((SceneResult::Passed, checked));
@@ -619,7 +866,8 @@ fn run_scene(
 
 fn valid_selector(value: &str) -> bool {
     let part = |value: &str| {
-        !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
     };
     value
         .split_once('/')
@@ -709,6 +957,41 @@ mod tests {
     }
 
     #[test]
+    fn team_groups_use_registered_tools_in_both_modes() -> io::Result<()> {
+        let a = Tool::parse(&["a", "a", "TEST_A", "Install A", "real,hold-turn"])?;
+        let b = Tool::parse(&["b", "b", "TEST_B", "Install B", "defer-receipt"])?;
+        let installed = Installed {
+            path: PathBuf::from("fixture"),
+            version: "fixture 1".into(),
+        };
+        let candidates = [(&a, &installed), (&b, &installed)];
+        let summarize = |teams: Vec<[Agent<'_>; 2]>| {
+            teams
+                .into_iter()
+                .map(|[a, b]| format!("{}:{}", a.0.name, b.0.name))
+                .collect::<Vec<_>>()
+        };
+        let defaults = Options::parse(std::iter::empty())?;
+        assert_eq!(
+            summarize(groups(&candidates, &defaults.plans[0], false)),
+            ["a:a", "b:b", "a:b"]
+        );
+        assert_eq!(
+            summarize(groups(&candidates, &defaults.plans[1], false)),
+            ["a:a"]
+        );
+        assert_eq!(
+            summarize(groups(&candidates, &defaults.plans[0], true)),
+            ["a:b"]
+        );
+        assert_eq!(
+            summarize(groups(&candidates[1..], &defaults.plans[0], true)),
+            ["b:b"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn run_counts_and_stage_matrix() -> io::Result<()> {
         let parse = |args: &[&str]| Options::parse(args.iter().map(ToString::to_string));
         assert_eq!(parse(&[])?.plans[0].runs, QUICK_RUNS);
@@ -725,7 +1008,7 @@ mod tests {
             release
                 .plans
                 .iter()
-                .map(|plan| (plan.ledger.as_str(), plan.agents.as_str(), plan.runs))
+                .map(|plan| (plan.ledger.as_str(), plan.mode, plan.runs))
                 .collect::<Vec<_>>(),
             [
                 ("sqlite", "substitute", CONFIDENCE_RUNS),
@@ -737,6 +1020,11 @@ mod tests {
         assert_eq!(release.plans[1].runs_for("member/show"), QUICK_RUNS);
         assert!(parse(&["--runs", "0"]).is_err());
         assert!(parse(&["--stage", "quick", "--runs", "1"]).is_err());
+        let requested = parse(&["--stage", "quick", "--agents", "custom,another"])?;
+        assert_eq!(requested.agents.as_deref().unwrap(), ["custom", "another"]);
+        assert_eq!(parse(&["--real"])?.plans.len(), 1);
+        assert_eq!(parse(&["--substitute"])?.plans.len(), 2);
+        assert!(parse(&["--real", "--substitute"]).is_err());
         Ok(())
     }
 }

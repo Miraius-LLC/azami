@@ -29,6 +29,7 @@ pub(super) const PROVIDER: Provider = Provider {
     },
     real: Some(ordinary::launch),
     real_executable_override: "AZAMI_TEST_CODEX",
+    install: "Install Codex from https://developers.openai.com/codex/cli and put its CLI on PATH.",
     stage_real: Some(ordinary::stage_codex),
     real_unprompted: ordinary::launch,
     peer,

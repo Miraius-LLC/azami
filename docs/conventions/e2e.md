@@ -263,10 +263,20 @@ scheduled run without retrying a failure.
 
 Increase a count only when the scene names the defect that requires it.
 
-The `quick` stage uses substitutes and SQLite once. The `confidence` stage
-uses the same setup five times. The `release` stage adds the real-agent
-runs above and one PostgreSQL 19 run with substitutes. Use `--runs N`
-to set the count for a single Ledger and agent combination.
+With no filters, run the available single-agent Teams and mixed Teams
+with substitutes and real agents on SQLite, plus mixed Teams with
+substitutes on PostgreSQL 19. The runner probes the registered tools
+once, reports their versions, and records missing prerequisites as
+unexecuted. Substitute runs require the corresponding agent CLI to be
+installed. An explicitly selected missing agent, or a machine without
+any agent CLI, makes the command fail.
+
+The `quick` stage uses one mixed Team (or the only installed agent) with
+substitutes and SQLite. The `confidence` stage runs all available Teams
+with substitutes on SQLite five times. The `release` stage adds real
+SQLite runs and a PostgreSQL 19 run with substitutes for each Team.
+`--agents` selects the agents, `--real` and `--substitute` select the
+mode, and `--ledger` selects the database within the plan.
 
 A scene that shares one launch across several events registers their names
 in its scenario file. It prints `EVENT BEGIN <name>` before the event,
@@ -285,9 +295,10 @@ cargo xtask e2e                   # runs all of them once
 cargo xtask e2e --stage confidence
 cargo xtask e2e --stage release
 cargo xtask e2e team/create --runs 20
+cargo xtask e2e team --agents codex --real
 cargo xtask e2e member            # runs one noun
 cargo xtask e2e member/add        # runs one scene
-cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --agents real
+cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --substitute
 ```
 
 A supplied executable runs the Server, Worker and CLI. PostgreSQL 19 uses a

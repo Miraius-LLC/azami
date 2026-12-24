@@ -5,9 +5,6 @@ use crate::{
     world::{AgentMode, LaunchTerminal, Terminal, TerminalLauncher},
 };
 
-pub mod claude;
-pub mod codex;
-
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 pub type MemberLauncher =
     dyn for<'a> Fn(&'a World, &'a Provider, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;
@@ -42,6 +39,7 @@ pub struct Provider {
     launch: Launch,
     real: Option<Launch>,
     real_executable_override: &'static str,
+    install: &'static str,
     stage_real: Option<fn(&World, &Path) -> Result<()>>,
     real_unprompted: Launch,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
@@ -193,39 +191,56 @@ impl Provider {
     }
 }
 
-pub const PROVIDERS: &[Provider] = &[claude::PROVIDER, codex::PROVIDER];
+macro_rules! register {
+    ($($agent:ident),+ $(,)?) => {
+        $(pub mod $agent;)+
+        pub const PROVIDERS: &[Provider] = &[$($agent::PROVIDER),+];
+    };
+}
 
-/// Select adapters by the names of the product's data files, without loading
-/// an Azami library or parsing agent-specific configuration.
-pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
-    let definitions =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/agent-runtime/definitions");
-    let mut files = std::fs::read_dir(definitions)?.collect::<io::Result<Vec<_>>>()?;
-    files.sort_by_key(std::fs::DirEntry::file_name);
-    let mut available = Vec::new();
-    for entry in files {
-        let path = entry.path();
-        if path.extension().is_none_or(|suffix| suffix != "toml") {
-            continue;
+register! {
+    claude,
+    codex,
+}
+
+/// Register the fixture's tool and capabilities for runner discovery.
+pub fn list() {
+    for provider in PROVIDERS {
+        let mut flags = Vec::new();
+        if provider.real.is_some() && cfg!(target_os = "macos") {
+            flags.push("real");
         }
-        let Some(id) = path.file_stem().and_then(|id| id.to_str()) else {
-            continue;
-        };
-        match PROVIDERS
-            .iter()
-            .find(|provider| provider.id == id && provider.launcher(mode).is_some())
-        {
-            Some(_) if mode == AgentMode::Real && !cfg!(target_os = "macos") => {
-                println!("SKIP {id}: real agents require macOS isolation");
-            }
-            Some(provider) if mode == AgentMode::Real && provider.real_executable().is_err() => {
-                println!("SKIP {id}: the real executable is unavailable");
-            }
-            Some(provider) => available.push(provider),
-            None => println!("SKIP {id}: no {mode:?} agent launcher is registered"),
+        if provider.holds_turn() {
+            flags.push("hold-turn");
         }
+        if provider.defers_receipts() {
+            flags.push("defer-receipt");
+        }
+        println!(
+            "@agent\t{}\t{}\t{}\t{}\t{}",
+            provider.id,
+            provider.substitute,
+            provider.real_executable_override,
+            provider.install,
+            flags.join(","),
+        );
     }
-    Ok(available)
+}
+
+/// Resolve the coordinator and member assigned by the runner.
+pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
+    let team = std::env::var("AZAMI_E2E_TEAM")?;
+    team.split(',')
+        .map(|id| {
+            PROVIDERS
+                .iter()
+                .find(|provider| provider.id == id && provider.launcher(mode).is_some())
+                .ok_or_else(|| {
+                    io::Error::other(format!("Runner selected an unsupported provider: {id}"))
+                        .into()
+                })
+        })
+        .collect()
 }
 
 pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<()> {
@@ -276,27 +291,18 @@ pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result
 
 impl Provider {
     fn real_executable(&self) -> Result<std::path::PathBuf> {
-        use std::os::unix::fs::PermissionsExt;
-        let runnable = |path: &std::path::PathBuf| {
-            path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        };
-        let path = if let Some(path) = std::env::var_os(self.real_executable_override) {
-            Some(std::path::PathBuf::from(path)).filter(runnable)
-        } else {
-            std::env::var_os("PATH").and_then(|path| {
-                std::env::split_paths(&path)
-                    .map(|directory| directory.join(self.substitute))
-                    .find(runnable)
-            })
-        };
-        path.ok_or_else(|| io::Error::other(format!("{} is unavailable", self.name)).into())
+        std::env::var_os(self.real_executable_override)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| io::Error::other(format!("Runner did not resolve {}", self.name)).into())
     }
 }
 
 pub(crate) fn stage_real(world: &World) -> Result<()> {
-    for provider in available(AgentMode::Real)? {
+    let team = available(AgentMode::Real)?;
+    for provider in PROVIDERS.iter().filter(|provider| {
+        team.iter()
+            .any(|selected| std::ptr::eq(*provider, *selected))
+    }) {
         if let Some(stage) = provider.stage_real {
             stage(world, &provider.real_executable()?)?;
         }

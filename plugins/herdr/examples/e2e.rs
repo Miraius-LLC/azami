@@ -80,24 +80,11 @@ async fn main() -> azami_e2e::Result<()> {
             ) || MESSAGE_ACTIONS.contains(&scenario)
                 || TASK_ACTIONS.contains(&scenario) =>
         {
-            let Some(herdr) = real::executable() else {
-                eprintln!(
-                    "SKIP {scenario}: Herdr is not installed or AZAMI_TEST_HERDR does not identify an executable"
-                );
-                std::process::exit(77);
-            };
+            let herdr = std::env::var_os("AZAMI_E2E_HOST")
+                .map(std::path::PathBuf::from)
+                .ok_or_else(|| io::Error::other("runner did not resolve its host"))?;
             let mode = AgentMode::selected()?;
-            if mode != AgentMode::Substitute
-                && (MESSAGE_ACTIONS.contains(&scenario) || TASK_ACTIONS.contains(&scenario))
-            {
-                eprintln!("SKIP {scenario}: this host scenario uses substitute agents");
-                std::process::exit(77);
-            }
             let providers = available(mode)?;
-            if providers.len() < 2 {
-                eprintln!("SKIP {scenario}: need two registered {mode:?} agent launchers");
-                std::process::exit(77);
-            }
             let executable = std::env::current_exe()?;
             let base = executable
                 .parent()
@@ -136,18 +123,21 @@ fn main() {
         list_scenarios();
         return;
     }
-    eprintln!("SKIP Herdr scenarios: the harness requires Unix controlling terminals.");
-    std::process::exit(77);
+    eprintln!("The scenario runner requires Unix controlling terminals.");
+    std::process::exit(1);
 }
 
 fn list_scenarios() {
-    println!("{MEMBER_ADD}");
-    println!("{MEMBER_DELETE}");
-    println!("{SERVER_RESTART}");
-    println!("{TEAM_CREATE}");
-    println!("{WORKER_RESTART}");
+    println!(
+        "@host\therdr\therdr\tAZAMI_TEST_HERDR\tInstall Herdr from https://herdr.dev and put it on PATH.\t"
+    );
+    println!("{MEMBER_ADD}\t@substitute");
+    println!("{MEMBER_DELETE}\t@substitute");
+    println!("{SERVER_RESTART}\t@substitute");
+    println!("{TEAM_CREATE}\t@substitute");
+    println!("{WORKER_RESTART}\t@substitute");
     for scenario in TASK_ACTIONS {
-        println!("{scenario}");
+        println!("{scenario}\t@substitute");
     }
     for scenario in MESSAGE_ACTIONS {
         print!("{scenario}");

@@ -7,10 +7,7 @@ use std::{
     ffi::OsStr,
     fs, io,
     io::Write as _,
-    os::unix::{
-        ffi::OsStrExt as _,
-        fs::{FileTypeExt, PermissionsExt as _},
-    },
+    os::unix::{ffi::OsStrExt as _, fs::FileTypeExt},
     path::{Path, PathBuf},
     process::Stdio,
     rc::Rc,
@@ -21,7 +18,9 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
-pub(super) fn executable() -> Option<PathBuf> {
+#[cfg(test)]
+fn executable() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
     let runnable = |path: &Path| {
         path.metadata()
             .is_ok_and(|entry| entry.is_file() && entry.permissions().mode() & 0o111 != 0)
