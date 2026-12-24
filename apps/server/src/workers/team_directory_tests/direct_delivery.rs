@@ -1155,9 +1155,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             )
             .send()
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
+        assert!(
+            prepared.status().is_success(),
+            "lookup Prepare returned {}: {}",
+            prepared.status(),
+            prepared.text().await.unwrap()
+        );
         let response = fixture
             .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
             .header(
