@@ -81,8 +81,8 @@ impl WorkerTransport {
             request.version = 1;
         }
         let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        // The tool channel supplies its restricted actor. The Message CLI
-        // can also prove a process-owned launch inside a terminal host.
+        // The tool channel supplies its restricted actor. A verified CLI caller
+        // uses the ordinary Member authorization for its current placement.
         scope.cli_owned = request.owned_actor.as_option().is_none()
             && ExternalSession::classify(&request.session_id).is_owned_codex()
             && !request.owned_generation.is_empty();
@@ -111,15 +111,8 @@ impl WorkerTransport {
         if scope.cli_owned
             && !self
                 .connections
-                .owned_observation(&binding)
-                .is_some_and(|(generation, _, kind)| {
-                    generation == request.owned_generation
-                        && (matches!(
-                            scope.route,
-                            Route::MessageWrite | Route::MessageRead | Route::MemberSeating
-                        ) || kind
-                            == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal)
-                })
+                .owned_revision(&binding)
+                .is_some_and(|(generation, _)| generation == request.owned_generation)
         {
             return Err(EntryError::Rejected.rpc_error());
         }
@@ -134,9 +127,11 @@ impl WorkerTransport {
             if let Some(name) = &team_name {
                 scope.team = Some(select_named_team(name, &mut placements, false)?);
             }
-            let observation = self.formation_observation(&binding)?.ok_or_else(|| {
-                ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
-            })?;
+            let observation = self
+                .entry_observation(scope.route, &binding)?
+                .ok_or_else(|| {
+                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+                })?;
             return self.prepare_observed_scope(
                 scope,
                 placements,

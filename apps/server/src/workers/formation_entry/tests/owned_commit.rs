@@ -50,6 +50,7 @@ async fn contract(url: &str) {
     verify_stock_execute_loses_its_prepared_scope(&storage).await;
     verify_owned_message_commit_order(&storage, false).await;
     verify_owned_message_commit_order(&storage, true).await;
+    verify_owned_cli_close_authority(&storage).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -65,6 +66,98 @@ async fn contract(url: &str) {
         }
     }
     azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
+async fn verify_owned_cli_close_authority(storage: &Arc<Storage>) {
+    let scenario = "owned-cli-close";
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        credential,
+        team,
+        actor,
+        subscription: _subscription,
+        ..
+    } = owned_task_fixture(storage, scenario).await;
+    let lead_team = RunId(format!("run:{scenario}-lead"));
+    let before_lead = storage.read_run_events(&lead_team).await.unwrap();
+    let before_member = storage.read_run_events(&team).await.unwrap();
+    let request = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(Intent::TeamClose.route() as u8).into(),
+        team_id: lead_team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        owned_generation: GENERATION.into(),
+        payload_digest: Intent::TeamClose.payload_digest().to_vec(),
+        command_id: "owned-cli-close-attempt".into(),
+        ..Default::default()
+    };
+    for invalid in [
+        PrepareFormationEntryRequest {
+            owned_generation: "previous-generation".into(),
+            ..request.clone()
+        },
+        PrepareFormationEntryRequest {
+            session_id: format!("owned:codex:{NEW_LAUNCH}"),
+            ..request.clone()
+        },
+        PrepareFormationEntryRequest {
+            team_id: team.0.clone(),
+            owned_actor: actor.into(),
+            ..request.clone()
+        },
+    ] {
+        let refused = transport
+            .prepare_formation_scope(&ctx, invalid)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.message.as_deref(),
+            Some("formation_preparation_rejected")
+        );
+    }
+    let prepared = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                team_id: team.0.clone(),
+                ..request
+            },
+        )
+        .await
+        .unwrap();
+    let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+        .to_str()
+        .unwrap();
+    let entry = transport
+        .formation_preparations
+        .lock()
+        .unwrap()
+        .inspect(proof, Instant::now())
+        .unwrap();
+    let refused = transport
+        .execute_prepared_write(
+            WireCommand::from(azami_protocol::azami::v1::EndRunRequest {
+                run_id: team.0.clone(),
+                command_id: "owned-cli-close-attempt".into(),
+                ..Default::default()
+            }),
+            &entry,
+            proof,
+            NAMED_ORIGIN,
+            &credential,
+            &axum::http::Extensions::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, connectrpc::ErrorCode::PermissionDenied);
+    assert_eq!(
+        storage.read_run_events(&lead_team).await.unwrap(),
+        before_lead
+    );
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before_member);
 }
 
 async fn verify_owned_message_commit_order(storage: &Arc<Storage>, write_first: bool) {
