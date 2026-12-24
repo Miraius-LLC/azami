@@ -140,6 +140,17 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
             DirectWindowKind::Adapter,
         )
         .await
+        .is_none()
+    );
+    assert!(
+        claim(
+            "delivery:waiting-fixture-1",
+            &first,
+            "tty:adapter-window",
+            "s1",
+            DirectWindowKind::Adapter,
+        )
+        .await
         .is_some()
     );
     assert!(
