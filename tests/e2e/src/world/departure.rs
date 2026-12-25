@@ -201,7 +201,7 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
     let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
     member
-        .await_inventory(world.deadline, |targets| {
+        .await_inventory(world.deadline, None, |targets| {
             targets
                 .iter()
                 .find(|row| {

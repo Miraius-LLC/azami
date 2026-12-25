@@ -41,33 +41,18 @@ pub(super) async fn run(
                 panes.push((pane, member));
             }
             let team = starts_team(&mut lead, "same-label").await?;
-            lead.await_targets(panes.len() + 1).await?;
-            let inventory = lead.invoke(&["pane", "list"], None).await?;
-            let targets = inventory["result"]["contexts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|context| context["actor"]["team_id"] == team)
-                .flat_map(|context| {
-                    context["result"]["targets"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                });
-            let candidates: Vec<_> = targets
-                .filter(|pane| pane["label"] == "same-window" && pane["eligible"] == true)
-                .filter_map(|pane| pane["target_id"].as_str())
-                .collect();
-            if candidates.len() != panes.len()
-                || panes
+            lead.await_team_targets(&team, |targets| {
+                let candidates: Vec<_> = targets
                     .iter()
-                    .any(|(pane, _)| !candidates.contains(&pane.as_str()))
-            {
-                return Err(io::Error::other(format!(
-                    "same-name panes were not published: {inventory}"
-                ))
-                .into());
-            }
+                    .filter(|pane| pane["label"] == "same-window" && pane["eligible"] == true)
+                    .filter_map(|pane| pane["target_id"].as_str())
+                    .collect();
+                candidates.len() == panes.len()
+                    && panes
+                        .iter()
+                        .all(|(pane, _)| candidates.contains(&pane.as_str()))
+            })
+            .await?;
             let first_selection = format!("first@{}", panes[0].0);
             let second_selection = format!("second@{}", panes[1].0);
             let seating = Signal::begin("Herdr Member seating by public pane ID");

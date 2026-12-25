@@ -1393,7 +1393,7 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
-        self.await_inventory(self.deadline, |targets| {
+        self.await_inventory(self.deadline, None, |targets| {
             (targets.len() >= expected).then_some(())
         })
         .await
@@ -1401,7 +1401,7 @@ impl Member {
 
     /// Wait for specific fixture windows, even if unrelated windows are already listed.
     pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
-        self.await_inventory(self.deadline, |targets| {
+        self.await_inventory(self.deadline, None, |targets| {
             labels
                 .iter()
                 .all(|label| targets.iter().any(|target| target["label"] == *label))
@@ -1411,7 +1411,7 @@ impl Member {
     }
 
     pub(crate) async fn await_target_id(&mut self, id: &str) -> Result<()> {
-        self.await_inventory(self.deadline, |targets| {
+        self.await_inventory(self.deadline, None, |targets| {
             targets
                 .iter()
                 .any(|target| target["target_id"] == id)
@@ -1420,9 +1420,22 @@ impl Member {
         .await
     }
 
+    /// Wait until one public inventory for the selected Team satisfies the scene.
+    pub async fn await_team_targets(
+        &mut self,
+        team_id: &str,
+        ready: impl Fn(&[Value]) -> bool,
+    ) -> Result<()> {
+        self.await_inventory(self.deadline, Some(team_id), |targets| {
+            ready(targets).then_some(())
+        })
+        .await
+    }
+
     async fn await_inventory<T>(
         &mut self,
         deadline: Instant,
+        team_id: Option<&str>,
         ready: impl Fn(&[Value]) -> Option<T>,
     ) -> Result<T> {
         let signal = Signal::begin("window publication");
@@ -1448,11 +1461,15 @@ impl Member {
             if output["status"] == 0 {
                 caller_verified = true;
                 let result = &report["result"];
-                let direct = result["targets"].as_array().into_iter();
+                let direct = result["targets"]
+                    .as_array()
+                    .filter(|_| team_id.is_none())
+                    .into_iter();
                 let scoped = result["contexts"]
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .filter(|context| team_id.is_none_or(|id| context["actor"]["team_id"] == id))
                     .filter_map(|context| context["result"]["targets"].as_array());
                 if let Some(target) = direct.chain(scoped).find_map(|targets| ready(targets)) {
                     signal.seen("requested targets are visible");
