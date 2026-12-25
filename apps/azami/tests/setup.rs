@@ -655,7 +655,7 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
     #[cfg(feature = "bundled-herdr")]
     {
         let mut child = child;
-        output.wait_output(&mut child, "Current Team");
+        output.wait_output(&mut child, "Settings");
         drop(input);
         // The first frame can still be in flight. Drain output during shutdown.
         let (result, screen) = output.finish_capturing(child);
