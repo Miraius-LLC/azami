@@ -192,11 +192,12 @@ impl<T> TeamView<T> {
         let mut changed = Vec::new();
         let current_pane =
             |node: &str, id: &str| panes.iter().find(|pane| pane.node == node && pane.id == id);
+        // A session mismatch badge also covers a missing adoption. Use the
+        // verified binding or the seat record to tell that a mark changed.
         let pane_changed = |pane: &Pane, binding: Option<&Binding>| {
-            pane.state == PaneState::SessionChanged
-                || binding
-                    .zip(pane.binding.as_ref())
-                    .is_some_and(|(reviewed, current)| reviewed.disagrees_with(current))
+            binding
+                .zip(pane.binding.as_ref())
+                .is_some_and(|(reviewed, current)| reviewed.disagrees_with(current))
         };
         let seat_changed = |row: &SeatedMember| {
             let ledger_changed = self.status.members.as_ref().is_some_and(|members| {
@@ -1361,6 +1362,7 @@ mod tests {
         }
         evidence(&mut team).revision = None;
         occupied.binding = None;
+        occupied.state = PaneState::SessionChanged;
         vacant.binding = None;
         vacant.state = PaneState::RepoUnverified;
         assert!(

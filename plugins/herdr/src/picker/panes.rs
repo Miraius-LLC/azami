@@ -156,21 +156,15 @@ pub fn place_windows(
                 source: false,
             }
         };
-        let observed = window
-            .adopted
-            .as_ref()
-            .and_then(|(_, session)| session.as_deref());
-        if pane
-            .binding
-            .as_ref()
-            .is_some_and(|binding| observed != Some(&binding.session))
-        {
+        if pane.binding.as_ref().is_some_and(|binding| {
+            window
+                .adopted
+                .as_ref()
+                .and_then(|(_, session)| session.as_deref())
+                != Some(&binding.session)
+        }) {
             pane.binding = None;
-            pane.state = if observed.is_some() {
-                PaneState::SessionChanged
-            } else {
-                PaneState::Unavailable
-            };
+            pane.state = PaneState::SessionChanged;
         }
         if window.repo_unverified && !is_source {
             pane.binding = None;
