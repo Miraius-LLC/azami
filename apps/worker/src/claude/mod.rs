@@ -254,11 +254,12 @@ impl ClaudeHost {
         &self,
         request: &crate::target_resolution::Request,
     ) -> Result<Vec<crate::target_resolution::Target>, HostUnavailable> {
-        let targets = self.windows.resolve(request);
+        let mut targets = self.windows.resolve(request);
         if request.sources.is_empty() {
             // A Picker snapshot is paired with its own verified adapter view.
             return Ok(targets);
         }
+        targets.retain(|target| target.source_session.is_some());
         let (Some(read), Some(qualified)) = (&self.read_selection, &self.qualified) else {
             return Ok(Vec::new());
         };

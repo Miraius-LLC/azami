@@ -7392,6 +7392,19 @@ mod worker_connection {
             }
         });
 
+        #[cfg(feature = "bundled-herdr")]
+        {
+            use azami_worker::target_resolution::{self, Request};
+            let receipt =
+                azami_worker::hook_receipts::socket_path_for_runtime(Some(socket_directory.path()))
+                    .unwrap();
+            // Keep the fixture's window metadata lookup out of the scripted
+            // sequence that pauses the Member's session verification.
+            target_resolution::call(&receipt, &Request { sources: vec![] })
+                .await
+                .unwrap();
+        }
+
         let invoke_with_format =
             |pane: &str, prefix: &[&str], args: &[&str], body: Option<&str>| {
                 let mut command = fixture.directory.azami();
