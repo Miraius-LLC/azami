@@ -140,6 +140,35 @@ pub(super) async fn terminal_pane() -> Option<(std::path::PathBuf, azami_plugin:
     feature = "bundled-herdr",
     any(target_os = "linux", target_os = "macos")
 ))]
+pub(super) async fn codex_launch_pane() -> Option<(std::path::PathBuf, azami_plugin::TargetId)> {
+    use std::{env, path::Path};
+
+    let adapter = super::worker_service_adapter()?;
+    adapter
+        .invoking_target()
+        .filter(|target| !target.is_empty())?;
+    let config = env::var_os("XDG_CONFIG_HOME");
+    let home = azami_config::user_home_from(|key| env::var_os(key));
+    let config = config.as_deref().map(Path::new);
+    let local = azami_cli::LocalConfig::load(config, home.as_deref()).ok()?;
+    let endpoint = env::var_os(azami_config::WORKER_PROVIDER_SOCKET_ENV);
+    let explicit = endpoint.as_deref().filter(|value| !value.is_empty());
+    let endpoint = super::worker_service::resolve_adapter(
+        &local,
+        explicit.map(Path::new),
+        explicit.is_some(),
+        home.as_deref(),
+        config,
+        false,
+    )
+    .ok()??;
+    azami_plugin_herdr::current_unix_pane(endpoint.path).await
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(super) fn run_terminal_popup() -> Option<std::process::ExitCode> {
     let name = std::ffi::OsStr::new(azami_plugin_herdr::picker::POPUP_ENTRY);
     let (language, json, options) = azami_cli::private_invocation(name)?;

@@ -175,7 +175,7 @@ fn list_scenarios() {
     println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
-    println!("{WORKER_START}\t@substitute");
+    println!("{WORKER_START}");
     for scenario in TASK_ACTIONS {
         if scenario == TASK_CREATE {
             print!("{scenario}\t@members\t@real-events");

@@ -14,6 +14,13 @@ dedicated listener peer and the unique selectable conversation.
 - **AND** Azami SHALL leave interactive input and approval handling to Codex
 - **AND** Azami SHALL provide Task listing and Result submission through the seated CLI without injecting the `task_list` or `task_result` MCP tools
 
+#### Scenario: Open the dedicated Codex window before the Worker
+
+- **GIVEN** the terminal adapter is explicitly registered and enabled
+- **WHEN** an interactive dedicated Codex launch starts in a verified adapter window before the Worker starts
+- **THEN** Azami SHALL select the listener for that window
+- **AND** the Worker SHALL be able to verify and publish the same window and conversation after it starts
+
 #### Scenario: Open Codex on Windows before its launcher migration
 
 - **WHEN** a user runs `azami agent create codex` on Windows before the launcher migration

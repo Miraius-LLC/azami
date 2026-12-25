@@ -12,3 +12,6 @@ the Worker receives an offer.
   owned launcher and its manual Task tools until the Windows launcher migration.
 - Verify and publish the new conversation before its first human prompt.
 - Write App Server diagnostics to the private launch directory.
+- Resolve the registered terminal adapter for a dedicated launch before its
+  Worker starts. Verify that the invoking process belongs to the target
+  terminal before selecting its listener.

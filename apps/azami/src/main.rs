@@ -1613,25 +1613,12 @@ async fn run_command(
                     arguments,
                 },
         } => {
-            #[cfg(all(
-                feature = "bundled-herdr",
-                any(target_os = "macos", target_os = "linux")
-            ))]
-            let terminal = if json {
-                None
-            } else {
-                composition::terminal_pane().await
-            };
-            #[cfg(all(
-                not(feature = "bundled-herdr"),
-                any(target_os = "macos", target_os = "linux")
-            ))]
-            let terminal = None;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if !json
-                && team.is_none()
-                && (member.is_none() || !arguments.is_empty() || terminal.is_some())
-            {
+            if !json && team.is_none() {
+                #[cfg(feature = "bundled-herdr")]
+                let terminal = composition::codex_launch_pane().await;
+                #[cfg(not(feature = "bundled-herdr"))]
+                let terminal = None;
                 return managed_codex::run(arguments, language, terminal)
                     .await
                     .map_err(|error| Failure::AgentLaunch {
@@ -1649,8 +1636,20 @@ async fn run_command(
             if json && !selection.team_id.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let target = terminal.map(|(_, target)| target);
+            #[cfg(all(
+                feature = "bundled-herdr",
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            let target = if json {
+                None
+            } else {
+                composition::terminal_pane().await.map(|(_, target)| target)
+            };
+            #[cfg(all(
+                not(feature = "bundled-herdr"),
+                any(target_os = "macos", target_os = "linux")
+            ))]
+            let target = None;
             #[cfg(all(windows, feature = "bundled-herdr"))]
             let target = composition::registered_terminal()
                 .map_err(worker_config_failure)?
