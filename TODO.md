@@ -5,11 +5,14 @@ evidence in the linked change, review, or experiment.
 
 ## Rebuild from the end-to-end baseline
 
-- [ ] Rebuild window identity, seat ownership, and delivery routing and
-  outcome, in that order. Use confirmed product failures in the
-  [end-to-end results](docs/independent-e2e.md#read-the-results) as the work
-  list. Close each stage when its failing scenarios pass, preceding
-  successes still hold, and the replaced decision logic is removed.
+- [ ] Continue rebuilding against the [end-to-end baseline](docs/independent-e2e.md#read-the-results).
+  The baseline is in place. Finish window recognition, including windows
+  opened before the Worker, and finish verified window selection and the
+  plugin boundary. Then consolidate seat authority, seating changes, and
+  conversation recovery before consolidating Task delivery and cancellation
+  and settling Message and Report outcomes. Close each stage when its
+  failing scenarios pass, preceding successes still hold, and the replaced
+  decision logic is removed.
   [ADR 0019](docs/adr/0019-build-on-a-proven-foundation.md#decide-each-fact-in-one-place)
 
 ## Talk without effort
@@ -18,8 +21,8 @@ This comes before every release item.
 
 - [ ] Deliver Messages, Tasks, and Reports with their whole body and notify the sender when handoff fails. Close when the [delivery cases](openspec/changes/deliver-directly/tasks.md) pass on installed builds, including queued Codex Report pickup, receipt verification after a lost acknowledgement, and withdrawal of undelivered failure notices. A full working day across repositories and machines must need no resends, polls, or manual checks.
 - [ ] Keep a seat usable through supported agent restarts and conversation changes. Close when the [continuation cases](openspec/changes/own-member-sessions/tasks.md) pass on installed builds, including automatic recovery for a verified conversation and seat transfer to the new Member after `member move --fresh`.
-- [ ] Verify the one-review start from Team creation through the first Task, including an already-open dedicated Codex window when the Worker starts. The [native Codex round trip](apps/azami/tests/owned_codex_terminal_round_trip.rs) covers a named Team and first-Task pickup. Close when an installed-build run also verifies the coordinator's roster and each newly seated Member's role and first Task from the same [Picker review](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker).
-- [ ] Seat Codex from an ordinary Windows terminal and start its first Task automatically. Close when a verified Windows Member can receive its first Task and return a Result without Herdr or manual Task pickup. [Windows acceptance](openspec/changes/support-native-windows-worker/tasks.md)
+- [ ] Verify Team creation through the first Task from one [Picker review](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker). Close when an installed-build run verifies the coordinator's roster and each newly seated Member's Role and first Task, including an already-open dedicated Codex window when the Worker starts.
+- [ ] Start the first Task automatically for a verified Codex seat in an ordinary Windows terminal. Close when the Member receives its first Task and returns a Result without Herdr or manual Task pickup. [Windows acceptance](openspec/changes/support-native-windows-worker/tasks.md)
 - [ ] Tell the coordinator when a verified Member turn ends without a Report for its Task. Close when the [turn completion cases](openspec/changes/notify-member-turn-ended/tasks.md) confirm that the coordinator receives one notice without polling.
 
 ## Respond at once
@@ -30,9 +33,9 @@ This comes before every release item.
 
 ## Keep contracts checked
 
-Compatibility and test discipline that today rely on reviewers.
+Checks for peer capabilities and installed skills.
 
-- [ ] After v0.0.3, keep the previous stable release working through an update.
+- [ ] After v0.0.3, verify supported updates from the previous stable release.
   Close when the release checks compare protocol descriptors with that
   release, allow only listed retirements, and carry a Message, a Task, and a
   Result between the current Server and the previous CLI and Worker. A
