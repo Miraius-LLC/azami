@@ -2,13 +2,21 @@ use std::{env, fs, io, path::PathBuf};
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Native Windows debug checks overflowed the default main-thread
         // stack. The required frames are not yet identified. This reserve
         // applies to every profile, including release.
         println!("cargo:rustc-link-arg-bin=azami=/STACK:8388608");
+        // Keep the console subsystem so shells still wait for CLI commands.
+        let windows_manifest = manifest.join("azami.exe.manifest");
+        println!("cargo:rerun-if-changed={}", windows_manifest.display());
+        println!("cargo:rustc-link-arg-bin=azami=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=azami=/MANIFESTINPUT:{}",
+            windows_manifest.display()
+        );
     }
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let directory = manifest.join("../../locales");
     println!("cargo:rerun-if-changed={}", directory.display());
     let mut catalogs = Vec::new();

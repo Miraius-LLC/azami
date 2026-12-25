@@ -12,6 +12,8 @@
 
 ### Progress
 
+- **Start the Windows login Worker without a terminal window.** Windows 11 24H2 and later honor the executable's console allocation policy. Existing login tasks use it the next time the updated executable starts.
+
 - **Open Codex in its standard interface on macOS and Linux.** `azami agent create codex` starts a dedicated App Server. An enrolled Worker can verify and seat a fresh conversation before a human prompt, and the first Task uses that listener. In a registered terminal adapter, the dedicated window can open before the Worker starts. Use the seated CLI to list Tasks and submit Results. This launch no longer adds the `task_list` and `task_result` MCP tools. The Windows owned launcher retains those tools until its migration. See [dedicated Codex launches](docs/architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
 - **Close or rename a Team by name or eight-character reference.** Use `azami team close TEAM` or `azami team rename TEAM --name NAME` from its coordinator seat. Closure notices reach the seats that were current when the Team closed, without delaying the command for a receipt.

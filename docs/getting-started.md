@@ -62,6 +62,9 @@ foreground `azami worker start` is running, stop it with Ctrl+C before
 installing the login task. Install uses the current account and starts the
 Worker at each interactive sign-in. Keep the installed executable at its
 recorded path. The default working directory is your Windows user profile.
+On Windows 11 24H2 and later, the Worker starts at sign-in without opening
+a terminal window. Its diagnostics are written to the Worker log shown by
+`azami node show`.
 For a separate Worker deployment file, pass its path with
 `azami node add SERVER --config <file>`.
 
