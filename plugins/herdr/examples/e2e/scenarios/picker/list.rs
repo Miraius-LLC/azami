@@ -105,16 +105,18 @@ pub(super) async fn run(
             .ok_or_else(|| io::Error::other("Team status omitted the coordinator"))?;
         let observation = &current["observation"];
         let activity = match observation["activity"].as_str() {
-            Some(activity @ ("idle" | "working" | "blocked" | "done"))
-                if observation["availability"] == "available" => activity,
+            Some(activity @ ("idle" | "working" | "blocked" | "done" | "unknown"))
+                if observation["availability"] == "available"
+                    && observation["continuity"] == "current" => activity,
             _ => return Err(io::Error::other(format!("CLI has no current coordinator observation: {view}")).into()),
         };
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
-        let key = match activity {
-            "idle" => "herdr-picker-activity-idle",
-            "working" => "herdr-picker-activity-working",
-            "blocked" => "herdr-picker-blocked-badge",
-            _ => "herdr-picker-activity-done",
+        let (key, japanese_status) = match activity {
+            "idle" => ("herdr-picker-activity-idle", "空き"),
+            "working" => ("herdr-picker-activity-working", "作業中"),
+            "blocked" => ("herdr-picker-blocked-badge", "人の確認待ち"),
+            "done" => ("herdr-picker-activity-done", "応答完了"),
+            _ => ("herdr-picker-activity-unknown", "不明"),
         };
         let status = picker_add::copy(key)?;
         picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*\b{status}\b")).await?;
@@ -129,11 +131,6 @@ pub(super) async fn run(
         println!("Seated directory: 2 Teams on 2 Nodes, local coordinator state {activity}, remote status denied in CLI and Picker.");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
 
-        let japanese_status = match activity {
-            "idle" => "空き",
-            "working" => "作業中",
-            _ => return Err(io::Error::other(format!("expected idle or working, found {activity}")).into()),
-        };
         let picker = picker_add::open_picker_in(&world, &host, &pane, "ja").await?;
         picker_add::visible(&host, &picker, "--match", "席の選択").await?;
         host.invoke(&["pane", "send-keys", &picker, "right"]).await?;

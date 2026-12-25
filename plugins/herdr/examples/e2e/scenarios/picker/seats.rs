@@ -58,6 +58,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
         .ok_or_else(|| io::Error::other("task create omitted the ID"))?;
     let picker = open_picker(world, host, &lead.pane).await?;
     select_candidate(host, &picker, &first.label).await?;
+    visible(host, &picker, "--match", "space role").await?;
     keys(host, &picker, &["space"]).await?;
     visible(host, &picker, "--match", "unfinished Tasks").await?;
     assert_eq!(identity(&mut first.member).await?.1, first_id);
@@ -74,6 +75,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
 
     let picker = open_picker(world, host, &lead.pane).await?;
     select_candidate(host, &picker, &first.label).await?;
+    visible(host, &picker, "--match", "space role").await?;
     keys(host, &picker, &["space"]).await?;
     visible(host, &picker, "--match", "→ Remove").await?;
     select_candidate(host, &picker, &second.label).await?;
@@ -96,7 +98,10 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
 
     let picker = open_picker(world, host, &lead.pane).await?;
     select_candidate(host, &picker, &second.label).await?;
-    keys(host, &picker, &["space", "space"]).await?;
+    visible(host, &picker, "--match", "space role").await?;
+    keys(host, &picker, &["space"]).await?;
+    visible(host, &picker, "--match", "→ Remove").await?;
+    keys(host, &picker, &["space"]).await?;
     visible(host, &picker, "--match", "→ Coordinator").await?;
     keys(host, &picker, &["tab", "enter", "enter"]).await?;
     visible(host, &picker, "--match", "Seat changes applied.").await?;
@@ -287,8 +292,11 @@ async fn verify_notice(
 
 async fn create(host: &Session, picker: &str, member: &str, name: &str) -> Result<()> {
     keys(host, picker, &["n"]).await?;
+    visible(host, picker, "--match", "↵ apply").await?;
     host.invoke(&["pane", "send-text", picker, name]).await?;
+    visible(host, picker, "--match", &format!("› {name}▏")).await?;
     keys(host, picker, &["enter"]).await?;
+    visible(host, picker, "--match", &format!("Team name {name} ·")).await?;
     select_candidate(host, picker, member).await?;
     visible(
         host,
