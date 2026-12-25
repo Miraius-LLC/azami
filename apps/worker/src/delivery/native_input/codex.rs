@@ -814,6 +814,7 @@ mod tests {
                 ],
             ),
             ("other-launcher", vec![]),
+            ("rebound-path", vec![]),
             ("wrong-generation", vec![]),
             ("missing", vec![]),
             (
@@ -825,6 +826,11 @@ mod tests {
             std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
             let path = directory.path().join("app.sock");
+            let original_listener = (case == "rebound-path").then(|| {
+                let listener = tokio::net::UnixListener::bind(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                listener
+            });
             let mut listener = (!matches!(case, "missing" | "held-missing")).then(|| {
                 Command::new(std::env::current_exe().unwrap())
                     .args([
@@ -859,7 +865,7 @@ mod tests {
                     "listener did not start for {case}: {ready:?}"
                 );
             }
-            let process_id = if case == "other-launcher" {
+            let process_id = if matches!(case, "other-launcher" | "rebound-path") {
                 std::process::id()
             } else {
                 listener
@@ -1013,6 +1019,7 @@ mod tests {
                     "{case}"
                 );
             }
+            drop(original_listener);
             assert!(!directory.path().join("stdio-started").exists(), "{case}");
             let observed = std::fs::read_to_string(directory.path().join("socket-requests"))
                 .unwrap_or_default();
@@ -1219,7 +1226,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        if matches!(case.as_str(), "other-launcher" | "wrong-generation") {
+        if matches!(
+            case.as_str(),
+            "other-launcher" | "rebound-path" | "wrong-generation"
+        ) {
             use tokio::io::AsyncReadExt as _;
             assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             return;

@@ -618,6 +618,7 @@ async fn window_codex_socket(
     let mut ordinary = false;
     let mut client = None;
     let mut listener = None;
+    let mut single_listener_args = None;
     for process in processes.iter().filter(|process| process.name == "codex") {
         let (stamp, parent) =
             process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
@@ -645,9 +646,20 @@ async fn window_codex_socket(
         if Some(path) != expected.as_deref() {
             return Err(Rejection::ForegroundMismatch);
         }
-        if matched.replace((process.pid, stamp, parent)).is_some() {
-            return Err(Rejection::ForegroundMultiple);
+        if let Some((previous, _, previous_parent)) = *matched {
+            if args.get(1).is_none_or(|arg| arg != "app-server")
+                || single_listener_args.take().as_ref() != Some(&args)
+                || (previous != parent && previous_parent != process.pid)
+            {
+                return Err(Rejection::ForegroundMultiple);
+            }
+            if previous == parent {
+                continue;
+            }
+        } else if args.get(1).is_some_and(|arg| arg == "app-server") {
+            single_listener_args = Some(args);
         }
+        *matched = Some((process.pid, stamp, parent));
     }
     if client.is_none() && listener.is_none() {
         return if ordinary {
@@ -811,7 +823,21 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     let address = format!("unix://{}", path.display());
 
     // Use live child arguments and process generations, as a Herdr pane would.
-    std::fs::write(fixture.path().join("app-server"), "read -r unused\n").unwrap();
+    std::fs::write(
+        fixture.path().join("app-server"),
+        r#"
+if [ -n "${LISTENER_CHILD:-}" ]; then
+    printf '%s %d\n' "$LISTENER_CHILD" "$$"
+    read -r unused
+else
+    exec 3<&0
+    LISTENER_CHILD=exact /bin/sh "$0" "$@" <&3 &
+    LISTENER_CHILD=different /bin/sh "$0" "$@" --different-args <&3 &
+    wait
+fi
+"#,
+    )
+    .unwrap();
     let client = tokio::process::Command::new("/bin/sh")
         .args(["-c", "read -r unused", "codex", "--remote", &address])
         .stdin(Stdio::piped())
@@ -829,13 +855,39 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let listener = tokio::process::Command::new("/bin/sh")
-        .current_dir(fixture.path())
-        .args(["app-server", "--listen", &address])
-        .stdin(Stdio::piped())
-        .kill_on_drop(true)
+    let launch_listener = || {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command
+            .current_dir(fixture.path())
+            .args(["app-server", "--listen", &address])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    };
+    let mut listener = launch_listener().spawn().unwrap();
+    let mut unrelated = launch_listener()
+        .env("LISTENER_CHILD", "unrelated")
         .spawn()
         .unwrap();
+    let mut children = std::collections::BTreeMap::new();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut output = BufReader::new(listener.stdout.take().unwrap()).lines();
+        for _ in 0..2 {
+            let line = output.next_line().await.unwrap().unwrap();
+            let (kind, pid) = line.split_once(' ').unwrap();
+            children.insert(kind.to_owned(), pid.parse::<u32>().unwrap());
+        }
+        let output = BufReader::new(unrelated.stdout.take().unwrap())
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(output, format!("unrelated {}", unrelated.id().unwrap()));
+    })
+    .await
+    .unwrap();
     let inspect = |pids: Vec<u32>| {
         let (herdr, host, identity, window) = (&herdr, &host, &identity, &window);
         async move {
@@ -904,6 +956,25 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     let selected = inspect(dedicated.to_vec()).await.unwrap().unwrap();
     assert_eq!(selected.path, path);
     assert_eq!(selected.process_id, dedicated[1]);
+    let [client, parent] = dedicated;
+    let exact = children["exact"];
+    let different = children["different"];
+    let unrelated = unrelated.id().unwrap();
+    assert_eq!(
+        inspect(vec![client, parent, unrelated]).await,
+        Err(Rejection::ForegroundMultiple)
+    );
+    assert_eq!(
+        inspect(vec![client, parent, different]).await,
+        Err(Rejection::ForegroundMultiple)
+    );
+    for candidates in [vec![client, parent, exact], vec![client, exact, parent]] {
+        assert_eq!(inspect(candidates).await, Ok(Some(selected.clone())));
+    }
+    assert_eq!(
+        inspect(vec![client, exact, parent, unrelated]).await,
+        Err(Rejection::ForegroundMultiple)
+    );
     std::fs::remove_file(&path).unwrap();
     assert_eq!(
         inspect(dedicated.to_vec()).await,
