@@ -23,6 +23,7 @@ pub(super) const PROVIDER: Provider = Provider {
     name: "Claude Code",
     first_task_route: None,
     substitute: "claude",
+    hosted_substitute_resumes: false,
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },

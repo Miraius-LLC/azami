@@ -70,6 +70,7 @@ pub struct Provider {
     pub name: &'static str,
     pub(crate) first_task_route: Option<fn(&serde_json::Value, &str) -> bool>,
     substitute: &'static str,
+    hosted_substitute_resumes: bool,
     launch: Launch,
     real: Option<Launch>,
     real_executable_override: &'static str,
@@ -321,6 +322,11 @@ impl Provider {
 
     pub fn terminal_agent(&self) -> &'static str {
         self.substitute
+    }
+
+    /// Whether the substitute opens an existing conversation in a host window.
+    pub fn hosted_substitute_resumes(&self) -> bool {
+        self.hosted_substitute_resumes
     }
 
     pub(crate) async fn reopen(

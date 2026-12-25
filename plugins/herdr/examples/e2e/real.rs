@@ -168,19 +168,21 @@ impl Session {
             Box::pin(self.launch_substitute(pane, command))
         };
         let member = provider.start_in(world, name, &launch).await?;
-        if provider.terminal_agent() == "codex" {
+        if provider.hosted_substitute_resumes() {
             // This substitute resumes an existing conversation without sending a prompt.
             let session = member
                 .session_id()
                 .ok_or_else(|| io::Error::other("missing resumed substitute conversation"))?;
+            let agent = provider.terminal_agent();
+            let source = format!("herdr:{agent}");
             self.invoke(&[
                 "pane",
                 "report-agent-session",
                 pane,
                 "--source",
-                "herdr:codex",
+                &source,
                 "--agent",
-                "codex",
+                agent,
                 "--agent-session-id",
                 session,
                 "--session-start-source",

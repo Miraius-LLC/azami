@@ -37,6 +37,7 @@ pub(super) const PROVIDER: Provider = Provider {
         event["event"] == "codex_dedicated_input" && event["delivery_id"] == delivery
     }),
     substitute: "codex",
+    hosted_substitute_resumes: true,
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },
