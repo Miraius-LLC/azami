@@ -200,7 +200,7 @@ async fn subscribe(
     })?
     .map_err(|_| HostUnavailable)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let claude = {
+    let mut claude = {
         let mut claude = ClaudeReconciliation::default();
         if let Some(qualifier) = &mut qualifier {
             let evidence = qualifier
@@ -226,7 +226,7 @@ async fn subscribe(
     let continuity_only = verify_window_rebinds(
         WindowRead::live(&socket),
         &mut current,
-        &claude,
+        &mut claude,
         deadline,
         codex_thread,
         foreground_session,
@@ -284,6 +284,15 @@ struct WindowRead<'a> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Debug, thiserror::Error)]
+enum WindowProofFailure {
+    #[error("window changed during observation")]
+    Changed,
+    #[error("window proof unavailable")]
+    Unavailable,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl<'a> WindowRead<'a> {
     fn live(socket: &'a Path) -> Self {
         Self {
@@ -292,14 +301,19 @@ impl<'a> WindowRead<'a> {
         }
     }
 
-    async fn is_current(self, target: &TargetId, window: &str) -> bool {
-        !self.recheck
-            || window_id_at(self.socket, target)
-                .await
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some(window)
+    async fn require_current(
+        self,
+        target: &TargetId,
+        window: &str,
+    ) -> Result<(), WindowProofFailure> {
+        if !self.recheck {
+            return Ok(());
+        }
+        match window_id_at(self.socket, target).await {
+            Ok(Some(current)) if current == window => Ok(()),
+            Ok(Some(_)) => Err(WindowProofFailure::Changed),
+            Ok(None) | Err(_) => Err(WindowProofFailure::Unavailable),
+        }
     }
 }
 
@@ -321,7 +335,7 @@ pub(crate) async fn observe_selection(
         let evidence = qualifier
             .reconcile(&mut panes, &Panes::new(), deadline.into_std())
             .await;
-        let claude = ClaudeReconciliation {
+        let mut claude = ClaudeReconciliation {
             evidence: ClaudeEvidence::qualified(&panes, evidence),
             ..Default::default()
         };
@@ -331,7 +345,7 @@ pub(crate) async fn observe_selection(
                 recheck: false,
             },
             &mut panes,
-            &claude,
+            &mut claude,
             deadline,
             codex_thread,
             foreground_session,
@@ -360,7 +374,7 @@ pub(crate) async fn observe_selection(
 async fn verify_window_rebinds(
     read: WindowRead<'_>,
     current: &mut Panes,
-    claude: &ClaudeReconciliation,
+    claude: &mut ClaudeReconciliation,
     deadline: Instant,
     codex_thread: Option<CodexThreadProbe>,
     foreground_session: Option<ForegroundSessionProbe>,
@@ -380,42 +394,22 @@ async fn verify_window_rebinds(
         .await
         {
             dedicated_codex.remove(id);
-            reconcile_window_session(
+            if let Err(WindowProofFailure::Changed) = reconcile_window_session(
                 read,
                 pane,
                 claude.evidence.get(id),
                 limit,
                 foreground_session,
             )
-            .await;
+            .await
+            {
+                pane.session = None;
+                claude.evidence.remove(id);
+                continuity_only.remove(id);
+            }
         }
     }
     continuity_only
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn reconcile_window_session(
-    read: WindowRead<'_>,
-    pane: &mut PaneObservation,
-    claude: Option<&ClaudeEvidence>,
-    deadline: Instant,
-    foreground_session: Option<ForegroundSessionProbe>,
-) {
-    let Some(owner) = prove_window_session(read, pane, claude, deadline, foreground_session).await
-    else {
-        return;
-    };
-    if let Some(session) = &mut pane.session {
-        session.window_rebind_verified = owner == session.id;
-        session.id = owner;
-    } else {
-        pane.session = Some(SessionObservation {
-            id: owner,
-            agent_label: Some("codex".into()),
-            activity: None,
-            window_rebind_verified: true,
-        });
-    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -481,7 +475,7 @@ async fn qualify_observed_dedicated_codex(
             let id = probe(&endpoint).await;
             awaiting_reply = None;
             let id = id?;
-            (read.is_current(&pane.target, window).await
+            (read.require_current(&pane.target, window).await.is_ok()
                 && discover().await.ok()?.as_ref() == Some(&endpoint))
             .then(|| (process, session_binding("herdr:codex", "codex", &id)))
         })
@@ -552,28 +546,32 @@ fn update_dedicated_session(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn prove_window_session(
+async fn reconcile_window_session(
     read: WindowRead<'_>,
-    pane: &PaneObservation,
+    pane: &mut PaneObservation,
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
     foreground_session: Option<ForegroundSessionProbe>,
-) -> Option<SessionId> {
-    let foreground_session = foreground_session?;
+) -> Result<(), WindowProofFailure> {
+    use WindowProofFailure::Unavailable;
+
+    let foreground_session = foreground_session.ok_or(Unavailable)?;
     let missing = pane.session.is_none();
     let agent = match &pane.session {
-        Some(session) => session.agent_label.as_deref()?,
+        Some(session) => session.agent_label.as_deref().ok_or(Unavailable)?,
         None => "codex",
     };
-    if !matches!(agent, "codex" | "claude-code") {
-        return None;
-    }
     let claude = match agent {
-        "claude-code" => Some(&claude.filter(|evidence| !evidence.continuity_only)?.owner),
+        "claude-code" => Some(
+            &claude
+                .filter(|evidence| !evidence.continuity_only)
+                .ok_or(Unavailable)?
+                .owner,
+        ),
         "codex" => None,
-        _ => return None,
+        _ => return Err(Unavailable),
     };
-    prove_in_current_window(read, pane, deadline, async {
+    let owner = prove_in_current_window(read, pane, deadline, async {
         let socket = read.socket;
         let processes = foreground_processes(socket, &pane.target).await.ok()?;
         let [process] = processes.as_slice() else {
@@ -597,7 +595,19 @@ async fn prove_window_session(
         }
         Some(owner)
     })
-    .await
+    .await?;
+    if let Some(session) = &mut pane.session {
+        session.window_rebind_verified = owner == session.id;
+        session.id = owner;
+    } else {
+        pane.session = Some(SessionObservation {
+            id: owner,
+            agent_label: Some("codex".into()),
+            activity: None,
+            window_rebind_verified: true,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -606,21 +616,22 @@ async fn prove_in_current_window(
     pane: &PaneObservation,
     deadline: Instant,
     prove: impl Future<Output = Option<SessionId>>,
-) -> Option<SessionId> {
-    let window = pane.window_id.as_ref()?;
+) -> Result<SessionId, WindowProofFailure> {
+    use WindowProofFailure::Unavailable;
+
+    let window = pane.window_id.as_ref().ok_or(Unavailable)?;
     if Instant::now() >= deadline {
-        return None;
+        return Err(Unavailable);
     }
     tokio::time::timeout_at(deadline, async {
         // Each observation includes the socket generation in the window ID.
-        if !read.is_current(&pane.target, window).await {
-            return None;
-        }
-        let owner = prove.await?;
-        read.is_current(&pane.target, window).await.then_some(owner)
+        read.require_current(&pane.target, window).await?;
+        let owner = prove.await.ok_or(Unavailable)?;
+        read.require_current(&pane.target, window).await?;
+        Ok(owner)
     })
     .await
-    .ok()?
+    .unwrap_or(Err(Unavailable))
 }
 
 struct Updates {
@@ -716,7 +727,7 @@ impl Updates {
             let continuity_only = verify_window_rebinds(
                 WindowRead::live(&self.socket),
                 &mut refreshed,
-                &self.claude,
+                &mut self.claude,
                 deadline,
                 self.codex_thread,
                 self.foreground_session,
@@ -1116,7 +1127,7 @@ pub(crate) async fn session_at(
     if let Some(pane) = &mut pane {
         resolve_claude_pane(socket, pane, expected, claude_session).await;
         if pane.session.is_none() {
-            reconcile_window_session(
+            let _ = reconcile_window_session(
                 WindowRead::live(socket),
                 pane,
                 None,
@@ -1447,14 +1458,17 @@ pub(crate) async fn native_sessions_at(
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
     let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
     if let Some(mut pane) = panes.remove(&target.0) {
-        reconcile_window_session(
+        if let Err(WindowProofFailure::Changed) = reconcile_window_session(
             WindowRead::live(socket),
             &mut pane,
             None,
             Instant::now() + Duration::from_millis(150),
             foreground_session,
         )
-        .await;
+        .await
+        {
+            return Ok(Vec::new());
+        }
         if let Some(session) = pane.session
             && session
                 .agent_label
@@ -2777,6 +2791,120 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn a_foreground_recheck_cannot_publish_the_replacement_conversation_in_the_old_window() {
+        use azami_plugin::worker::PaneQualification;
+
+        struct RecheckingClaude(PathBuf);
+
+        impl PaneQualifier for RecheckingClaude {
+            fn reconcile<'a>(
+                &'a mut self,
+                panes: &'a mut Panes,
+                _: &'a Panes,
+                _: std::time::Instant,
+            ) -> HostFuture<'a, BTreeMap<String, PaneQualification>> {
+                Box::pin(async move {
+                    let pane = panes.get_mut("pane").unwrap();
+                    assert_eq!(
+                        foreground_processes(&self.0, &pane.target)
+                            .await
+                            .unwrap()
+                            .len(),
+                        2
+                    );
+                    let processes = foreground_processes(&self.0, &pane.target).await.unwrap();
+                    assert_eq!(
+                        processes
+                            .iter()
+                            .map(|process| process.pid)
+                            .collect::<Vec<_>>(),
+                        [22]
+                    );
+                    pane.session = Some(SessionObservation {
+                        id: claude_binding("replacement-conversation"),
+                        agent_label: Some("claude-code".into()),
+                        window_rebind_verified: false,
+                        activity: None,
+                    });
+                    BTreeMap::from([(
+                        "pane".into(),
+                        PaneQualification {
+                            process: (22, std::num::NonZeroU64::MIN),
+                            continuity_only: false,
+                        },
+                    )])
+                })
+            }
+
+            fn changed(&self) -> HostFuture<'_, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(socket.as_ref()).unwrap();
+        let original = window_identity(&window_namespace(&socket).unwrap(), "A");
+        let fixture = async {
+            let events = accept_subscription(&listener).await;
+            let (mut wire, request) = accept_snapshot(&listener).await;
+            reply_snapshot(
+                &mut wire,
+                &request,
+                vec![json!({"pane_id":"pane","terminal_id":"A"})],
+            )
+            .await;
+            // The first foreground response is the cue to replace A with B.
+            for pids in [&[11, 12][..], &[22][..]] {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                send(&mut wire, json!({"id":request["id"], "result":{
+                    "type":"pane_process_info", "process_info":{
+                        "pane_id":"pane", "foreground_processes":pids.iter().map(|pid| json!({"pid":pid,"name":"claude"})).collect::<Vec<_>>()
+                    }
+                }})).await;
+            }
+            let (mut wire, request) = accept_snapshot(&listener).await;
+            reply_snapshot(
+                &mut wire,
+                &request,
+                vec![json!({"pane_id":"pane","terminal_id":"B"})],
+            )
+            .await;
+            events
+        };
+        let subscribe = super::subscribe(
+            socket.clone(),
+            Arc::default(),
+            (
+                Some(Box::new(RecheckingClaude(socket.as_ref().clone()))),
+                None,
+                None,
+                Some(|_, _| panic!("the replaced window cannot be proved")),
+                None,
+            ),
+            None,
+        );
+        let (observed, _events) = timeout(Duration::from_secs(2), async {
+            tokio::join!(subscribe, fixture)
+        })
+        .await
+        .unwrap();
+        let observed = observed.unwrap().into_subscription();
+        let pane = &observed.initial.panes[0];
+        assert_eq!(pane.window_id.as_ref(), Some(&original));
+        assert_eq!(pane.session.as_ref().map(|session| &session.id), None);
+        assert_eq!(
+            observed
+                .updates
+                .foreground_claude_conversation(&pane.target),
+            None
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn rebind_proof_stays_with_the_snapshot_window_and_socket_generation() {
         for (terminal_after, reconnect, verified) in [
             ("initial", false, true),
@@ -2832,7 +2960,11 @@ mod tests {
                 timeout(Duration::from_secs(3), async { tokio::join!(check, serve) })
                     .await
                     .unwrap();
-            assert_eq!(result.is_some(), verified);
+            assert_eq!(result.is_ok(), verified);
+            assert_eq!(
+                matches!(result, Err(WindowProofFailure::Changed)),
+                !verified
+            );
         }
     }
 
@@ -3012,7 +3144,7 @@ mod tests {
                 verify_window_rebinds(
                     WindowRead::live(&socket),
                     &mut panes,
-                    &ClaudeReconciliation::default(),
+                    &mut ClaudeReconciliation::default(),
                     Instant::now() + Duration::from_secs(2),
                     None,
                     Some(probe),
