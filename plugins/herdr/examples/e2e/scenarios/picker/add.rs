@@ -279,7 +279,7 @@ async fn review_second_seat(
     coordinator: &mut Member,
 ) -> Result<()> {
     select_candidate(host, pane, "picker-c").await?;
-    let ready = copy("herdr-picker-ready")?;
+    let ready = copy("herdr-picker-unselected")?;
     visible(
         host,
         pane,
@@ -624,7 +624,7 @@ mod real_cases {
                 host,
                 &picker,
                 "--regex",
-                &format!("{CANDIDATE}[^\\n]*{}", copy("herdr-picker-ready")?),
+                &format!("{CANDIDATE}[^\\n]*{}", copy("herdr-picker-unselected")?),
             )
             .await?;
             picker
@@ -779,7 +779,8 @@ mod real_cases {
             )
             .into());
         }
-        if cli != "identity_pending" || row.contains(copy("herdr-picker-ready")?) || selectable {
+        if cli != "identity_pending" || row.contains(copy("herdr-picker-unselected")?) || selectable
+        {
             return Err(io::Error::other(format!(
             "Unprompted stock pane is selectable: CLI seating={cli}, draft marked={selectable}; expected {FIRST_MESSAGE_HELP}\n{expanded}"
         )).into());

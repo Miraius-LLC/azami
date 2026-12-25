@@ -76,7 +76,7 @@ pub struct Pane<'a> {
     pub source: bool,
     pub visible: bool,
     pub blocked_by_task: bool,
-    pub planned_role: Option<&'a str>,
+    pub planned_role: Option<String>,
 }
 
 pub struct Seat<'a> {
@@ -735,6 +735,14 @@ fn picker(
         popup
             .panes
             .get(popup.draft.focus)
+            .filter(|pane| {
+                !roster.into_iter().flatten().any(|member| {
+                    member
+                        .seat
+                        .as_ref()
+                        .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
+                })
+            })
             .and_then(|pane| pane.state.selection_help())
     });
     let mut notes = warning.map_or_else(Vec::new, |key| (canvas.display.wrap)(&t(key), area.w - 4));
@@ -879,7 +887,7 @@ fn picker(
                         .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
                 })
             });
-            let picked = pane.planned_role;
+            let picked = pane.planned_role.as_deref();
             let (marker, activity, ink) = match (pane.state, pane.activity) {
                 (PaneState::Pending, _) => ("…", "herdr-picker-identity-pending", Ink::Title),
                 (PaneState::SessionChanged, _) => ("?", "herdr-picker-session-badge", Ink::Yellow),
@@ -956,14 +964,15 @@ fn picker(
                 ink,
             )?;
             let (role, color) = if let Some(role) = picked {
-                (t(role), Ink::Yellow)
+                (role.to_owned(), Ink::Yellow)
             } else if let Some(member) = member {
                 let (role, ink) = role_label(member.role_id, member.is_coordinator);
                 if pane.blocked_by_task {
-                    (
-                        format!("{} · {role}", t("herdr-picker-seat-open-badge")),
-                        ink,
-                    )
+                    let mut badge = t("herdr-picker-seat-open-badge");
+                    if cells(&role) + 3 + cells(&badge) > role_width {
+                        badge = t("herdr-picker-seat-open-short");
+                    }
+                    (format!("{role} · {badge}"), ink)
                 } else {
                     (role, ink)
                 }
@@ -983,7 +992,7 @@ fn picker(
                     {
                         "herdr-picker-roles-unread"
                     } else if matches!(pane.state, PaneState::Ready) {
-                        "herdr-picker-ready"
+                        "herdr-picker-unselected"
                     } else {
                         "herdr-picker-unavailable"
                     }),
@@ -1566,8 +1575,8 @@ mod tests {
     }
 
     #[test]
-    fn narrow_window_list_matches_the_references_in_addition_review() {
-        use crate::picker::modal::{Modal, Placement, Text};
+    fn narrow_review_lists_each_change_once() {
+        use crate::picker::modal::{Modal, Text};
 
         let mut popup = empty_view();
         popup.panes = vec![
@@ -1578,30 +1587,19 @@ mod tests {
             picker(canvas, area, &popup, &str::to_owned)
         });
         let modal = Modal::Add {
-            adjustments: Vec::new(),
-            seats: (0..2)
-                .map(|index| {
-                    (
-                        "reviewer",
-                        Placement {
-                            node: "long-machine-id-with-common-end",
-                            pane: "long-pane-id-with-common-end",
-                            label: "Same window name",
-                            row: Some(index),
-                        },
-                    )
-                })
-                .collect(),
+            rows: vec![
+                "Same window name (p1) → reviewer".into(),
+                "Same window name (p2) → verifier".into(),
+            ],
             failure_message: None,
             next_commands: Vec::new(),
-            preview: None,
+            notice: None,
             attempted: false,
             stopped: false,
         };
         let (rows, _) = modal.render(
             &Text {
                 label: &str::to_owned,
-                plain: str::to_owned,
                 wrap: |text, _| vec![text.into()],
             },
             10,
@@ -1611,11 +1609,8 @@ mod tests {
         for index in 0..2 {
             let reference = window_reference(index);
             assert!(list.contains(&reference), "{list}");
-            assert!(
-                rows.iter().any(|row| row.starts_with(&reference)),
-                "{rows:?}"
-            );
         }
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]
@@ -1700,7 +1695,7 @@ mod tests {
                 picker(canvas, panel, &popup, &|key| {
                     match key {
                         "herdr-picker-roles-loading" => "Loading",
-                        "herdr-picker-ready" => "Ready",
+                        "herdr-picker-unselected" => "Ready",
                         _ => "",
                     }
                     .to_owned()

@@ -85,6 +85,17 @@ azami team create first-review --formation formation.toml \
 If Azami cannot verify a pane, check both agent turns and the Worker connection
 before retrying the CLI command with the same Command ID.
 
+### Change the seats or disband
+
+From the coordinator's pane, press Space to mark seat changes. Press Tab
+to reach Confirm, then Enter to review and apply the changes. Seats with
+unfinished Tasks show the blocker. If a seat changes before confirmation,
+press R to refresh and select the affected row again. Other pending marks
+stay selected.
+
+Choose Disband Team in the action frame and review the closure. If confirmation
+loses its reply, press Enter to check the outcome in Picker.
+
 ## Send one Task and read the Result
 
 Ask `lead` to send a Task to `reviewer` and keep the returned `result.task_id`.

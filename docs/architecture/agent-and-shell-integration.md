@@ -474,8 +474,8 @@ selection, then Enter to create the Team.
 
 If the invoking directory has a valid `formation.toml`, Picker preselects it.
 Press F to choose another [Formation TOML](../formation-file.md#minimal-example)
-or clear the path to use the default Formation. A selected file assigns
-marked windows to its non-coordinator Roles in selection order. The result shows
+or clear the path to use the default Formation. With a selected file,
+Space cycles through its non-coordinator Roles for the focused window. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
@@ -488,11 +488,13 @@ unfinished Tasks cannot be removed or promoted. Member IDs survive a Role
 exchange. Each participant receives their new Role and the matching skill
 command. An addition notice lists the seats when the plan only adds Members.
 If an addition was applied before a later change failed, the review shows
-the completed addition. Press R to check the current seats.
+the completed addition. R refreshes the seats and retains unaffected pending
+marks. If the reply is lost, Enter checks the outcome of the same change.
 
 To disband the Team, press Tab, select **Disband Team** with Left or Right,
 then press Enter. The closure review shows any unfinished work. Disbanding
-clears seats and keeps the windows open. Press C on the review to disband.
+clears seats and keeps the windows open. Press Enter on the review to
+disband. If the reply is lost, press Enter again to check the original closure.
 You can open Picker again to form another Team.
 
 Formation notices use the Team's recorded communication language. Set

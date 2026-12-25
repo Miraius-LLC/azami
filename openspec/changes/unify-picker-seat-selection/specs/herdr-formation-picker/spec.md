@@ -61,12 +61,13 @@ windows from the shared read and keep their exact binding revisions for submissi
 #### Scenario: Select a Formation file
 
 - **WHEN** the user selects a valid Formation file with F
-- **THEN** Picker reviews the Roles and seating of that Formation
+- **THEN** Space cycles through that Formation's Member Roles and the unselected state
 
 #### Scenario: Confirm initial seating
 
 - **WHEN** the user selects a valid Team name and initial seats with the coordinator in the invoking agent window
-- **THEN** Picker shows each assigned window and each unseated Role before any write
+- **THEN** Picker shows each assignment on one line, using the window name and Role
+- **AND** Picker adds a window ID only to distinguish duplicate names
 - **AND** Enter on the complete review submits one atomic create through the shared path
 
 #### Scenario: The window is too small for review
@@ -95,21 +96,26 @@ windows from the shared read and keep their exact binding revisions for submissi
 ### Requirement: Review and close the current Team
 
 Picker SHALL use the Server's close readiness and the reviewed seating revision.
-It SHALL mark missing Task descriptions as unavailable and identify how to
-resolve unfinished Tasks. The coordinator SHALL reach the closure review through the Disband Team
+It SHALL show unfinished Tasks by Member and mark missing descriptions as
+unavailable. The coordinator SHALL reach the closure review through the Disband Team
 action. Closing the Team leaves its windows open.
 
 #### Scenario: Review with missing Task descriptions
 
 - **WHEN** a Task description is unavailable in the review
 - **THEN** Picker marks the description as unavailable and follows the Server's close readiness
-- **AND** a refusal includes its reason and the CLI command for the same Team and authority
+- **AND** a refusal includes its reason and R refreshes the review
 
 #### Scenario: Confirm a Team close
 
 - **WHEN** the coordinator confirms and the Server accepts the reviewed closure
 - **THEN** the Server commits closure and its notices together under the Team close notice contract
 - **AND** the Picker reports the committed closure independently of notice receipt
+
+#### Scenario: The closure reply is lost
+
+- **WHEN** Picker cannot establish the outcome of the submitted closure
+- **THEN** Enter checks the original Command ID without submitting another closure
 
 #### Scenario: The review becomes stale
 
@@ -137,11 +143,25 @@ reuse the existing seating commands and reviewed revisions.
 - **THEN** Picker reconciles the original Command ID against the confirmed targets, including after a window is renamed
 - **AND** the same Command ID with different Role-to-window assignments is rejected
 
+#### Scenario: A reviewed seat changes
+
+- **WHEN** a marked seat no longer has the reviewed conversation, window or binding revision
+- **THEN** Picker leaves that change unapplied and identifies the affected row on refresh
+- **AND** refresh preserves the other pending marks and clears any completed additions
+
+#### Scenario: A seat adjustment is refused or its reply is lost
+
+- **WHEN** the adjustment is refused after any earlier additions have committed
+- **THEN** Picker distinguishes the completed additions from the unapplied plan
+- **AND** Picker identifies stale rows from the refreshed evidence and leaves the affected row unknown if it cannot establish a difference
+- **AND** Enter after a lost adjustment reply checks the original Command ID while the coordinator retains seating authority
+- **AND** after an exchange reply is lost Picker checks the two current Roles using an authorized Team read
+
 #### Scenario: Add distinct windows with the same label
 
 - **WHEN** the coordinator selects windows whose display labels match
 - **THEN** distinct Node and pane identities can be confirmed, and the review shows those identities beside the labels
-- **AND** both the window list and the review show the same row reference at the minimum review width
+- **AND** the review omits IDs for windows with distinct display names
 - **AND** a repeated target cannot be confirmed
 
 ### Requirement: Present a compact, readable Picker

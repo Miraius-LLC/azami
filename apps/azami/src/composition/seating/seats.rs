@@ -3,12 +3,12 @@ use azami_cli::{
     member_add_intent, member_add_request,
 };
 use azami_client::{
-    ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
-    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
-    SeatingChange,
+    ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, PickerSeat, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatReseat,
+    SeatTarget, SeatVacate, SeatingChange,
 };
 
-use super::{AdditionRow, Enrolled};
+use super::{AdditionRow, AdjustmentOutcome, Enrolled, SeatEvidence};
 use crate::MemberConfiguration;
 use azami_config::ResolvedSettings;
 use tokio::time::{Instant, timeout_at};
@@ -48,7 +48,7 @@ impl Team {
                 let team = Self {
                     actor,
                     origin: origin.clone(),
-                    revision: Self::add_revision(&status),
+                    revision: None,
                     status,
                 };
                 Some((seat, team))
@@ -76,57 +76,40 @@ impl Team {
         (&self.actor, &self.origin)
     }
 
-    // Add-only plans have no outgoing Member revisions. Adjustments read
-    // the complete seating revision when preparing the write.
-    fn add_revision(status: &ReadRunStatusResponse) -> Option<String> {
-        status
-            .closure_seating_revision
-            .map(|revision| revision.to_string())
-    }
-
-    pub(super) fn needs_revision(&self) -> bool {
-        self.is_coordinator() && self.revision.is_none()
-    }
-
-    pub(super) fn set_revision(&mut self, revision: String) {
-        self.revision = Some(revision);
-    }
-
-    pub(super) async fn read_revision(
+    pub(super) async fn read_seating(
+        &mut self,
         enrolled: &Enrolled,
         settings: &ResolvedSettings<'_>,
-        actor: &MemberArgs,
-        origin: &crate::MemberConnectionBinding,
         deadline: Instant,
-    ) -> Result<String, &'static str> {
-        let client = timeout_at(deadline, enrolled.member_client(settings, actor, origin))
-            .await
-            .map_err(|_| super::READ_TIMEOUT)?
-            .map_err(|error| super::picker_connection_error(&error))?;
-        Self::revision_from_client(&client, &actor.run, deadline).await
-    }
-
-    async fn revision_from_client(
-        client: &azami_client::Client,
-        run: &str,
-        deadline: Instant,
-    ) -> Result<String, &'static str> {
+    ) -> Result<ReadPickerViewResponse, &'static str> {
+        let client = timeout_at(
+            deadline,
+            enrolled.member_client(settings, &self.actor, &self.origin),
+        )
+        .await
+        .map_err(|_| super::READ_TIMEOUT)?
+        .map_err(|error| super::picker_connection_error(&error))?;
         match timeout_at(
             deadline,
             client.read_picker_view(ReadPickerViewRequest {
-                run_id: Some(run.into()),
+                run_id: Some(self.actor.run.clone()),
                 ..Default::default()
             }),
         )
         .await
         {
-            Ok(Ok(view)) => view
-                .seating
-                .into_option()
-                .filter(|seating| seating.run_id == run)
-                .map(|seating| seating.seating_plan_revision)
-                .filter(|revision| !revision.is_empty())
-                .ok_or("herdr-picker-incompatible"),
+            Ok(Ok(view)) => {
+                let seating = view
+                    .seating
+                    .as_option()
+                    .filter(|seating| {
+                        seating.run_id == self.actor.run
+                            && !seating.seating_plan_revision.is_empty()
+                    })
+                    .ok_or("herdr-picker-incompatible")?;
+                self.revision = Some(seating.seating_plan_revision.clone());
+                Ok(view)
+            }
             Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => Err(super::READ_TIMEOUT),
             Ok(Err(error)) => Err(super::read_error(&error)),
         }
@@ -167,6 +150,7 @@ impl Team {
         &self,
         review: &ClosureReview,
         language: azami_cli::Language,
+        lookup: bool,
     ) -> Result<azami_client::EndRunResponse, Failure> {
         super::super::picker_entry::close_from_picker(
             &self.actor,
@@ -174,6 +158,7 @@ impl Team {
             &review.command,
             review.status.closure_seating_revision,
             language,
+            lookup,
         )
         .await
     }
@@ -209,7 +194,6 @@ impl Team {
                 target: target.into(),
                 ..Default::default()
             });
-            row.member = member;
         }
         Some(Addition {
             request: ApplySeatingPlanRequest {
@@ -296,23 +280,30 @@ impl Team {
         &self,
         changes: &super::SeatChanges,
         additions: Option<&Addition>,
-    ) -> Result<(), Failure> {
+        command_id: &str,
+        lookup: bool,
+    ) -> Result<AdjustmentOutcome, Failure> {
         use crate::formation_entry::incompatible;
         use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
 
-        let command_id = enrolled_create_id();
         let intent = serde_json::to_vec(&(
             2,
             changes,
             additions.and_then(|addition| addition.request.seating_intent.as_deref()),
         ))
         .map_err(|_| incompatible())?;
-        let proof = self.prepare_plan(&command_id, &intent, false).await?;
+        let proof = self.prepare_plan(command_id, &intent, lookup).await?;
         let view = proof
             .scope
             .seating_view
             .as_option()
             .ok_or_else(incompatible)?;
+        if view.committed_seating_run_id.as_deref() == Some(&self.actor.run) {
+            return Ok(AdjustmentOutcome::Applied);
+        }
+        if lookup {
+            return Ok(AdjustmentOutcome::Unknown);
+        }
         let seating = view.seating.as_option().ok_or_else(incompatible)?;
         let check = |row: &super::SeatedMember| {
             seating
@@ -323,6 +314,7 @@ impl Team {
                         && seat.role_id == row.role
                         && seat.node_id == row.node
                         && seat.pane_id == row.pane
+                        && evidence(view, seat) == row.evidence
                 })
                 .ok_or(Failure::InvalidSeatingSelection { subcommand: "seat" })
         };
@@ -340,37 +332,29 @@ impl Team {
             });
         }
         if let Some(pair) = &changes.exchange {
-            for (index, (row, binding)) in pair.iter().enumerate() {
-                let seat = check(row)?;
-                if seat.session_id != binding.session {
+            for (row, other) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
+                check(row)?;
+                if row
+                    .binding
+                    .as_ref()
+                    .is_none_or(|binding| binding.session != row.evidence.session)
+                {
                     return Err(Failure::InvalidSeatingSelection { subcommand: "seat" });
                 }
-                let binding_revision = view
-                    .panes
-                    .iter()
-                    .filter(|observation| {
-                        observation.node_id == seat.node_id
-                            && observation.freshness == azami_client::ObservationFreshness::Current
-                    })
-                    .find_map(|observation| {
-                        let pane = observation.pane.as_option()?;
-                        (pane.pane_id == seat.pane_id
-                            && pane.session.as_option()?.session_id == seat.session_id)
-                            .then_some(observation.binding_revision.as_ref())
-                            .flatten()
-                            .filter(|revision| !revision.is_empty())
-                    })
-                    .cloned()
+                let binding_revision = row
+                    .evidence
+                    .revision
+                    .clone()
                     .ok_or(Failure::InvalidSeatingSelection { subcommand: "seat" })?;
                 plan.push(SeatingChange {
                     action: SeatReseat {
                         source_role_id: row.role.clone(),
-                        destination_role_id: pair[1 - index].0.role.clone(),
+                        destination_role_id: other.role.clone(),
                         member_id: row.member.clone(),
                         target: SeatTarget {
-                            node_id: binding.node.clone(),
-                            pane_id: binding.pane.clone(),
-                            session_id: binding.session.clone(),
+                            node_id: row.node.clone(),
+                            pane_id: row.pane.clone(),
+                            session_id: row.evidence.session.clone(),
                             binding_revision,
                             ..Default::default()
                         }
@@ -386,7 +370,7 @@ impl Team {
         match proof
             .execute(
                 ApplySeatingPlanRequest {
-                    command_id,
+                    command_id: command_id.to_owned(),
                     run_id: self.actor.run.clone(),
                     changes: plan,
                     seating_plan_revision,
@@ -398,9 +382,30 @@ impl Team {
             .await
             .map_err(Failure::MemberConnection)?
         {
-            Reply::AppliedSeating(result) if result.run_id == self.actor.run => Ok(()),
+            Reply::AppliedSeating(result) if result.run_id == self.actor.run => {
+                Ok(AdjustmentOutcome::Applied)
+            }
             _ => Err(Failure::MemberConnection(ClientError::OutcomeUnknown)),
         }
+    }
+}
+
+pub(super) fn evidence(view: &ReadPickerViewResponse, seat: &PickerSeat) -> SeatEvidence {
+    let revision = view.panes.iter().find_map(|observation| {
+        let pane = observation.pane.as_option()?;
+        (observation.node_id == seat.node_id
+            && observation.freshness == azami_client::ObservationFreshness::Current
+            && pane.pane_id == seat.pane_id
+            && pane.session.as_option()?.session_id == seat.session_id)
+            .then_some(observation.binding_revision.as_ref())
+            .flatten()
+            .filter(|revision| !revision.is_empty())
+            .cloned()
+    });
+    SeatEvidence {
+        session: seat.session_id.clone(),
+        window: seat.window_id.clone(),
+        revision,
     }
 }
 

@@ -18,6 +18,7 @@ pub struct Editing {
 pub enum Panel {
     Windows,
     Close { refreshable: bool },
+    CloseLookup,
     Created,
     Added,
     AddReview,
@@ -142,6 +143,7 @@ impl Controls {
             _ => None,
         };
         match (self.tab, self.panel) {
+            (Tab::Picker, Panel::CloseLookup) if key == KeyCode::Enter => ConfirmClose,
             (Tab::Picker, Panel::Close { refreshable }) => {
                 if confirm || key == KeyCode::Enter {
                     ConfirmClose

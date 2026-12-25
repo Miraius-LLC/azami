@@ -137,7 +137,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     println!("Picker disband action:\n{}", screen(host, &picker).await?);
     keys(host, &picker, &["enter"]).await?;
     visible(host, &picker, "--match", "Review Team closure").await?;
-    keys(host, &picker, &["c"]).await?;
+    keys(host, &picker, &["enter"]).await?;
     visible(host, &picker, "--match", "Team closed").await?;
     keys(host, &picker, &["q"]).await?;
     keys(host, &picker, &["q"]).await?;
@@ -294,7 +294,7 @@ async fn create(host: &Session, picker: &str, member: &str, name: &str) -> Resul
         host,
         picker,
         "--regex",
-        &format!("❯[^\\n]*{member}[^\\n]*Ready"),
+        &format!("❯[^\\n]*{member}[^\\n]*Unselected"),
     )
     .await?;
     keys(host, picker, &["space", "tab", "enter"]).await?;

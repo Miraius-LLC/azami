@@ -23,6 +23,11 @@ use crate::herdr_registration;
 
 pub(super) enum Scenario {
     Create(&'static str),
+    ExchangeLost,
+    ClosureLost,
+    RemovalLost,
+    StaleRemoval { split_additions: bool },
+    CustomRole,
     NameOnly(&'static str),
     ShortReview,
     ReadGuards,
@@ -243,6 +248,7 @@ impl Popup {
                     "q 閉じる",
                     "q 戻る",
                     "↵ apply",
+                    "↵ apply (empty uses the lead-only definition)",
                     "↵ 適用",
                 ]
                 .into_iter()
@@ -302,6 +308,64 @@ async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_confirms_coordinator_exchange_after_losing_its_reply() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-exchange-lost"),
+        Some(Scenario::ExchangeLost),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_checks_the_original_closure_after_losing_its_reply() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-closure-lost"),
+        Some(Scenario::ClosureLost),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_checks_the_original_removal_after_losing_its_reply() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-removal-lost"),
+        Some(Scenario::RemovalLost),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_preserves_unaffected_marks_when_a_reviewed_removal_changes() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-stale-removal"),
+        Some(Scenario::StaleRemoval {
+            split_additions: false,
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_keeps_committed_additions_visible_if_a_later_removal_is_refused() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-partial-adjustment"),
+        Some(Scenario::StaleRemoval {
+            split_additions: true,
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_selects_a_nonfirst_role_from_a_formation_file() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-custom-role"),
+        Some(Scenario::CustomRole),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanese() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-ja"),
@@ -335,6 +399,219 @@ async fn active_teams(fixture: &ServerFixture) -> Vec<azami_formation::Run> {
         .read_team_directory_snapshot()
         .await
         .unwrap()
+}
+
+fn focus_next(popup: &mut Popup, name: &str) {
+    popup.press(b"\x1b[B");
+    tokio::task::block_in_place(|| {
+        popup.wait_for_frame(name, Duration::from_secs(5), |frame| {
+            frame
+                .lines()
+                .any(|line| line.contains("❯") && line.contains(name))
+        })
+    });
+}
+
+fn wait_for_selectable_window(popup: &mut Popup) {
+    tokio::task::block_in_place(|| {
+        popup.wait_for_frame(
+            "a selectable verify desk",
+            Duration::from_secs(5),
+            |frame| {
+                frame.lines().any(|row| {
+                    row.contains("verify desk")
+                        && (row.contains("Unselected") || row.contains("Ready"))
+                })
+            },
+        )
+    });
+}
+
+fn open_two_seated(fixture: &ServerFixture, socket: &Path) -> Popup {
+    let mut popup = Popup::open(fixture, socket, "en");
+    wait_for_selectable_window(&mut popup);
+    popup.press(b"nexchange\r");
+    focus_next(&mut popup, "verify desk");
+    popup.press(b" \t\r");
+    tokio::task::block_in_place(|| popup.frame("Review initial seating"));
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Team created"));
+    drop(popup);
+
+    let mut popup = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| popup.frame("space role"));
+    focus_next(&mut popup, "verify desk");
+    popup
+}
+
+pub(super) async fn exercise_stale_removal(
+    fixture: &ServerFixture,
+    socket: &Path,
+    split_additions: bool,
+    change_window: impl AsyncFnOnce(),
+) {
+    let mut popup = open_two_seated(fixture, socket);
+    popup.press(b" ");
+    tokio::task::block_in_place(|| popup.frame("→ Remove"));
+    focus_next(&mut popup, "docs desk");
+    popup.press(b" ");
+    if split_additions {
+        focus_next(&mut popup, "test desk");
+        popup.press(b" ");
+    }
+    popup.press(b"\t\r");
+    tokio::task::block_in_place(|| popup.frame("Review seat changes"));
+    change_window().await;
+    popup.press(b"\r");
+    let result =
+        tokio::task::block_in_place(|| popup.frame("None of the remaining changes were applied."));
+    if split_additions {
+        assert!(
+            result.contains("[Applied] docs desk") && result.contains("[Applied] test desk"),
+            "{result}"
+        );
+        assert!(result.contains("[Pending] verify desk"), "{result}");
+    }
+    let [run]: [_; 1] = active_teams(fixture).await.try_into().unwrap();
+    let occupied = run
+        .effective_roles()
+        .filter_map(|role| {
+            let member = run.occupant(&role.id)?;
+            Some(run.seat_binding(member)?.pane_id.as_str())
+        })
+        .collect::<Vec<_>>();
+    if split_additions {
+        assert_eq!(
+            occupied,
+            ["lead-pane", "verify-pane", "docs-pane", "test-pane"]
+        );
+    } else {
+        assert_eq!(occupied, ["lead-pane", "verify-pane"]);
+    }
+    popup.press(b"r");
+    let refreshed = tokio::task::block_in_place(|| popup.frame("Seat changed"));
+    assert!(
+        refreshed
+            .lines()
+            .any(|row| row.contains("verify desk") && row.contains("Seat changed")),
+        "{refreshed}"
+    );
+    assert_eq!(
+        refreshed
+            .lines()
+            .any(|row| row.contains("docs desk") && row.contains("→ Member")),
+        !split_additions,
+        "{refreshed}"
+    );
+}
+
+pub(super) async fn exercise_custom_role(fixture: &ServerFixture, socket: &Path) {
+    let mut popup = Popup::open(fixture, socket, "en");
+    wait_for_selectable_window(&mut popup);
+    popup.press(b"f");
+    tokio::task::block_in_place(|| popup.frame("empty uses the lead-only definition"));
+    popup.press(b"\rnselected-role\r");
+    focus_next(&mut popup, "verify desk");
+    popup.press(b"  \t\r");
+    let preview = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Team created"));
+    let [run]: [_; 1] = active_teams(fixture).await.try_into().unwrap();
+    assert!(
+        run.occupant(&azami_formation::RoleId("verify".into()))
+            .is_none()
+    );
+    let member = run
+        .occupant(&azami_formation::RoleId("observe".into()))
+        .unwrap_or_else(|| panic!("observe was not assigned: {preview}"));
+    assert_eq!(run.seat_binding(member).unwrap().pane_id, "verify-pane");
+    assert!(preview.contains("verify desk → observe"), "{preview}");
+}
+
+pub(super) async fn exercise_exchange_lost(
+    fixture: &ServerFixture,
+    socket: &Path,
+    proxy: &super::response_loss::Proxy,
+) {
+    let mut popup = open_two_seated(fixture, socket);
+    popup.press(b"  \t\r");
+    tokio::task::block_in_place(|| popup.frame("Review seat changes"));
+
+    let discard = hold_committed_reply(proxy, &mut popup).await;
+    let [run]: [_; 1] = active_teams(fixture).await.try_into().unwrap();
+    let coordinator = run
+        .occupant(&run.start_facts().definition.coordinator)
+        .unwrap();
+    assert_eq!(
+        run.seat_binding(coordinator).unwrap().pane_id,
+        "verify-pane"
+    );
+    drop(discard);
+    tokio::task::block_in_place(|| popup.frame("Seat changes applied."));
+}
+
+pub(super) async fn exercise_closure_lost(
+    fixture: &ServerFixture,
+    socket: &Path,
+    proxy: &super::response_loss::Proxy,
+) {
+    let mut popup = open_two_seated(fixture, socket);
+    popup.press(b"\t\x1b[C\r");
+    tokio::task::block_in_place(|| popup.frame("Review Team closure"));
+    let discard = hold_committed_reply(proxy, &mut popup).await;
+    assert!(active_teams(fixture).await.is_empty());
+    drop(discard);
+    tokio::task::block_in_place(|| popup.frame("The closure outcome is unknown."));
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Team closed"));
+}
+
+pub(super) async fn exercise_removal_lost(
+    fixture: &ServerFixture,
+    socket: &Path,
+    proxy: &super::response_loss::Proxy,
+) {
+    let mut popup = open_two_seated(fixture, socket);
+    popup.press(b" \t\r");
+    tokio::task::block_in_place(|| popup.frame("Review seat changes"));
+    let discard = hold_committed_reply(proxy, &mut popup).await;
+    let [run]: [_; 1] = active_teams(fixture).await.try_into().unwrap();
+    assert_eq!(
+        run.effective_roles()
+            .filter_map(|role| run.occupant(&role.id))
+            .count(),
+        1
+    );
+    drop(discard);
+    tokio::task::block_in_place(|| popup.frame("Could not confirm the seat changes."));
+    let mut unneeded_write =
+        proxy.drop_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Seat changes applied."));
+    assert!(matches!(
+        unneeded_write.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+}
+
+async fn hold_committed_reply(
+    proxy: &super::response_loss::Proxy,
+    popup: &mut Popup,
+) -> tokio::sync::oneshot::Sender<()> {
+    let lost = proxy.hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+    popup.press(b"\r");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    tokio::time::timeout_at(deadline, lost.arrived)
+        .await
+        .unwrap()
+        .unwrap();
+    lost.forward.send(()).unwrap();
+    let response = tokio::time::timeout_at(deadline, lost.responded)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.contains(" 200 "), "{response}");
+    lost.return_response
 }
 
 pub(super) async fn coordinator_status(

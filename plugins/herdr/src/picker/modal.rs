@@ -1,9 +1,6 @@
 //! Review, progress and outcome views for the Picker.
 
-use super::{
-    controls::{Edit, Editing},
-    terminal::window_reference,
-};
+use super::controls::{Edit, Editing};
 
 pub struct CloseReview<'a> {
     pub name: &'a str,
@@ -12,12 +9,13 @@ pub struct CloseReview<'a> {
     pub open_members: usize,
     pub open_tasks: u64,
     pub tasks: Vec<OpenTask<'a>>,
-    pub unresolved_input: Option<&'a str>,
+    pub unresolved_input: bool,
+    pub input_member: Option<String>,
     pub seats_changed: bool,
 }
 
 pub struct OpenTask<'a> {
-    pub role: &'a str,
+    pub member: String,
     pub summary: Option<&'a str>,
     pub has_result: bool,
 }
@@ -32,26 +30,11 @@ pub enum Close<'a> {
         capacity: &'a [String],
     },
     Refused(&'a str),
-    Unknown(&'a str),
-}
-
-pub struct ReviewedRole<'a> {
-    pub role: &'a str,
-    pub placement: Option<Placement<'a>>,
-}
-
-pub struct Placement<'a> {
-    pub node: &'a str,
-    pub pane: &'a str,
-    pub label: &'a str,
-    pub row: Option<usize>,
+    Unknown,
 }
 
 pub enum Modal<'a> {
-    Close {
-        state: Close<'a>,
-        command: Option<String>,
-    },
+    Close(Close<'a>),
     Created {
         name: &'a str,
         id: &'a str,
@@ -61,25 +44,23 @@ pub enum Modal<'a> {
     Edit(&'a Editing),
     Added(Option<&'a str>),
     Add {
-        adjustments: Vec<String>,
-        seats: Vec<(&'a str, Placement<'a>)>,
+        rows: Vec<String>,
         failure_message: Option<String>,
         next_commands: Vec<String>,
-        preview: Option<String>,
+        notice: Option<String>,
         attempted: bool,
         stopped: bool,
     },
     Create {
         name: &'a str,
-        roles: Vec<ReviewedRole<'a>>,
-        preview: Option<String>,
+        rows: Vec<String>,
+        notice: String,
         enrolled: bool,
     },
 }
 
 pub struct Text<'a> {
     pub label: &'a dyn Fn(&str) -> String,
-    pub plain: fn(&str) -> String,
     pub wrap: fn(&str, u16) -> Vec<String>,
 }
 
@@ -120,7 +101,7 @@ impl Modal<'_> {
     ) -> (Vec<String>, String) {
         let t = text.label;
         match self {
-            Self::Close { state, command } => state.render(text, height, width, scroll, command),
+            Self::Close(state) => state.render(text, height, width, scroll),
             Self::Created { name, id, status } => (
                 vec![
                     t("herdr-picker-created"),
@@ -155,27 +136,28 @@ impl Modal<'_> {
                 )
             }
             Self::Added(status) => (
-                vec![t("herdr-picker-add-committed"), t(notice_status(status))],
-                t("herdr-picker-notice-result-help"),
+                std::iter::once(t("herdr-picker-add-committed"))
+                    .chain(status.map(|status| t(notice_status(Some(status)))))
+                    .collect(),
+                t(if status.is_some() {
+                    "herdr-picker-notice-result-help"
+                } else {
+                    "herdr-picker-tabs-help"
+                }),
             ),
             Self::Add {
-                adjustments,
-                seats,
+                rows,
                 failure_message,
                 next_commands,
-                preview,
+                notice,
                 attempted,
                 stopped,
             } => {
                 let mut lines = vec![t("herdr-picker-add-review")];
-                for (role, pane) in seats {
-                    lines.push(seat_line(role, &pane));
-                    lines.push(pane_identity(pane, text.plain));
-                }
-                lines.extend(adjustments);
+                lines.extend(rows);
+                lines.extend(notice);
                 lines.extend(failure_message);
                 lines.extend(next_commands);
-                append_preview(&mut lines, preview, text, width);
                 (
                     review_window(lines, scroll, height),
                     t(if stopped {
@@ -189,23 +171,16 @@ impl Modal<'_> {
             }
             Self::Create {
                 name,
-                roles,
-                preview,
+                rows,
+                notice,
                 enrolled,
             } => {
                 let mut lines = vec![
                     t("herdr-picker-review"),
                     format!("{}  {name}", t("herdr-picker-name")),
                 ];
-                for ReviewedRole { role, placement } in roles {
-                    let Some(placement) = placement else {
-                        lines.push(format!("{role} — {}", t("herdr-picker-review-unseated")));
-                        continue;
-                    };
-                    lines.push(seat_line(role, &placement));
-                    lines.push(pane_identity(placement, text.plain));
-                }
-                append_preview(&mut lines, preview, text, width);
+                lines.extend(rows);
+                lines.push(notice);
                 (
                     review_window(lines, scroll, height),
                     t(if enrolled {
@@ -226,7 +201,6 @@ impl Close<'_> {
         height: usize,
         width: u16,
         scroll: usize,
-        command: Option<String>,
     ) -> (Vec<String>, String) {
         let t = text.label;
         let mut heading = Vec::new();
@@ -256,15 +230,11 @@ impl Close<'_> {
                         t("herdr-picker-close-open-tasks"),
                         review.open_tasks
                     ));
-                    if let Some(delivery) = review.unresolved_input {
+                    if review.unresolved_input {
                         lines.push(t("herdr-picker-close-input"));
-                        lines.push(delivery.into());
+                        lines.extend(review.input_member);
                     } else if review.open_tasks == 0 && !review.seats_changed {
                         lines.push(t("herdr-picker-close-blocked"));
-                    }
-                    lines.extend(command);
-                    if review.open_tasks != 0 {
-                        lines.push(t("herdr-picker-close-cancel-task"));
                     }
                     lines.push(t("herdr-picker-close-keeps-windows"));
                     "herdr-picker-close-refresh-help"
@@ -281,7 +251,7 @@ impl Close<'_> {
                     let summary = task
                         .summary
                         .map_or_else(|| t("herdr-picker-close-task-unavailable"), str::to_owned);
-                    lines.push(format!("{}  {summary}  ·  {state}", task.role));
+                    lines.push(format!("{}  {summary}  ·  {state}", task.member));
                 }
                 if review.seats_changed {
                     lines.push(t("herdr-picker-close-seats-changed"));
@@ -290,7 +260,6 @@ impl Close<'_> {
             }
             Self::Unavailable => {
                 lines.push(t("herdr-picker-close-unavailable"));
-                lines.extend(command);
                 "herdr-picker-close-refresh-help"
             }
             Self::Finished {
@@ -322,13 +291,11 @@ impl Close<'_> {
             Self::Refused(reason) => {
                 lines.push(t("herdr-picker-close-refused"));
                 lines.push(reason.into());
-                lines.extend(command);
                 "herdr-picker-close-refresh-help"
             }
-            Self::Unknown(command) => {
+            Self::Unknown => {
                 lines.push(t("herdr-picker-close-unknown"));
-                lines.push(command.into());
-                "herdr-picker-close-back-help"
+                "herdr-picker-close-lookup-help"
             }
         };
         let lines = lines
@@ -341,36 +308,6 @@ impl Close<'_> {
     }
 }
 
-fn pane_identity(placement: Placement<'_>, plain: fn(&str) -> String) -> String {
-    let compact = |id| {
-        let id = plain(id);
-        if id.chars().count() <= 14 {
-            return id;
-        }
-        let prefix: String = id.chars().take(4).collect();
-        let mut tail: Vec<_> = id.chars().rev().take(8).collect();
-        tail.reverse();
-        format!("{prefix}…{}", tail.into_iter().collect::<String>())
-    };
-    format!(
-        "    {} / {}",
-        compact(placement.node),
-        compact(placement.pane)
-    )
-}
-
-fn seat_line(role: &str, placement: &Placement<'_>) -> String {
-    let label = if placement.label.is_empty() {
-        "—"
-    } else {
-        placement.label
-    };
-    match placement.row {
-        Some(index) => format!("{}  {role}  →  {label}", window_reference(index)),
-        None => format!("{role}  →  {label}"),
-    }
-}
-
 fn notice_status(status: Option<&str>) -> &'static str {
     match status {
         Some("received" | "turn_started") => "herdr-picker-notice-received",
@@ -379,15 +316,43 @@ fn notice_status(status: Option<&str>) -> &'static str {
     }
 }
 
-fn append_preview(lines: &mut Vec<String>, rendered: Option<String>, text: &Text<'_>, width: u16) {
-    if let Some(rendered) = rendered {
-        lines.push(String::new());
-        lines.push((text.label)("herdr-picker-notice-preview"));
-        lines.extend(rendered.lines().flat_map(|line| (text.wrap)(line, width)));
-    }
-}
-
 fn review_window(lines: Vec<String>, scroll: usize, height: usize) -> Vec<String> {
     let offset = scroll.min(lines.len().saturating_sub(height));
     lines.into_iter().skip(offset).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn english(key: &str) -> String {
+        include_str!("../../locales/en.ftl")
+            .lines()
+            .filter_map(|line| line.split_once(" = "))
+            .find_map(|(name, value)| (name == key).then_some(value))
+            .unwrap_or(key)
+            .to_owned()
+    }
+
+    #[test]
+    fn adjustment_without_a_formation_notice_does_not_show_delivery() {
+        let text = Text {
+            label: &english,
+            wrap: |line, _| vec![line.to_owned()],
+        };
+        let (lines, help) = Modal::Added(None).render(&text, 20, 80, 0);
+        assert_eq!(lines, ["Seat changes applied."]);
+        assert!(!help.contains("Message"), "{help}");
+    }
+
+    #[test]
+    fn unknown_closure_offers_an_in_place_lookup() {
+        let text = Text {
+            label: &english,
+            wrap: |line, _| vec![line.to_owned()],
+        };
+        let (lines, help) = Modal::Close(Close::Unknown).render(&text, 20, 80, 0);
+        assert!(help.contains('↵'), "{help}");
+        assert!(lines.iter().all(|line| !line.contains("command-id")));
+    }
 }

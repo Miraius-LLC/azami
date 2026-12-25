@@ -50,7 +50,9 @@ impl<T> std::ops::Deref for TeamView<T> {
 struct SeatDraft {
     additions: Vec<Binding>,
     removals: Vec<SeatedMember>,
-    promoted: Option<Binding>,
+    exchange: Option<[SeatedMember; 2]>,
+    changed: Vec<(String, String)>,
+    recheck_rejection: bool,
 }
 
 impl<T> TeamView<T> {
@@ -70,10 +72,15 @@ impl<T> TeamView<T> {
             .is_some_and(|binding| self.draft.additions.contains(binding))
         {
             Some("herdr-picker-mark-member")
-        } else if self.draft.promoted.is_some() && pane.binding == self.draft.promoted {
+        } else if self
+            .draft
+            .exchange
+            .as_ref()
+            .is_some_and(|[_, target]| target.node == pane.node && target.pane == pane.id)
+        {
             Some("herdr-picker-mark-coordinator")
         } else if let Some(member) = self.member_at(pane) {
-            if member.is_coordinator && self.draft.promoted.is_some() {
+            if member.is_coordinator && self.draft.exchange.is_some() {
                 Some("herdr-picker-mark-member")
             } else if self
                 .draft
@@ -88,12 +95,23 @@ impl<T> TeamView<T> {
         } else {
             None
         }
+        .or_else(|| self.changed(pane).then_some("herdr-picker-seat-changed"))
     }
 
-    fn toggle(&mut self, pane: &Pane) -> Option<&'static str> {
+    fn changed(&self, pane: &Pane) -> bool {
+        self.draft
+            .changed
+            .iter()
+            .any(|(node, id)| *node == pane.node && *id == pane.id)
+    }
+
+    fn toggle(&mut self, pane: &Pane, source: Option<&Pane>) -> Option<&'static str> {
         if !self.can_add {
             return Some("herdr-picker-add-unavailable");
         }
+        self.draft
+            .changed
+            .retain(|(node, id)| *node != pane.node || *id != pane.id);
         let Some(member) = self.member_at(pane) else {
             let Some(binding) = pane.vacancy() else {
                 return pane.state.selection_help();
@@ -106,10 +124,20 @@ impl<T> TeamView<T> {
             return None;
         };
         if !member.open_tasks.is_empty() {
+            let member_id = member.member_id.clone();
+            self.draft.removals.retain(|row| row.member != member_id);
+            if self
+                .draft
+                .exchange
+                .as_ref()
+                .is_some_and(|pair| pair.iter().any(|row| row.member == member_id))
+            {
+                self.draft.exchange = None;
+            }
             return Some("herdr-picker-seat-open-tasks");
         }
         if member.is_coordinator {
-            return if self.draft.promoted.take().is_some() {
+            return if self.draft.exchange.take().is_some() {
                 None
             } else {
                 Some("herdr-picker-choose-coordinator")
@@ -131,26 +159,81 @@ impl<T> TeamView<T> {
             {
                 return Some("herdr-picker-seat-open-tasks");
             }
-            self.draft.promoted = pane.binding.clone();
-            if self.draft.promoted.is_none() {
+            let pair = |pane: &Pane| {
+                pane.binding.as_ref()?;
+                seated_member(self.member_at(pane)?, pane)
+            };
+            self.draft.exchange = source.and_then(|source| Some([pair(source)?, pair(pane)?]));
+            if self.draft.exchange.is_none() {
                 return pane.state.selection_help();
             }
-        } else if self.draft.promoted.is_some() && self.draft.promoted == pane.binding {
-            self.draft.promoted = None;
-        } else if let Some(row) = seated_member(member) {
+        } else if self
+            .draft
+            .exchange
+            .as_ref()
+            .is_some_and(|[_, row]| row.member == member.member_id)
+        {
+            self.draft.exchange = None;
+        } else if let Some(row) = seated_member(member, pane) {
             self.draft.removals.push(row);
+        } else {
+            return Some("herdr-picker-seat-changed-help");
         }
         None
     }
+
+    fn reconcile(&mut self, panes: &[Pane]) -> bool {
+        let mut draft = std::mem::take(&mut self.draft);
+        let mut changed = Vec::new();
+        let same_seat = |row: &SeatedMember| {
+            panes
+                .iter()
+                .find(|pane| pane.node == row.node && pane.id == row.pane)
+                .and_then(|pane| seated_member(self.member_at(pane)?, pane))
+                .as_ref()
+                == Some(row)
+        };
+        draft.additions.retain(|binding| {
+            let valid = panes.iter().any(|pane| pane.vacancy() == Some(binding));
+            if !valid {
+                changed.push((binding.node.clone(), binding.pane.clone()));
+            }
+            valid
+        });
+        draft.removals.retain(|row| {
+            let valid = same_seat(row);
+            if !valid {
+                changed.push((row.node.clone(), row.pane.clone()));
+            }
+            valid
+        });
+        if let Some(pair) = &draft.exchange {
+            let before = changed.len();
+            for row in pair {
+                if !same_seat(row) {
+                    changed.push((row.node.clone(), row.pane.clone()));
+                }
+            }
+            if before != changed.len() {
+                draft.exchange = None;
+            }
+        }
+        let changed_any = !changed.is_empty();
+        draft.changed.extend(changed);
+        self.draft = draft;
+        changed_any
+    }
 }
 
-fn seated_member(member: &Member) -> Option<SeatedMember> {
+fn seated_member(member: &Member, pane: &Pane) -> Option<SeatedMember> {
     let seat = member.seat.as_ref()?;
     Some(SeatedMember {
         member: member.member_id.clone(),
         role: member.role_id.clone(),
         node: seat.node_id.clone(),
         pane: seat.pane_id.clone(),
+        evidence: seat.evidence.clone()?,
+        binding: pane.binding.clone(),
     })
 }
 
@@ -160,8 +243,11 @@ struct Addition<T> {
     changes: SeatChanges,
     combined: bool,
     additions_applied: bool,
+    notice: Option<String>,
     attempted: bool,
-    changes_attempted: bool,
+    command: String,
+    changes_unknown: bool,
+    refused: bool,
     failure: Option<WriteError>,
 }
 type Teams = Directory<TeamRow, Status>;
@@ -212,7 +298,7 @@ enum Closure<T> {
     Unavailable,
     Finished(Box<ClosureResult>),
     Refused(String),
-    Unknown(String),
+    Unknown(Box<ClosureReview<T>>),
 }
 
 impl<B: Backend> Popup<B> {
@@ -269,8 +355,9 @@ impl<B: Backend> Popup<B> {
         if !refresh {
             self.pane_message = Some("herdr-picker-loading");
             self.pane_data = PaneData::default();
-            self.seats.clear();
-            self.team = None;
+            if let Some(team) = &mut self.team {
+                team.value.can_add = false;
+            }
             self.enrolled = None;
         }
         let origin = self.origin.clone();
@@ -343,14 +430,15 @@ impl<B: Backend> Popup<B> {
                     }
                 }
                 self.apply_panes(Update::Finished(message));
-                self.refresh_displayed_panes();
+                self.refresh_displayed_panes(message.is_none());
             } else {
                 updates.push(update);
             }
             return;
         }
+        let completed = matches!(update, Update::Finished(None));
         self.apply_panes(update);
-        self.refresh_displayed_panes();
+        self.refresh_displayed_panes(completed);
     }
 
     fn apply_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
@@ -381,12 +469,6 @@ impl<B: Backend> Popup<B> {
                     draft,
                 });
             }
-            Update::Revision(revision) => {
-                if let Some(team) = &mut self.team {
-                    B::set_revision(&mut team.value.token, revision);
-                    team.value.can_add = team.is_coordinator;
-                }
-            }
             Update::Finished(message) => {
                 self.pane_load = None;
                 self.refresh_at = Instant::now() + Duration::from_millis(350);
@@ -401,7 +483,7 @@ impl<B: Backend> Popup<B> {
         }
     }
 
-    fn refresh_displayed_panes(&mut self) {
+    fn refresh_displayed_panes(&mut self, completed: bool) {
         let node = self.enrolled.as_deref().map(|source| source.node.as_str());
         let previous = self
             .panes
@@ -442,6 +524,16 @@ impl<B: Backend> Popup<B> {
                 self.message = Some("herdr-picker-changed");
             }
         }
+        if completed && let Some(team) = self.team.as_mut().filter(|team| team.can_add) {
+            let changed = team.reconcile(&self.panes);
+            if std::mem::take(&mut team.draft.recheck_rejection) {
+                self.message = Some(if changed {
+                    "herdr-picker-seat-changed-help"
+                } else {
+                    "herdr-picker-adjust-row-unknown"
+                });
+            }
+        }
         self.panes.sort_by_key(|pane| pane.place != self.place);
         self.draft.focus = panes::restore_focus(&self.panes, |pane| self.visible(pane), previous);
     }
@@ -450,10 +542,9 @@ impl<B: Backend> Popup<B> {
         let (Some(team), Some(addition)) = (&self.team, &mut self.addition) else {
             return;
         };
-        if addition.changes_attempted {
+        if addition.refused {
             return;
         }
-        let mut notice = None;
         if let Some(token) = &addition.token
             && !addition.additions_applied
             && !addition.combined
@@ -472,16 +563,11 @@ impl<B: Backend> Popup<B> {
                 Ok(status) => {
                     addition.attempted = true;
                     addition.additions_applied = true;
-                    notice = status;
-                }
-                Err(error) if error.review_again => {
-                    self.addition = None;
-                    self.button = None;
-                    self.message = error.title;
-                    return;
+                    addition.notice = status;
                 }
                 Err(error) => {
                     addition.attempted = true;
+                    addition.refused = error.review_again;
                     self.message = error.title;
                     addition.failure = Some(error);
                     return;
@@ -489,54 +575,77 @@ impl<B: Backend> Popup<B> {
             }
         }
         if !addition.changes.is_empty() {
-            addition.changes_attempted = true;
             let additions = addition.token.as_ref().filter(|_| addition.combined);
-            if let Err(error) = self
-                .backend
-                .adjust(&team.token, &addition.changes, additions)
-                .await
+            let exchange = addition
+                .changes
+                .exchange
+                .as_ref()
+                .zip(self.enrolled.as_deref());
+            let outcome = if addition.changes_unknown
+                && let Some((pair, source)) = exchange
             {
-                self.message = error.title;
-                addition.failure = Some(error);
-                return;
+                Ok(self
+                    .backend
+                    .exchange_status(&team.token, &source.token, pair)
+                    .await)
+            } else {
+                self.backend
+                    .adjust(
+                        &team.token,
+                        &addition.changes,
+                        additions,
+                        &addition.command,
+                        addition.changes_unknown,
+                    )
+                    .await
+            };
+            let outcome = match outcome {
+                Ok(AdjustmentOutcome::Unknown) if !addition.changes_unknown => {
+                    if let Some((pair, source)) = exchange {
+                        self.backend
+                            .exchange_status(&team.token, &source.token, pair)
+                            .await
+                    } else {
+                        AdjustmentOutcome::Unknown
+                    }
+                }
+                Ok(outcome) => outcome,
+                Err(error) if !addition.changes_unknown => {
+                    self.message = error.title;
+                    addition.failure = Some(error);
+                    addition.refused = true;
+                    return;
+                }
+                Err(_) => AdjustmentOutcome::Unknown,
+            };
+            match outcome {
+                AdjustmentOutcome::Applied => {}
+                AdjustmentOutcome::NotApplied => {
+                    self.message = Some("herdr-picker-exchange-not-applied");
+                    addition.refused = true;
+                    addition.changes_unknown = false;
+                    return;
+                }
+                AdjustmentOutcome::Unknown => {
+                    self.message = Some("herdr-picker-adjust-verify");
+                    addition.changes_unknown = true;
+                    return;
+                }
             }
         }
-        if let Some(addition) = self.addition.take() {
+        if let Some(mut addition) = self.addition.take() {
+            self.message = None;
+            let notice = addition.notice.take();
             self.addition_result = Some((addition, notice));
         }
     }
 
     fn review_addition(&self) -> Option<Addition<B::Addition>> {
-        let team = self.team.as_ref()?;
+        let team = self.team.as_ref().filter(|team| team.can_add)?;
         let mut rows = Vec::new();
         let members = team.status.members.as_ref()?;
         let removals = team.draft.removals.clone();
-        let exchange = if let Some(binding) = &team.draft.promoted {
-            let entry = |binding: &Binding| {
-                let pane = self
-                    .panes
-                    .iter()
-                    .find(|pane| pane.binding.as_ref() == Some(binding))?;
-                let member = team.member_at(pane)?;
-                member
-                    .open_tasks
-                    .is_empty()
-                    .then(|| seated_member(member))
-                    .flatten()
-            };
-            let source = self
-                .panes
-                .iter()
-                .find(|pane| pane.source)?
-                .binding
-                .as_ref()?;
-            Some([
-                (entry(source)?, source.clone()),
-                (entry(binding)?, binding.clone()),
-            ])
-        } else {
-            None
-        };
+        let exchange = team.draft.exchange.clone();
         let changes = SeatChanges { removals, exchange };
         let vacant = team
             .status
@@ -559,22 +668,9 @@ impl<B: Backend> Popup<B> {
             vacant
         };
         for (binding, role) in team.draft.additions.iter().zip(roles) {
-            let (row, pane) = self
-                .panes
-                .iter()
-                .enumerate()
-                .find(|(_, pane)| pane.binding.as_ref() == Some(binding))?;
             rows.push(AdditionRow {
-                member: String::new(),
                 role,
-                label: if pane.label.trim().is_empty() {
-                    binding.pane.clone()
-                } else {
-                    pane.label.clone()
-                },
-                activity: pane.activity,
                 binding: binding.clone(),
-                row,
             });
         }
         let token = if rows.is_empty() {
@@ -586,14 +682,22 @@ impl<B: Backend> Popup<B> {
             Some(self.backend.addition(&team.token, &mut rows, new_roles)?)
         };
         let combined = token.is_some() && !new_roles && !changes.is_empty();
+        let command = if changes.is_empty() {
+            String::new()
+        } else {
+            self.backend.adjustment_id()
+        };
         Some(Addition {
             rows,
             token,
             changes,
             combined,
             additions_applied: false,
+            notice: None,
             attempted: false,
-            changes_attempted: false,
+            command,
+            changes_unknown: false,
+            refused: false,
             failure: None,
         })
     }
@@ -617,31 +721,38 @@ impl<B: Backend> Popup<B> {
     }
 
     async fn confirm_closure(&mut self) {
-        let (Some(team), Some(Closure::Review(review))) = (&self.team, &self.closure) else {
+        let Some(team) = &self.team else {
             return;
         };
-        if !review.can_close() {
-            return;
-        }
-        self.review_scroll = 0;
-        self.closure = Some(match self.backend.close(&team.token, &review.token).await {
-            Ok(reply) => Closure::Finished(Box::new(reply)),
-            Err(CloseError::Unknown(command)) => Closure::Unknown(command),
-            Err(CloseError::Refused(message)) => Closure::Refused(message),
-            Err(CloseError::Changed(message)) => {
-                if let Some(source) = &self.enrolled
-                    && let Some(mut fresh) = self
-                        .backend
-                        .review_closure(&team.token, &source.token)
-                        .await
-                {
-                    fresh.seats_changed = true;
-                    Closure::Review(Box::new(fresh))
-                } else {
-                    Closure::Refused(message)
-                }
+        let (review, lookup) = match self.closure.take() {
+            Some(Closure::Review(review)) if review.can_close() => (review, false),
+            Some(Closure::Unknown(review)) => (review, true),
+            other => {
+                self.closure = other;
+                return;
             }
-        });
+        };
+        self.review_scroll = 0;
+        self.closure = Some(
+            match self.backend.close(&team.token, &review.token, lookup).await {
+                Ok(reply) => Closure::Finished(Box::new(reply)),
+                Err(CloseError::Unknown) => Closure::Unknown(review),
+                Err(CloseError::Refused(message)) => Closure::Refused(message),
+                Err(CloseError::Changed(message)) => {
+                    if let Some(source) = &self.enrolled
+                        && let Some(mut fresh) = self
+                            .backend
+                            .review_closure(&team.token, &source.token)
+                            .await
+                    {
+                        fresh.seats_changed = true;
+                        Closure::Review(Box::new(fresh))
+                    } else {
+                        Closure::Refused(message)
+                    }
+                }
+            },
+        );
     }
 
     fn read_teams(&mut self, more: bool) {
@@ -750,7 +861,22 @@ impl<B: Backend> Popup<B> {
             .find(|pane| pane.source)
             .and_then(|pane| pane.vacancy().cloned())
             .ok_or(DraftError::Source)?;
-        let mut selected = self.draft.placements.iter();
+        let roles = formation
+            .roles
+            .iter()
+            .filter(|role| *role != &formation.coordinator);
+        let mut assignments = std::collections::HashMap::new();
+        for (index, (binding, choice)) in self.draft.placements.iter().enumerate() {
+            let selected = if self.draft.formation.is_some() {
+                *choice
+            } else {
+                index
+            };
+            let role = roles.clone().nth(selected).ok_or(DraftError::Conflict)?;
+            if assignments.insert(role, binding).is_some() {
+                return Err(DraftError::Conflict);
+            }
+        }
         let seats = formation
             .roles
             .iter()
@@ -759,7 +885,7 @@ impl<B: Backend> Popup<B> {
                 let binding = if role == &formation.coordinator {
                     &source
                 } else {
-                    &selected.next()?.0
+                    assignments.get(role)?
                 };
                 Some(Placement {
                     role: role.clone(),
@@ -768,9 +894,6 @@ impl<B: Backend> Popup<B> {
                 })
             })
             .collect();
-        if selected.next().is_some() {
-            return Err(DraftError::Conflict);
-        }
         Ok(Intent {
             formation,
             formation_toml,
@@ -837,7 +960,9 @@ impl<B: Backend> Popup<B> {
 
     async fn key(&mut self, key: KeyCode) -> bool {
         self.message = None;
-        let panel = if let Some(closure) = &self.closure {
+        let panel = if matches!(self.closure, Some(Closure::Unknown(_))) {
+            Panel::CloseLookup
+        } else if let Some(closure) = &self.closure {
             Panel::Close {
                 refreshable: !matches!(closure, Closure::Finished(..) | Closure::Unknown(_)),
             }
@@ -859,10 +984,9 @@ impl<B: Backend> Popup<B> {
             seated: !self.seats.is_empty(),
             multiple_seats: self.seats.len() > 1,
             dismissible: self.closure.is_some()
-                || self
-                    .addition
-                    .as_ref()
-                    .is_some_and(|addition| !addition.attempted && !addition.changes_attempted)
+                || self.addition.as_ref().is_some_and(|addition| {
+                    !addition.attempted && !addition.changes_unknown && !addition.refused
+                })
                 || self.review.is_some(),
             button: self.button,
         };
@@ -955,6 +1079,7 @@ impl<B: Backend> Popup<B> {
             Action::RefreshAddition => {
                 if let (Some(team), Some((addition, status))) =
                     (&self.team, &mut self.addition_result)
+                    && status.is_some()
                     && let Some(token) = &addition.token
                     && let Ok(notice) = self
                         .backend
@@ -969,11 +1094,14 @@ impl<B: Backend> Popup<B> {
                 if self
                     .addition
                     .as_ref()
-                    .is_some_and(|addition| addition.failure.is_some())
+                    .is_some_and(|addition| addition.refused)
+                    && let Some(addition) = self.addition.take()
                 {
-                    self.addition = None;
                     if let Some(team) = &mut self.team {
-                        team.draft = SeatDraft::default();
+                        if addition.additions_applied {
+                            team.draft.additions.clear();
+                        }
+                        team.draft.recheck_rejection = true;
                     }
                     self.button = None;
                     self.read_panes(false);
@@ -1008,11 +1136,17 @@ impl<B: Backend> Popup<B> {
             Action::SelectRole => {
                 if let Some(pane) = self.panes.get(self.draft.focus) {
                     if let Some(team) = &mut self.team {
-                        self.message = team.toggle(pane);
+                        self.message =
+                            team.toggle(pane, self.panes.iter().find(|pane| pane.source));
                     } else if pane.source {
                         self.message = Some("herdr-picker-coordinator-local");
                     } else if pane.vacancy().is_some() {
-                        self.draft.cycle_by(&self.panes, true, 1);
+                        let count = self
+                            .draft
+                            .formation
+                            .as_ref()
+                            .map_or(1, |file| file.roles.len() - 1);
+                        self.draft.cycle(&self.panes, count);
                     } else {
                         self.message = pane.state.selection_help();
                     }
