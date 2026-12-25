@@ -1349,6 +1349,13 @@ mod tests {
             draft: SeatDraft::default(),
         };
         assert_eq!(team.toggle(&occupied, None), None);
+        assert_eq!(
+            team.toggle(&occupied, None),
+            Some("herdr-picker-seat-changed-help"),
+            "a promotion without the coordinator's window proof needs an explanation"
+        );
+        assert_eq!(team.mark(&occupied), None);
+        assert_eq!(team.toggle(&occupied, None), None);
         assert_eq!(team.toggle(&vacant, None), None);
 
         fn evidence(team: &mut TeamView<()>) -> &mut SeatEvidence {
@@ -1408,6 +1415,14 @@ mod tests {
             controls().action(KeyCode::Char(' '), &mut None),
             Action::SelectRole
         ));
+        let initial = Controls {
+            loading: pane_keys_blocked(&read, false),
+            ..controls()
+        };
+        assert!(
+            !matches!(initial.action(KeyCode::Char(' '), &mut None), Action::None),
+            "the initial read swallowed Space without an explanation"
+        );
         assert!(matches!(
             controls().action(KeyCode::Enter, &mut None),
             Action::None
