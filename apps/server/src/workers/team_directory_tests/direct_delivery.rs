@@ -433,6 +433,8 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
                     WORKER_OBSERVATIONS_CAPABILITY.into(),
                     WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
                     WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                    azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY.into(),
+                    azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
                 ],
             );
             transport.connections.subscribe("node", generation).unwrap()
@@ -587,6 +589,108 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
                 ..
             }
         ));
+
+        let run = RunId(target.into());
+        let authority = azami_storage::RebindAuthority::Owner("owner");
+        let (_, previous) = storage
+            .read_rebind_placement(&run, &authority, &member)
+            .await
+            .unwrap();
+        let session = "claude:tty:42:123:original";
+        storage
+            .rebind_member_with_delivery(
+                azami_storage::MemberRebind {
+                    run: &run,
+                    member: &member,
+                    previous_placement: &previous,
+                    destination: &SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: target.into(),
+                        session_id: session.into(),
+                        window_id: None,
+                    },
+                    binding_revision: "plain-claude",
+                    command_id: "plain-claude",
+                    occurred_at: 2,
+                },
+                authority,
+                azami_storage::RebindDelivery::Native,
+                async |_, _| Ok(((), Ok(Some("recipient-window".into())))),
+            )
+            .await
+            .unwrap();
+        let claude = || pane(target, session, "recipient-window");
+        report(generation, 5, snapshot(vec![claude()])).await;
+        let body = b"Refused before Claude input";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(run),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let written = storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", written.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+        let offer = next_for(&mut deliveries, &delivery).await;
+        assert!(!offer.retransmission);
+        assert_eq!(offer.expected_session_id, session);
+        assert_eq!(offer.message.body.as_bytes(), body);
+        assert!(offer.direct_offer_reference.is_some());
+
+        // Record observation loss before releasing the input offer's final refusal.
+        report(generation, 6, snapshot(vec![])).await;
+        transport.push_direct_node("node", None).await;
+        let evidence = async || {
+            azami_storage::test_fixtures::direct_input_evidence(storage, &delivery)
+                .await
+                .unwrap()
+                .0
+        };
+        assert_eq!(evidence().await, 1);
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: delivery.clone(),
+                    connection_generation: generation.into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::Unspecified.into(),
+                    reason: "The Worker could not identify the agent in the recipient's window."
+                        .into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            evidence().await,
+            2,
+            "a verified before-input refusal must resolve observation-only uncertainty",
+        );
+
+        report(generation, 7, snapshot(vec![claude()])).await;
+        let fresh = next_for(&mut deliveries, &delivery).await;
+        assert!(
+            !fresh.retransmission,
+            "the same Claude conversation needs an input offer"
+        );
+        assert_eq!(fresh.expected_session_id, session);
+        assert_eq!(fresh.message.body.as_bytes(), body);
     })
     .await;
 }
