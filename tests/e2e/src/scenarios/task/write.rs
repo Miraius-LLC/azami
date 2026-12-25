@@ -201,7 +201,7 @@ async fn reopened_target(member: &mut Member, old_target: &str, retained: bool) 
             let output = member.invoke(&["pane", "list"], None).await?;
             let rows = crate::world::departure::target_rows(&output)?;
             let process_label = format!(" ({})", member.provider_pid()?);
-            let row = rows.into_iter().find(|row| {
+            let row = rows.iter().find(|row| {
                 if retained {
                     row["target_id"] == old_target
                 } else {
