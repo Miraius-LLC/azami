@@ -55,6 +55,16 @@ impl EntryPreparation {
     }
 }
 
+fn read_preparation(pane: Option<&TargetId>) -> EntryPreparation {
+    #[cfg(windows)]
+    let _ = pane;
+    EntryPreparation {
+        #[cfg(unix)]
+        pane: pane.cloned(),
+        ..EntryPreparation::default()
+    }
+}
+
 pub(super) async fn prepare_seating(
     selector: &MemberArgs,
     intent: &[u8],
@@ -609,6 +619,7 @@ async fn execute_read(
     intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
     deadline: Instant,
+    pane: Option<&TargetId>,
 ) -> Result<WireResult, Failure> {
     let actors = prepared.scope.actors.clone();
     let targets = prepared.scope.target_ids.clone();
@@ -630,7 +641,15 @@ async fn execute_read(
             }
             match tokio::time::timeout_at(
                 deadline,
-                prepare(selector, intent, None, false, binding, deadline),
+                prepare_entry(
+                    selector,
+                    intent,
+                    None,
+                    false,
+                    binding,
+                    deadline,
+                    read_preparation(pane),
+                ),
             )
             .await
             {
@@ -1642,6 +1661,7 @@ pub(super) async fn dispatch_single_task(
                 },
                 binding,
                 deadline,
+                None,
             )
             .await
             .map_err(|failure| {
@@ -1831,7 +1851,7 @@ async fn read_message_from(
     };
     let actor = actor(&proof)?;
     let command = WireCommand::ReadMessage(Box::new(request.clone()));
-    let result = execute_read(proof, &actor, command, intent, binding, deadline).await;
+    let result = execute_read(proof, &actor, command, intent, binding, deadline, None).await;
     Ok((actor, result))
 }
 
@@ -1853,12 +1873,31 @@ pub(super) async fn contexts(
     intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<Option<PreparedContexts>, Failure> {
+    contexts_from(team, intent, binding, None).await
+}
+
+pub(super) async fn contexts_from(
+    team: Option<&str>,
+    intent: Intent<'_>,
+    binding: &mut Option<MemberConnectionBinding>,
+    pane: Option<&TargetId>,
+) -> Result<Option<PreparedContexts>, Failure> {
     let selector = MemberArgs {
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
     let deadline = deadline().await?;
-    let Some(prepared) = prepare(&selector, intent, None, false, binding, deadline).await? else {
+    let Some(prepared) = prepare_entry(
+        &selector,
+        intent,
+        None,
+        false,
+        binding,
+        deadline,
+        read_preparation(pane),
+    )
+    .await?
+    else {
         return Ok(None);
     };
     let actors = prepared
@@ -1924,6 +1963,7 @@ pub(super) async fn contexts(
         intent,
         binding,
         deadline,
+        pane,
     )
     .await?;
     let views = match (intent, result) {

@@ -95,6 +95,7 @@ pub struct MemberPlace<'a> {
 pub enum MemberActivity {
     Stale,
     Available(Activity),
+    NotReported,
     #[default]
     Unavailable,
 }
@@ -1338,11 +1339,21 @@ fn teams(
         canvas.panel(d, status.team_name.unwrap_or(status.run_id), &count)?;
         let state_x = d.x + d.w / 2;
         if d.h >= 4 {
+            let state = if status
+                .members
+                .iter()
+                .flatten()
+                .any(|member| matches!(member.activity, MemberActivity::NotReported))
+            {
+                "herdr-picker-team-state-unavailable"
+            } else {
+                "herdr-picker-state"
+            };
             canvas.line(d, d.y + 1, &t("herdr-picker-roles"), Ink::Muted)?;
             canvas.text(
                 state_x,
                 d.y + 1,
-                &t("herdr-picker-state"),
+                &shorten(canvas.display, &t(state), d.w / 2 - 2),
                 Ink::Muted,
                 Attribute::Reset,
             )?;
@@ -1353,20 +1364,22 @@ fn teams(
             .flatten()
             .map(|member| {
                 let state = match member.activity {
-                    MemberActivity::Stale => ("?", "herdr-picker-stale", Ink::Yellow),
-                    MemberActivity::Available(activity) => activity_badge(activity),
-                    _ => ("?", "herdr-picker-unavailable", Ink::Muted),
+                    MemberActivity::Stale => Some(("?", "herdr-picker-stale", Ink::Yellow)),
+                    MemberActivity::Available(activity) => Some(activity_badge(activity)),
+                    MemberActivity::Unavailable => {
+                        Some(("?", "herdr-picker-unavailable", Ink::Muted))
+                    }
+                    MemberActivity::NotReported => None,
                 };
                 (role_label(member.role_id, member.is_coordinator), state)
             })
             .chain(status.vacant_roles.iter().map(|role| {
                 (
                     (role.clone(), Ink::Muted),
-                    ("○", "herdr-picker-vacant", Ink::Green),
+                    Some(("○", "herdr-picker-vacant", Ink::Green)),
                 )
             }));
-        for (i, ((role, ink), (marker, state, state_ink))) in
-            roles.take(usize::from(d.h.saturating_sub(3))).enumerate()
+        for (i, ((role, ink), state)) in roles.take(usize::from(d.h.saturating_sub(3))).enumerate()
         {
             let y = d.y + 2 + i as u16;
             canvas.text(
@@ -1376,17 +1389,19 @@ fn teams(
                 ink,
                 Attribute::Bold,
             )?;
-            canvas.text(
-                state_x,
-                y,
-                &shorten(
-                    canvas.display,
-                    &format!("{marker} {}", t(state)),
-                    d.w / 2 - 2,
-                ),
-                state_ink,
-                Attribute::Reset,
-            )?;
+            if let Some((marker, state, state_ink)) = state {
+                canvas.text(
+                    state_x,
+                    y,
+                    &shorten(
+                        canvas.display,
+                        &format!("{marker} {}", t(state)),
+                        d.w / 2 - 2,
+                    ),
+                    state_ink,
+                    Attribute::Reset,
+                )?;
+            }
         }
     }
     Ok(())

@@ -331,7 +331,7 @@ async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()>
     visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
 }
 
-async fn screen(host: &Session, pane: &str) -> Result<String> {
+pub(super) async fn screen(host: &Session, pane: &str) -> Result<String> {
     let output = host
         .output(&["pane", "read", pane, "--source", "visible"])
         .await?;
