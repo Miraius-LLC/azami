@@ -1340,7 +1340,6 @@ cli-error-result-seat-binding-changed =
     未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
     履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
 
-cli-error-codex-owned-launch-required = 専用ペインで azami agent create codex を起動し、配席画面でそのペインを選んでください。
 
 cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、{ -node-registration-command } で登録してください。
 

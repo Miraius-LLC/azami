@@ -54,9 +54,6 @@ pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
     authorization: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    owned_codex_active: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    test_stock_cutover: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     seating_pause: Mutex<Option<SeatingPause>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
@@ -84,7 +81,6 @@ pub struct WorkerConnections {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SeatingBindingRejection {
     IdentityPending,
-    StockCodex,
     NoUsableSeat,
     ObservationStale,
     SelectionChanged,
@@ -98,7 +94,6 @@ impl SeatingBindingRejection {
                 "azami.v1.SeatingIssue",
                 &identity_pending_issue(),
             )),
-            Self::StockCodex => super::stock_codex_rejected(),
             Self::NoUsableSeat => ConnectError::failed_precondition("target_seat_unavailable"),
             Self::ObservationStale => ConnectError::failed_precondition("target_observation_stale"),
             Self::SelectionChanged => ConnectError::failed_precondition("target_selection_changed"),
@@ -398,9 +393,6 @@ impl WorkerConnections {
         Self {
             create_observations: Arc::default(),
             authorization: Mutex::default(),
-            owned_codex_active: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
-            test_stock_cutover: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             seating_pause: Mutex::default(),
             nodes: Mutex::default(),
@@ -481,51 +473,14 @@ impl WorkerConnections {
         node_id: &str,
         generation: &str,
         resources: WorkerResources,
-        mut capabilities: Vec<String>,
+        capabilities: Vec<String>,
     ) {
-        if capabilities
-            .iter()
-            .any(|c| c == WORKER_OWNED_OBSERVATIONS_CAPABILITY)
-        {
-            capabilities.push(azami_protocol::WORKER_OWNED_CODEX_CAPABILITY.into());
-        }
         self.connect_generation(node_id, generation, None, resources, capabilities);
     }
 
-    pub(super) fn stock_codex_retired(&self) -> bool {
-        self.owned_codex_active.load(Ordering::Acquire)
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_stock_cutover(&self, already_active: bool) {
-        self.test_stock_cutover.store(true, Ordering::Release);
-        self.owned_codex_active
-            .store(already_active, Ordering::Release);
-        if already_active {
-            for node in self.nodes().values_mut() {
-                node.projection.retire_stock_codex();
-            }
-        }
-    }
-
-    fn stock_cutover_qualified(&self) -> bool {
-        // Stage B and the coordinator migration must qualify before cutover.
-        #[cfg(test)]
-        {
-            self.test_stock_cutover.load(Ordering::Acquire)
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
-    }
-
-    // Called under the Worker admission lock shared with generation publication.
-    pub(super) fn negotiate_owned_codex(
-        &self,
+    pub(super) fn validate_worker_capabilities(
         capabilities: &[String],
     ) -> Result<(), ConnectError> {
-        use std::sync::atomic::Ordering;
         let has = |capability: &str| capabilities.iter().any(|value| value == capability);
         let generation_only = has(azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY);
         if generation_only
@@ -538,54 +493,6 @@ impl WorkerConnections {
                 "worker_generation_only_conflict",
             ));
         }
-        if generation_only || !self.stock_cutover_qualified() {
-            return Ok(());
-        }
-        let active = self.stock_codex_retired();
-        if !has(azami_protocol::WORKER_OWNED_CODEX_CAPABILITY) {
-            return if active {
-                Err(ConnectError::failed_precondition(
-                    azami_protocol::WORKER_OWNED_CODEX_UPGRADE_REQUIRED,
-                ))
-            } else {
-                Ok(())
-            };
-        }
-        if active {
-            return Ok(());
-        }
-        let now = Instant::now();
-        let mut blocked = false;
-        let mut nodes = self.nodes();
-        for node in nodes.values_mut() {
-            let Some(connection) = &node.connection else {
-                continue;
-            };
-            if connection.generation_only()
-                || connection
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY)
-            {
-                continue;
-            }
-            // A disconnect pending on the Node gate has not been fenced yet.
-            if connection.disconnect_pending || *connection.deadline.borrow() > now {
-                blocked = true;
-            } else {
-                let generation = connection.generation.clone();
-                node.disconnect(&generation);
-            }
-        }
-        if blocked {
-            return Err(ConnectError::failed_precondition(
-                azami_protocol::WORKER_OWNED_CODEX_ACTIVATION_BLOCKED,
-            ));
-        }
-        for node in nodes.values_mut() {
-            node.projection.retire_stock_codex();
-        }
-        self.owned_codex_active.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -604,9 +511,6 @@ impl WorkerConnections {
             last_lease_deadline: None,
         });
         node.projection.reconnect(generation);
-        if self.stock_codex_retired() {
-            node.projection.retire_stock_codex();
-        }
         node.connection = Some(Connection {
             disconnect_pending: false,
             generation: generation.to_owned(),
@@ -1185,11 +1089,6 @@ impl WorkerConnections {
         if destination.awaiting_session() {
             return Err(DeliveryDeferralReason::AwaitingFirstTurn);
         }
-        if self.stock_codex_retired()
-            && azami_storage::is_stock_codex_session(&destination.session_id)
-        {
-            return Err(DeliveryDeferralReason::NoEligibleNativeRoute);
-        }
         let nodes = self.nodes();
         let now = Instant::now();
         let node = nodes
@@ -1616,9 +1515,6 @@ impl WorkerConnections {
             else {
                 return unavailable("session_mismatch");
             };
-            if self.stock_codex_retired() && session.is_stock_codex() {
-                return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
-            }
             session.activity.clone()
         };
         let now = Instant::now();
@@ -1717,11 +1613,6 @@ impl WorkerConnections {
                         ..Default::default()
                     });
                 }
-                let stock_codex = self.stock_codex_retired()
-                    && observation
-                        .session
-                        .as_ref()
-                        .is_some_and(SessionObservation::is_stock_codex);
                 Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
@@ -1735,7 +1626,6 @@ impl WorkerConnections {
                         session: observation
                             .session
                             .as_ref()
-                            .filter(|_| !stock_codex)
                             .map(|session| ObservedSession {
                                 session_id: session.session_id.clone(),
                                 agent_runtime_id: session.agent_runtime_id.clone(),
@@ -1747,14 +1637,11 @@ impl WorkerConnections {
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current
-                        && observation.can_seat_or_deliver(self.stock_codex_retired()))
-                    .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current
-                        && !stock_codex
-                        && !observation.can_seat_or_deliver(self.stock_codex_retired()))
-                    .then(identity_pending_issue)
-                    .into(),
+                    binding_revision: (current && observation.can_seat_or_deliver())
+                        .then(|| pane.revision.opaque_token()),
+                    seating_issue: (current && !observation.can_seat_or_deliver())
+                        .then(identity_pending_issue)
+                        .into(),
                     ..Default::default()
                 })
             }));
@@ -1801,11 +1688,6 @@ impl WorkerConnections {
             if binding.window_id.is_some() && !binding.awaiting_session() {
                 return Err(SeatingBindingRejection::SelectionChanged);
             }
-            if self.stock_codex_retired()
-                && azami_storage::is_stock_codex_session(&binding.session_id)
-            {
-                return Err(SeatingBindingRejection::StockCodex);
-            }
             let node = nodes
                 .get(&binding.node_id)
                 .ok_or(SeatingBindingRejection::NoUsableSeat)?;
@@ -1824,21 +1706,7 @@ impl WorkerConnections {
                         return Err(SeatingBindingRejection::SelectionChanged);
                     }
                 }
-                PaneView::Current(pane)
-                    if self.stock_codex_retired()
-                        && pane
-                            .observation
-                            .session
-                            .as_ref()
-                            .is_some_and(SessionObservation::is_stock_codex) =>
-                {
-                    return Err(SeatingBindingRejection::StockCodex);
-                }
-                PaneView::Current(pane)
-                    if !pane
-                        .observation
-                        .can_seat_or_deliver(self.stock_codex_retired()) =>
-                {
+                PaneView::Current(pane) if !pane.observation.can_seat_or_deliver() => {
                     return Err(SeatingBindingRejection::IdentityPending);
                 }
                 PaneView::Current(_)
@@ -1989,7 +1857,7 @@ impl WorkerConnections {
                                     observed.window_id.as_ref() == Some(window)
                                 }))
                                 && observed.owned_codex().is_none()
-                                && !observed.can_seat_or_deliver(self.stock_codex_retired()))
+                                && !observed.can_seat_or_deliver())
                     })
             }) == Some(true);
         if old == replacement || !source_ended {
@@ -2030,7 +1898,7 @@ impl WorkerConnections {
                     let stock_recovery = ExternalSession::classify(&new.session_id)
                         .is_owned_codex()
                         && azami_storage::is_stock_codex_session(&old.session_id)
-                        && (self.stock_codex_retired() || (native.is_none() && owned.is_none()));
+                        && (native.is_none() && owned.is_none());
                     (stock_recovery || native.is_some() || owned.is_some())
                         && native != Some(old.session_id.as_str())
                         && owned.as_deref() != Some(old.session_id.as_str())
@@ -2201,7 +2069,7 @@ impl WorkerConnections {
         }) && observation.window_id == binding.window_id
             && observation.owned_codex().map_or_else(
                 || {
-                    observation.can_seat_or_deliver(self.stock_codex_retired())
+                    observation.can_seat_or_deliver()
                         && observation
                             .session
                             .as_ref()
@@ -2238,12 +2106,7 @@ impl WorkerConnections {
         let owned_observations = connection
             .capabilities
             .iter()
-            .any(|capability| capability == WORKER_OWNED_OBSERVATIONS_CAPABILITY)
-            && (!self.stock_codex_retired()
-                || connection
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY));
+            .any(|capability| capability == WORKER_OWNED_OBSERVATIONS_CAPABILITY);
         let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
         if request.native_window_closed && !matches!(request.report, Some(Report::PaneRemovedId(_)))
@@ -4135,11 +3998,7 @@ mod tests {
                 })),
             );
             assert!(pane.observation.session.is_none());
-            assert!(
-                !pane
-                    .observation
-                    .can_seat_or_deliver(connections.stock_codex_retired())
-            );
+            assert!(!pane.observation.can_seat_or_deliver());
             assert!(
                 projection
                     .current_binding_revision("node", "pane", &session_id)

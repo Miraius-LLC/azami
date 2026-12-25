@@ -9,7 +9,7 @@ use futures_util::StreamExt as _;
 
 mod cancellation_notice_replay;
 mod capacity;
-mod owned_cutover;
+mod owned_observation_handshake;
 mod owned_seating;
 mod unreadable_team;
 
@@ -1299,27 +1299,19 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         5,
         Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
     );
-    for retired in [false, true] {
-        if retired {
-            connections.test_stock_cutover(true);
-        }
-        let response = read(None, "fixture-operator")
-            .await
-            .error_for_status()
-            .unwrap();
-        let ready: ReadPickerViewResponse =
-            connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-        let stock = ready
-            .panes
-            .iter()
-            .find(|entry| entry.pane.pane_id == "unbound")
-            .unwrap();
-        assert_eq!(stock.binding_revision.is_none(), retired);
-        assert_eq!(stock.pane.session.as_option().is_none(), retired);
-        if !retired {
-            assert_eq!(stock.pane.session.session_id, "codex-session");
-        }
-    }
+    let response = read(None, "fixture-operator")
+        .await
+        .error_for_status()
+        .unwrap();
+    let ready: ReadPickerViewResponse =
+        connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let stock = ready
+        .panes
+        .iter()
+        .find(|entry| entry.pane.pane_id == "unbound")
+        .unwrap();
+    assert!(stock.binding_revision.is_some());
+    assert_eq!(stock.pane.session.session_id, "codex-session");
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
@@ -1333,7 +1325,6 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
-            azami_protocol::WORKER_OWNED_CODEX_CAPABILITY,
             azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY,
             azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY,
             PICKER_VIEW_CAPABILITY,

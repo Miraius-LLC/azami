@@ -47,7 +47,6 @@ async fn contract(url: &str) {
     verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::Replacement).await;
     verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForOwner).await;
     verify_saved_stock_placement(&storage).await;
-    verify_stock_execute_loses_its_prepared_scope(&storage).await;
     verify_owned_message_commit_order(&storage, false).await;
     verify_owned_message_commit_order(&storage, true).await;
     verify_owned_coordinator_authority(&storage).await;
@@ -533,136 +532,6 @@ async fn verify_owned_message_commit_order(storage: &Arc<Storage>, write_first: 
     );
 }
 
-async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
-    let token = "stock-prepare-fixture-worker";
-    let credential = super::super::super::digest(token);
-    let (lifecycle, binding, _) = named_team_fixture_with_session(
-        storage,
-        true,
-        "legacy-native-id",
-        "stock-prepare",
-        credential,
-    )
-    .await;
-    let transport = WorkerTransport::new(
-        Arc::clone(storage),
-        Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
-    );
-    transport.connections.test_stock_cutover(true);
-    connect(&transport, &binding.node_id, GENERATION);
-    let _subscription = transport
-        .connections
-        .subscribe(&binding.node_id, GENERATION)
-        .unwrap();
-    let ctx = fixture_context(token);
-    let observation = |sequence, runtime: Option<&str>| {
-        snapshot(
-            GENERATION,
-            sequence,
-            vec![ObservedPane {
-                pane_id: binding.pane_id.clone(),
-                session: ObservedSession {
-                    session_id: binding.session_id.clone(),
-                    agent_runtime_id: runtime.map(str::to_owned),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            }],
-        )
-    };
-    observe(&transport, &ctx, observation(1, None)).await;
-    let team = RunId("run:stock-prepare-review".into());
-    let assigned = TaskId("task:stock-prepare-assigned".into());
-    lifecycle
-        .create_task(
-            &RunCommand {
-                run: &team,
-                command_id: "stock-prepare-assigned",
-                occurred_at: 2,
-            },
-            &RunPrincipal::Member {
-                placement_event: None,
-                run: team.clone(),
-                member: MemberId("another".into()),
-                role: RoleId("lead".into()),
-                binding: SeatBinding {
-                    pane_id: "third".into(),
-                    session_id: "third".into(),
-                    ..binding.clone()
-                },
-            },
-            Task {
-                id: assigned.clone(),
-                member: MemberId("actor".into()),
-                summary: "Only the current Member may read this Task".into(),
-                touching: vec![],
-                acceptance: vec!["Verify the prepared scope".into()],
-            },
-        )
-        .await
-        .unwrap();
-
-    let request = || {
-        WireCommand::ListTasks(Box::new(ReadInboxRequest {
-            run_id: team.0.clone(),
-            open_only: true,
-            ..Default::default()
-        }))
-    };
-    let prepare = async || {
-        let scope = Intent::TaskList {
-            open_only: true,
-            cursor: None,
-        };
-        let ready = transport
-            .prepare_formation_scope(
-                &ctx,
-                PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(scope.route() as u8).into(),
-                    team_id: team.0.clone(),
-                    pane_id: binding.pane_id.clone(),
-                    session_id: binding.session_id.clone(),
-                    payload_digest: scope.payload_digest().to_vec(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        let proof = ready.headers[FORMATION_PREPARATION_HEADER]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let entry = transport
-            .formation_preparations
-            .lock()
-            .unwrap()
-            .inspect(&proof, Instant::now())
-            .unwrap();
-        (entry, proof)
-    };
-    let (entry, proof) = prepare().await;
-    let response = transport
-        .execute_prepared_read(request(), entry, &proof)
-        .await
-        .unwrap();
-    let Some(WireResult::TaskList(inboxes)) = response.body.result else {
-        panic!("the original scope must list the assigned Task");
-    };
-    assert_eq!(inboxes.contexts[0].entries[0].assignment_id, assigned.0);
-    let (entry, proof) = prepare().await;
-    observe(&transport, &ctx, observation(2, Some("codex"))).await;
-    let refused = transport
-        .execute_prepared_read(request(), entry, &proof)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, connectrpc::ErrorCode::PermissionDenied);
-    assert!(!String::from_utf8_lossy(&refused.to_json()).contains(&assigned.0));
-}
-
 async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     const STOCK: &str = r#"["herdr:codex","codex","existing-thread"]"#;
     const TOKEN: &str = "stored-stock-codex-worker";
@@ -719,50 +588,8 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     };
     assert!(
         prepare_stock().await.is_ok(),
-        "stock is still usable before cutover"
+        "a saved stock seat can still prepare"
     );
-    transport.connections.test_stock_cutover(true);
-    let refusal = prepare_stock().await.unwrap_err();
-    assert_eq!(
-        refusal.message.as_deref(),
-        Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
-    );
-
-    let credential_request =
-        azami_protocol::azami::v1::MemberCredentialBindingOwnedView::from_owned(
-            &azami_protocol::azami::v1::MemberCredentialBinding {
-                run_id: team.0.clone(),
-                member_id: "actor".into(),
-                pane_id: binding.pane_id.clone(),
-                session_id: binding.session_id.clone(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let issued = transport
-        .prepare_member_credential(
-            ctx.clone(),
-            ServiceRequest::from_parts(credential_request.view(), credential_request.bytes()),
-        )
-        .await;
-    let Err(refusal) = issued else {
-        panic!("prepared a legacy credential for stock Codex")
-    };
-    assert_eq!(
-        refusal.message.as_deref(),
-        Some(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED)
-    );
-    assert!(matches!(
-        transport.connections.reserve_task_offer(&binding, None),
-        Err(azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute),
-    ));
-    assert!(
-        transport
-            .connections
-            .check_seating_bindings(&[(binding.clone(), "old picker revision".into())])
-            .is_err()
-    );
-
     let ordinary = SeatBinding {
         pane_id: "third".into(),
         session_id: "third".into(),
@@ -840,9 +667,8 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     )
     .await;
 
-    seed_retired_deliveries(storage, &lifecycle, &team, &binding, &transport, &ctx).await;
-    // Before rebind retires the original Delivery, the stock policy alone
-    // must reject this old-form Receipt without input admission.
+    seed_retired_deliveries(storage, &lifecycle, &team, &binding).await;
+    // Reject an old-form Receipt without input admission even before the seat moves.
     verify_retired_receipts(storage, &transport, &team, &ctx, false).await;
     let coordinator = SeatBinding {
         pane_id: "third".into(),
@@ -1025,8 +851,6 @@ async fn seed_retired_deliveries(
     lifecycle: &RunLifecycle,
     team: &RunId,
     binding: &SeatBinding,
-    transport: &WorkerTransport,
-    ctx: &RequestContext,
 ) {
     use azami_application::DeliveryCommand;
     use azami_formation::{
@@ -1067,31 +891,6 @@ async fn seed_retired_deliveries(
             .await
             .unwrap();
         let delivery = DeliveryId(format!("delivery:{command_id}"));
-        let wire_bind = azami_protocol::azami::v1::BindDeliverySessionRequestOwnedView::from_owned(
-            &azami_protocol::azami::v1::BindDeliverySessionRequest {
-                connection_generation: GENERATION.into(),
-                delivery_id: delivery.0.clone(),
-                command_id: format!("{command_id}-new-bind"),
-                session_id: binding.session_id.clone(),
-                native_session_id: Some("existing-thread".into()),
-                token_digest: vec![17; 32],
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let result = transport
-            .bind_delivery_session(
-                ctx.clone(),
-                ServiceRequest::from_parts(wire_bind.view(), wire_bind.bytes()),
-            )
-            .await;
-        let Err(refusal) = result else {
-            panic!("bound retired stock Codex input")
-        };
-        assert_eq!(
-            refusal.message.as_deref(),
-            Some("delivery_receipt_evidence_invalid")
-        );
         let evidence = DeliveryHookEvidence {
             session_id: binding.session_id.clone(),
             token_digest: Sha256::digest(reference).into(),

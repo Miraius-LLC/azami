@@ -422,8 +422,6 @@ async fn run_connection_inner(
 enum ConnectionEvent {
     #[serde(rename = "worker_connection_lost")]
     Lost { reason: &'static str },
-    #[serde(rename = "worker_owned_codex_activation_blocked")]
-    OwnedCodexActivationBlocked { guidance: &'static str },
     #[serde(rename = "worker_reconnect_attempt")]
     Attempt { attempt: u64, backoff_ms: u128 },
     #[serde(rename = "worker_reconnected")]
@@ -440,9 +438,7 @@ fn log_connection_event(event: ConnectionEvent) {
     }
 
     let priority = match event {
-        ConnectionEvent::Lost { .. } | ConnectionEvent::OwnedCodexActivationBlocked { .. } => {
-            Priority::Cause
-        }
+        ConnectionEvent::Lost { .. } => Priority::Cause,
         ConnectionEvent::Recovered { .. } => Priority::Important,
         ConnectionEvent::Attempt { .. } => Priority::Routine,
     };
@@ -490,7 +486,6 @@ async fn run_connections(
     tokio::pin!(shutdown);
     let mut connected_once = false;
     let mut initial_wait_notified = false;
-    let mut activation_blocked = false;
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
@@ -575,16 +570,6 @@ async fn run_connections(
                 }
             } => result,
         };
-        let waiting_for_legacy_workers = matches!(
-            connected,
-            Err(ClientError::WorkerOwnedCodexActivationBlocked)
-        );
-        if waiting_for_legacy_workers && !activation_blocked {
-            log_connection_event(ConnectionEvent::OwnedCodexActivationBlocked {
-                guidance: "Stop the older Workers connected to this Server. This Worker will retry automatically.",
-            });
-        }
-        activation_blocked = waiting_for_legacy_workers;
         let failure = match connected {
             Ok((worker, subscription)) => {
                 regular_retry = None;
@@ -1794,7 +1779,6 @@ pub fn transient_worker_connection_failure(failure: ClientError) -> bool {
         | ClientError::WaitPreparationDeadlineExceeded(_)
         | ClientError::LedgerReaderUnavailable
         | ClientError::LedgerReaderDeadlineExceeded
-        | ClientError::WorkerOwnedCodexActivationBlocked
         | ClientError::MemberBinding(
             Binding::ObservationUnavailable(_)
             | Binding::PreparationTimedOut

@@ -9,7 +9,6 @@ fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
         ClientError::DeadlineExceeded,
         ClientError::LedgerReaderUnavailable,
         ClientError::LedgerReaderDeadlineExceeded,
-        ClientError::WorkerOwnedCodexActivationBlocked,
         ClientError::MemberBinding(Binding::ObservationUnavailable(None)),
         ClientError::MemberBinding(Binding::PreparationTimedOut),
         ClientError::MemberBinding(Binding::ExchangeTimedOut),

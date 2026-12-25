@@ -21,13 +21,6 @@ pub struct SessionObservation {
     pub foreground_launch: Option<String>,
 }
 
-impl SessionObservation {
-    pub(crate) fn is_stock_codex(&self) -> bool {
-        self.agent_runtime_id.as_deref() == Some("codex")
-            || azami_storage::is_stock_codex_session(&self.session_id)
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub target_kind: ObservedTargetKind,
@@ -68,10 +61,10 @@ impl PaneObservation {
             .filter(|launch| launch.provider == OwnedProvider::Codex)
     }
 
-    pub(crate) fn can_seat_or_deliver(&self, stock_codex_retired: bool) -> bool {
-        self.session.as_ref().is_some_and(|session| {
-            !session.continuity_only && (!stock_codex_retired || !session.is_stock_codex())
-        })
+    pub(crate) fn can_seat_or_deliver(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| !session.continuity_only)
     }
 
     fn is_independent_launch(&self) -> bool {
@@ -194,7 +187,6 @@ pub struct ObservationProjection {
     node_id: String,
     generation: String,
     active: bool,
-    stock_codex_retired: bool,
     current: bool,
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
@@ -212,7 +204,6 @@ impl ObservationProjection {
             node_id: node_id.to_owned(),
             generation: generation.to_owned(),
             active: true,
-            stock_codex_retired: false,
             current: false,
             last: None,
             panes: HashMap::new(),
@@ -222,10 +213,6 @@ impl ObservationProjection {
             native_loss_retries: HashSet::new(),
             foreground_history: VecDeque::new(),
         }
-    }
-
-    pub(crate) fn retire_stock_codex(&mut self) {
-        self.stock_codex_retired = true;
     }
 
     /// Install a newly issued generation for this Node after authentication.
@@ -388,7 +375,7 @@ impl ObservationProjection {
     pub(crate) fn input_observation_pending(&self, pane_id: &str) -> bool {
         !matches!(self.pane(pane_id), PaneView::Current(pane)
             if pane.observation.owned_launch.is_some()
-                || pane.observation.can_seat_or_deliver(self.stock_codex_retired))
+                || pane.observation.can_seat_or_deliver())
     }
 
     /// Whether the current layout positively identifies a different Task destination.
@@ -415,7 +402,7 @@ impl ObservationProjection {
         if let Some(launch) = observation.owned_codex() {
             return different_pane || launch.session() != destination.session_id;
         }
-        observation.can_seat_or_deliver(self.stock_codex_retired)
+        observation.can_seat_or_deliver()
             && observation.session.as_ref().is_some_and(|session| {
                 different_pane || session.session_id != destination.session_id
             })
@@ -433,10 +420,11 @@ impl ObservationProjection {
         }
         match self.pane(pane_id) {
             PaneView::Current(pane)
-                if pane.observation.session.as_ref().is_some_and(|session| {
-                    session.session_id == session_id
-                        && (!self.stock_codex_retired || !session.is_stock_codex())
-                }) =>
+                if pane
+                    .observation
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.session_id == session_id) =>
             {
                 Some(&pane.revision)
             }
@@ -472,7 +460,7 @@ impl ObservationProjection {
             return None;
         };
         pane.observation
-            .can_seat_or_deliver(self.stock_codex_retired)
+            .can_seat_or_deliver()
             .then(|| self.current_binding_revision(node_id, pane_id, session_id))
             .flatten()
     }
@@ -625,7 +613,7 @@ impl ObservationProjection {
             }
             if let Some(launch) = pane.foreground_launch()
                 && let Some(session) = pane.session_id()
-                && pane.can_seat_or_deliver(self.stock_codex_retired)
+                && pane.can_seat_or_deliver()
             {
                 let entry = (
                     SeatBinding {

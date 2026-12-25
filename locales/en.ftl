@@ -1340,7 +1340,6 @@ cli-error-result-seat-binding-changed =
     If you confirm it is absent, run { $retry } with the original Result body on standard input.
     If you cannot confirm the outcome from history, ask the coordinator to check Command ID { $command } before resubmitting.
 
-cli-error-codex-owned-launch-required = Start Codex with azami agent create codex in a dedicated pane and select that pane in the picker.
 
 cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run { -node-registration-command } to enroll.
 

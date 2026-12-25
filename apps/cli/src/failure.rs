@@ -1441,9 +1441,6 @@ fn input_lease_remaining_seconds(deadline: i64, now: SystemTime) -> Option<u64> 
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
-    if error.code() == "codex_owned_launch_required" {
-        return "azami agent create codex --help";
-    }
     match action {
         RecoveryAction::InspectConfiguration
         | RecoveryAction::RestoreEnrollment
