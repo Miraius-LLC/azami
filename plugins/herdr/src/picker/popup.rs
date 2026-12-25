@@ -19,6 +19,10 @@ use super::{
 };
 use crate::HerdrWorkerHost;
 
+fn pane_keys_blocked<T>(read: &Option<Updates<T>>, refresh: bool) -> bool {
+    read.is_some() && !refresh
+}
+
 const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
 
 type Draft = super::draft::Draft<Formation>;
@@ -105,6 +109,7 @@ struct Popup<B: Backend> {
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
     pane_load: Option<Updates<Update<B::Enrolled, B::Team>>>,
+    background_updates: Option<Vec<Update<B::Enrolled, B::Team>>>,
     pane_data: PaneData,
     pane_refresh_interrupted: bool,
     team_load: Option<Pending<TeamPage>>,
@@ -150,6 +155,7 @@ impl<B: Backend> Popup<B> {
             message: None,
             pane_message: None,
             pane_load: None,
+            background_updates: None,
             pane_data: PaneData::default(),
             pane_refresh_interrupted: false,
             team_load: None,
@@ -175,6 +181,7 @@ impl<B: Backend> Popup<B> {
 
     fn read_panes(&mut self, refresh: bool) {
         self.pane_refresh_interrupted = false;
+        self.background_updates = refresh.then(Vec::new);
         if !refresh {
             self.pane_message = Some("herdr-picker-loading");
             self.pane_data = PaneData::default();
@@ -209,7 +216,7 @@ impl<B: Backend> Popup<B> {
     // Herdr can publish the conversation before the Worker publishes the
     // corresponding selectable observation. Revisit waiting rows while open.
     fn refresh_pending(&mut self) {
-        if !self.loading()
+        if self.pane_load.is_none()
             && self.tab == Tab::Picker
             && self.review.is_none()
             && self.addition.is_none()
@@ -228,10 +235,38 @@ impl<B: Backend> Popup<B> {
     }
 
     fn loading(&self) -> bool {
-        self.pane_load.is_some()
+        pane_keys_blocked(&self.pane_load, self.background_updates.is_some())
     }
 
     fn update_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
+        // Keep the last complete view available until the background read finishes.
+        if let Some(updates) = &mut self.background_updates {
+            if let Update::Finished(message) = update {
+                let updates = self.background_updates.take().unwrap_or_default();
+                if self.edit.is_none()
+                    && self.review.is_none()
+                    && self.addition.is_none()
+                    && self.outcome.is_none()
+                    && self.closure.is_none()
+                    && self.addition_result.is_none()
+                    && message.is_none()
+                {
+                    for update in updates {
+                        self.apply_panes(update);
+                    }
+                }
+                self.apply_panes(Update::Finished(message));
+                self.refresh_displayed_panes();
+            } else {
+                updates.push(update);
+            }
+            return;
+        }
+        self.apply_panes(update);
+        self.refresh_displayed_panes();
+    }
+
+    fn apply_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
         match update {
             Update::Window(window) => self.source_window = Some(window),
             Update::Windows(windows, verified) => {
@@ -243,7 +278,9 @@ impl<B: Backend> Popup<B> {
             Update::Seats(seats) => {
                 self.seats = seats;
                 self.team_index = self.team_index.min(self.seats.len().saturating_sub(1));
-                return;
+                if self.seats.is_empty() {
+                    self.team = None;
+                }
             }
             Update::Team(team) => {
                 let choices = self
@@ -262,7 +299,6 @@ impl<B: Backend> Popup<B> {
                     B::set_revision(&mut team.value.token, revision);
                     team.value.can_add = team.is_coordinator;
                 }
-                return;
             }
             Update::Finished(message) => {
                 self.pane_load = None;
@@ -276,7 +312,6 @@ impl<B: Backend> Popup<B> {
                 });
             }
         }
-        self.refresh_displayed_panes();
     }
 
     fn refresh_displayed_panes(&mut self) {
@@ -329,7 +364,13 @@ impl<B: Backend> Popup<B> {
         };
         match self
             .backend
-            .confirm(&team.token, &addition.token, addition.attempted)
+            .confirm(
+                &team.token,
+                &addition.token,
+                AdditionAction::Submit {
+                    attempted: addition.attempted,
+                },
+            )
             .await
         {
             Ok(notice) => {
@@ -618,6 +659,21 @@ impl<B: Backend> Popup<B> {
         }
     }
 
+    fn explain_addition(&mut self) {
+        self.message = self
+            .panes
+            .get(self.draft.focus)
+            .and_then(|pane| pane.state.selection_help())
+            .or(self.pane_message)
+            .or(Some(
+                if self.team.as_ref().is_some_and(|team| team.can_add) {
+                    "herdr-picker-add-select"
+                } else {
+                    "herdr-picker-add-unavailable"
+                },
+            ));
+    }
+
     async fn key(&mut self, key: KeyCode) -> bool {
         self.message = None;
         let panel = if let Some(closure) = &self.closure {
@@ -667,7 +723,7 @@ impl<B: Backend> Popup<B> {
             Action::Switch(tab) => {
                 self.closure = None;
                 if self.pane_load.take().is_some() {
-                    self.pane_refresh_interrupted = true;
+                    self.pane_refresh_interrupted = self.background_updates.take().is_none();
                 }
                 self.tab = tab;
                 if tab == Tab::Picker && self.pane_refresh_interrupted {
@@ -720,6 +776,7 @@ impl<B: Backend> Popup<B> {
                             .zip(self.panes.get(self.draft.focus))
                             .is_some_and(|(team, pane)| team.can_name_role(pane))
                         {
+                            self.explain_addition();
                             return true;
                         }
                         String::new()
@@ -749,7 +806,7 @@ impl<B: Backend> Popup<B> {
                     (&self.team, &mut self.addition_result)
                     && let Ok(notice) = self
                         .backend
-                        .confirm(&team.token, &addition.token, false)
+                        .confirm(&team.token, &addition.token, AdditionAction::RefreshNotice)
                         .await
                 {
                     *status = notice;
@@ -785,6 +842,13 @@ impl<B: Backend> Popup<B> {
                         field: Edit::NewRole,
                         value: String::new(),
                     });
+                } else if !self
+                    .team
+                    .as_ref()
+                    .zip(self.panes.get(self.draft.focus))
+                    .is_some_and(|(team, pane)| team.can_add && pane.binding.is_some())
+                {
+                    self.explain_addition();
                 }
             }
             Action::CycleRole(forward) => {
@@ -808,6 +872,9 @@ impl<B: Backend> Popup<B> {
             Action::ReviewAddition => {
                 self.review_scroll = 0;
                 self.addition = self.review_addition();
+                if self.addition.is_none() {
+                    self.explain_addition();
+                }
             }
             Action::MoveTeam(forward) => self.teams.move_focus(forward),
             Action::ReadTeam => self.read_team().await,
@@ -916,3 +983,38 @@ pub async fn run<B: Backend>(
 
 mod screen;
 use screen::Session;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pending_window_read_does_not_swallow_role_keys() {
+        let (_release, held) = tokio::sync::oneshot::channel::<()>();
+        let mut read = Some(Updates::start(|updates| async move {
+            updates.send(PaneState::Pending).unwrap();
+            let _ = held.await;
+        }));
+        assert!(read.as_mut().unwrap().next().await == PaneState::Pending);
+        let controls = || Controls {
+            tab: Tab::Picker,
+            panel: Panel::Windows,
+            loading: pane_keys_blocked(&read, true),
+            seated: true,
+            multiple_seats: false,
+            dismissible: false,
+        };
+        assert!(matches!(
+            controls().action(KeyCode::Char('n'), &mut None),
+            Action::Edit(Edit::NewRole)
+        ));
+        assert!(matches!(
+            controls().action(KeyCode::Char(' '), &mut None),
+            Action::SelectRole
+        ));
+        assert!(matches!(
+            controls().action(KeyCode::Enter, &mut None),
+            Action::ReviewAddition
+        ));
+    }
+}

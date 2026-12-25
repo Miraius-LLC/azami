@@ -124,10 +124,6 @@ impl Enrolled {
         .await
     }
 
-    pub(super) fn is_source(&self, binding: &super::Binding) -> bool {
-        self.node == binding.node && binding.pane == self.pane && binding.session == self.session
-    }
-
     pub(super) async fn confirm(&self, intent: Intent) -> Result<Outcome, ClientError> {
         let source = enrolled_create_source(
             (&self.pane, &self.session),

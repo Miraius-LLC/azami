@@ -271,6 +271,24 @@ async fn review_second_seat(
     coordinator: &mut Member,
 ) -> Result<()> {
     select_candidate(host, pane, "picker-c").await?;
+    let ready = copy("herdr-picker-ready")?;
+    visible(
+        host,
+        pane,
+        "--regex",
+        &format!("❯[^\\n]*picker-c[^\\n]*{ready}"),
+    )
+    .await?;
+    visible(host, pane, "--match", "n name").await?;
+    let before = screen(host, pane).await?;
+    let focused = before
+        .lines()
+        .find(|line| line.contains('❯'))
+        .unwrap_or_default();
+    if !focused.contains("picker-c") || !focused.contains(ready) || !before.contains("n name") {
+        return Err(io::Error::other(format!("Picker changed before N: {before}")).into());
+    }
+    println!("Picker immediately before N: {focused}");
     host.invoke(&["pane", "send-keys", pane, "n"]).await?;
     if let Err(error) = visible(host, pane, "--match", copy("herdr-picker-add-role")?).await {
         capture_candidate(host, pane, candidate, coordinator, "role editor").await;
@@ -393,6 +411,15 @@ async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> R
 }
 
 async fn open_picker(world: &World, host: &Session, source: &str) -> Result<String> {
+    open_picker_in(world, host, source, "en").await
+}
+
+async fn open_picker_in(
+    world: &World,
+    host: &Session,
+    source: &str,
+    language: &str,
+) -> Result<String> {
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/popup");
     host.invoke(&["plugin", "link", manifest, "--enabled"])
         .await?;
@@ -409,8 +436,6 @@ async fn open_picker(world: &World, host: &Session, source: &str) -> Result<Stri
         "zoomed".into(),
         "--target-pane".into(),
         source.into(),
-        "--env".into(),
-        "AZAMI_LANG=en".into(),
     ];
     for (name, value) in command.as_std().get_envs() {
         if let Some(value) = value {
@@ -422,6 +447,7 @@ async fn open_picker(world: &World, host: &Session, source: &str) -> Result<Stri
             ));
         }
     }
+    args.extend(["--env".into(), format!("AZAMI_LANG={language}")]);
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let opened = host.invoke(&args).await?;
     opened["result"]["plugin_pane"]["pane"]["pane_id"]
@@ -548,6 +574,26 @@ mod real_cases {
         let mut cold_check = Ok(());
         let mut original = None;
         let picker = if stock {
+            let japanese = open_picker_in(world, host, &source, "ja").await?;
+            select_candidate(host, &japanese, CANDIDATE).await?;
+            visible(
+                host,
+                &japanese,
+                "--regex",
+                "picker-c[^\\n]*Codex[^\\n]*会話待ち",
+            )
+            .await?;
+            visible(
+                host,
+                &japanese,
+                "--match",
+                "最初のメッセージを送ると、この窓を選べます",
+            )
+            .await?;
+            let frame = screen(host, &japanese).await?;
+            println!("Picker awaiting conversation (ja):\n{frame}");
+            host.invoke(&["pane", "close", &japanese]).await?;
+
             let picker = open_picker(world, host, &source).await?;
             visible(host, &picker, "--match", TEAM).await?;
             cold_check = check_stock_cold(host, &picker, &mut windows, &team).await;
@@ -666,6 +712,13 @@ mod real_cases {
         team: &str,
     ) -> Result<()> {
         select_candidate(host, picker, CANDIDATE).await?;
+        visible(
+            host,
+            picker,
+            "--regex",
+            "picker-c[^\\n]*Codex[^\\n]*First input",
+        )
+        .await?;
         visible(host, picker, "--match", copy(FIRST_MESSAGE_HELP)?).await?;
         let candidate = &windows.members[1].pane;
         let screen = screen(host, picker).await?;

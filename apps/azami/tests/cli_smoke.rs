@@ -4668,9 +4668,12 @@ mod worker_connection {
                                 report_panes(2, Some("replacement-session"), false, "test-session")
                                     .await;
                             },
-                            async |changed| {
+                            async |changed, publish| {
                                 use std::sync::atomic::Ordering::Relaxed;
                                 addition_window_changed.store(changed, Relaxed);
+                                if !publish {
+                                    return;
+                                }
                                 let verification = if verify_changed.load(Relaxed) {
                                     "replacement-session"
                                 } else {

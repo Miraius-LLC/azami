@@ -161,3 +161,5 @@ herdr-picker-settings-context = 適用中の設定と起動キー
 herdr-picker-shortcut-set = 設定済み
 herdr-picker-explain-settings = 設定の確認
 herdr-picker-first-message-help = 最初のメッセージを送ると、この窓を選べます
+herdr-picker-add-select = 準備済みの窓を選び、役割を割り当ててから確認してください。
+herdr-picker-add-unavailable = この席からはメンバーを追加できません。司令塔の窓で開くか、R キーで表示を更新してください。

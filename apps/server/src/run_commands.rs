@@ -288,7 +288,7 @@ async fn start_run(
                     );
                     Ok((guard, guide, observation))
                 },
-                workers.owned_seating_commit(&plan.targets),
+                workers.seating_commit(&plan.targets, None),
             )
             .await
             .map_err(ledger_error)?
@@ -331,7 +331,7 @@ async fn start_run(
                     derived_team_credential: credential
                         .as_ref()
                         .map(|(origin, digest)| (*origin, digest)),
-                    confirm_commit: workers.owned_seating_commit(&plan.targets),
+                    confirm_commit: workers.seating_commit(&plan.targets, None),
                 },
             )
             .await

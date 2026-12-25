@@ -1,10 +1,10 @@
 use azami_cli::{
     Failure, MemberAddRecovery, MemberAddition, MemberArgs, added_member_id, enrolled_create_id,
-    member_add_intent,
+    member_add_intent, member_add_request,
 };
 use azami_client::{
     ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
-    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatTarget, SeatingChange,
+    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatTarget,
 };
 
 use super::{AdditionRow, Enrolled};
@@ -97,7 +97,7 @@ impl Team {
         actor: &MemberArgs,
         origin: &crate::MemberConnectionBinding,
         deadline: Instant,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<String, &'static str> {
         let client = timeout_at(deadline, enrolled.member_client(settings, actor, origin))
             .await
             .map_err(|_| super::READ_TIMEOUT)?
@@ -109,7 +109,7 @@ impl Team {
         client: &azami_client::Client,
         run: &str,
         deadline: Instant,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<String, &'static str> {
         match timeout_at(
             deadline,
             client.read_picker_view(ReadPickerViewRequest {
@@ -119,14 +119,15 @@ impl Team {
         )
         .await
         {
-            Ok(Ok(view)) => Ok(view
+            Ok(Ok(view)) => view
                 .seating
                 .into_option()
                 .filter(|seating| seating.run_id == run)
                 .map(|seating| seating.seating_plan_revision)
-                .filter(|revision| !revision.is_empty())),
+                .filter(|revision| !revision.is_empty())
+                .ok_or("herdr-picker-incompatible"),
             Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => Err(super::READ_TIMEOUT),
-            Ok(Err(_)) => Ok(None),
+            Ok(Err(error)) => Err(super::read_error(&error)),
         }
     }
 
@@ -187,7 +188,7 @@ impl Team {
         }
         let command = enrolled_create_id();
         let mut intent = Vec::new();
-        let mut changes = Vec::new();
+        let mut seats = Vec::with_capacity(rows.len());
         for (index, row) in rows.iter_mut().enumerate() {
             let binding = &row.binding;
             let role = &row.role;
@@ -201,29 +202,27 @@ impl Team {
             let option = MemberAddition::for_confirmed_target(role.clone(), &target);
             intent.push(if new_roles { option.new_role() } else { option });
             let member = added_member_id(&command, index, role);
-            changes.push(SeatingChange {
-                action: SeatAdd {
-                    role_id: role.clone(),
-                    member_id: member.clone(),
-                    target: target.into(),
-                    ..Default::default()
-                }
-                .into(),
+            seats.push(SeatAdd {
+                role_id: role.clone(),
+                member_id: member.clone(),
+                target: target.into(),
                 ..Default::default()
             });
             row.member = member;
         }
         Some(Addition {
             request: ApplySeatingPlanRequest {
-                run_id: self.actor.run.clone(),
-                command_id: command,
-                changes,
-                seating_plan_revision: self.revision.clone()?,
-                seating_intent: Some(member_add_intent(&self.actor, &intent)),
                 formation_notice_language: Some(language.tag().into()),
-                ..Default::default()
+                ..member_add_request(
+                    &self.actor,
+                    command,
+                    self.revision.clone()?,
+                    member_add_intent(&self.actor, &intent),
+                    seats,
+                )
             },
             inputs: intent,
+            bindings: rows.iter().map(|row| row.binding.clone()).collect(),
         })
     }
 
@@ -312,6 +311,7 @@ impl ClosureReview {
 pub(super) struct Addition {
     request: ApplySeatingPlanRequest,
     inputs: Vec<MemberAddition>,
+    pub(super) bindings: Vec<super::Binding>,
 }
 
 impl Addition {

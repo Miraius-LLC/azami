@@ -125,6 +125,11 @@ pub struct AdditionRow {
     pub row: usize,
 }
 
+pub enum AdditionAction {
+    Submit { attempted: bool },
+    RefreshNotice,
+}
+
 pub struct WriteError {
     pub review_again: bool,
     pub title: Option<&'static str>,
@@ -216,7 +221,7 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         team: &Self::Team,
         addition: &Self::Addition,
-        attempted: bool,
+        action: AdditionAction,
     ) -> impl Future<Output = Result<Option<String>, WriteError>>;
     fn review_closure(
         &self,

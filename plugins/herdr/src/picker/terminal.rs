@@ -52,6 +52,19 @@ pub enum PaneState {
     RepoUnverified,
 }
 
+impl PaneState {
+    pub(super) fn selection_help(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Pending => Some("herdr-picker-first-message-help"),
+            Self::Stale => Some("herdr-picker-stale-help"),
+            Self::Unavailable => Some("herdr-picker-unavailable-help"),
+            Self::SessionChanged => Some("herdr-picker-session-changed-help"),
+            Self::RepoUnverified => Some("herdr-picker-repo-unverified-help"),
+        }
+    }
+}
+
 pub struct Pane<'a> {
     pub node: &'a str,
     pub id: &'a str,
@@ -732,16 +745,7 @@ fn picker(
         popup
             .panes
             .get(popup.draft.focus)
-            .and_then(|pane| match pane.state {
-                PaneState::Pending => Some("herdr-picker-first-message-help"),
-                PaneState::Stale => Some("herdr-picker-stale-help"),
-                PaneState::Unavailable if popup.seats.is_empty() => {
-                    Some("herdr-picker-unavailable-help")
-                }
-                PaneState::SessionChanged => Some("herdr-picker-session-changed-help"),
-                PaneState::RepoUnverified => Some("herdr-picker-repo-unverified-help"),
-                _ => None,
-            })
+            .and_then(|pane| pane.state.selection_help())
     });
     let mut notes = warning.map_or_else(Vec::new, |key| (canvas.display.wrap)(&t(key), area.w - 4));
     notes.truncate(2);
@@ -971,7 +975,7 @@ fn picker(
                 role_label(seat.role, popup.can_close)
             } else {
                 (
-                    t(if popup.loading && roster.is_none() {
+                    t(if popup.loading {
                         "herdr-picker-roles-loading"
                     } else if roster.is_none()
                         && (team.is_some()
@@ -1818,6 +1822,41 @@ mod tests {
         let last_row = frame(&popup, 4);
         assert!(last_row.contains("window-three"));
         assert!(!last_row.contains("Tab B"));
+    }
+
+    #[test]
+    fn ready_is_shown_only_when_the_role_keys_are_enabled() {
+        let mut popup = empty_view();
+        popup.panes.push(pane("candidate", None));
+        popup.team = Some(Team {
+            run_id: "team",
+            team_name: None,
+            seated_roles: 1,
+            members: Some(Vec::new()),
+            vacant_roles: &[],
+        });
+        popup.seats.push(Seat {
+            run_id: "team",
+            member_id: "lead",
+            role: "lead",
+            team_name: None,
+        });
+        popup.draft.can_name_role = true;
+        for (loading, expected) in [(true, "Loading"), (false, "Ready")] {
+            popup.loading = loading;
+            let frame = panel_frame(&|_| String::new(), (100, 18), |canvas, panel| {
+                picker(canvas, panel, &popup, &|key| {
+                    match key {
+                        "herdr-picker-roles-loading" => "Loading",
+                        "herdr-picker-ready" => "Ready",
+                        _ => "",
+                    }
+                    .to_owned()
+                })
+            });
+            assert!(frame.contains(expected), "{frame}");
+            assert_eq!(frame.contains("Ready"), !loading, "{frame}");
+        }
     }
 
     #[test]

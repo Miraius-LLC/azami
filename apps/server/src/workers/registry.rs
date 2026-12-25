@@ -1444,13 +1444,6 @@ impl WorkerConnections {
         active
     }
 
-    pub(crate) fn owned_seating_commit(
-        &self,
-        targets: &[(SeatBinding, String)],
-    ) -> Option<SeatingCommitCheck<'_>> {
-        self.seating_commit(targets, None)
-    }
-
     pub(crate) fn seating_commit<'a>(
         &'a self,
         targets: &[(SeatBinding, String)],

@@ -114,6 +114,39 @@ impl PopupBackend {
     }
 }
 
+async fn verify_reviewed_windows<'a>(
+    bindings: impl IntoIterator<Item = &'a Binding>,
+    changed: &'static str,
+) -> Result<(), &'static str> {
+    let local = bindings
+        .into_iter()
+        .filter_map(|binding| binding.local.as_ref().map(|window| (binding, window)))
+        .collect::<Vec<_>>();
+    if local.is_empty() {
+        return Ok(());
+    }
+    let targets = super::adapter_targets(
+        local
+            .iter()
+            .map(|(_, window)| window.source.clone())
+            .collect(),
+    )
+    .await
+    .map_err(|error| picker_connection_error(&error))?;
+    if local.iter().all(|(binding, window)| {
+        targets.iter().any(|target| {
+            target.source == window.source
+                && target.source_window.as_deref() == Some(window.window.as_str())
+                && target.target == binding.pane
+                && target.session.as_deref() == Some(binding.session.as_str())
+        })
+    }) {
+        Ok(())
+    } else {
+        Err(changed)
+    }
+}
+
 impl Backend for PopupBackend {
     type Enrolled = Enrolled;
     type Team = seats::Team;
@@ -278,7 +311,7 @@ impl Backend for PopupBackend {
         &self,
         team: &seats::Team,
         addition: &seats::Addition,
-        attempted: bool,
+        action: AdditionAction,
     ) -> Result<Option<String>, WriteError> {
         use azami_client::ClientError;
         let (actor, _) = team.source();
@@ -294,13 +327,23 @@ impl Backend for PopupBackend {
                 .map(str::to_owned)
                 .collect(),
         };
-        if attempted
+        if matches!(action, AdditionAction::Submit { attempted: true })
             && team
                 .recorded(addition)
                 .await
                 .map_err(|error| map_error(Some("herdr-picker-add-unknown"), error))?
         {
             return Ok(None);
+        }
+        if matches!(action, AdditionAction::Submit { .. }) {
+            verify_reviewed_windows(&addition.bindings, "herdr-picker-add-changed")
+                .await
+                .map_err(|title| WriteError {
+                    review_again: true,
+                    title: Some(title),
+                    message: None,
+                    next_commands: Vec::new(),
+                })?;
         }
         team.confirm(addition).await.map_err(|error| match error {
             Failure::MemberConnection(error) => {
@@ -383,6 +426,11 @@ impl Backend for PopupBackend {
         enrolled: &Enrolled,
         intent: Intent,
     ) -> Result<Outcome<create::Unconfirmed>, &'static str> {
+        verify_reviewed_windows(
+            intent.seats.iter().map(|seat| &seat.binding),
+            "herdr-picker-create-changed",
+        )
+        .await?;
         match enrolled.confirm(intent).await.map_err(create::refusal)? {
             create::Outcome::Created { result, lookup } => Ok(Outcome::Created {
                 result: creation(result),
@@ -467,6 +515,7 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                         pane: pane.pane_id.clone(),
                         session: session.session_id.clone(),
                         revision,
+                        local: None,
                     })
                 }
                 _ => None,
@@ -601,16 +650,17 @@ async fn load_server(
         match timeout_at(deadline, enrolled.panes()).await {
             Ok(Ok(view)) => {
                 let panes = observations(view);
-                let vacant_source = panes
-                    .iter()
-                    .filter_map(|pane| pane.binding.as_ref())
-                    .any(|binding| inspected.is_source(binding));
-                let _ = send.send(Update::Enrolled(Arc::new(Source {
+                let enrolled = Arc::new(Source {
                     node: inspected.node().to_owned(),
                     pane: inspected.pane().to_owned(),
                     session: session.0.clone(),
                     token: inspected,
-                })));
+                });
+                let vacant_source = panes
+                    .iter()
+                    .filter_map(|pane| pane.binding.as_ref())
+                    .any(|binding| enrolled.is_source(binding));
+                let _ = send.send(Update::Enrolled(enrolled));
                 let _ = send.send(Update::Panes(panes));
                 Ok(vacant_source)
             }
@@ -655,11 +705,10 @@ async fn load_server(
                     is_coordinator: team.is_coordinator(),
                     token: team,
                 })));
-                if needs_revision
-                    && let Some(revision) =
+                if needs_revision {
+                    let revision =
                         seats::Team::read_revision(&enrolled, settings, &actor, &origin, deadline)
-                            .await?
-                {
+                            .await?;
                     let _ = send.send(Update::Revision(revision));
                 }
                 Ok(())

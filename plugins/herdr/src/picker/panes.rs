@@ -10,6 +10,14 @@ pub struct Binding {
     pub pane: String,
     pub session: String,
     pub revision: String,
+    #[serde(skip)]
+    pub local: Option<LocalWindow>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct LocalWindow {
+    pub source: String,
+    pub window: String,
 }
 
 #[derive(Clone)]
@@ -115,7 +123,7 @@ pub fn place_windows(
         } else {
             Pane {
                 node: local_node.unwrap_or_default().to_owned(),
-                id: window.id,
+                id: window.id.clone(),
                 label: String::new(),
                 state: PaneState::Unavailable,
                 binding: None,
@@ -139,6 +147,16 @@ pub fn place_windows(
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
+        }
+        if let Some(binding) = &mut pane.binding {
+            binding.local = window.window_id.map(|id| LocalWindow {
+                source: window.id,
+                window: id,
+            });
+            if binding.local.is_none() {
+                pane.binding = None;
+                pane.state = PaneState::Unavailable;
+            }
         }
         pane.source = is_source;
         pane.activity = window.activity;

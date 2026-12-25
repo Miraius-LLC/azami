@@ -361,6 +361,7 @@ struct Pane {
     title: Option<String>,
     cwd: Option<PathBuf>,
     foreground_cwd: Option<PathBuf>,
+    agent: Option<String>,
     agent_status: Option<String>,
     agent_session: Option<AgentSession>,
     terminal_id: Option<String>,
@@ -486,7 +487,12 @@ impl Snapshot {
                 group_id: pane.tab_id.clone(),
                 nearby,
                 activity: Activity::observed(pane.agent_status.as_deref()),
-                agent: match pane.agent_session.as_ref().map(AgentSession::agent) {
+                // Herdr can identify the agent before that agent reports a conversation.
+                agent: match pane
+                    .agent
+                    .as_deref()
+                    .or_else(|| pane.agent_session.as_ref().map(AgentSession::agent))
+                {
                     Some("claude") => Some(PickerAgent::Claude),
                     Some("codex") => Some(PickerAgent::Codex),
                     _ => None,
@@ -676,7 +682,7 @@ mod tests {
                 {"pane_id":"other-workspace","workspace_id":"two","tab_id":"elsewhere","cwd":repo,"agent_status":"done"},
                 {"pane_id":"origin","workspace_id":"one","tab_id":"later","cwd":repo,"agent_status":"idle"},
                 {"pane_id":"other-repo","workspace_id":"one","tab_id":"early","cwd":repo,"foreground_cwd":other,"agent_status":"blocked"},
-                {"pane_id":"worktree","workspace_id":"one","tab_id":"early","cwd":linked,"agent_status":"working"},
+                {"pane_id":"worktree","workspace_id":"one","tab_id":"early","cwd":linked,"agent":"codex","agent_status":"working"},
                 {"pane_id":"unknown","workspace_id":"one","tab_id":"later","cwd":root.path()}
             ]
         })).unwrap();
@@ -692,6 +698,8 @@ mod tests {
             [("worktree", "Earlier"), ("origin", "Later")]
         );
         assert!(nearby[0].activity == Activity::Working && nearby[1].activity == Activity::Idle);
+        assert!(matches!(nearby[0].agent, Some(PickerAgent::Codex)));
+        assert!(nearby[0].adopted.is_none());
         assert!(
             windows
                 .iter()

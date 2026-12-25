@@ -506,7 +506,7 @@ pub(super) async fn exercise(
     proxy: Option<&super::response_loss::Proxy>,
     (change_window, mut change_addition_window, next_observation): (
         impl AsyncFnOnce(),
-        impl AsyncFnMut(bool),
+        impl AsyncFnMut(bool, bool),
         impl FnOnce() -> u64,
     ),
 ) {
@@ -737,7 +737,7 @@ pub(super) async fn exercise(
             review.contains("チーム「demo」に席を追加しました"),
             "{review}"
         );
-        change_addition_window(true).await;
+        change_addition_window(true, false).await;
         seated.press(b"c");
         tokio::task::block_in_place(|| {
             seated.frame("A selected window or the seating plan changed.")
@@ -745,7 +745,7 @@ pub(super) async fn exercise(
         let after_refusal = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(after_refusal.seated_roles, 2);
         assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
-        change_addition_window(false).await;
+        change_addition_window(false, true).await;
         seated.press(b"r");
         tokio::task::block_in_place(|| seated.ready_pane("test desk"));
         seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
@@ -781,7 +781,7 @@ pub(super) async fn exercise(
             collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
         let committed = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(committed.seated_roles, 4);
-        change_addition_window(true).await;
+        change_addition_window(true, false).await;
         let lookup = proxy
             .unwrap()
             .hold_next("POST /azami.v1.WorkerService/PrepareFormationEntry ".into());
@@ -801,7 +801,7 @@ pub(super) async fn exercise(
         let reconciled = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(reconciled.seated_roles, committed.seated_roles);
         assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
-        change_addition_window(false).await;
+        change_addition_window(false, true).await;
         let delta = added_seats.remove("lead-pane").unwrap();
         for (pane, role) in [("docs-pane", "docs"), ("test-pane", "test")] {
             assert_welcome(
@@ -1135,8 +1135,8 @@ pub(super) async fn exercise_read_guards(
     changing.press(b"E\r");
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
     assert!(review.contains("verify  →  verify desk"), "{review}");
-    // Publish the replacement while the old binding is still under review.
-    change_local_session(true, true).await;
+    // Change the Herdr conversation while the Server still has the reviewed binding.
+    change_local_session(true, false).await;
     changing.press(b"c");
     tokio::task::block_in_place(|| changing.frame("A selected window changed or is occupied."));
     assert!(active_teams(fixture).await.is_empty());

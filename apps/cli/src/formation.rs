@@ -2599,6 +2599,30 @@ pub fn member_add_intent(actor: &MemberArgs, additions: &[MemberAddition]) -> Ve
     intent.to_string().into_bytes()
 }
 
+/// Assemble an add-only write after every target has been resolved.
+pub fn member_add_request(
+    actor: &MemberArgs,
+    command: String,
+    revision: String,
+    intent: Vec<u8>,
+    seats: Vec<SeatAdd>,
+) -> ApplySeatingPlanRequest {
+    ApplySeatingPlanRequest {
+        run_id: actor.run.clone(),
+        command_id: command,
+        changes: seats
+            .into_iter()
+            .map(|seat| SeatingChange {
+                action: seat.into(),
+                ..Default::default()
+            })
+            .collect(),
+        seating_plan_revision: revision,
+        seating_intent: Some(intent),
+        ..Default::default()
+    }
+}
+
 /// The original authority and inputs used to look up an add-only seating command.
 pub struct MemberAddRecovery<'a> {
     pub actor: &'a MemberArgs,
@@ -2759,23 +2783,17 @@ impl MemberAddArgs {
                 })
             });
             let additions = resolve_seat_batch(selections, &view, "member-add")?;
-            let changes = additions
-                .into_iter()
-                .map(|addition| SeatingChange {
-                    action: addition.into(),
-                    ..Default::default()
-                })
-                .collect();
             let result = apply_prepared_seating(
                 entry,
                 ApplySeatingPlanRequest {
-                    command_id: id.clone(),
-                    run_id: self.actor.run.clone(),
-                    changes,
                     member_notice_language: Some(language.tag().into()),
-                    seating_plan_revision: seating.seating_plan_revision.clone(),
-                    seating_intent: Some(intent),
-                    ..Default::default()
+                    ..member_add_request(
+                        &self.actor,
+                        id.clone(),
+                        seating.seating_plan_revision.clone(),
+                        intent,
+                        additions,
+                    )
                 },
             )
             .await
