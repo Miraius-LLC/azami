@@ -9,7 +9,11 @@ use azami_e2e::{
     world::formation::starts_team,
 };
 
-use crate::{formation::Window, picker_add, real::Session};
+use crate::{
+    formation::{Window, split},
+    picker_add,
+    real::Session,
+};
 
 pub(super) async fn run(
     binary: &Path,
@@ -27,7 +31,10 @@ pub(super) async fn run(
         .await?
         .ok_or_else(|| io::Error::other("requires two Nodes"))?;
     let pane = host.workspace_pane(world.root()).await?;
+    let member_pane = split(&host, &pane).await?;
     let mut local = Window::start(&world, &host, coordinator, "directory-lead", &pane).await?;
+    let mut teammate =
+        Window::start(&world, &host, neighbor, "directory-member", &member_pane).await?;
     let mut remote = neighbor.start(&other, "remote-lead").await?;
     let local_name = "picker-local";
     let remote_name = "picker-remote";
@@ -35,6 +42,12 @@ pub(super) async fn run(
     let remote_team = starts_team(&mut remote, remote_name).await?;
 
     let checked = async {
+        local.member.await_seating_target(&member_pane).await?;
+        let target = format!("reviewer@{member_pane}");
+        let added = local.member.invoke(&["member", "add", "--new-role", &target], None).await?;
+        let member = added["result"]["added"][0]["member_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("member add omitted the ID"))?;
         let directory = local.member.invoke(&["team", "list"], None).await?;
         let teams = directory["result"]["teams"]
             .as_array()
@@ -75,7 +88,9 @@ pub(super) async fn run(
             host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
         }
         let view = local.member.invoke(&["team", "show", &local_team], None).await?;
-        let current = &view["result"]["contexts"][0]["result"]["member_overview"]["members"][0];
+        let current = view["result"]["contexts"][0]["result"]["member_overview"]["members"]
+            .as_array().into_iter().flatten().find(|row| row["role_id"] == "lead")
+            .ok_or_else(|| io::Error::other("Team status omitted the coordinator Role"))?;
         let coordinator_id = current["member_id"]
             .as_str()
             .ok_or_else(|| io::Error::other("Team status omitted the coordinator"))?;
@@ -119,17 +134,11 @@ pub(super) async fn run(
         picker_add::visible(&host, &picker, "--match", "State unavailable").await?;
         println!("Unseated directory: local Team only, activity unavailable from enrolled Node read.");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
-        local.member.await_seating_target(&vacant).await?;
-        let target = format!("reviewer@{vacant}");
-        let added = local.member.invoke(&["member", "add", "--new-role", &target], None).await?;
-        let member = added["result"]["added"][0]["member_id"]
-            .as_str()
-            .ok_or_else(|| io::Error::other("member add omitted the ID"))?;
         assert_team_alive(
             TeamCheck { other_teams: &[&remote_team], ..TeamCheck::new(&local_team) },
             [
                 Seat::new(coordinator_id, "lead", &mut local.member),
-                Seat::new(member, "reviewer", &mut unseated.member),
+                Seat::new(member, "reviewer", &mut teammate.member),
             ],
         ).await
     }
