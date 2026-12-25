@@ -896,17 +896,7 @@ impl DirectDispatcher {
             // The first current observation after reconnect will wake dispatch.
             return true;
         };
-        // Missing keys are unobserved windows. A present key with no target
-        // identifies a duplicate and cannot bind a seat or receive an offer.
-        let mut windows_by_id = HashMap::new();
-        for (target, observation) in &windows {
-            if let Some(window) = observation.window_id.as_deref() {
-                windows_by_id
-                    .entry(window)
-                    .and_modify(|candidate| *candidate = None)
-                    .or_insert(Some((target, observation)));
-            }
-        }
+        let windows_by_id = index_windows(&windows);
         let mut failed = false;
         for (window, candidate) in &windows_by_id {
             if let Some((target, observation)) = *candidate
@@ -964,6 +954,14 @@ impl DirectDispatcher {
             &waiting_ids,
             waiting.as_of_ms,
         );
+        if waiting.ready.is_empty() {
+            return !failed;
+        }
+        // An attachment can commit while reading the waiting rows.
+        let Some(windows) = self.connections.direct_windows(node) else {
+            return !failed;
+        };
+        let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
         let mut blocked_codex = std::collections::HashSet::new();
         let codex_in_flight = self.connections.codex_retries_in_flight(node, generation);
@@ -1187,6 +1185,21 @@ impl DirectDispatcher {
         }
         !failed
     }
+}
+
+fn index_windows(
+    windows: &HashMap<String, DirectWindow>,
+) -> HashMap<&str, Option<(&String, &DirectWindow)>> {
+    let mut indexed = HashMap::new();
+    for (pane, observation) in windows {
+        if let Some(window) = observation.window_id.as_deref() {
+            indexed
+                .entry(window)
+                .and_modify(|target| *target = None)
+                .or_insert(Some((pane, observation)));
+        }
+    }
+    indexed
 }
 
 fn default_report_header(

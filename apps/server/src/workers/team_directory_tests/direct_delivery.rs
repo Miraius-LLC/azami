@@ -848,6 +848,12 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
             .unwrap();
         let delivery = format!("delivery:{}", written.receipt.id);
         transport.push_direct_to(&prepared.recipient).await;
+        let notice = deliveries
+            .next()
+            .now_or_never()
+            .expect("a missing window sends its notice in the first dispatch")
+            .unwrap()
+            .unwrap();
         let lookup = async || {
             let MessageOutcome::Recorded(message) = storage
                 .lookup_message(scope, &prepared.command_id)
@@ -862,7 +868,6 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
         assert_eq!(sent.messages.len(), 1);
         let missing = Some("The recipient's seated window is no longer available.");
         assert_eq!(sent.messages[0].reason.as_deref(), missing);
-        let notice = next(&mut deliveries).await;
         assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
 
         report(
