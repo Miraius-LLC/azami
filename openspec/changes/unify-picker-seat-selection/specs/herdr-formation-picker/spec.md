@@ -5,7 +5,8 @@
 Picker SHALL default to the invoking Herdr workspace and Git repository.
 The plugin SHALL use the Git common directory so linked worktrees count as
 one repository. Picker SHALL group the local windows by Herdr tab name in
-tab order and display one row per window, with the same row reference used in review.
+tab order and display one row per window. The review identifies the same windows
+by name and uses a window ID to distinguish duplicate names.
 Each row SHALL display idle, working, completed, blocked, or unknown with both text and
 color. The local inventory SHALL convey no seating authority.
 
@@ -148,6 +149,7 @@ reuse the existing seating commands and reviewed revisions.
 - **WHEN** a marked seat no longer has the reviewed conversation, window or binding revision
 - **THEN** Picker leaves that change unapplied and identifies the affected row on refresh
 - **AND** refresh preserves the other pending marks and clears any completed additions
+- **AND** a missing observation keeps the mark until a conflicting observation or seat record is available
 
 #### Scenario: A seat adjustment is refused or its reply is lost
 
@@ -155,7 +157,8 @@ reuse the existing seating commands and reviewed revisions.
 - **THEN** Picker distinguishes the completed additions from the unapplied plan
 - **AND** Picker identifies stale rows from the refreshed evidence and leaves the affected row unknown if it cannot establish a difference
 - **AND** Enter after a lost adjustment reply checks the original Command ID while the coordinator retains seating authority
-- **AND** after an exchange reply is lost Picker checks the two current Roles using an authorized Team read
+- **AND** after an exchange reply is lost Picker labels each row against an authorized Team read and keeps unverified rows unknown
+- **AND** a matching current Role is evidence about that seat and does not confirm the original Command
 
 #### Scenario: Add distinct windows with the same label
 

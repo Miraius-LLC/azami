@@ -444,57 +444,21 @@ impl Backend for PopupBackend {
         azami_cli::enrolled_create_id()
     }
 
-    async fn exchange_status(
+    async fn seat_roles(
         &self,
         team: &seats::Team,
         enrolled: &Enrolled,
-        exchange: &[SeatedMember; 2],
-    ) -> AdjustmentOutcome {
+    ) -> Option<Vec<(String, String)>> {
         let (actor, origin) = team.source();
         let deadline = Instant::now() + Duration::from_secs(5);
-        let [old, new] = exchange;
-        if let Some(summary) = enrolled.team_summary(origin, &actor.run, deadline).await {
-            let occupant = |role: &str| {
-                summary
-                    .roles
-                    .iter()
-                    .find(|row| row.role_id == role)?
-                    .member_id
-                    .as_deref()
-            };
-            return match (occupant(&old.role), occupant(&new.role)) {
-                (Some(a), Some(b)) if a == new.member && b == old.member => {
-                    AdjustmentOutcome::Applied
-                }
-                (Some(a), Some(b)) if a == old.member && b == new.member => {
-                    AdjustmentOutcome::NotApplied
-                }
-                _ => AdjustmentOutcome::Unknown,
-            };
-        }
-        // A coordinator moved here from another Node can still read the roster
-        // from the original seat while the exchange has yet to take effect.
-        let Ok(Ok(statuses)) = timeout_at(deadline, enrolled.statuses(origin, deadline)).await
-        else {
-            return AdjustmentOutcome::Unknown;
-        };
-        if statuses.iter().any(|(source, status)| {
-            source.run == actor.run
-                && source.as_member == actor.as_member
-                && !status.ended
-                && status.member_overview.as_option().is_some_and(|overview| {
-                    [old, new].into_iter().all(|seat| {
-                        overview
-                            .members
-                            .iter()
-                            .any(|row| row.member_id == seat.member && row.role_id == seat.role)
-                    })
-                })
-        }) {
-            AdjustmentOutcome::NotApplied
-        } else {
-            AdjustmentOutcome::Unknown
-        }
+        let summary = enrolled.team_summary(origin, &actor.run, deadline).await?;
+        Some(
+            summary
+                .roles
+                .into_iter()
+                .filter_map(|row| Some((row.member_id?, row.role_id)))
+                .collect(),
+        )
     }
 
     async fn review_closure(

@@ -171,7 +171,6 @@ pub struct WriteError {
 
 pub enum AdjustmentOutcome {
     Applied,
-    NotApplied,
     Unknown,
 }
 
@@ -268,12 +267,11 @@ pub trait Backend: Send + Sync + 'static {
         lookup: bool,
     ) -> impl Future<Output = Result<AdjustmentOutcome, WriteError>>;
     fn adjustment_id(&self) -> String;
-    fn exchange_status(
+    fn seat_roles(
         &self,
         team: &Self::Team,
         enrolled: &Self::Enrolled,
-        exchange: &[SeatedMember; 2],
-    ) -> impl Future<Output = AdjustmentOutcome>;
+    ) -> impl Future<Output = Option<Vec<(String, String)>>>;
     fn review_closure(
         &self,
         team: &Self::Team,

@@ -14,6 +14,20 @@ pub struct Binding {
     pub local: Option<LocalWindow>,
 }
 
+impl Binding {
+    pub(super) fn disagrees_with(&self, observed: &Self) -> bool {
+        self.session != observed.session
+            || (!self.revision.is_empty()
+                && !observed.revision.is_empty()
+                && self.revision != observed.revision)
+            || self
+                .local
+                .as_ref()
+                .zip(observed.local.as_ref())
+                .is_some_and(|(reviewed, current)| reviewed != current)
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct LocalWindow {
     pub source: String,
@@ -142,15 +156,21 @@ pub fn place_windows(
                 source: false,
             }
         };
-        if pane.binding.as_ref().is_some_and(|binding| {
-            window
-                .adopted
-                .as_ref()
-                .and_then(|(_, session)| session.as_deref())
-                != Some(&binding.session)
-        }) {
+        let observed = window
+            .adopted
+            .as_ref()
+            .and_then(|(_, session)| session.as_deref());
+        if pane
+            .binding
+            .as_ref()
+            .is_some_and(|binding| observed != Some(&binding.session))
+        {
             pane.binding = None;
-            pane.state = PaneState::SessionChanged;
+            pane.state = if observed.is_some() {
+                PaneState::SessionChanged
+            } else {
+                PaneState::Unavailable
+            };
         }
         if window.repo_unverified && !is_source {
             pane.binding = None;

@@ -1594,8 +1594,7 @@ mod tests {
             failure_message: None,
             next_commands: Vec::new(),
             notice: None,
-            attempted: false,
-            stopped: false,
+            help: "herdr-picker-add-review-help",
         };
         let (rows, _) = modal.render(
             &Text {

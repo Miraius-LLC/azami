@@ -556,7 +556,9 @@ pub(super) async fn exercise_exchange_lost(
         "verify-pane"
     );
     drop(discard);
-    tokio::task::block_in_place(|| popup.frame("Seat changes applied."));
+    let observed = tokio::task::block_in_place(|| popup.frame("[Applied] lead desk"));
+    assert!(observed.contains("[Applied] verify desk"), "{observed}");
+    assert!(!observed.contains("Seat changes applied."), "{observed}");
 }
 
 pub(super) async fn exercise_mixed_exchange_lost(

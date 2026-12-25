@@ -354,6 +354,8 @@ fn review(
                 label("herdr-picker-change-applied")
             } else if addition.refused {
                 label("herdr-picker-change-pending")
+            } else if addition.changes_unknown {
+                label("herdr-picker-change-unknown")
             } else {
                 String::new()
             }
@@ -371,9 +373,13 @@ fn review(
             })
             .collect::<Vec<_>>();
         rows.extend(addition.changes.removals.iter().map(|row| {
+            let absent = addition
+                .observed_roles
+                .as_ref()
+                .is_some_and(|seats| seats.iter().all(|(member, _)| *member != row.member));
             format!(
                 "{}{}（{}）{}",
-                row_status(false),
+                row_status(absent),
                 window_name(popup, &row.node, &row.pane),
                 row.role,
                 (copy.label)("herdr-picker-mark-remove")
@@ -381,18 +387,24 @@ fn review(
         }));
         if let Some([old, new]) = &addition.changes.exchange {
             for (from, to) in [(old, new), (new, old)] {
+                let observed = addition
+                    .observed_roles
+                    .iter()
+                    .flatten()
+                    .any(|(member, role)| *member == from.member && *role == to.role);
                 rows.push(format!(
                     "{}{} → {}",
-                    row_status(false),
+                    row_status(observed),
                     window_name(popup, &from.node, &from.pane),
                     to.role
                 ));
             }
         }
-        let notice = if addition.refused || addition.changes_unknown {
-            addition
-                .refused
-                .then(|| label("herdr-picker-adjust-remaining"))
+        let read_roles = addition.changes_unknown && addition.changes.exchange.is_some();
+        let notice = if addition.refused {
+            Some(label("herdr-picker-adjust-remaining"))
+        } else if addition.changes_unknown {
+            read_roles.then(|| label("herdr-picker-roles-observed"))
         } else if !addition.combined && !addition.rows.is_empty() {
             Some(if addition.changes.exchange.is_some() {
                 label("herdr-picker-role-and-add-notice-summary")
@@ -417,8 +429,15 @@ fn review(
                 .as_ref()
                 .map_or_else(Vec::new, |failure| failure.next_commands.clone()),
             notice,
-            attempted: addition.attempted || addition.changes_unknown,
-            stopped: addition.refused,
+            help: if addition.refused {
+                "herdr-picker-adjust-refresh-help"
+            } else if read_roles {
+                "herdr-picker-adjust-roles-help"
+            } else if addition.attempted || addition.changes_unknown {
+                "herdr-picker-add-retry-help"
+            } else {
+                "herdr-picker-add-review-help"
+            },
         }
     } else if let Some(intent) = &popup.review {
         let rows = intent

@@ -66,10 +66,11 @@ impl<T> TeamView<T> {
     }
 
     fn mark(&self, pane: &Pane) -> Option<&'static str> {
-        if pane
-            .binding
-            .as_ref()
-            .is_some_and(|binding| self.draft.additions.contains(binding))
+        if self
+            .draft
+            .additions
+            .iter()
+            .any(|binding| binding.node == pane.node && binding.pane == pane.id)
         {
             Some("herdr-picker-mark-member")
         } else if self
@@ -113,13 +114,17 @@ impl<T> TeamView<T> {
             .changed
             .retain(|(node, id)| *node != pane.node || *id != pane.id);
         let Some(member) = self.member_at(pane) else {
-            let Some(binding) = pane.vacancy() else {
-                return pane.state.selection_help();
-            };
-            if let Some(index) = self.draft.additions.iter().position(|old| old == binding) {
+            if let Some(index) = self
+                .draft
+                .additions
+                .iter()
+                .position(|binding| binding.node == pane.node && binding.pane == pane.id)
+            {
                 self.draft.additions.remove(index);
-            } else {
+            } else if let Some(binding) = pane.vacancy() {
                 self.draft.additions.push(binding.clone());
+            } else {
+                return pane.state.selection_help();
             }
             return None;
         };
@@ -185,34 +190,53 @@ impl<T> TeamView<T> {
     fn reconcile(&mut self, panes: &[Pane]) -> bool {
         let mut draft = std::mem::take(&mut self.draft);
         let mut changed = Vec::new();
-        let same_seat = |row: &SeatedMember| {
-            panes
-                .iter()
-                .find(|pane| pane.node == row.node && pane.id == row.pane)
-                .and_then(|pane| seated_member(self.member_at(pane)?, pane))
-                .as_ref()
-                == Some(row)
+        let current_pane =
+            |node: &str, id: &str| panes.iter().find(|pane| pane.node == node && pane.id == id);
+        let pane_changed = |pane: &Pane, binding: Option<&Binding>| {
+            pane.state == PaneState::SessionChanged
+                || binding
+                    .zip(pane.binding.as_ref())
+                    .is_some_and(|(reviewed, current)| reviewed.disagrees_with(current))
+        };
+        let seat_changed = |row: &SeatedMember| {
+            let ledger_changed = self.status.members.as_ref().is_some_and(|members| {
+                !members.iter().any(|member| {
+                    member.member_id == row.member
+                        && member.role_id == row.role
+                        && member.seat.as_ref().is_some_and(|seat| {
+                            seat.node_id == row.node
+                                && seat.pane_id == row.pane
+                                && seat
+                                    .evidence
+                                    .as_ref()
+                                    .is_none_or(|current| !row.evidence.disagrees_with(current))
+                        })
+                })
+            });
+            ledger_changed
+                || current_pane(&row.node, &row.pane)
+                    .is_some_and(|pane| pane_changed(pane, row.binding.as_ref()))
         };
         draft.additions.retain(|binding| {
-            let valid = panes.iter().any(|pane| pane.vacancy() == Some(binding));
-            if !valid {
+            let differs = current_pane(&binding.node, &binding.pane).is_some_and(|pane| {
+                self.member_at(pane).is_some() || pane_changed(pane, Some(binding))
+            });
+            if differs {
                 changed.push((binding.node.clone(), binding.pane.clone()));
             }
-            valid
+            !differs
         });
         draft.removals.retain(|row| {
-            let valid = same_seat(row);
-            if !valid {
+            let differs = seat_changed(row);
+            if differs {
                 changed.push((row.node.clone(), row.pane.clone()));
             }
-            valid
+            !differs
         });
         if let Some(pair) = &draft.exchange {
             let before = changed.len();
-            for row in pair {
-                if !same_seat(row) {
-                    changed.push((row.node.clone(), row.pane.clone()));
-                }
+            for row in pair.iter().filter(|row| seat_changed(row)) {
+                changed.push((row.node.clone(), row.pane.clone()));
             }
             if before != changed.len() {
                 draft.exchange = None;
@@ -222,6 +246,19 @@ impl<T> TeamView<T> {
         draft.changed.extend(changed);
         self.draft = draft;
         changed_any
+    }
+}
+
+impl SeatEvidence {
+    fn disagrees_with(&self, current: &Self) -> bool {
+        self.session != current.session
+            || [
+                self.window.as_ref().zip(current.window.as_ref()),
+                self.revision.as_ref().zip(current.revision.as_ref()),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|(reviewed, current)| reviewed != current)
     }
 }
 
@@ -247,6 +284,7 @@ struct Addition<T> {
     attempted: bool,
     command: String,
     changes_unknown: bool,
+    observed_roles: Option<Vec<(String, String)>>,
     refused: bool,
     failure: Option<WriteError>,
 }
@@ -564,6 +602,7 @@ impl<B: Backend> Popup<B> {
                     addition.attempted = true;
                     addition.additions_applied = true;
                     addition.notice = status;
+                    addition.failure = None;
                 }
                 Err(error) => {
                     addition.attempted = true;
@@ -575,21 +614,11 @@ impl<B: Backend> Popup<B> {
             }
         }
         if !addition.changes.is_empty() {
-            let additions = addition.token.as_ref().filter(|_| addition.combined);
-            let exchange = addition
-                .changes
-                .exchange
-                .as_ref()
-                .zip(self.enrolled.as_deref());
-            let outcome = if addition.changes_unknown
-                && let Some((pair, source)) = exchange
-            {
-                Ok(self
+            let exchange = addition.changes.exchange.is_some();
+            if !addition.changes_unknown || !exchange {
+                let additions = addition.token.as_ref().filter(|_| addition.combined);
+                match self
                     .backend
-                    .exchange_status(&team.token, &source.token, pair)
-                    .await)
-            } else {
-                self.backend
                     .adjust(
                         &team.token,
                         &addition.changes,
@@ -598,39 +627,24 @@ impl<B: Backend> Popup<B> {
                         addition.changes_unknown,
                     )
                     .await
-            };
-            let outcome = match outcome {
-                Ok(AdjustmentOutcome::Unknown) if !addition.changes_unknown => {
-                    if let Some((pair, source)) = exchange {
-                        self.backend
-                            .exchange_status(&team.token, &source.token, pair)
-                            .await
-                    } else {
-                        AdjustmentOutcome::Unknown
+                {
+                    Ok(AdjustmentOutcome::Applied) => addition.changes_unknown = false,
+                    Err(error) if !addition.changes_unknown => {
+                        self.message = error.title;
+                        addition.failure = Some(error);
+                        addition.refused = true;
+                        return;
                     }
+                    Ok(AdjustmentOutcome::Unknown) | Err(_) => addition.changes_unknown = true,
                 }
-                Ok(outcome) => outcome,
-                Err(error) if !addition.changes_unknown => {
-                    self.message = error.title;
-                    addition.failure = Some(error);
-                    addition.refused = true;
-                    return;
+            }
+            if addition.changes_unknown {
+                if exchange && let Some(source) = self.enrolled.as_deref() {
+                    addition.observed_roles =
+                        self.backend.seat_roles(&team.token, &source.token).await;
                 }
-                Err(_) => AdjustmentOutcome::Unknown,
-            };
-            match outcome {
-                AdjustmentOutcome::Applied => {}
-                AdjustmentOutcome::NotApplied => {
-                    self.message = Some("herdr-picker-exchange-not-applied");
-                    addition.refused = true;
-                    addition.changes_unknown = false;
-                    return;
-                }
-                AdjustmentOutcome::Unknown => {
-                    self.message = Some("herdr-picker-adjust-verify");
-                    addition.changes_unknown = true;
-                    return;
-                }
+                self.message = Some("herdr-picker-adjust-verify");
+                return;
             }
         }
         if let Some(mut addition) = self.addition.take() {
@@ -697,6 +711,7 @@ impl<B: Backend> Popup<B> {
             attempted: false,
             command,
             changes_unknown: false,
+            observed_roles: None,
             refused: false,
             failure: None,
         })

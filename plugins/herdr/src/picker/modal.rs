@@ -48,8 +48,7 @@ pub enum Modal<'a> {
         failure_message: Option<String>,
         next_commands: Vec<String>,
         notice: Option<String>,
-        attempted: bool,
-        stopped: bool,
+        help: &'static str,
     },
     Create {
         name: &'a str,
@@ -150,24 +149,14 @@ impl Modal<'_> {
                 failure_message,
                 next_commands,
                 notice,
-                attempted,
-                stopped,
+                help,
             } => {
                 let mut lines = vec![t("herdr-picker-add-review")];
                 lines.extend(rows);
                 lines.extend(notice);
                 lines.extend(failure_message);
                 lines.extend(next_commands);
-                (
-                    review_window(lines, scroll, height),
-                    t(if stopped {
-                        "herdr-picker-adjust-refresh-help"
-                    } else if attempted {
-                        "herdr-picker-add-retry-help"
-                    } else {
-                        "herdr-picker-add-review-help"
-                    }),
-                )
+                (review_window(lines, scroll, height), t(help))
             }
             Self::Create {
                 name,
