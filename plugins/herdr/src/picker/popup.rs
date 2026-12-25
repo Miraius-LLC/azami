@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,8 +11,8 @@ use tokio::time::{Instant, timeout_at};
 use super::{
     Activity, PickerOrigin,
     bundled::*,
-    controls::{Action, Controls, Edit, Editing, Panel, Place},
-    panes::{self, Binding, Pane, PaneData, RoleChoices},
+    controls::{Action, Button, Controls, Edit, Editing, Panel, Place},
+    panes::{self, Binding, Pane, PaneData},
     reads::{self, Directory, Pending, Updates},
     terminal::{self, PaneState, Tab},
 };
@@ -32,13 +31,12 @@ enum DraftError {
     Inputs,
     Name,
     Conflict,
-    Coordinator,
     Source,
 }
 
 struct TeamView<T> {
     value: Team<T>,
-    choices: RoleChoices,
+    draft: SeatDraft,
 }
 
 impl<T> std::ops::Deref for TeamView<T> {
@@ -48,42 +46,122 @@ impl<T> std::ops::Deref for TeamView<T> {
     }
 }
 
+#[derive(Default)]
+struct SeatDraft {
+    additions: Vec<Binding>,
+    removals: Vec<SeatedMember>,
+    promoted: Option<Binding>,
+}
+
 impl<T> TeamView<T> {
-    fn selected(&self, binding: &Binding) -> Option<&str> {
-        self.choices.selected(binding)
+    fn member_at(&self, pane: &Pane) -> Option<&Member> {
+        self.status.members.as_ref()?.iter().find(|member| {
+            member
+                .seat
+                .as_ref()
+                .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
+        })
     }
-    fn toggle(&mut self, pane: &Pane) -> bool {
-        self.choices
-            .toggle(pane, self.value.can_add, &self.value.status.vacant_role_ids)
+
+    fn mark(&self, pane: &Pane) -> Option<&'static str> {
+        if pane
+            .binding
+            .as_ref()
+            .is_some_and(|binding| self.draft.additions.contains(binding))
+        {
+            Some("herdr-picker-mark-member")
+        } else if self.draft.promoted.is_some() && pane.binding == self.draft.promoted {
+            Some("herdr-picker-mark-coordinator")
+        } else if let Some(member) = self.member_at(pane) {
+            if member.is_coordinator && self.draft.promoted.is_some() {
+                Some("herdr-picker-mark-member")
+            } else if self
+                .draft
+                .removals
+                .iter()
+                .any(|row| row.member == member.member_id)
+            {
+                Some("herdr-picker-mark-remove")
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     }
-    fn can_name_role(&self, pane: &Pane) -> bool {
-        self.choices.can_name_role(pane, self.can_add)
-    }
-    fn set_new_role(&mut self, pane: &Pane, role: &str) -> bool {
-        let known = self
-            .status
-            .vacant_role_ids
+
+    fn toggle(&mut self, pane: &Pane) -> Option<&'static str> {
+        if !self.can_add {
+            return Some("herdr-picker-add-unavailable");
+        }
+        let Some(member) = self.member_at(pane) else {
+            let Some(binding) = pane.vacancy() else {
+                return pane.state.selection_help();
+            };
+            if let Some(index) = self.draft.additions.iter().position(|old| old == binding) {
+                self.draft.additions.remove(index);
+            } else {
+                self.draft.additions.push(binding.clone());
+            }
+            return None;
+        };
+        if !member.open_tasks.is_empty() {
+            return Some("herdr-picker-seat-open-tasks");
+        }
+        if member.is_coordinator {
+            return if self.draft.promoted.take().is_some() {
+                None
+            } else {
+                Some("herdr-picker-choose-coordinator")
+            };
+        }
+        if let Some(index) = self
+            .draft
+            .removals
             .iter()
-            .any(|known| known == role)
-            || self
+            .position(|row| row.member == member.member_id)
+        {
+            self.draft.removals.remove(index);
+            if self
                 .status
                 .members
                 .iter()
                 .flatten()
-                .any(|member| member.role_id == role);
-        let can_add = self.can_add;
-        self.choices.set_new_role(pane, role, can_add, known)
+                .any(|member| member.is_coordinator && !member.open_tasks.is_empty())
+            {
+                return Some("herdr-picker-seat-open-tasks");
+            }
+            self.draft.promoted = pane.binding.clone();
+            if self.draft.promoted.is_none() {
+                return pane.state.selection_help();
+            }
+        } else if self.draft.promoted.is_some() && self.draft.promoted == pane.binding {
+            self.draft.promoted = None;
+        } else if let Some(row) = seated_member(member) {
+            self.draft.removals.push(row);
+        }
+        None
     }
-    fn cycle(&mut self, pane: &Pane, forward: bool) {
-        self.choices
-            .cycle(pane, forward, &self.value.status.vacant_role_ids);
-    }
+}
+
+fn seated_member(member: &Member) -> Option<SeatedMember> {
+    let seat = member.seat.as_ref()?;
+    Some(SeatedMember {
+        member: member.member_id.clone(),
+        role: member.role_id.clone(),
+        node: seat.node_id.clone(),
+        pane: seat.pane_id.clone(),
+    })
 }
 
 struct Addition<T> {
     rows: Vec<AdditionRow>,
-    token: T,
+    token: Option<T>,
+    changes: SeatChanges,
+    combined: bool,
+    additions_applied: bool,
     attempted: bool,
+    changes_attempted: bool,
     failure: Option<WriteError>,
 }
 type Teams = Directory<TeamRow, Status>;
@@ -115,6 +193,7 @@ struct Popup<B: Backend> {
     team_load: Option<Pending<TeamPage>>,
     origin: PickerOrigin,
     place: Place,
+    button: Option<Button>,
     seats: Vec<Seat>,
     team: Option<TeamView<B::Team>>,
     addition: Option<Addition<B::Addition>>,
@@ -161,6 +240,7 @@ impl<B: Backend> Popup<B> {
             team_load: None,
             origin: PickerOrigin::default(),
             place: Place::Nearby,
+            button: None,
             seats: Vec::new(),
             team: None,
             addition: None,
@@ -175,8 +255,12 @@ impl<B: Backend> Popup<B> {
         }
     }
 
-    fn focus_place(&mut self) {
-        self.draft.focus = panes::focus_place(&self.panes, self.place);
+    fn visible(&self, pane: &Pane) -> bool {
+        pane.place == self.place
+            || self
+                .team
+                .as_ref()
+                .is_some_and(|team| team.member_at(pane).is_some())
     }
 
     fn read_panes(&mut self, refresh: bool) {
@@ -286,15 +370,15 @@ impl<B: Backend> Popup<B> {
                 }
             }
             Update::Team(team) => {
-                let choices = self
+                let draft = self
                     .team
                     .take()
                     .filter(|old| old.status.run_id == team.status.run_id)
-                    .map(|old| old.choices)
+                    .map(|old| old.draft)
                     .unwrap_or_default();
                 self.team = Some(TeamView {
                     value: *team,
-                    choices,
+                    draft,
                 });
             }
             Update::Revision(revision) => {
@@ -358,58 +442,131 @@ impl<B: Backend> Popup<B> {
                 self.message = Some("herdr-picker-changed");
             }
         }
-        self.draft.focus = panes::restore_focus(&self.panes, self.place, previous);
+        self.panes.sort_by_key(|pane| pane.place != self.place);
+        self.draft.focus = panes::restore_focus(&self.panes, |pane| self.visible(pane), previous);
     }
 
     async fn confirm_addition(&mut self) {
         let (Some(team), Some(addition)) = (&self.team, &mut self.addition) else {
             return;
         };
-        match self
-            .backend
-            .confirm(
-                &team.token,
-                &addition.token,
-                AdditionAction::Submit {
-                    attempted: addition.attempted,
-                },
-            )
-            .await
+        if addition.changes_attempted {
+            return;
+        }
+        let mut notice = None;
+        if let Some(token) = &addition.token
+            && !addition.additions_applied
+            && !addition.combined
         {
-            Ok(notice) => {
-                if let Some(mut addition) = self.addition.take() {
+            match self
+                .backend
+                .confirm(
+                    &team.token,
+                    token,
+                    AdditionAction::Submit {
+                        attempted: addition.attempted,
+                    },
+                )
+                .await
+            {
+                Ok(status) => {
                     addition.attempted = true;
-                    self.addition_result = Some((addition, notice));
+                    addition.additions_applied = true;
+                    notice = status;
+                }
+                Err(error) if error.review_again => {
+                    self.addition = None;
+                    self.button = None;
+                    self.message = error.title;
+                    return;
+                }
+                Err(error) => {
+                    addition.attempted = true;
+                    self.message = error.title;
+                    addition.failure = Some(error);
+                    return;
                 }
             }
-            Err(error) if error.review_again => {
-                self.addition = None;
-                self.message = error.title;
-            }
-            Err(error) => {
-                addition.attempted = true;
+        }
+        if !addition.changes.is_empty() {
+            addition.changes_attempted = true;
+            let additions = addition.token.as_ref().filter(|_| addition.combined);
+            if let Err(error) = self
+                .backend
+                .adjust(&team.token, &addition.changes, additions)
+                .await
+            {
                 self.message = error.title;
                 addition.failure = Some(error);
+                return;
             }
+        }
+        if let Some(addition) = self.addition.take() {
+            self.addition_result = Some((addition, notice));
         }
     }
 
     fn review_addition(&self) -> Option<Addition<B::Addition>> {
         let team = self.team.as_ref()?;
         let mut rows = Vec::new();
-        let mut targets = HashSet::new();
-        for (binding, role) in &team.choices.rows {
+        let members = team.status.members.as_ref()?;
+        let removals = team.draft.removals.clone();
+        let exchange = if let Some(binding) = &team.draft.promoted {
+            let entry = |binding: &Binding| {
+                let pane = self
+                    .panes
+                    .iter()
+                    .find(|pane| pane.binding.as_ref() == Some(binding))?;
+                let member = team.member_at(pane)?;
+                member
+                    .open_tasks
+                    .is_empty()
+                    .then(|| seated_member(member))
+                    .flatten()
+            };
+            let source = self
+                .panes
+                .iter()
+                .find(|pane| pane.source)?
+                .binding
+                .as_ref()?;
+            Some([
+                (entry(source)?, source.clone()),
+                (entry(binding)?, binding.clone()),
+            ])
+        } else {
+            None
+        };
+        let changes = SeatChanges { removals, exchange };
+        let vacant = team
+            .status
+            .vacant_role_ids
+            .iter()
+            .cloned()
+            .chain(changes.removals.iter().map(|member| member.role.clone()))
+            .collect::<Vec<_>>();
+        let new_roles = team.draft.additions.len() > vacant.len();
+        let roles = if new_roles {
+            (2..)
+                .map(|index| format!("member-{index}"))
+                .filter(|role| {
+                    !team.status.vacant_role_ids.contains(role)
+                        && !members.iter().any(|member| member.role_id == *role)
+                })
+                .take(team.draft.additions.len())
+                .collect::<Vec<_>>()
+        } else {
+            vacant
+        };
+        for (binding, role) in team.draft.additions.iter().zip(roles) {
             let (row, pane) = self
                 .panes
                 .iter()
                 .enumerate()
                 .find(|(_, pane)| pane.binding.as_ref() == Some(binding))?;
-            if !targets.insert((&binding.node, &binding.pane)) {
-                return None;
-            }
             rows.push(AdditionRow {
                 member: String::new(),
-                role: role.clone(),
+                role,
                 label: if pane.label.trim().is_empty() {
                     binding.pane.clone()
                 } else {
@@ -420,13 +577,23 @@ impl<B: Backend> Popup<B> {
                 row,
             });
         }
-        let token = self
-            .backend
-            .addition(&team.token, &mut rows, team.choices.new_roles)?;
+        let token = if rows.is_empty() {
+            if changes.is_empty() {
+                return None;
+            }
+            None
+        } else {
+            Some(self.backend.addition(&team.token, &mut rows, new_roles)?)
+        };
+        let combined = token.is_some() && !new_roles && !changes.is_empty();
         Some(Addition {
             rows,
             token,
+            changes,
+            combined,
+            additions_applied: false,
             attempted: false,
+            changes_attempted: false,
             failure: None,
         })
     }
@@ -444,6 +611,8 @@ impl<B: Backend> Popup<B> {
                         Closure::Review(Box::new(review))
                     }),
             );
+        } else {
+            self.message = Some("herdr-picker-disband-unavailable");
         }
     }
 
@@ -556,8 +725,7 @@ impl<B: Backend> Popup<B> {
         }
     }
 
-    fn review_draft(&self) -> Result<Intent, DraftError> {
-        let formation = self.draft.formation.as_ref().ok_or(DraftError::Inputs)?;
+    fn review_intent(&self) -> Result<Intent, DraftError> {
         let name = &self.draft.name;
         if name.is_empty() {
             return Err(DraftError::Inputs);
@@ -565,58 +733,49 @@ impl<B: Backend> Popup<B> {
         if !B::valid_name(name) {
             return Err(DraftError::Name);
         }
-        let mut roles = HashSet::new();
-        let mut panes = HashSet::new();
-        let mut seats = Vec::new();
-        for (binding, index) in &self.draft.placements {
-            if !roles.insert(*index) || !panes.insert((&binding.node, &binding.pane)) {
-                return Err(DraftError::Conflict);
+        let formation_toml = if self.draft.formation.is_some() {
+            self.draft.source.clone()
+        } else {
+            use std::fmt::Write as _;
+            let mut source = B::standard_formation(name).ok_or(DraftError::Name)?;
+            for index in 2..=self.draft.placements.len() + 1 {
+                writeln!(source, "[[roles]]\nid = 'member-{index}'").expect("writing to a String");
             }
-            seats.push(Placement {
-                role: formation.roles[*index].clone(),
-                member: format!("member-{}", index + 1),
-                binding: binding.clone(),
-            });
-        }
-        if seats.iter().all(|seat| seat.role != formation.coordinator) {
-            return Err(DraftError::Coordinator);
-        }
-        seats.sort_by_key(|seat| formation.roles.iter().position(|role| *role == seat.role));
-        Ok(Intent {
-            formation: formation.clone(),
-            formation_toml: self.draft.source.clone(),
-            name: name.clone(),
-            seats,
-            communication: String::new(),
-        })
-    }
-
-    fn review_intent(&self) -> Result<Intent, DraftError> {
-        if self.draft.formation.is_some() {
-            return self.review_draft();
-        }
-        let name = &self.draft.name;
-        if name.is_empty() {
-            return Err(DraftError::Inputs);
-        }
-        let formation_toml = B::standard_formation(name).ok_or(DraftError::Name)?;
-        let binding = self
+            source
+        };
+        let formation = B::parse(&formation_toml).map_err(|_| DraftError::Name)?;
+        let source = self
             .panes
             .iter()
             .find(|pane| pane.source)
-            .and_then(|pane| pane.binding.clone())
+            .and_then(|pane| pane.vacancy().cloned())
             .ok_or(DraftError::Source)?;
-        let formation = B::parse(&formation_toml).map_err(|_| DraftError::Name)?;
-        let seat = Placement {
-            role: formation.coordinator.clone(),
-            member: "member-1".into(),
-            binding,
-        };
+        let mut selected = self.draft.placements.iter();
+        let seats = formation
+            .roles
+            .iter()
+            .enumerate()
+            .filter_map(|(index, role)| {
+                let binding = if role == &formation.coordinator {
+                    &source
+                } else {
+                    &selected.next()?.0
+                };
+                Some(Placement {
+                    role: role.clone(),
+                    member: format!("member-{}", index + 1),
+                    binding: binding.clone(),
+                })
+            })
+            .collect();
+        if selected.next().is_some() {
+            return Err(DraftError::Conflict);
+        }
         Ok(Intent {
             formation,
             formation_toml,
             name: name.clone(),
-            seats: vec![seat],
+            seats,
             communication: String::new(),
         })
     }
@@ -641,7 +800,6 @@ impl<B: Backend> Popup<B> {
                     DraftError::Inputs => "herdr-picker-required",
                     DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
-                    DraftError::Coordinator => "herdr-picker-coordinator-required",
                     DraftError::Source => "herdr-picker-source-unavailable",
                 });
             }
@@ -704,8 +862,9 @@ impl<B: Backend> Popup<B> {
                 || self
                     .addition
                     .as_ref()
-                    .is_some_and(|addition| !addition.attempted)
+                    .is_some_and(|addition| !addition.attempted && !addition.changes_attempted)
                 || self.review.is_some(),
+            button: self.button,
         };
         match controls.action(key, &mut self.edit) {
             Action::None => {}
@@ -723,7 +882,16 @@ impl<B: Backend> Popup<B> {
                     }
                 }
             }
+            Action::FocusActions => {
+                self.button = if self.button.is_some() {
+                    None
+                } else {
+                    Some(Button::Confirm)
+                };
+            }
+            Action::MoveAction(back) => self.button = self.button.map(|button| button.step(back)),
             Action::Switch(tab) => {
+                self.button = None;
                 self.closure = None;
                 if self.pane_load.take().is_some() {
                     self.pane_refresh_interrupted = self.background_updates.take().is_none();
@@ -753,14 +921,6 @@ impl<B: Backend> Popup<B> {
                     }
                 }
                 Edit::Name => self.draft.name = edit.value,
-                Edit::NewRole => {
-                    if let (Some(team), Some(pane)) =
-                        (&mut self.team, self.panes.get(self.draft.focus))
-                        && !team.set_new_role(pane, &edit.value)
-                    {
-                        self.message = Some("herdr-picker-add-role-invalid");
-                    }
-                }
             },
             Action::Edit(field) => {
                 let value = match field {
@@ -772,18 +932,6 @@ impl<B: Backend> Popup<B> {
                         .unwrap_or_default(),
                     Edit::File => self.draft.path.clone(),
                     Edit::Name => self.draft.name.clone(),
-                    Edit::NewRole => {
-                        if !self
-                            .team
-                            .as_ref()
-                            .zip(self.panes.get(self.draft.focus))
-                            .is_some_and(|(team, pane)| team.can_name_role(pane))
-                        {
-                            self.explain_addition();
-                            return true;
-                        }
-                        String::new()
-                    }
                 };
                 self.edit = Some(Editing { field, value });
             }
@@ -807,15 +955,30 @@ impl<B: Backend> Popup<B> {
             Action::RefreshAddition => {
                 if let (Some(team), Some((addition, status))) =
                     (&self.team, &mut self.addition_result)
+                    && let Some(token) = &addition.token
                     && let Ok(notice) = self
                         .backend
-                        .confirm(&team.token, &addition.token, AdditionAction::RefreshNotice)
+                        .confirm(&team.token, token, AdditionAction::RefreshNotice)
                         .await
                 {
                     *status = notice;
                 }
             }
             Action::ConfirmAddition => self.confirm_addition().await,
+            Action::ResetSeats => {
+                if self
+                    .addition
+                    .as_ref()
+                    .is_some_and(|addition| addition.failure.is_some())
+                {
+                    self.addition = None;
+                    if let Some(team) = &mut self.team {
+                        team.draft = SeatDraft::default();
+                    }
+                    self.button = None;
+                    self.read_panes(false);
+                }
+            }
             Action::ConfirmCreate => self.confirm_create().await,
             Action::Scroll(forward) => {
                 self.review_scroll = if forward {
@@ -827,45 +990,32 @@ impl<B: Backend> Popup<B> {
             Action::RefreshPanes => self.read_panes(false),
             Action::SwitchPlace => {
                 self.place = self.place.next();
-                self.focus_place();
+                self.panes.sort_by_key(|pane| pane.place != self.place);
+                self.draft.focus = panes::focus_place(&self.panes, |pane| self.visible(pane));
             }
             Action::MovePane(forward) => {
-                self.draft.focus =
-                    panes::move_focus(&self.panes, self.place, self.draft.focus, forward);
+                self.draft.focus = panes::move_focus(
+                    &self.panes,
+                    |pane| self.visible(pane),
+                    self.draft.focus,
+                    forward,
+                );
             }
             Action::NextSeat => {
                 self.team_index = (self.team_index + 1) % self.seats.len();
                 self.read_panes(false);
             }
             Action::SelectRole => {
-                if let (Some(team), Some(pane)) = (&mut self.team, self.panes.get(self.draft.focus))
-                    && team.toggle(pane)
-                {
-                    self.edit = Some(Editing {
-                        field: Edit::NewRole,
-                        value: String::new(),
-                    });
-                } else if !self
-                    .team
-                    .as_ref()
-                    .zip(self.panes.get(self.draft.focus))
-                    .is_some_and(|(team, pane)| team.can_add && pane.binding.is_some())
-                {
-                    self.explain_addition();
-                }
-            }
-            Action::CycleRole(forward) => {
-                if self.seats.is_empty() {
-                    let count = self
-                        .draft
-                        .formation
-                        .as_ref()
-                        .map_or(0, |formation| formation.roles.len());
-                    self.draft.cycle_by(&self.panes, forward, count);
-                } else if let (Some(team), Some(pane)) =
-                    (&mut self.team, self.panes.get(self.draft.focus))
-                {
-                    team.cycle(pane, forward);
+                if let Some(pane) = self.panes.get(self.draft.focus) {
+                    if let Some(team) = &mut self.team {
+                        self.message = team.toggle(pane);
+                    } else if pane.source {
+                        self.message = Some("herdr-picker-coordinator-local");
+                    } else if pane.vacancy().is_some() {
+                        self.draft.cycle_by(&self.panes, true, 1);
+                    } else {
+                        self.message = pane.state.selection_help();
+                    }
                 }
             }
             Action::ReviewCreate => {
@@ -1006,10 +1156,11 @@ mod tests {
             seated: true,
             multiple_seats: false,
             dismissible: false,
+            button: None,
         };
         assert!(matches!(
             controls().action(KeyCode::Char('n'), &mut None),
-            Action::Edit(Edit::NewRole)
+            Action::None
         ));
         assert!(matches!(
             controls().action(KeyCode::Char(' '), &mut None),
@@ -1017,7 +1168,7 @@ mod tests {
         ));
         assert!(matches!(
             controls().action(KeyCode::Enter, &mut None),
-            Action::ReviewAddition
+            Action::None
         ));
     }
 }

@@ -437,8 +437,8 @@ Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
 
 With the manifest linked, open a workspace and select the source pane.
-Run `herdr plugin action invoke azami.open` in that context. Use Tab, Shift+Tab, or the Left
-and Right arrow keys to switch views.
+Run `herdr plugin action invoke azami.open` in that context. Use the Left and
+Right arrow keys to switch views while the window list is focused.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
@@ -467,27 +467,32 @@ it selectable when the conversation is verified. `azami pane list` shows
 the same waiting status. A managed Codex window can be ready before its
 first prompt when the Worker already knows its conversation.
 
-Opening from a seated window
-shows its Team name and Role. Press N to name the Team, Enter to review,
-and C to create. With no Formation file selected, the invoking window
-gets the single `lead` Role.
+Press N to name a new Team. The opening window is selected as coordinator.
+Use Up and Down to select a window, then Space to mark it as a Member. Tab
+moves to the action frame. Select **Confirm** and press Enter to review the
+selection, then Enter to create the Team.
 
 If the invoking directory has a valid `formation.toml`, Picker preselects it.
 Press F to choose another [Formation TOML](../formation-file.md#minimal-example)
-or clear the path to use the lead-only Formation. With a file selected, use
-Up and Down to select a window and `e` to cycle through Roles (`E` cycles
-backward), then press Enter to review and C to create. The result shows
+or clear the path to use the default Formation. A selected file assigns
+marked windows to its non-coordinator Roles in selection order. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
 The committed initial seats are sent to the coordinator as one Message.
-If an existing coordinator opens Picker, use Space to select vacant windows,
-the arrow keys to choose vacant Roles, or N to enter a new Role. Review the
-batch with Enter and confirm it with C. The notice for an addition lists
-only the added seats. The preview uses the same format as the Message.
-A seated coordinator running `azami member add` sees the result directly
-in the terminal.
+An existing coordinator can use the same list to add windows, remove seats,
+or exchange Roles with a seated Member. The draft marks each change until you
+confirm it. Seats in other places appear at the end of the list. Seats with
+unfinished Tasks cannot be removed or promoted. Member IDs survive a Role
+exchange. An addition notice lists the seats when the plan only adds Members.
+If an addition was applied before a later change failed, the review shows
+the completed addition. Press R to check the current seats.
+
+To disband the Team, press Tab, select **Disband Team** with Left or Right,
+then press Enter. The closure review shows any unfinished work. Disbanding
+clears seats and keeps the windows open. Press C on the review to disband.
+You can open Picker again to form another Team.
 
 Formation notices use the Team's recorded communication language. Set
 `language.communication` before creating a Team to choose its language

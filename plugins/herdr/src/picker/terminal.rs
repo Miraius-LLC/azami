@@ -75,6 +75,7 @@ pub struct Pane<'a> {
     pub group: Option<(&'a str, &'a str)>,
     pub source: bool,
     pub visible: bool,
+    pub blocked_by_task: bool,
     pub planned_role: Option<&'a str>,
 }
 
@@ -142,11 +143,8 @@ pub struct Draft<'a> {
     pub focus: usize,
     pub path: &'a str,
     pub name: &'a str,
-    pub roles: Option<Vec<&'a str>>,
     pub can_pick: bool,
-    pub can_name_role: bool,
     pub can_review: bool,
-    pub can_edit: bool,
 }
 
 pub struct Review<'a> {
@@ -174,8 +172,7 @@ pub struct View<'a> {
     pub enrolled: bool,
     pub loading: bool,
     pub can_close: bool,
-    pub can_add: bool,
-    pub planned_count: usize,
+    pub button: Option<super::controls::Button>,
     pub message: Option<&'static str>,
     pub pane_message: Option<&'static str>,
     pub open_shortcuts: Option<&'a [String]>,
@@ -529,7 +526,7 @@ fn footer(
     y: u16,
 ) -> io::Result<()> {
     let draft = popup.tab == Tab::Picker && !popup.review.editing && !popup.review.active;
-    const ORDER: [&str; 9] = ["←→", "↑↓", "space", "e", "↵", "d", "l", "r", "q"];
+    const ORDER: [&str; 9] = ["←→", "↑↓", "space", "Tab", "↵", "l", "r", "n", "q"];
     let mut shortcuts: Vec<_> = (!popup.review.editing)
         .then_some(tabs)
         .into_iter()
@@ -539,11 +536,7 @@ fn footer(
             "m" if popup.tab == Tab::Teams => popup.teams.has_more,
             "↵" | "↑↓" if popup.tab == Tab::Teams => !popup.teams.rows.is_empty(),
             "t" => popup.seats.len() > 1 && !popup.loading,
-            "d" if draft => !popup.loading && popup.can_close,
             "space" if draft => !popup.loading && popup.draft.can_pick,
-            "n" if draft && !popup.seats.is_empty() => !popup.loading && popup.draft.can_name_role,
-            "↵" if draft => !popup.loading && popup.draft.can_review,
-            "e" if draft => !popup.loading && popup.draft.can_edit,
             "↑↓" if draft => popup.visible().nth(1).is_some(),
             _ => true,
         })
@@ -693,14 +686,10 @@ pub fn draw(
 }
 
 fn picker_controls(popup: &View<'_>) -> &'static str {
-    if popup.seats.is_empty() {
+    if popup.button.is_some() {
+        "herdr-picker-action-help"
+    } else if popup.seats.is_empty() {
         "herdr-picker-draft-help"
-    } else if popup.can_add {
-        "herdr-picker-add-help"
-    } else if popup.can_close {
-        "herdr-picker-close-only-help"
-    } else if popup.seats.len() > 1 {
-        "herdr-picker-seated-teams-help"
     } else {
         "herdr-picker-seated-help"
     }
@@ -749,13 +738,7 @@ fn picker(
     });
     let mut notes = warning.map_or_else(Vec::new, |key| (canvas.display.wrap)(&t(key), area.w - 4));
     notes.truncate(2);
-    let seated_count = roster.map(|members| {
-        members
-            .iter()
-            .filter(|row| row.seat.as_ref().is_some())
-            .count()
-    });
-    let lower = picker_team_height(area.h, &visible, notes.len(), seated_count, popup.loading);
+    let lower = if area.h >= 7 { 3 } else { 0 };
     let p = Panel {
         h: area.h - lower,
         ..area
@@ -765,7 +748,7 @@ fn picker(
         h: lower,
         ..area
     };
-    let compact_draft = lower == 0 && p.h >= 5;
+    let compact_draft = popup.seats.is_empty() && p.h >= 6;
     let available_rows = usize::from(p.h.saturating_sub(3));
     let reserved_window = usize::from(!visible.is_empty());
     notes.truncate(available_rows.saturating_sub(usize::from(compact_draft) + reserved_window));
@@ -822,7 +805,11 @@ fn picker(
     } else {
         (canvas.display.count)("herdr-picker-window-position", visible.len(), shown)
     };
-    canvas.panel(p, &t(popup.header), &count)?;
+    let title = team.and_then(|seat| seat.team_name).map_or_else(
+        || t(popup.header),
+        |name| format!("{} {name}", t("herdr-picker-seat-team")),
+    );
+    canvas.panel(p, &title, &count)?;
 
     if visible.is_empty() {
         let empty = if popup.loading {
@@ -840,7 +827,7 @@ fn picker(
             }
         }
     } else {
-        let role_width = (p.w / 6).clamp(12, 25);
+        let role_width = (p.w / 6).clamp(15, 25);
         let state_width = match p.w {
             76.. => 20,
             72.. => 18,
@@ -873,7 +860,12 @@ fn picker(
             let &(index, pane) = match row {
                 Ok(row) => row,
                 Err(name) => {
-                    canvas.line(p, y, name, Ink::Title)?;
+                    let label = if *name == "herdr-picker-outside-seats" {
+                        t(name)
+                    } else {
+                        (*name).to_owned()
+                    };
+                    canvas.line(p, y, &label, Ink::Title)?;
                     continue;
                 }
             };
@@ -963,12 +955,17 @@ fn picker(
                 ink,
             )?;
             let (role, color) = if let Some(role) = picked {
-                (
-                    format!("{} {role}", t("herdr-picker-add-planned")),
-                    Ink::Yellow,
-                )
+                (t(role), Ink::Yellow)
             } else if let Some(member) = member {
-                role_label(member.role_id, member.is_coordinator)
+                let (role, ink) = role_label(member.role_id, member.is_coordinator);
+                if pane.blocked_by_task {
+                    (
+                        format!("{} · {role}", t("herdr-picker-seat-open-badge")),
+                        ink,
+                    )
+                } else {
+                    (role, ink)
+                }
             } else if pane.source
                 && let Some(seat) = team
             {
@@ -1025,59 +1022,51 @@ fn picker(
             Ink::Yellow,
         )?;
     }
-    if lower != 0 {
-        picker_team(canvas, lower_panel, popup, team, roster, t)?;
-    } else if compact_draft {
-        let summary = if let Some(seat) = team {
-            let summary = format!(
-                "{} {} · {}",
-                t("herdr-picker-seat-team"),
-                seat.team_name.unwrap_or("—"),
-                seat.role
-            );
-            match seated_count {
-                Some(count) if count > 1 => {
-                    let remainder = (canvas.display.more)(count - 1);
-                    let room = (p.w - 4).saturating_sub(cells(&remainder) + 3);
-                    format!("{} · {remainder}", shorten(canvas.display, &summary, room))
-                }
-                _ => summary,
-            }
-        } else {
-            let path = Path::new(&popup.draft.path);
-            let path = popup
-                .directory
-                .as_ref()
-                .map_or(path, |directory| path.trim_prefix(directory));
-            format!("{}  {}", t("herdr-picker-file"), path.display())
-        };
+    if compact_draft {
+        let path = Path::new(&popup.draft.path);
+        let path = popup
+            .directory
+            .as_ref()
+            .map_or(path, |directory| path.trim_prefix(directory));
+        let summary = format!(
+            "{} {} · {} {}",
+            t("herdr-picker-name"),
+            popup.draft.name,
+            t("herdr-picker-file"),
+            path.display()
+        );
         canvas.line(p, p.y + p.h - 2 - note_rows as u16, &summary, Ink::Title)?;
     }
-    Ok(())
-}
-
-fn picker_team_height(
-    height: u16,
-    windows: &[WindowRow<'_>],
-    note_rows: usize,
-    seated: Option<usize>,
-    loading: bool,
-) -> u16 {
-    let default = if height >= 13 { 6 } else { 0 };
-    let Some(seated) = seated.filter(|_| !loading) else {
-        return default;
-    };
-    let groups = windows
-        .iter()
-        .filter(|window| window.heading.is_some())
-        .count();
-    let window_height = 3 + windows.len() + groups + note_rows;
-    let spare = usize::from(height).saturating_sub(window_height);
-    if spare >= 3 + seated || default > 0 {
-        (spare as u16).max(default)
-    } else {
-        0
+    if lower == 3 {
+        use super::controls::Button;
+        canvas.panel(lower_panel, &t("herdr-picker-actions"), "")?;
+        let mut x = lower_panel.x + 2;
+        for (button, key, enabled) in [
+            (
+                Button::Confirm,
+                "herdr-picker-confirm",
+                popup.draft.can_review && !popup.loading,
+            ),
+            (
+                Button::Disband,
+                "herdr-picker-disband",
+                popup.can_close && !popup.loading,
+            ),
+            (Button::Close, "herdr-picker-exit", true),
+        ] {
+            let label = format!("[{}]", t(key));
+            let ink = if popup.button == Some(button) {
+                Ink::Accent
+            } else if enabled {
+                Ink::Text
+            } else {
+                Ink::Muted
+            };
+            canvas.text(x, lower_panel.y + 1, &label, ink, Attribute::Bold)?;
+            x += cells(&label) + 2;
+        }
     }
+    Ok(())
 }
 
 fn role_label(role: &str, coordinator: bool) -> (String, Ink) {
@@ -1086,152 +1075,6 @@ fn role_label(role: &str, coordinator: bool) -> (String, Ink) {
     } else {
         (role.to_owned(), Ink::Accent)
     }
-}
-
-fn picker_team(
-    canvas: &mut Canvas<'_, impl Write>,
-    p: Panel,
-    popup: &View<'_>,
-    seat: Option<&Seat<'_>>,
-    roster: Option<&[Member<'_>]>,
-    t: &impl Fn(&str) -> String,
-) -> io::Result<()> {
-    let title = if let Some(seat) = seat {
-        format!(
-            "{} {} · {}",
-            t("herdr-picker-seat-team"),
-            seat.team_name.unwrap_or("—"),
-            seat.role
-        )
-    } else {
-        t("herdr-picker-current-team")
-    };
-    let count = popup.team.as_ref().map_or_else(String::new, |team| {
-        let seats = (canvas.display.count)("herdr-picker-seat-count", team.seated_roles, 0);
-        let planned = popup.planned_count;
-        if planned == 0 {
-            seats
-        } else {
-            format!(
-                "{seats} · {}",
-                (canvas.display.count)("herdr-picker-planned-count", planned, 0)
-            )
-        }
-    });
-    canvas.panel(p, &title, &count)?;
-    if let Some(members) = roster {
-        let member = seat.map(|seat| seat.member_id);
-        let x = p.x + p.w / 2;
-        canvas.text(
-            p.x + 2,
-            p.y + 1,
-            &t("herdr-picker-roles"),
-            Ink::Muted,
-            Attribute::Bold,
-        )?;
-        canvas.text(
-            x,
-            p.y + 1,
-            &t("herdr-picker-window"),
-            Ink::Muted,
-            Attribute::Bold,
-        )?;
-        let capacity = usize::from(p.h - 3);
-        let seats = members.iter().filter(|row| row.seat.as_ref().is_some());
-        let count = seats.clone().count();
-        let shown = if count > capacity {
-            capacity.saturating_sub(1)
-        } else {
-            count
-        };
-        for (i, row) in seats.take(shown).enumerate() {
-            let (role, ink) = role_label(row.role_id, row.is_coordinator);
-            let y = p.y + 2 + i as u16;
-            let role = if member == Some(row.member_id) {
-                format!("{role} ({})", t("herdr-picker-self"))
-            } else {
-                role
-            };
-            canvas.text(
-                p.x + 2,
-                y,
-                &shorten(canvas.display, &role, p.w / 2 - 3),
-                ink,
-                Attribute::Bold,
-            )?;
-            let name = row
-                .seat
-                .as_ref()
-                .and_then(|seat| {
-                    popup
-                        .panes
-                        .iter()
-                        .find(|pane| pane.node == seat.node_id && pane.id == seat.pane_id)
-                })
-                .map_or("—", |pane| pane.label);
-            canvas.text(
-                x,
-                y,
-                &shorten(canvas.display, name, p.w / 2 - 2),
-                Ink::Text,
-                Attribute::Reset,
-            )?;
-        }
-        if count > shown {
-            let more = (canvas.display.more)(count - shown);
-            canvas.line(p, p.y + p.h - 2, &more, Ink::Muted)?;
-        }
-    } else if popup.loading
-        || seat.is_some()
-        || popup.pane_message == Some("herdr-picker-read-timeout")
-    {
-        let key = if popup.loading {
-            "herdr-picker-roles-loading"
-        } else {
-            "herdr-picker-roles-unread"
-        };
-        canvas.line(p, p.y + 1, &t(key), Ink::Muted)?;
-    } else {
-        let path = Path::new(&popup.draft.path);
-        let displayed_path = popup
-            .directory
-            .as_ref()
-            .map_or(path, |directory| path.trim_prefix(directory))
-            .to_string_lossy();
-        let rows = [
-            format!(
-                "{}  {}",
-                t("herdr-picker-file"),
-                if displayed_path.is_empty() {
-                    "—"
-                } else {
-                    &displayed_path
-                }
-            ),
-            format!(
-                "{}  {}",
-                t("herdr-picker-name"),
-                if popup.draft.name.is_empty() {
-                    "—"
-                } else {
-                    &popup.draft.name
-                }
-            ),
-        ];
-        for (i, row) in rows.iter().enumerate() {
-            canvas.line(p, p.y + 1 + i as u16, row, Ink::Text)?;
-        }
-        if let Some(formation) = &popup.draft.roles {
-            let roles = formation.join(" · ");
-            canvas.line(
-                p,
-                p.y + 3,
-                &format!("{}  {roles}", t("herdr-picker-roles")),
-                Ink::Muted,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 fn teams(
@@ -1580,7 +1423,7 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
                 }
                 continue;
             }
-            if matches!(key.code, KeyCode::Char('c' | 'C')) {
+            if matches!(key.code, KeyCode::Char('c' | 'C') | KeyCode::Enter) {
                 let (current_width, current_height) = terminal::size()?;
                 if !session.confirm_fits(width, height)
                     || !session.confirm_fits(current_width, current_height)
@@ -1620,6 +1463,7 @@ mod tests {
             group,
             source: false,
             visible: true,
+            blocked_by_task: false,
             planned_role: None,
         }
     }
@@ -1652,11 +1496,8 @@ mod tests {
                 focus: 0,
                 path: "",
                 name: "",
-                roles: None,
                 can_pick: false,
-                can_name_role: false,
                 can_review: false,
-                can_edit: false,
             },
             review: Review {
                 active: false,
@@ -1671,8 +1512,7 @@ mod tests {
             enrolled: false,
             loading: false,
             can_close: false,
-            can_add: false,
-            planned_count: 0,
+            button: None,
             message: None,
             pane_message: None,
             open_shortcuts: None,
@@ -1730,6 +1570,7 @@ mod tests {
             picker(canvas, area, &popup, &str::to_owned)
         });
         let modal = Modal::Add {
+            adjustments: Vec::new(),
             seats: (0..2)
                 .map(|index| {
                     (
@@ -1747,6 +1588,7 @@ mod tests {
             next_commands: Vec::new(),
             preview: None,
             attempted: false,
+            stopped: false,
         };
         let (rows, _) = modal.render(
             &Text {
@@ -1794,7 +1636,7 @@ mod tests {
             })
         };
 
-        let full = frame(&popup, 10);
+        let full = frame(&popup, 13);
         for text in [
             "Tab A",
             "Tab B",
@@ -1807,7 +1649,7 @@ mod tests {
         }
 
         popup.panes[2].group = Some(("a", "Renamed Tab A"));
-        let same_tab = frame(&popup, 9);
+        let same_tab = frame(&popup, 12);
         for text in [
             "Tab A",
             "window-one",
@@ -1843,7 +1685,6 @@ mod tests {
             role: "lead",
             team_name: None,
         });
-        popup.draft.can_name_role = true;
         for (loading, expected) in [(true, "Loading"), (false, "Ready")] {
             popup.loading = loading;
             let frame = panel_frame(&|_| String::new(), (100, 18), |canvas, panel| {
@@ -1858,54 +1699,6 @@ mod tests {
             });
             assert!(frame.contains(expected), "{frame}");
             assert_eq!(frame.contains("Ready"), !loading, "{frame}");
-        }
-    }
-
-    #[test]
-    fn team_panel_takes_spare_rows_once_the_read_finishes() {
-        let panes: Vec<_> = (0..15)
-            .map(|i| pane("", Some((if i < 10 { "a" } else { "b" }, ""))))
-            .collect();
-        let windows = window_rows(panes.iter().enumerate());
-
-        assert_eq!(picker_team_height(44, &windows, 1, None, true), 6);
-        assert_eq!(picker_team_height(44, &windows, 1, Some(19), true), 6);
-        assert_eq!(picker_team_height(44, &windows, 1, Some(19), false), 23);
-        assert_eq!(picker_team_height(19, &windows, 1, Some(19), false), 6);
-        assert_eq!(picker_team_height(12, &windows, 1, Some(19), false), 0);
-        assert_eq!(picker_team_height(12, &windows[..2], 1, Some(2), false), 5);
-    }
-
-    #[test]
-    fn team_panel_counts_only_omitted_seated_members() {
-        let popup = empty_view();
-        let members: Vec<_> = ["role-1", "role-2", "role-3", "role-4", "role-5"]
-            .into_iter()
-            .map(|role| Member {
-                role_id: role,
-                member_id: role,
-                is_coordinator: false,
-                seat: (role != "role-2").then_some(MemberPlace {
-                    node_id: "",
-                    pane_id: "",
-                    node_display_name: None,
-                }),
-                activity: MemberActivity::Unavailable,
-            })
-            .collect();
-        for more in [
-            (|count| format!("{count} more seats")) as fn(usize) -> String,
-            |count| format!("ほか {count} 席"),
-        ] {
-            for height in [6, 7] {
-                let frame = panel_frame(&more, (76, height), |canvas, panel| {
-                    picker_team(canvas, panel, &popup, None, Some(&members), &str::to_owned)
-                });
-                assert!(frame.contains("role-1") && frame.contains("role-3"));
-                assert!(!frame.contains("role-2"));
-                assert_eq!(frame.contains(&more(2)), height == 6, "{frame}");
-                assert_eq!(frame.contains("role-5"), height == 7, "{frame}");
-            }
         }
     }
 }

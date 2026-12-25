@@ -61,11 +61,13 @@ pub enum Modal<'a> {
     Edit(&'a Editing),
     Added(Option<&'a str>),
     Add {
+        adjustments: Vec<String>,
         seats: Vec<(&'a str, Placement<'a>)>,
         failure_message: Option<String>,
         next_commands: Vec<String>,
         preview: Option<String>,
         attempted: bool,
+        stopped: bool,
     },
     Create {
         name: &'a str,
@@ -142,7 +144,6 @@ impl Modal<'_> {
                 let field = match edit.field {
                     Edit::File => "herdr-picker-file",
                     Edit::Name => "herdr-picker-name",
-                    Edit::NewRole => "herdr-picker-add-role",
                 };
                 (
                     vec![t(field), format!("› {}▏", edit.value)],
@@ -158,23 +159,28 @@ impl Modal<'_> {
                 t("herdr-picker-notice-result-help"),
             ),
             Self::Add {
+                adjustments,
                 seats,
                 failure_message,
                 next_commands,
                 preview,
                 attempted,
+                stopped,
             } => {
                 let mut lines = vec![t("herdr-picker-add-review")];
                 for (role, pane) in seats {
                     lines.push(seat_line(role, &pane));
                     lines.push(pane_identity(pane, text.plain));
                 }
+                lines.extend(adjustments);
                 lines.extend(failure_message);
                 lines.extend(next_commands);
                 append_preview(&mut lines, preview, text, width);
                 (
                     review_window(lines, scroll, height),
-                    t(if attempted {
+                    t(if stopped {
+                        "herdr-picker-adjust-refresh-help"
+                    } else if attempted {
                         "herdr-picker-add-retry-help"
                     } else {
                         "herdr-picker-add-review-help"

@@ -125,6 +125,26 @@ pub struct AdditionRow {
     pub row: usize,
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct SeatedMember {
+    pub member: String,
+    pub role: String,
+    pub node: String,
+    pub pane: String,
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct SeatChanges {
+    pub removals: Vec<SeatedMember>,
+    pub exchange: Option<[(SeatedMember, Binding); 2]>,
+}
+
+impl SeatChanges {
+    pub fn is_empty(&self) -> bool {
+        self.removals.is_empty() && self.exchange.is_none()
+    }
+}
+
 pub enum AdditionAction {
     Submit { attempted: bool },
     RefreshNotice,
@@ -223,6 +243,12 @@ pub trait Backend: Send + Sync + 'static {
         addition: &Self::Addition,
         action: AdditionAction,
     ) -> impl Future<Output = Result<Option<String>, WriteError>>;
+    fn adjust(
+        &self,
+        team: &Self::Team,
+        changes: &SeatChanges,
+        additions: Option<&Self::Addition>,
+    ) -> impl Future<Output = Result<(), WriteError>>;
     fn review_closure(
         &self,
         team: &Self::Team,

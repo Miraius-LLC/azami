@@ -15,8 +15,12 @@ use crate::{
     real::Session,
 };
 
+#[path = "seats.rs"]
+mod seats;
+pub(super) use seats::run as seats;
+
 const TEAM: &str = "picker-add";
-const ROLE: &str = "second";
+const ROLE: &str = "member-2";
 
 pub(super) async fn run(
     binary: &Path,
@@ -141,7 +145,7 @@ async fn run_substitute(
             .await?;
         windows.members[1] = replacement;
 
-        host.invoke(&["pane", "send-keys", &pane, "c"]).await?;
+        host.invoke(&["pane", "send-keys", &pane, "enter"]).await?;
         visible(
             &host,
             &pane,
@@ -169,8 +173,8 @@ async fn run_substitute(
             &mut windows.lead.member,
         )
         .await?;
-        host.invoke(&["pane", "send-keys", &pane, "c"]).await?;
-        visible(&host, &pane, "--match", "Seats added.").await?;
+        host.invoke(&["pane", "send-keys", &pane, "enter"]).await?;
+        visible(&host, &pane, "--match", copy("herdr-picker-add-committed")?).await?;
         let shown = windows.members[1]
             .member
             .invoke(&["member", "show", "--team", &team], None)
@@ -192,7 +196,9 @@ async fn run_substitute(
             .filter_map(|message| message["body"].as_str())
             .find(|body| {
                 body.starts_with("Seats added to Team ")
-                    && body.lines().any(|row| row.contains(" — second / "))
+                    && body
+                        .lines()
+                        .any(|row| row.contains(&format!(" — {ROLE} / ")))
             })
             .ok_or_else(|| io::Error::other("The coordinator has no notice for the new Role"))?;
         windows.lead.member.conversation_shows_once(notice).await?;
@@ -278,23 +284,12 @@ async fn review_second_seat(
         &format!("❯[^\\n]*picker-c[^\\n]*{ready}"),
     )
     .await?;
-    visible(host, pane, "--match", "n name").await?;
-    let before = screen(host, pane).await?;
-    let focused = before
-        .lines()
-        .find(|line| line.contains('❯'))
-        .unwrap_or_default();
-    if !focused.contains("picker-c") || !focused.contains(ready) || !before.contains("n name") {
-        return Err(io::Error::other(format!("Picker changed before N: {before}")).into());
-    }
-    println!("Picker immediately before N: {focused}");
-    host.invoke(&["pane", "send-keys", pane, "n"]).await?;
-    if let Err(error) = visible(host, pane, "--match", copy("herdr-picker-add-role")?).await {
-        capture_candidate(host, pane, candidate, coordinator, "role editor").await;
+    host.invoke(&["pane", "send-keys", pane, "space"]).await?;
+    if let Err(error) = visible(host, pane, "--match", copy("herdr-picker-mark-member")?).await {
+        capture_candidate(host, pane, candidate, coordinator, "seat draft").await;
         return Err(error);
     }
-    host.invoke(&["pane", "send-text", pane, ROLE]).await?;
-    host.invoke(&["pane", "send-keys", pane, "enter", "enter"])
+    host.invoke(&["pane", "send-keys", pane, "tab", "enter"])
         .await?;
     visible(host, pane, "--match", copy("herdr-picker-add-review")?).await
 }
@@ -653,7 +648,8 @@ mod real_cases {
             println!(
                 "Same pane {candidate}: reviewed conversation {original:?}, current conversation {current}"
             );
-            host.invoke(&["pane", "send-keys", &picker, "c"]).await?;
+            host.invoke(&["pane", "send-keys", &picker, "enter"])
+                .await?;
             let changed = copy("herdr-picker-add-changed")?;
             visible(
                 host,
@@ -664,7 +660,8 @@ mod real_cases {
             .await?;
             return only_original_seats(&mut windows.lead.member, &team).await;
         }
-        host.invoke(&["pane", "send-keys", &picker, "c"]).await?;
+        host.invoke(&["pane", "send-keys", &picker, "enter"])
+            .await?;
         visible(
             host,
             &picker,
@@ -763,11 +760,11 @@ mod real_cases {
             "Stock before input: pane={candidate}, Herdr conversation={active:?}, CLI seating={cli}, Picker row={row}"
         );
         println!("Picker awaiting conversation:\n{screen}");
-        host.invoke(&["pane", "send-keys", picker, "n"]).await?;
+        host.invoke(&["pane", "send-keys", picker, "space"]).await?;
         only_original_seats(&mut windows.lead.member, team).await?;
         let expected = copy(FIRST_MESSAGE_HELP);
         let expanded = super::screen(host, picker).await?;
-        let selectable = expanded.contains(copy("herdr-picker-add-role")?);
+        let selectable = expanded.contains(copy("herdr-picker-mark-member")?);
         if active.is_some() {
             return Err(io::Error::other(
                 "Stock fixture had a conversation before the test supplied its first input",
@@ -776,7 +773,7 @@ mod real_cases {
         }
         if cli != "identity_pending" || row.contains(copy("herdr-picker-ready")?) || selectable {
             return Err(io::Error::other(format!(
-            "Unprompted stock pane is selectable: CLI seating={cli}, New Role opened={selectable}; expected {FIRST_MESSAGE_HELP}\n{expanded}"
+            "Unprompted stock pane is selectable: CLI seating={cli}, draft marked={selectable}; expected {FIRST_MESSAGE_HELP}\n{expanded}"
         )).into());
         }
         let expected = expected?;

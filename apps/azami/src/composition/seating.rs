@@ -374,6 +374,49 @@ impl Backend for PopupBackend {
         })
     }
 
+    async fn adjust(
+        &self,
+        team: &seats::Team,
+        changes: &SeatChanges,
+        additions: Option<&seats::Addition>,
+    ) -> Result<(), WriteError> {
+        let bindings = additions
+            .into_iter()
+            .flat_map(|addition| &addition.bindings)
+            .chain(
+                changes
+                    .exchange
+                    .iter()
+                    .flatten()
+                    .map(|(_, binding)| binding),
+            );
+        verify_reviewed_windows(bindings, "herdr-picker-add-changed")
+            .await
+            .map_err(|title| WriteError {
+                review_again: true,
+                title: Some(title),
+                message: None,
+                next_commands: Vec::new(),
+            })?;
+        team.adjust(changes, additions).await.map_err(|failure| {
+            let title = match failure {
+                Failure::MemberConnection(
+                    azami_client::ClientError::OutcomeUnknown
+                    | azami_client::ClientError::DeadlineExceeded
+                    | azami_client::ClientError::Unavailable
+                    | azami_client::ClientError::ServerErrorUnknown,
+                ) => "herdr-picker-adjust-verify",
+                _ => "herdr-picker-adjust-refused",
+            };
+            WriteError {
+                review_again: true,
+                title: Some(title),
+                message: Some(failure.terminal_report(self.language).message),
+                next_commands: Vec::new(),
+            }
+        })
+    }
+
     async fn review_closure(
         &self,
         team: &seats::Team,
@@ -505,22 +548,25 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
         .into_iter()
         .filter_map(|entry| {
             let pane = entry.pane.as_option()?;
-            let usable_revision = entry.binding_revision.filter(|revision| {
-                entry.freshness == ObservationFreshness::Current && !revision.is_empty()
-            });
-            let binding = match (pane.session.as_option(), usable_revision) {
-                (Some(session), Some(revision)) if !session.session_id.is_empty() => {
+            let binding = match pane.session.as_option() {
+                Some(session)
+                    if entry.freshness == ObservationFreshness::Current
+                        && !session.session_id.is_empty() =>
+                {
                     Some(Binding {
                         node: entry.node_id.clone(),
                         pane: pane.pane_id.clone(),
                         session: session.session_id.clone(),
-                        revision,
+                        revision: entry.binding_revision.unwrap_or_default(),
                         local: None,
                     })
                 }
                 _ => None,
             };
-            let state = if binding.is_some() {
+            let state = if binding
+                .as_ref()
+                .is_some_and(|binding| !binding.revision.is_empty())
+            {
                 PaneState::Ready
             } else if entry.freshness == ObservationFreshness::Stale {
                 PaneState::Stale

@@ -61,10 +61,11 @@ fn review_fits(popup: &Popup<impl Backend>, copy: &Copy<'_>, width: u16, height:
     modal::fits(
         width,
         height,
-        popup
-            .addition
-            .as_ref()
-            .map(|addition| addition.rows.len() * 2),
+        popup.addition.as_ref().map(|addition| {
+            addition.rows.len() * 2
+                + addition.changes.removals.len()
+                + usize::from(addition.changes.exchange.is_some()) * 2
+        }),
         popup
             .review
             .as_ref()
@@ -91,13 +92,20 @@ pub(super) fn draw(
     let focused = popup.panes.get(popup.draft.focus);
     let node = (popup.tab == Tab::Settings).then(|| popup.backend.node_registered());
     let settings = popup.settings.as_ref();
-    let formation = popup.draft.formation.as_ref();
     let planned_role = |pane: &super::Pane| {
-        let binding = pane.binding.as_ref()?;
-        current.and_then(|team| team.selected(binding)).or_else(|| {
-            let choice = popup.draft.choice(binding)?;
-            Some(formation?.roles.get(choice)?.as_str())
-        })
+        if let Some(team) = current {
+            team.mark(pane)
+        } else if pane.source && pane.vacancy().is_some() {
+            Some("herdr-picker-mark-coordinator")
+        } else if pane
+            .binding
+            .as_ref()
+            .is_some_and(|binding| popup.draft.choice(binding).is_some())
+        {
+            Some("herdr-picker-mark-member")
+        } else {
+            None
+        }
     };
     let title = if matches!(popup.closure, Some(Closure::Review(_))) {
         Some("herdr-picker-close-review")
@@ -121,12 +129,18 @@ pub(super) fn draw(
                 state: pane.state,
                 activity: pane.activity,
                 agent: pane.agent,
-                group: pane
-                    .group
-                    .as_ref()
-                    .map(|(id, name)| (id.as_str(), name.as_str())),
+                group: if pane.place != popup.place {
+                    Some(("other-seats", "herdr-picker-outside-seats"))
+                } else {
+                    pane.group
+                        .as_ref()
+                        .map(|(id, name)| (id.as_str(), name.as_str()))
+                },
                 source: pane.source,
-                visible: pane.place == popup.place,
+                visible: popup.visible(pane),
+                blocked_by_task: current
+                    .and_then(|team| team.member_at(pane))
+                    .is_some_and(|member| !member.open_tasks.is_empty()),
                 planned_role: planned_role(pane),
             })
             .collect(),
@@ -170,27 +184,15 @@ pub(super) fn draw(
             focus: popup.draft.focus,
             path: &popup.draft.path,
             name: &popup.draft.name,
-            roles: formation
-                .map(|formation| formation.roles.iter().map(|role| role.as_str()).collect()),
-            can_pick: current.is_some_and(|team| team.can_add)
-                && focused.is_some_and(|pane| pane.binding.is_some()),
-            can_name_role: current
-                .zip(focused)
-                .is_some_and(|(team, pane)| team.can_name_role(pane)),
+            can_pick: focused.is_some_and(|pane| {
+                pane.vacancy().is_some()
+                    || current.is_some_and(|team| team.member_at(pane).is_some())
+            }),
             can_review: popup.seats.is_empty()
-                || current.is_some_and(|team| team.choices.selected_bindings().next().is_some()),
-            can_edit: focused
-                .and_then(|pane| pane.binding.as_ref())
-                .is_some_and(|binding| {
-                    if popup.seats.is_empty() {
-                        formation.is_some()
-                    } else {
-                        current.is_some_and(|team| {
-                            team.selected(binding).is_some_and(|role| {
-                                team.status.vacant_role_ids.iter().any(|id| id == role)
-                            })
-                        })
-                    }
+                || current.is_some_and(|team| {
+                    !team.draft.additions.is_empty()
+                        || !team.draft.removals.is_empty()
+                        || team.draft.promoted.is_some()
                 }),
         },
         review: view::Review {
@@ -216,8 +218,7 @@ pub(super) fn draw(
         enrolled: popup.enrolled.is_some(),
         loading: popup.loading(),
         can_close: current.is_some_and(|team| team.is_coordinator),
-        can_add: current.is_some_and(|team| team.can_add),
-        planned_count: current.map_or(0, |team| team.choices.selected_bindings().count()),
+        button: popup.button,
         message: popup.message,
         pane_message: popup.pane_message,
         open_shortcuts: popup.open_shortcuts.as_deref(),
@@ -357,7 +358,42 @@ fn review(
                 true,
             )
         });
+        let mut adjustments = addition
+            .changes
+            .removals
+            .iter()
+            .map(|row| {
+                format!(
+                    "{} {} · {} / {}",
+                    (copy.label)("herdr-picker-mark-remove"),
+                    row.member,
+                    row.node,
+                    row.pane
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some([old, new]) = &addition.changes.exchange {
+            adjustments.push(format!(
+                "{} {} ({})",
+                (copy.label)("herdr-picker-mark-member"),
+                old.0.member,
+                new.0.role
+            ));
+            adjustments.push(format!(
+                "{} {} ({})",
+                (copy.label)("herdr-picker-mark-coordinator"),
+                new.0.member,
+                old.0.role
+            ));
+        }
+        if addition.changes_attempted && addition.failure.is_some() {
+            if addition.additions_applied {
+                adjustments.push((copy.label)("herdr-picker-additions-committed"));
+            }
+            adjustments.push((copy.label)("herdr-picker-adjust-remaining"));
+        }
         Modal::Add {
+            adjustments,
             seats: addition
                 .rows
                 .iter()
@@ -383,6 +419,7 @@ fn review(
                 .map_or_else(Vec::new, |failure| failure.next_commands.clone()),
             preview,
             attempted: addition.attempted,
+            stopped: addition.changes_attempted,
         }
     } else if let Some(intent) = &popup.review {
         let target = |binding| {

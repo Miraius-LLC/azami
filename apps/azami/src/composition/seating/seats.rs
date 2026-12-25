@@ -4,7 +4,8 @@ use azami_cli::{
 };
 use azami_client::{
     ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
-    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatTarget,
+    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
+    SeatingChange,
 };
 
 use super::{AdditionRow, Enrolled};
@@ -75,8 +76,8 @@ impl Team {
         (&self.actor, &self.origin)
     }
 
-    // The Picker only adds seats. Add-only plans have no outgoing Member
-    // revisions, so the seating change revision in Team status is sufficient.
+    // Add-only plans have no outgoing Member revisions. Adjustments read
+    // the complete seating revision when preparing the write.
     fn add_revision(status: &ReadRunStatusResponse) -> Option<String> {
         status
             .closure_seating_revision
@@ -231,14 +232,26 @@ impl Team {
         addition: &Addition,
         lookup: bool,
     ) -> Result<azami_client::formation_entry::PreparedFormationEntry, Failure> {
+        let request = &addition.request;
+        let intent = request
+            .seating_intent
+            .as_deref()
+            .ok_or_else(crate::formation_entry::incompatible)?;
+        self.prepare_plan(&request.command_id, intent, lookup).await
+    }
+
+    async fn prepare_plan(
+        &self,
+        command_id: &str,
+        intent: &[u8],
+        lookup: bool,
+    ) -> Result<azami_client::formation_entry::PreparedFormationEntry, Failure> {
         use crate::formation_entry::{actor, deadline, incompatible, prepare_seating};
 
-        let request = &addition.request;
-        let intent = request.seating_intent.as_deref().ok_or_else(incompatible)?;
         let proof = prepare_seating(
             &self.actor,
             intent,
-            &request.command_id,
+            command_id,
             lookup,
             &mut Some(self.origin.clone()),
             deadline().await?,
@@ -277,6 +290,117 @@ impl Team {
             return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
         }
         Ok(result.formation_notice_status)
+    }
+
+    pub(super) async fn adjust(
+        &self,
+        changes: &super::SeatChanges,
+        additions: Option<&Addition>,
+    ) -> Result<(), Failure> {
+        use crate::formation_entry::incompatible;
+        use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
+
+        let command_id = enrolled_create_id();
+        let intent = serde_json::to_vec(&(
+            2,
+            changes,
+            additions.and_then(|addition| addition.request.seating_intent.as_deref()),
+        ))
+        .map_err(|_| incompatible())?;
+        let proof = self.prepare_plan(&command_id, &intent, false).await?;
+        let view = proof
+            .scope
+            .seating_view
+            .as_option()
+            .ok_or_else(incompatible)?;
+        let seating = view.seating.as_option().ok_or_else(incompatible)?;
+        let check = |row: &super::SeatedMember| {
+            seating
+                .seats
+                .iter()
+                .find(|seat| {
+                    seat.member_id == row.member
+                        && seat.role_id == row.role
+                        && seat.node_id == row.node
+                        && seat.pane_id == row.pane
+                })
+                .ok_or(Failure::InvalidSeatingSelection { subcommand: "seat" })
+        };
+        let mut plan = additions.map_or_else(Vec::new, |addition| addition.request.changes.clone());
+        for row in &changes.removals {
+            check(row)?;
+            plan.push(SeatingChange {
+                action: SeatVacate {
+                    role_id: row.role.clone(),
+                    member_id: row.member.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            });
+        }
+        if let Some(pair) = &changes.exchange {
+            for (index, (row, binding)) in pair.iter().enumerate() {
+                let seat = check(row)?;
+                if seat.session_id != binding.session {
+                    return Err(Failure::InvalidSeatingSelection { subcommand: "seat" });
+                }
+                let binding_revision = view
+                    .panes
+                    .iter()
+                    .filter(|observation| {
+                        observation.node_id == seat.node_id
+                            && observation.freshness == azami_client::ObservationFreshness::Current
+                    })
+                    .find_map(|observation| {
+                        let pane = observation.pane.as_option()?;
+                        (pane.pane_id == seat.pane_id
+                            && pane.session.as_option()?.session_id == seat.session_id)
+                            .then_some(observation.binding_revision.as_ref())
+                            .flatten()
+                            .filter(|revision| !revision.is_empty())
+                    })
+                    .cloned()
+                    .ok_or(Failure::InvalidSeatingSelection { subcommand: "seat" })?;
+                plan.push(SeatingChange {
+                    action: SeatReseat {
+                        source_role_id: row.role.clone(),
+                        destination_role_id: pair[1 - index].0.role.clone(),
+                        member_id: row.member.clone(),
+                        target: SeatTarget {
+                            node_id: binding.node.clone(),
+                            pane_id: binding.pane.clone(),
+                            session_id: binding.session.clone(),
+                            binding_revision,
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                });
+            }
+        }
+        let seating_plan_revision = seating.seating_plan_revision.clone();
+        match proof
+            .execute(
+                ApplySeatingPlanRequest {
+                    command_id,
+                    run_id: self.actor.run.clone(),
+                    changes: plan,
+                    seating_plan_revision,
+                    seating_intent: Some(intent),
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await
+            .map_err(Failure::MemberConnection)?
+        {
+            Reply::AppliedSeating(result) if result.run_id == self.actor.run => Ok(()),
+            _ => Err(Failure::MemberConnection(ClientError::OutcomeUnknown)),
+        }
     }
 }
 

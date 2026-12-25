@@ -8,7 +8,6 @@ use super::terminal::Tab;
 pub enum Edit {
     File,
     Name,
-    NewRole,
 }
 
 pub struct Editing {
@@ -32,12 +31,31 @@ pub struct Controls {
     pub seated: bool,
     pub multiple_seats: bool,
     pub dismissible: bool,
+    pub button: Option<Button>,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum Button {
+    #[default]
+    Confirm,
+    Disband,
+    Close,
+}
+
+impl Button {
+    pub const ALL: [Self; 3] = [Self::Confirm, Self::Disband, Self::Close];
+
+    pub fn step(self, back: bool) -> Self {
+        Self::ALL[(self as usize + if back { 2 } else { 1 }) % Self::ALL.len()]
+    }
 }
 
 pub enum Action {
     None,
     Quit,
     Switch(Tab),
+    FocusActions,
+    MoveAction(bool),
     Dismiss,
     Edit(Edit),
     Apply(Editing),
@@ -45,6 +63,7 @@ pub enum Action {
     ConfirmClose,
     LookupCreate,
     RefreshAddition,
+    ResetSeats,
     ConfirmAddition,
     ConfirmCreate,
     Scroll(bool),
@@ -53,7 +72,6 @@ pub enum Action {
     MovePane(bool),
     NextSeat,
     SelectRole,
-    CycleRole(bool),
     ReviewCreate,
     ReviewAddition,
     MoveTeam(bool),
@@ -78,6 +96,27 @@ impl Controls {
                 _ => {}
             }
             return None;
+        }
+        if self.tab == Tab::Picker && matches!(self.panel, Panel::Windows) {
+            match key {
+                KeyCode::Tab | KeyCode::BackTab => return FocusActions,
+                KeyCode::Left | KeyCode::Right if self.button.is_some() => {
+                    return MoveAction(key == KeyCode::Left);
+                }
+                KeyCode::Char(' ') | KeyCode::Up | KeyCode::Down if self.button.is_some() => {
+                    return None;
+                }
+                KeyCode::Enter => {
+                    return match self.button {
+                        Some(Button::Confirm) if !self.loading && self.seated => ReviewAddition,
+                        Some(Button::Confirm) if !self.loading => ReviewCreate,
+                        Some(Button::Disband) if !self.loading => CloseReview,
+                        Some(Button::Close) => Quit,
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
         }
         if matches!(
             key,
@@ -104,7 +143,7 @@ impl Controls {
         };
         match (self.tab, self.panel) {
             (Tab::Picker, Panel::Close { refreshable }) => {
-                if confirm {
+                if confirm || key == KeyCode::Enter {
                     ConfirmClose
                 } else if refresh && refreshable {
                     CloseReview
@@ -115,21 +154,22 @@ impl Controls {
             (Tab::Picker, Panel::Created) if refresh || key == KeyCode::Enter => LookupCreate,
             (Tab::Picker, Panel::Added) if refresh => RefreshAddition,
             (Tab::Picker, Panel::CreateReview) => {
-                if confirm {
+                if key == KeyCode::Enter {
                     ConfirmCreate
                 } else {
                     scroll()
                 }
             }
             (Tab::Picker, Panel::AddReview) => {
-                if confirm {
+                if refresh {
+                    ResetSeats
+                } else if key == KeyCode::Enter {
                     ConfirmAddition
                 } else {
                     scroll()
                 }
             }
             (Tab::Picker, Panel::Windows) => match key {
-                KeyCode::Char('d' | 'D') if !self.loading => CloseReview,
                 KeyCode::Char('f' | 'F') if !self.seated => Edit(self::Edit::File),
                 KeyCode::Char('n' | 'N') if !self.seated => Edit(self::Edit::Name),
                 KeyCode::Char('r' | 'R') => RefreshPanes,
@@ -137,10 +177,6 @@ impl Controls {
                 KeyCode::Up | KeyCode::Down => MovePane(key == KeyCode::Down),
                 KeyCode::Char('t' | 'T') if self.multiple_seats && !self.loading => NextSeat,
                 KeyCode::Char(' ') if !self.loading => SelectRole,
-                KeyCode::Char('n' | 'N') if !self.loading => Edit(self::Edit::NewRole),
-                KeyCode::Char('e' | 'E') if !self.loading => CycleRole(key == KeyCode::Char('e')),
-                KeyCode::Enter if !self.loading && !self.seated => ReviewCreate,
-                KeyCode::Enter if !self.loading => ReviewAddition,
                 _ => None,
             },
             (Tab::Teams, _) => match key {
