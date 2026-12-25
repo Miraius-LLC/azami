@@ -7,12 +7,10 @@ use azami_application::{
 };
 use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryInputBinding, FormationDefinition, MemberId,
-    ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
-    SeatingActor, SeatingChange, Task, TaskId, TransitionError,
+    ReportId, ReportKind, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
+    SeatingChange, Task, TaskId, TransitionError,
 };
-use azami_storage::{
-    InputExpiryOutcome, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
-};
+use azami_storage::{InputExpiryOutcome, LedgerError, MigrationMode, Storage};
 
 struct Fixture {
     storage: Arc<Storage>,
@@ -1403,39 +1401,21 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         touching: vec![],
         acceptance: vec!["The example runs".into()],
     };
+    let generation = "generation";
     f.lifecycle
-        .create_task(
+        .create_task_with_fenced_delivery(
             &RunCommand {
                 run: &f.run,
                 command_id: "assign",
                 occurred_at: 2,
             },
             &f.leader,
-            task.clone(),
+            task,
+            |_, _| Ok((generation.into(), true)),
         )
         .await
         .unwrap();
-    let delivery = DeliveryId("delivery".into());
-    f.storage
-        .append_run_command(&[NewLedgerEvent {
-            event_id: delivery.0.clone(),
-            occurred_at: 3,
-            source_at: None,
-            actor: LedgerActor::default(),
-            node_id: Some(binding.node_id.clone()),
-            command_id: Some("register-delivery".into()),
-            causation_id: None,
-            event: RunEvent {
-                run: f.run.clone(),
-                transition: RunTransition::RegisterDelivery {
-                    delivery: delivery.clone(),
-                    task: task.id,
-                    destination: binding.clone(),
-                },
-            },
-        }])
-        .await
-        .unwrap();
+    let delivery = DeliveryId("delivery:assign".into());
     let hook = DeliveryHookEvidence {
         session_id: binding.session_id.clone(),
         token_digest: [7; 32],
@@ -1471,18 +1451,41 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         delivery: &delivery,
         occurred_at: 5,
     };
-    let bound = f
-        .lifecycle
-        .bind_delivery_session(node, &bind, hook.clone(), Some("native-session".into()))
-        .await
-        .unwrap();
-    assert_eq!(
+    let bind_session = || {
+        f.lifecycle.bind_delivery_session_for_offer(
+            node,
+            &bind,
+            hook.clone(),
+            Some("native-session".into()),
+            Some(generation),
+            || Ok(()),
+        )
+    };
+    let bound = bind_session().await.unwrap();
+    assert_eq!(bind_session().await.unwrap(), bound);
+    assert!(matches!(
         f.lifecycle
-            .bind_delivery_session(node, &bind, hook.clone(), Some("native-session".into()))
-            .await
-            .unwrap(),
-        bound
-    );
+            .record_delivery_receipt(node, &receipt(6), Some(6), evidence())
+            .await,
+        Err(DeliveryReceiptError::Ledger(
+            LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
+        ))
+    ));
+    f.storage
+        .append_delivery_input_admission(
+            &delivery,
+            node,
+            DeliveryInputBinding {
+                generation,
+                expected_session_id: &binding.session_id,
+                bind_event_id: &bound,
+            },
+            (60_000, 60_000),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .expect("the fenced delivery admits input");
     let wrong_session = DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
         session_id: "another-session".into(),
         ..hook.clone()
