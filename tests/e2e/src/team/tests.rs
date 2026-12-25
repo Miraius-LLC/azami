@@ -13,6 +13,7 @@ enum Fault {
     Membership,
     Messages,
     DuplicateMessage,
+    DuplicateTask,
     Tasks,
     MissingResult,
     Outcome,
@@ -135,7 +136,11 @@ impl Conversation for Window {
                 command,
             ] => {
                 let id = format!("task:{command}");
-                replay.input[1].push(format!("Task {id}\n{summary}"));
+                let input = format!("Task {id}\n{summary}");
+                if self.fault == Fault::DuplicateTask {
+                    replay.input[1].push(input.clone());
+                }
+                replay.input[1].push(input);
                 replay.task = json!({"task_id": id, "kind": 1, "command_id": command,
                     "summary": if self.fault == Fault::WrongAssignment { "Wrong Task" } else { *summary },
                     "assignee_member_id": "one", "status": "open",
@@ -173,8 +178,15 @@ impl Conversation for Window {
             ["task", "list", "--team", TEAM] if replay.closed => {
                 context(TEAM, json!({"entries": []}))
             }
-            ["task", "list", "--team", TEAM] | ["task", "list", "--all", "--team", TEAM] => {
-                context(TEAM, json!({"entries": [replay.task]}))
+            ["task", "list", "--team", TEAM] => context(TEAM, json!({"entries": [replay.task]})),
+            ["task", "list", "--all", "--team", TEAM] => {
+                let deferred = json!({
+                    "task_id": replay.task["task_id"],
+                    "command_id": replay.task["command_id"],
+                    "kind": 3,
+                    "status": replay.task["status"],
+                });
+                context(TEAM, json!({"entries": [replay.task, deferred]}))
             }
             _ => {
                 return Err(io::Error::other(format!("unexpected CLI invocation {args:?}")).into());
@@ -213,6 +225,7 @@ async fn diagnoses_each_broken_property() {
         (Fault::Membership, "membership", "Membership"),
         (Fault::Messages, "messages", "Messages"),
         (Fault::DuplicateMessage, "messages", "DuplicateMessage"),
+        (Fault::DuplicateTask, "tasks", "DuplicateTask"),
         (Fault::Tasks, "tasks", "Tasks"),
         (Fault::MissingResult, "tasks", "MissingResult"),
         (Fault::Outcome, "clear outcome", "Outcome"),
@@ -290,6 +303,9 @@ async fn diagnoses_each_broken_property() {
                 error.starts_with(&format!("Team liveness / {stage}:")),
                 "{error}"
             );
+            if fault == Fault::DuplicateTask {
+                assert!(error.contains("conversation received 2 copies"), "{error}");
+            }
             println!("DETECTED {label}: {error}");
         }
     }

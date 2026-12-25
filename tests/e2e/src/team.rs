@@ -617,19 +617,11 @@ async fn outcome(
         )
         .await?;
     }
-    let history = seats[0]
-        .conversation
-        .invoke(&["task", "list", "--all", "--team", team], None)
-        .await?;
-    let row = one(
-        rows(&scoped(&history, team)?["entries"])?,
-        "command_id",
-        &task.command,
-    )?;
+    let row = task_delivery_status(seats[0].conversation, team, &task.id).await?;
     check(
-        row["task_id"] == task.id
+        row["command_id"] == task.command
             && row["status"] == "closed"
-            && task_has_receipt(row, TaskReceipt::RECEIVED)?,
+            && task_has_receipt(&row, TaskReceipt::RECEIVED)?,
         "sender cannot see the closed Task and its confirmed delivery",
     )?;
     Ok(())
