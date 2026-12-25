@@ -389,6 +389,12 @@ told once with the reason.
 - **AND** a refusal from a read-only offer SHALL NOT resolve uncertainty
 - **AND** a refusal SHALL NOT erase a queue acceptance, start Receipt, or uncertainty reported by a Worker
 
+#### Scenario: A held closure notice reaches the original conversation
+
+- **WHEN** a Team's closure notice is held before input and its original Codex conversation becomes available before the notice expires
+- **THEN** the Server SHALL check the frozen destination on the existing Worker heartbeat and reoffer the original notice only to that Node, window, conversation, and placement
+- **AND** ordinary Messages to the retired seat SHALL remain ineligible for input
+
 ### Requirement: Show how far each item got
 
 The sender SHALL see waiting, handed off to the window, started, or unknown.

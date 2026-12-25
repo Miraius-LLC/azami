@@ -288,6 +288,8 @@ These December 6–7 development entries describe the
   sending input that Claude Code would drop. Registrations written with a
   group-writable mode are accepted inside a private sessions directory.
   See [reused panes](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-check-the-live-claude-code-identity-in-a-reused-pane).
+- A held Team closure notice can reach its original Codex conversation after
+  the connection returns, even after the Team's seats have been removed.
 - A Message can reach its original seated conversation after it returns when
   the Worker confirms that the live offer ended before input despite a missing
   window observation.

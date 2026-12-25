@@ -1760,16 +1760,27 @@ impl Storage {
     ) -> Result<Vec<(String, bool)>, MessageError> {
         let mut tx = self.begin_ledger_read().await?;
         let now = transaction_time_ms(&mut tx.0).await?;
+        // A closing notice has a frozen destination instead of an active seat.
+        // Only the live offer can authorize a check of that exact destination.
         let checks = query!(&mut tx, |conn| {
             sqlx::query_as(
                 "SELECT d.delivery_id,
                         NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
                                     WHERE n.delivery_id = $4 || d.delivery_id)
-                 FROM azami_delivery_seats s
-                 JOIN azami_direct_deliveries d USING (team_id, member_id)
+                 FROM (
+                    SELECT d.* FROM azami_delivery_seats s
+                    JOIN azami_direct_deliveries d USING (team_id, member_id)
+                    WHERE s.node_id = $1 AND s.window_id <> '' AND s.session_id <> ''
+                    UNION ALL
+                    SELECT d.* FROM azami_message_notices n
+                    JOIN azami_messages closure USING (command_id)
+                    JOIN azami_direct_deliveries d USING (delivery_id)
+                    WHERE n.node_id = $1 AND n.deadline_ms > $3 AND n.state <> 'admitted'
+                      AND n.command_id LIKE $5 AND closure.source_team = '' AND closure.source_member = ''
+                      AND closure.accepted_ms > $3 - $6
+                 ) d
                  JOIN azami_messages m ON m.sequence = d.message_sequence
-                 WHERE s.node_id = $1 AND s.window_id <> '' AND s.session_id <> ''
-                   AND d.state = 'waiting' AND d.input_unknown = 2 AND d.reason = $2
+                 WHERE d.state = 'waiting' AND d.input_unknown = 2 AND d.reason = $2
                    AND m.expires_ms > $3 AND m.body_swept = 0
                  ORDER BY m.sequence",
             )
@@ -1777,6 +1788,8 @@ impl Storage {
             .bind(CODEX_THREAD_MISSING)
             .bind(now)
             .bind(NON_DELIVERY_PREFIX)
+            .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
+            .bind(message_notices::DEADLINE_MS)
             .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
