@@ -103,7 +103,7 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
                     }
                 }
             }
-            crate::peer::cli_control().await
+            crate::peer::cli_control_with(configure_child_process, async |_| Err(invalid())).await
         })),
         "queue" => Some(Box::pin(async {
             println!("Add an item to the Codex queue");
@@ -111,6 +111,11 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
         })),
         _ => None,
     }
+}
+
+fn configure_child_process(command: &mut Command) {
+    // Codex starts tools and hooks in their own process groups.
+    command.process_group(0);
 }
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
@@ -339,7 +344,9 @@ async fn start_queued_input(
 ) -> io::Result<()> {
     let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
     run_first_input_hook(first_input, session).await?;
-    let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
+    let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
+    configure_child_process(&mut command);
+    let mut hook = command
         .arg("hook-receipt")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -442,7 +449,9 @@ async fn run_first_input_hook(first_input: &OnceCell<()>, session: &str) -> io::
             let Some(hook) = env::var_os("AZAMI_E2E_CODEX_FIRST_INPUT_HOOK") else {
                 return Ok(());
             };
-            let status = Command::new("/bin/sh")
+            let mut command = Command::new("/bin/sh");
+            configure_child_process(&mut command);
+            let status = command
                 .arg(hook)
                 .arg(session)
                 .kill_on_drop(true)

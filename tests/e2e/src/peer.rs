@@ -105,10 +105,6 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) async fn cli_control() -> io::Result<()> {
-    cli_control_with(|_| {}, async |_| Err(invalid())).await
-}
-
 pub(super) async fn cli_control_with(
     configure: impl Fn(&mut Command),
     provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
