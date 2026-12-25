@@ -120,7 +120,7 @@ pub async fn while_coordinator_closed(
 
         let resumed = lead.control_session_id();
         println!("COORDINATOR RESUMED {resumed:?}");
-        let new_target = ready_target(world, &mut lead).await?;
+        let new_target = reopened_target(world, &mut lead, &old_target, retain).await;
         println!(
             "REOPEN target={new_target} retained={retain} prior_tty={:?}",
             terminal.tty()?
@@ -195,6 +195,27 @@ pub async fn while_coordinator_closed(
     outcome
 }
 
+async fn reopened_target(
+    world: &World,
+    member: &mut Member,
+    old_target: &str,
+    retained: bool,
+) -> String {
+    use crate::world::departure::ready_target;
+    let observed = if retained {
+        member
+            .await_target_id(old_target)
+            .await
+            .map(|()| old_target.to_owned())
+    } else {
+        ready_target(world, member).await
+    };
+    observed.unwrap_or_else(|error| {
+        println!("REOPEN TARGET UNVERIFIED {error}");
+        "<unverified>".to_owned()
+    })
+}
+
 fn has_result(value: &serde_json::Value, id: &str, task: &str, body: &str) -> bool {
     value["result"]["reports"]
         .as_array()
@@ -251,7 +272,7 @@ async fn reopen_member(
     let received = reviewer.await_input_line(BODY).await;
     let shown = reviewer.invoke(&["member", "show"], None).await;
     let resumed = reviewer.control_session_id()?;
-    let new_target = ready_target(world, &mut reviewer).await?;
+    let new_target = reopened_target(world, &mut reviewer, &old_target, retain).await;
     println!(
         "MEMBER REOPEN target={new_target} retained={retain} conversation={resumed} show={shown:?}"
     );
