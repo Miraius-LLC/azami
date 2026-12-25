@@ -215,10 +215,10 @@ impl<T> TeamView<T> {
             });
             ledger_changed
                 || current_pane(&row.node, &row.pane)
-                    .is_some_and(|pane| pane_changed(pane, row.binding.as_ref()))
+                    .is_none_or(|pane| pane_changed(pane, row.binding.as_ref()))
         };
         draft.additions.retain(|binding| {
-            let differs = current_pane(&binding.node, &binding.pane).is_some_and(|pane| {
+            let differs = current_pane(&binding.node, &binding.pane).is_none_or(|pane| {
                 self.member_at(pane).is_some() || pane_changed(pane, Some(binding))
             });
             if differs {
@@ -444,7 +444,15 @@ impl<B: Backend> Popup<B> {
     }
 
     fn loading(&self) -> bool {
-        pane_keys_blocked(&self.pane_load, self.background_updates.is_some())
+        pane_keys_blocked(
+            &self.pane_load,
+            self.background_updates.is_some() && self.pane_message != Some("herdr-picker-loading"),
+        )
+    }
+
+    fn refresh_panes(&mut self) {
+        self.read_panes(true);
+        self.pane_message = Some("herdr-picker-loading");
     }
 
     fn update_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
@@ -1119,7 +1127,7 @@ impl<B: Backend> Popup<B> {
                         team.draft.recheck_rejection = true;
                     }
                     self.button = None;
-                    self.read_panes(false);
+                    self.refresh_panes();
                 }
             }
             Action::ConfirmCreate => self.confirm_create().await,
@@ -1130,7 +1138,7 @@ impl<B: Backend> Popup<B> {
                     self.review_scroll.saturating_sub(1)
                 };
             }
-            Action::RefreshPanes => self.read_panes(false),
+            Action::RefreshPanes => self.refresh_panes(),
             Action::SwitchPlace => {
                 self.place = self.place.next();
                 self.panes.sort_by_key(|pane| pane.place != self.place);
@@ -1366,6 +1374,11 @@ mod tests {
         assert!(team.reconcile(&[occupied.clone(), vacant.clone()]));
         assert_eq!(team.mark(&occupied), Some("herdr-picker-seat-changed"));
         assert_eq!(team.mark(&vacant), Some("herdr-picker-mark-member"));
+        assert!(team.reconcile(&[occupied]));
+        assert!(
+            team.draft.additions.is_empty(),
+            "a vanished row kept its mark"
+        );
     }
 
     #[tokio::test]
