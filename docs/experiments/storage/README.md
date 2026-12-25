@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-25 | Diagnosis | Bound held Team closure notice checks by delivery ID | Adopted | The existing delivery-ID indexes bounded notice lookups by the current Worker offer list on both backends and preserved the ordered eligible deliveries. | [Record](../storage/held-closure-notice-lookups.md) |
 | 2026-12-24 | Diagnosis | Bound the frozen Team close notice lookup | Adopted | The existing Message source index removed the historical notice scan on SQLite and PostgreSQL 19 and preserved frozen recovery. | [Record](../storage/close-notice-recovery-query.md) |
 | 2026-12-24 | Wall | Skip the Ledger writer for an empty disconnected Message sweep | Adopted | The empty probe skips the writer. It visits zero waiting rows for a protected seat and at most one pass for an offline seat on both databases. | [Record](../storage/disconnected-message-sweep.md) |
 | 2026-12-23 | Diagnosis | Separate Ledger reader renewal writer and commit time | Adopted | Unchanged SQLite renewals omit one activation statement. Four-reader median hold fell from 0.989 to 0.426 ms in the confirmation, with one sync per renewal on both revisions. | [Record](../storage/ledger-reader-renewal-writer.md) |

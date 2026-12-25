@@ -246,7 +246,16 @@ impl WorkerTransport {
         #[cfg(test)]
         self.codex_heartbeat_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let checks = match self.storage.codex_delivery_checks(node).await {
+        let closure_offers = waiting
+            .keys()
+            .map(String::as_str)
+            .filter(|id| azami_storage::messages::is_closing_notice(id))
+            .collect::<Vec<_>>();
+        let checks = match self
+            .storage
+            .codex_delivery_checks(node, &closure_offers)
+            .await
+        {
             Ok(checks) => checks,
             Err(error) => {
                 tracing::debug!(%error, "Could not read waiting Codex checks");
@@ -1259,7 +1268,8 @@ impl WorkerTransport {
         let mut senders = Vec::new();
         for (id, needs_notice) in self
             .storage
-            .codex_delivery_checks(node)
+            // Closing notices have no sender to notify.
+            .codex_delivery_checks(node, &[])
             .await
             .map_err(team_messages::message_error)?
         {
