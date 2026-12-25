@@ -528,7 +528,7 @@ fn footer(
 ) -> io::Result<()> {
     let draft = popup.tab == Tab::Picker && !popup.review.editing && !popup.review.active;
     const ORDER: [&str; 9] = ["←→", "↑↓", "space", "Tab", "↵", "l", "r", "n", "q"];
-    let mut shortcuts: Vec<_> = (!popup.review.editing)
+    let mut shortcuts: Vec<_> = (!popup.review.editing && !(draft && popup.button.is_some()))
         .then_some(tabs)
         .into_iter()
         .chain(help.split("  "))

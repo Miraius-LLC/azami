@@ -2,7 +2,12 @@
 
 use std::{collections::BTreeSet, io, path::Path};
 
-use azami_e2e::{Result, World, providers::Provider, world::formation::starts_team};
+use azami_e2e::{
+    Result, World,
+    providers::Provider,
+    team::{Seat, TeamCheck, assert_team_alive},
+    world::formation::starts_team,
+};
 
 use crate::{formation::Window, picker_add, real::Session};
 
@@ -70,7 +75,11 @@ pub(super) async fn run(
             host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
         }
         let view = local.member.invoke(&["team", "show", &local_team], None).await?;
-        let observation = &view["result"]["contexts"][0]["result"]["member_overview"]["members"][0]["observation"];
+        let current = &view["result"]["contexts"][0]["result"]["member_overview"]["members"][0];
+        let coordinator_id = current["member_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Team status omitted the coordinator"))?;
+        let observation = &current["observation"];
         let activity = match observation["activity"].as_str() {
             Some(activity @ ("idle" | "working" | "blocked" | "done" | "unknown"))
                 if observation["availability"] == "available" => activity,
@@ -109,7 +118,20 @@ pub(super) async fn run(
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
         picker_add::visible(&host, &picker, "--match", "State unavailable").await?;
         println!("Unseated directory: local Team only, activity unavailable from enrolled Node read.");
-        Ok(())
+        host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
+        local.member.await_seating_target(&vacant).await?;
+        let target = format!("reviewer@{vacant}");
+        let added = local.member.invoke(&["member", "add", "--new-role", &target], None).await?;
+        let member = added["result"]["added"][0]["member_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("member add omitted the ID"))?;
+        assert_team_alive(
+            TeamCheck { other_teams: &[&remote_team], ..TeamCheck::new(&local_team) },
+            [
+                Seat::new(coordinator_id, "lead", &mut local.member),
+                Seat::new(member, "reviewer", &mut unseated.member),
+            ],
+        ).await
     }
     .await;
     let host_stopped = host.stop().await.map_err(Into::into);
@@ -124,7 +146,8 @@ pub(super) async fn run(
 async fn open_teams(world: &World, host: &Session, source: &str) -> Result<String> {
     let picker = picker_add::open_picker(world, host, source).await?;
     picker_add::visible(host, &picker, "--match", "Picker").await?;
-    host.invoke(&["pane", "send-keys", &picker, "tab"]).await?;
+    host.invoke(&["pane", "send-keys", &picker, "right"])
+        .await?;
     picker_add::visible(host, &picker, "--regex", r"Active Teams[^\n]*\d+ teams").await?;
     Ok(picker)
 }

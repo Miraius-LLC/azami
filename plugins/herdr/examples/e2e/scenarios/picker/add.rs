@@ -208,7 +208,7 @@ async fn run_substitute(
             [
                 Seat::new("lead", "lead", &mut windows.lead.member),
                 Seat::new(first_id, "first", &mut a.member),
-                Seat::new(second_id, "second", &mut b.member),
+                Seat::new(second_id, ROLE, &mut b.member),
             ],
         )
         .await?;
@@ -233,6 +233,9 @@ async fn run_substitute(
                 Box::pin(host.launch_substitute(&outside, command))
             };
         let _member = second.start_in(&world, label, &launch).await?;
+        host.invoke(&["pane", "send-keys", &pane, "q"]).await?;
+        let pane = open_picker(&world, &host, &source).await?;
+        visible(&host, &pane, "--match", TEAM).await?;
         host.invoke(&["pane", "send-keys", &pane, "l"]).await?;
         if let Err(error) = host
             .invoke(&[
