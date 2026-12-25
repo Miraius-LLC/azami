@@ -2318,7 +2318,7 @@ mod noun_command_tests {
             .unwrap()
         };
         // The context has no Git metadata; without these the build is "unknown".
-        let (before_build, _) = dockerfile.split_once("RUN cargo build").unwrap();
+        let (before_build, _) = dockerfile.split_once("cargo build --locked").unwrap();
         for input in ["AZAMI_BUILD_COMMIT", "AZAMI_BUILD_SOURCE_STATE"] {
             assert!(before_build.contains(&format!("ARG {input}\n")), "{input}");
         }

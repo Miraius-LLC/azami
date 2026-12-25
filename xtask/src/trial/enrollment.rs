@@ -112,7 +112,17 @@ fn expect(
     deadline: Instant,
     expected: &str,
 ) -> io::Result<()> {
-    processes.wait_output(index, deadline, |output| contains(output, expected))
+    processes
+        .wait_output(index, deadline, |output| contains(output, expected))
+        .map_err(|error| {
+            if contains(&processes.output(index), "enrollment_terminal_required:") {
+                return io::Error::new(
+                    error.kind(),
+                    format!("terminal rejected while waiting for {expected:?}: enrollment_terminal_required"),
+                );
+            }
+            io::Error::new(error.kind(), format!("waiting for {expected:?}: {error}"))
+        })
 }
 
 fn finish(

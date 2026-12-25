@@ -40,6 +40,10 @@ fn main() {
         }
         ["server", "node", "add", "--config", "/fixture/server.toml"] => {
             assert_eq!(args[1], "-it");
+            if env::var("ENROLLMENT_REFUSAL").as_deref() == Ok("enrollment_terminal_required") {
+                eprintln!("enrollment_terminal_required: An interactive terminal is required.");
+                process::exit(2);
+            }
             prompt("Approval code:", "ABCDE-FGHIJ");
             prompt("Leave it blank to exit:", "KLMNO-PQRST");
             mark("approved");

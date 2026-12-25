@@ -142,7 +142,7 @@ jobs:
               echo "Server accepted a retired credential setting" >&2
               exit 1
             fi
-            grep -q 'Static Client and Worker credentials are retired' "$fixture/retired.log"
+            grep -Fq "Unset the retired environment variable $setting" "$fixture/retired.log"
           done
 
           docker run -d --name azami-smoke-api --network azami-smoke \
