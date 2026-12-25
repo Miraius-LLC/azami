@@ -91,7 +91,7 @@ pub(super) async fn run(
 
         let vacant = host.workspace_pane(world.root()).await?;
         let mut unseated = Window::start(&world, &host, coordinator, "unseated-directory", &vacant).await?;
-        local.member.await_seating_target(&vacant).await?;
+        unseated.member.await_target_labels(&["unseated-directory"]).await?;
         let enrolled = unseated.member.invoke(&["team", "list"], None).await?;
         let enrolled_rows = enrolled["result"]["teams"].as_array();
         if enrolled["actor"]["mode"] != "enrolled_node"
