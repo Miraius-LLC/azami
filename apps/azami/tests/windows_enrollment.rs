@@ -348,6 +348,7 @@ impl Fixture {
             .args(["--exact", "seed_pending_in_child"])
             .env("LOCALAPPDATA", self.profile.path())
             .env("AZAMI_TEST_ENROLLMENT_ORIGIN", &self.peer.origin)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .kill_on_drop(true);
         command
     }
@@ -433,7 +434,26 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
         WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC, WORKER_SERVICE_SUBSCRIBE_DELIVERIES_SPEC,
     };
     use tokio::time::{Instant, timeout_at};
-    use winsafe::{HPROCESSLIST, co};
+    use winsafe::{EnumWindows, HPROCESSLIST, co};
+
+    fn visible_windows() -> std::collections::BTreeSet<(String, u32)> {
+        let mut windows = std::collections::BTreeSet::new();
+        EnumWindows(|window| {
+            if window.IsWindowVisible() {
+                windows.insert((format!("{window:?}"), window.GetWindowThreadProcessId().1));
+            }
+            true
+        })
+        .unwrap();
+        windows
+    }
+
+    let assert_no_new_windows = |before: &std::collections::BTreeSet<_>| {
+        let current = visible_windows();
+        let new = current.difference(before).count();
+        println!("New visible windows: {new}");
+        assert_eq!(new, 0, "the login Worker opened a visible window");
+    };
 
     let fixture = Fixture::new(None, false).await;
     let root = fixture.profile.path();
@@ -473,6 +493,7 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let starts = root.join("scheduler-fixture-starts");
     assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
+    let before = visible_windows();
     let mut old = command().arg("worker-login").spawn().unwrap();
     async fn next(
         events: &mut tokio::sync::mpsc::UnboundedReceiver<WorkerEvent>,
@@ -495,6 +516,7 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
             break;
         }
     }
+    assert_no_new_windows(&before);
     let removed = timeout_at(
         deadline,
         command().args(["plugin", "uninstall", "herdr"]).output(),
@@ -534,6 +556,7 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
             next(&mut events, deadline).await,
             WorkerEvent::Heartbeat("cli-only".into())
         );
+        assert_no_new_windows(&before);
         let pid = worker.id().unwrap();
         let mut snapshot =
             HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None).unwrap();
@@ -569,6 +592,7 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
     })
     .await
     .unwrap();
+    assert_no_new_windows(&before);
 }
 
 impl Drop for Fixture {
