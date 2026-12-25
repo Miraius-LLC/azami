@@ -21,13 +21,10 @@ Result.
   in Herdr as well as an ordinary terminal.
 - Keep the live Codex conversation through Worker replacement and
   use observed-window rebind when Codex is reopened in its verified window.
-  Retire Member access and automatic Delivery for independently launched
-  Codex TUIs on all platforms. Preserve eligible Claude Code routes.
+  Preserve eligible Codex and Claude Code routes.
 - Qualify Windows Codex, macOS Codex, and macOS Antigravity before v0.0.3.
   Qualify [automatic Task Delivery to owned Codex](../deliver-tasks-to-owned-codex/tasks.md)
-  and the follow-on workflow parity before retiring stock Codex seats.
-  Qualify the coordinator migration and approve the retirement scope.
-  Antigravity uses the manual workflow.
+  and the follow-on workflow parity. Antigravity uses the manual workflow.
 
 ## Capabilities
 
@@ -38,10 +35,10 @@ Result.
 
 ### Modified Capabilities
 
-- `member-identity` — Refuse independently launched Codex as a Member and
-  reject expired owned launch identities.
-- `message-delivery` — Keep retired stock Codex and manual owned targets out of
-  automatic Delivery while preserving eligible targets on mixed Nodes.
+- `member-identity` — Verify current owned launch identities and withdraw
+  their authority when the attachment is lost.
+- `message-delivery` — Defer manual owned targets before input admission
+  while preserving eligible routes on mixed Nodes.
 
 ## Impact
 

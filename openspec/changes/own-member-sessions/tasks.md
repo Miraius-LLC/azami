@@ -241,44 +241,24 @@ same Server Node gate contract on SQLite and on a disposable PostgreSQL
 database reached over a loopback test tunnel. Antigravity qualification
 and the Claude attachment cases remain open in their respective work.
 
-## 3. Retire the stock Codex path and qualify the release
+## 3. Qualify owned and manual routes for release
 
-Land and enable stock rejection last, after both stages of
-[owned Codex Delivery](../deliver-tasks-to-owned-codex/tasks.md) and the
-coordinator migration have passed. Apply only the approved role scope.
-Typed ownership checks and late-Receipt tests can land earlier.
-
-- [ ] 3.1 Verify that an old Worker paired with the new Server blocks
-  activation while it can present legacy terminal observations. Retire
-  its generation and prove it cannot reconnect into the enabled mode.
-  Exercise new and old CLIs, old credential issuance and use of an issued
-  credential, saved placements and explicit rebind or recovery, stale
-  observations, late hooks, and a different launch with the same native
-  ID. Within the approved retirement scope, require current owned
-  evidence at picker, seating, placement recovery, Prepare, Execute,
-  and new Delivery admission. Verify Receipt reconciliation under 3.2.
-  If stock coordinators are retained, use the same candidate to prove
-  vacancy-to-coordinator selection, seating and recovery, credential
-  issuance and use, Prepare and Execute, and eligible notifications
-  and Receipts for the verified coordinator. Exercise Team creation,
-  Task creation, Messages, cancellation, Result read and close. Prove
-  an ordinary stock Member cannot use the same entry points, including
-  with a stale coordinator binding or a requested role that disagrees
-  with the current placement. Qualify on all
-  supported Codex platforms while preserving ordinary terminal work.
-- [ ] 3.2 Verify Windows deferral before offer reservation. On a mixed Node
-  exercise eligible Claude Code Task and Message traffic alongside manual
-  and retired stock targets. For ineligible new attempts require zero
-  permits, provider submissions and Receipts, including retry and recovery.
-  Verify valid late evidence for an already admitted old attempt is recorded
-  once on its original Ledger without reviving input or authority. Verify
-  capacity release and eligible Delivery and Receipts. Qualify normal Worker
-  replacement with owner continuity and no intervention, including a Task
-  Delivery in flight. This is the shared Worker acceptance for both
-  changes. A separate
-  lost-continuity test keeps the conversation local and authority withdrawn.
-  Any move outside verified same-window continuation requires authorized
-  seating. This case cannot pass the normal replacement release check.
+- [ ] 3.1 Verify that owned observations require the current Worker
+  generation, the negotiated capability and valid launch evidence. Prove
+  that a generation-only Worker cannot publish observations or acquire
+  Delivery authority. Exercise existing eligible stock routes on a mixed
+  Node alongside owned launches.
+- [ ] 3.2 Verify Windows deferral before offer reservation. On a mixed Node,
+  exercise eligible deliveries alongside manual targets. For unadmitted
+  attempts require zero permits, provider submissions and Receipts,
+  including retry and recovery. Verify that valid late evidence for an
+  already admitted attempt is recorded once on its original Ledger and
+  grants no authority for further input. Verify capacity release and
+  eligible Delivery and Receipts. Qualify normal Worker replacement with
+  owner continuity and no intervention, including a Task Delivery in
+  flight. Verify separately that lost continuity withdraws authority and
+  keeps the conversation local. Moves outside verified same-window
+  continuation require authorized seating.
 - [ ] 3.3 Qualify the macOS upgrade with pre-upgrade notice and runtime
   status. State that the owned pane is Member-only. Explain automatic
   Task Delivery on qualified Codex panes and the manual Task list and
@@ -288,30 +268,3 @@ Typed ownership checks and late-Receipt tests can land earlier.
   for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
   Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on
   the implementation candidate.
-
-### Stock Codex cutover evidence
-
-The Server tests exercise the Worker handshake before and after fencing
-an incompatible generation. They retain heartbeat-only access for a
-Worker that explicitly negotiates that scope. The SQLite and PostgreSQL
-cases reject stock Codex discovery, credentials, seating, and new
-Delivery authority. A coordinator can explicitly recover the saved
-placement to a verified owned launch. The old Ledger still accepts
-matching late hook evidence for an admitted Delivery once, and rejects
-it for a Delivery without admission.
-
-An isolated Herdr session on Linux and macOS still accepted ordinary
-terminal input in the stock pane after the picker excluded it from seating. The
-candidate CLI refused work from that pane on both platforms. The
-previous CLI was also refused on Linux. A scripted App Server reused its
-native conversation ID and received a distinct verified launch and
-picker revision. The fixtures made zero model calls.
-
-Windows passed the Server cutover and owned launcher and MCP
-regressions in a standard user's interactive logon. A native Windows
-Herdr cutover with the previous and candidate CLIs remains to be run.
-
-The workspace run passed 1,335 standard tests. On the PostgreSQL retry,
-74 of 76 passed. The two CLI coordinator suites reported unknown
-outcomes during writes whose COMMIT exceeded one second. The owned
-cutover regressions passed on both backends.

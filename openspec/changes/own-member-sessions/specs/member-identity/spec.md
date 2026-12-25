@@ -1,36 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: Require owned Codex authority for roles in the activated retirement scope
+### Requirement: Verify owned launch authority
 
-Azami SHALL preserve eligible stock Codex authority through Stages A and
-B. Once both stages and the approved coordinator workflow qualify,
-Azami SHALL apply stock rejection only to the approved roles. For those
-roles, legacy and current entry points SHALL require positive owned
-evidence for the current Worker generation, pane, launch, provider,
-revision and placement.
+Azami SHALL authorize an owned launch only with verified evidence for the
+current Worker generation, pane, launch, provider, revision and placement.
+A generation-only Worker SHALL have no observation or Delivery authority.
+Existing eligible stock Codex routes SHALL remain available.
 
-#### Scenario: Use a stock seat during qualification
+#### Scenario: An owned launch has insufficient evidence
 
-- **WHEN** Stage A or B is in qualification
-- **THEN** existing eligible stock Codex discovery, seating, recovery, credential issuance and use, Prepare, Execute, and direct operations remain available
-
-#### Scenario: Retain the authorized stock coordinator role
-
-- **GIVEN** the approved scope retains stock coordinators
-- **WHEN** a caller proves the authorized current coordinator role or a qualified vacant coordinator entry at the applicable boundary
-- **THEN** the approved coordinator path remains available and grants no ordinary Member access
-
-#### Scenario: An older Worker is still active
-
-- **WHEN** activation finds an older Worker generation able to publish terminal observations or exercise Delivery authority without negotiating ownership
-- **THEN** activation stays blocked until that generation and its authority are retired
-- **AND** its later reconnection cannot reestablish that authority
-
-#### Scenario: A stock Codex seat still exists at activation
-
-- **WHEN** an old CLI, an issued legacy credential, a saved placement, or a late observation or hook presents an independently launched Codex session for a retired role
-- **THEN** the Server refuses explicit seating or recovery to that target, credential issuance and use, Prepare, Execute and direct Member operations
-- **AND** the user can continue ordinary work in the provider TUI
+- **WHEN** a Worker reports an owned session without the negotiated observation capability or without valid evidence for the current launch and generation
+- **THEN** the report confers no owned Member or Delivery authority
 
 ### Requirement: Order attachment withdrawal and final authorization
 

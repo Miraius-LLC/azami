@@ -216,48 +216,11 @@ Owned evidence stays outside the legacy session projection. Stage 1
 retains this typed observation internally. Picker, seating, and the
 Member tools require the Stage 2 authorization path before they can use it.
 
-Preserve eligible stock identity and Delivery paths during Stages A
-and B. After both stages and the coordinator workflow qualify, apply
-stock rejection to the approved role scope. Before activating that
-rejection, verify that every live terminal-observing or
-delivery-capable Worker has negotiated the new behavior. Retire any such
-generation that cannot prove it, including its stale observations and
-pending authority. An unqualified old Worker blocks activation while it
-can still act. Retiring it means fencing the generation at the Server
-before acknowledging activation, rather than just stopping its service. After activation, refuse unqualified reconnections before
-they can publish observations or request Delivery authority. Keep the
-supported generation-only mode when it positively negotiates its
-no-observation, no-Delivery scope. A capability missing from an older
-handshake is insufficient proof of that mode. The updated Worker offers
-`worker.owned-codex` or, for a connection that cannot publish observations
-or exercise Delivery authority, `worker.generation-only`. The first
-qualified Worker handshake activates ownership once incompatible
-generations have disconnected or expired. After activation, the Server
-refuses unqualified handshakes for the lifetime of the Server process.
-Stock Codex bindings confer no authority even while the Server waits
-for activation, including after a restart. Use matching artifacts
-under [ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
-Specify the capability and any wire delta through the repository's
-existing [RPC retirement policy](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-Keep the existing placement records and Ledger schema.
-
-For roles in the approved retirement scope, use the same Server
-predicate at picker and Member discovery, explicit
-seating, rebind, replacement and placement recovery. The retired seat
-may remain valid as an authorized recovery source for the coordinator or
-Operator. The destination needs new verified ownership and authorized
-placement. Observed-window rebind can authorize a verified successor only
-for a seat whose exact previous owned launch was confirmed ended in that
-same recorded window. Other moves require explicit seating. Refuse to
-issue legacy Member credentials for stock or
-ineligible Codex and refuse use of ones already issued at every
-affected Member operation. Apply the check to Prepare and Execute as
-well as the direct legacy paths, to new Delivery offers, Bind and input
-admission, and to Receipt intake as described below. Retire outstanding
-preparations when the binding becomes ineligible. No implicit or explicit
-selector can revive it. An older CLI can continue unaffected operations
-within the supported compatibility window. Return a typed refusal on
-the retired paths and direct the caller to the owned launch.
+Preserve eligible stock Codex seating and Delivery. Authorize an owned
+launch using its verified observation and current placement. A verified
+successor can inherit an existing seat only after the exact previous
+owned launch ended in the same recorded window. Other moves require
+explicit seating.
 
 ### Two Member operations
 
@@ -370,13 +333,9 @@ to inspect the Task. A withdrawn launch cannot recover access.
 1. In the old matched deployment, finish or reconcile outstanding
    commands and any Delivery that may have submitted input. Drain verified
    Receipts there. Record which work still needs a seat. Preserve the old
-   deployment and Ledger for the approved cutover and rollback.
-2. Upgrade the matched Server, Worker and CLI. Leave any old Codex TUI
-   and its conversation available for ordinary user work. On activation,
-   deny Member access and new automatic input for placements in the
-   approved retirement scope. Preserve a qualified stock coordinator
-   route if it is retained. Give affected users a clear reason and
-   point to the new launch.
+   deployment and Ledger for rollback.
+2. Upgrade the matched Server, Worker and CLI. Existing eligible Codex
+   seats and conversations can continue on their current routes.
 3. In a new dedicated Herdr pane, launch the Azami foreground client.
    Select the verified pane using the picker. Create the seat on a fresh
    Ledger, or use the existing authorized seat replacement only where
@@ -392,12 +351,8 @@ to inspect the Task. A withdrawn launch cannot recover access.
 
 ### Release choice and mixed Nodes
 
-Qualify both stages of
-[owned Codex Delivery](../deliver-tasks-to-owned-codex/design.md#rollout-and-scope)
-and the selected coordinator migration before landing the stock rejection.
-Apply the rejection only to the approved role scope. Until then eligible
-stock routes remain available. The manual-only Windows Worker is deferred
-before offer reservation.
+Qualify [owned Codex Delivery](../deliver-tasks-to-owned-codex/design.md#rollout-and-scope).
+Defer manual-only Windows Delivery before offer reservation.
 
 For an explicit recovery to a verified owned Codex placement, register a
 Task Delivery successor only when the destination supports automatic
@@ -407,17 +362,12 @@ submitted. Other Tasks remain available through the recovered seat.
 Message and cancellation notices stay on their existing routes until
 they qualify separately.
 
-On a mixed Node, preserve capabilities for eligible routes. Defer new
-manual and retired stock Codex handoffs before input admission and release shared
-offer capacity. Reject a new Receipt for a manual target or for an
-unadmitted, retired stock target. A valid late Receipt for an already
-admitted old Delivery still reconciles that exact attempt under the
-existing provenance, correlation and deduplication checks. It carries
-the old Delivery ID, admitted binding and input attempt evidence. It
-does not establish a live seat or permission for new input. Process it
-on the Ledger that admitted the attempt. Never transfer it onto a new
-Ledger during cutover. Fence recovery and reoffer against new admission
-to retired targets and preserve eligible Claude Code Delivery and Receipts.
+On a mixed Node, preserve eligible routes and defer manual targets
+before input admission. Failed offers release shared capacity. An
+unadmitted attempt cannot produce a Receipt. A valid late Receipt
+reconciles only the original admitted attempt on its Ledger, using the
+existing provenance, correlation and deduplication checks. It grants no
+live seat or new input authority.
 
 Qualify a normal Worker replacement through the live-owner reattachment
 above, including service restart with a different installed executable.
@@ -426,8 +376,8 @@ confers no authority and never resubmits uncertain input. A replacement
 that requires user intervention fails the no-intervention release criterion.
 
 Do not release v0.0.3 until Windows Codex, macOS Codex and macOS
-Antigravity each pass the checks in [tasks](tasks.md), the stock Codex
-migration is documented and qualified, and other release criteria pass.
+Antigravity each pass the checks in [tasks](tasks.md) and other release
+criteria pass.
 WinGet requires the manual workflow on the installed Windows build and
 the exact-SHA evidence in the [Windows release plan](../support-native-windows-worker/design.md#3-publish-the-manual-workflow-through-winget).
 
@@ -447,7 +397,7 @@ Count a shared file in its first area only.
 | Area | Files |
 | --- | ---: |
 | Shared owner, interaction, seat observation and two Member operations | 17–25 |
-| Codex stdio and stock Codex migration and route retirement | 8–12 |
+| Codex stdio and seat migration | 8–12 |
 | Antigravity ACP v1 and native checks | 6–10 |
 | Windows same-logon IPC and standard-user manual qualification beyond shared files | 6–10 |
 | Windows packaging and release verification | 9–14 |
