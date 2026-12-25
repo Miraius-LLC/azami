@@ -18,13 +18,13 @@ ARG TARGETARCH
 RUN set -eu; \
     if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
         case "$TARGETARCH" in \
-            amd64) target=x86_64-unknown-linux-gnu; gcc=x86_64-linux-gnu-gcc ;; \
-            arm64) target=aarch64-unknown-linux-gnu; gcc=aarch64-linux-gnu-gcc ;; \
+            amd64) target=x86_64-unknown-linux-gnu; compiler=gcc-x86-64-linux-gnu ;; \
+            arm64) target=aarch64-unknown-linux-gnu; compiler=gcc-aarch64-linux-gnu ;; \
             *) echo "Unsupported cross-build architecture: $TARGETARCH" >&2; exit 1 ;; \
         esac; \
-        apt-get update; apt-get install -y --no-install-recommends "gcc-${gcc%-gcc}" "libc6-dev-$TARGETARCH-cross"; \
+        apt-get update; apt-get install -y --no-install-recommends "$compiler" "libc6-dev-$TARGETARCH-cross"; \
         rustup target add "$target"; \
-        set -- --target "$target" --config "target.$target.linker='$gcc'"; \
+        set -- --target "$target" --config "target.$target.linker='${target%-unknown-linux-gnu}-linux-gnu-gcc'"; \
     fi; \
     cargo build --locked --release --package azami --bin azami "$@" && install "target/${target:+$target/}release/azami" /usr/local/bin/azami
 
