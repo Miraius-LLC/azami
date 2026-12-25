@@ -3896,6 +3896,7 @@ async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
     seed_delivery_with_id(database_url, run, node, DELIVERY).await;
 }
 
+#[cfg(unix)]
 async fn admit_fixture_hook_input(
     storage: &Storage,
     run: &RunId,
