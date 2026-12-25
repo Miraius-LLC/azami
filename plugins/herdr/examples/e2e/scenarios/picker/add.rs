@@ -165,7 +165,13 @@ async fn run_substitute(
         );
 
         host.invoke(&["pane", "send-keys", &pane, "r"]).await?;
-        visible(&host, &pane, "--match", TEAM).await?;
+        visible(
+            &host,
+            &pane,
+            "--match",
+            copy("herdr-picker-seat-changed-help")?,
+        )
+        .await?;
         review_second_seat(
             &host,
             &pane,

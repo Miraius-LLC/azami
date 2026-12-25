@@ -149,7 +149,9 @@ reuse the existing seating commands and reviewed revisions.
 - **WHEN** a marked seat no longer has the reviewed conversation, window or binding revision
 - **THEN** Picker leaves that change unapplied and identifies the affected row on refresh
 - **AND** refresh preserves the other pending marks and clears any completed additions
-- **AND** a missing observation keeps the mark until a conflicting observation or seat record is available
+- **AND** a missing observation keeps a mark while its row remains visible
+- **AND** a successful refresh clears marks for rows that disappeared
+- **AND** a failed refresh keeps the previous list and marks
 
 #### Scenario: A seat adjustment is refused or its reply is lost
 
