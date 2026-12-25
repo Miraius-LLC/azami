@@ -2060,7 +2060,12 @@ mod seat_recovery_tests {
             served = serve => return served,
         };
         let error = result.expect_err("publication passed without the requested window");
-        assert!(error.to_string().contains("expected targets"), "{error}");
+        // The deadline can expire between inventories or while one is being read.
+        let message = error.to_string();
+        assert!(
+            message.contains("expected targets") || message.contains("CLI timed out"),
+            "{message}"
+        );
         assert!(
             observed,
             "never exercised the inventory without the requested window"
