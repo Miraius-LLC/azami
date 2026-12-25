@@ -376,11 +376,18 @@ told once with the reason.
 - **WHEN** the exact destination thread is unloaded before queue input
 - **THEN** the Worker SHALL keep the delivery waiting in Azami without enqueuing it
 - **AND** the Worker SHALL end the offer as a definitive refusal before input
-- **AND** a refusal before input during route selection SHALL resolve an observation-only unknown outcome for the same live input offer without clearing uncertainty reported by a Worker
 - **AND** the existing heartbeat SHALL ask for a read-only check while a Message is waiting
 - **AND** the Server SHALL create the existing notice only after another explicit unloaded result
 - **AND** a loaded result SHALL trigger a fresh Server offer before the Worker attempts input
 - **AND** the Worker SHALL leave resuming the thread to the recipient's Codex client
+
+#### Scenario: Before-input evidence reaches the Server after a window observation disappears
+
+- **WHEN** an authenticated Worker definitively ends a Message input offer before submitting input, and identifies the same live offer by its reference and placement
+- **THEN** the Server SHALL replace uncertainty inferred solely from the missing observation with confirmed non-submission
+- **AND** the original Message SHALL become eligible for input when the same seated conversation is verified again
+- **AND** a refusal from a read-only offer SHALL NOT resolve uncertainty
+- **AND** a refusal SHALL NOT erase a queue acceptance, start Receipt, or uncertainty reported by a Worker
 
 ### Requirement: Show how far each item got
 

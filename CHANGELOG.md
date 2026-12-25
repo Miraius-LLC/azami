@@ -288,6 +288,9 @@ These December 6–7 development entries describe the
   sending input that Claude Code would drop. Registrations written with a
   group-writable mode are accepted inside a private sessions directory.
   See [reused panes](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-check-the-live-claude-code-identity-in-a-reused-pane).
+- A Message can reach its original seated conversation after it returns when
+  the Worker confirms that the live offer ended before input despite a missing
+  window observation.
 - When the Worker cannot observe the destination before input admission,
   Delivery notices report `observation_unavailable` and direct you to
   check the Worker and target pane. See

@@ -706,7 +706,7 @@ const CODEX_WORKER_DISCONNECTED: &str = "The Worker disconnected before confirmi
 // Earlier builds read any nonzero value as uncertain.
 
 pub enum DirectMessageOutcome<'a> {
-    CodexNotLoaded,
+    BeforeInput(Option<&'a str>),
     CodexStillNotLoaded,
     HandedOff,
     /// A positive outcome with the exact reference of the authenticated live offer.
@@ -1799,7 +1799,7 @@ impl Storage {
         // A fresh offer can establish queue evidence after an earlier unknown outcome.
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let (failure, detail, input_unknown) = match outcome {
-            DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::CodexStillNotLoaded => {
+            DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::CodexStillNotLoaded => {
                 (Some(CODEX_THREAD_MISSING), None, false)
             }
             DirectMessageOutcome::HandedOff
@@ -1813,7 +1813,8 @@ impl Storage {
                 None,
                 false,
             ),
-            DirectMessageOutcome::NotHandedOff(reason)
+            DirectMessageOutcome::BeforeInput(Some(reason))
+            | DirectMessageOutcome::NotHandedOff(reason)
             | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
             DirectMessageOutcome::ReconcilingCodex => (None, Some(CODEX_RECONCILING), true),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
@@ -1923,7 +1924,7 @@ impl Storage {
                             == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
                 )
                 .bind(CODEX_QUEUED)
-                .bind(matches!(outcome, DirectMessageOutcome::CodexNotLoaded))
+                .bind(matches!(outcome, DirectMessageOutcome::BeforeInput(_)))
                 .bind(DIRECT_WINDOW_MISSING)
                 .fetch_optional(conn)
             })?;
@@ -1932,7 +1933,7 @@ impl Storage {
             };
             if !matches!(
                 outcome,
-                DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::BeforeClaudeRebind
+                DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
             ) && !accepted_queue
                 && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")

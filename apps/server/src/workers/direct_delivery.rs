@@ -1375,7 +1375,7 @@ impl DirectDeliveryService for WorkerTransport {
                 DirectMessageOutcome::OwnedMessageReceived
             }
             Some(DirectDeliveryOutcome::NotHandedOff) if codex_waiting => {
-                DirectMessageOutcome::CodexNotLoaded
+                DirectMessageOutcome::BeforeInput(None)
             }
             Some(DirectDeliveryOutcome::HandedOff)
                 if request.reason.is_empty()
@@ -1431,7 +1431,7 @@ impl DirectDeliveryService for WorkerTransport {
         let refused = message
             && matches!(
                 outcome,
-                DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
+                DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::BeforeInput(_)
             );
         let (outcome, offer_outcome) = match outcome {
             DirectMessageOutcome::InputUnknown(_)
@@ -1504,6 +1504,12 @@ impl DirectDeliveryService for WorkerTransport {
         // may already have advanced in the same window when this refusal arrives.
         let outcome = if claude_advanced {
             DirectMessageOutcome::BeforeClaudeRebind
+        } else if message
+            && input_offer
+            && request.direct_offer_reference.is_some()
+            && let DirectMessageOutcome::NotHandedOff(reason) = outcome
+        {
+            DirectMessageOutcome::BeforeInput(Some(reason))
         } else {
             outcome
         };

@@ -445,8 +445,10 @@ async fn report_attempt(
     {
         return Ok(disposition);
     }
+    let rechecking = message && (offer.retransmission || tracking.retransmission);
     #[cfg(unix)]
     let codex_held = message
+        && !rechecking
         && matches!(outcome, Err(DirectFailure::CodexThreadMissing))
         && worker.supports_codex_delivery_checks();
     #[cfg(not(unix))]
@@ -460,7 +462,7 @@ async fn report_attempt(
             (DirectDeliveryOutcome::OwnedMessageReceived, String::new())
         }
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
-        Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() => {
+        Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() || rechecking => {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
         }
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),

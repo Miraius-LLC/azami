@@ -414,11 +414,25 @@ async fn observe_closure_window(fixture: &Fixture, team: &str, generation: &str)
 
 #[tokio::test]
 async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
+    Fixture::sqlite(waiting_message_and_late_refusal()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_waiting_message_and_late_refusal() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(waiting_message_and_late_refusal())
+        .await;
+}
+
+fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
     use azami_formation::message::MessageRoute;
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
     use futures_util::FutureExt as _;
 
-    Fixture::sqlite(async |fixture| {
+    async |fixture| {
         let transport = &fixture.transport;
         let storage = &transport.storage;
         let target = "run:recipient";
@@ -652,31 +666,48 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
                 .0
         };
         assert_eq!(evidence().await, 1);
-        fixture
-            .rpc(
-                "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                "directory-worker",
-            )
-            .body(
-                encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                    delivery_id: delivery.clone(),
-                    connection_generation: generation.into(),
-                    window_id: offer.window_id.clone(),
-                    direct_offer_reference: offer.direct_offer_reference.clone(),
-                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
-                    route: azami_protocol::azami::v1::DirectDeliveryRoute::Unspecified.into(),
-                    reason: "The Worker could not identify the agent in the recipient's window."
-                        .into(),
-                    reconciliation_pending: Some(false),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+        let settle = async |reference, outcome: DirectDeliveryOutcome| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: delivery.clone(),
+                        connection_generation: generation.into(),
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: reference,
+                        outcome: outcome.into(),
+                        route: azami_protocol::azami::v1::DirectDeliveryRoute::Unspecified.into(),
+                        reason: if outcome == DirectDeliveryOutcome::NotHandedOff {
+                            "The Worker could not identify the agent in the recipient's window."
+                                .into()
+                        } else {
+                            String::new()
+                        },
+                        reconciliation_pending: Some(false),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        settle(
+            Some("another-offer".into()),
+            DirectDeliveryOutcome::NotHandedOff,
+        )
+        .await;
+        assert_eq!(evidence().await, 1);
+        settle(
+            offer.direct_offer_reference,
+            DirectDeliveryOutcome::NotHandedOff,
+        )
+        .await;
         assert_eq!(
             evidence().await,
             2,
@@ -691,8 +722,23 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
         );
         assert_eq!(fresh.expected_session_id, session);
         assert_eq!(fresh.message.body.as_bytes(), body);
-    })
-    .await;
+        assert_eq!(fresh.message.message_id, written.receipt.id);
+        settle(
+            fresh.direct_offer_reference,
+            DirectDeliveryOutcome::HandedOff,
+        )
+        .await;
+        assert_eq!(evidence().await, 0);
+        transport.push_direct_to(&prepared.recipient).await;
+        while let Some(Some(frame)) = deliveries.next().now_or_never() {
+            let frame = frame.unwrap();
+            assert!(
+                frame.delivery_id != delivery
+                    || frame.action.as_known() != Some(DeliveryAction::DirectHandOff),
+                "the original Message must not get a second input offer"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -1631,6 +1677,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .await
         .error_for_status()
         .unwrap();
+        report_with_reference(
+            "codex-replacement", &fresh.delivery_id, "recipient-window",
+            DirectDeliveryOutcome::NotHandedOff, "Fixture refused before input.",
+            fresh.direct_offer_reference.as_deref(),
+        ).await.error_for_status().unwrap();
         let pending = lookup(&first_id).await;
         assert_eq!(pending.delivery_stage.as_deref(), Some("waiting"));
         assert_eq!(pending.notice_reason.as_deref(), Some("codex_queued"));
@@ -1649,6 +1700,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let fresh = next(&mut worker).await;
         assert_eq!(fresh.message.message_id, second_id);
         assert!(!fresh.retransmission);
+        lose_observation(&fresh).await;
         drop(worker);
         let mut replacement = connect("codex-after-input");
         observe("codex-after-input", 1, "run:b", "run:b", "recipient-window").await;
@@ -1658,6 +1710,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             interrupted.retransmission,
             "a second Worker can only reconcile"
         );
+        report_with_reference(
+            "codex-after-input", &interrupted.delivery_id, "recipient-window",
+            DirectDeliveryOutcome::NotHandedOff, "Fixture refused before input.",
+            interrupted.direct_offer_reference.as_deref(),
+        ).await.error_for_status().unwrap();
+        assert_eq!(input_evidence(&interrupted).await, 1);
         report(
             "codex-after-input",
             &interrupted.delivery_id,
@@ -1769,6 +1827,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 assert_eq!(next_for(&mut replacement, &notice).await.delivery_id, notice);
                 lose_observation(&offer).await;
                 outcome("codex-after-input", &offer, State::HeldBeforeInput, "").await;
+                report_with_reference(
+                    "codex-after-input", &offer.delivery_id, "recipient-window",
+                    DirectDeliveryOutcome::NotHandedOff, "Fixture refused before input.",
+                    offer.direct_offer_reference.as_deref(),
+                ).await.error_for_status().unwrap();
                 assert_eq!(input_evidence(&offer).await, 1);
                 assert_sender_stage(&id, "unknown").await;
                 reconcile(&offer, false).await;
