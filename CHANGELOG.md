@@ -80,6 +80,7 @@
 - **Keep local skills and settings intact.** Skill updates and uninstall preserve edited or foreign skills and remove only verified obsolete backups. Default setup honors disabled Codex skills. English and Japanese help is grouped by object, with role guides available offline through `azami skills read`. The Herdr picker shows its launch key and effective settings where available.
 - **Read and write with fewer Server and database exchanges.** Seated Team, Task, and Message commands share connection setup. On long Teams, supported reads and writes reuse committed history and read only the new Events. Seat discovery reads only candidate histories, and waits can return the matching Report body in the same response. See the [PostgreSQL measurements](docs/experiments/storage/shared-command-entry-counts.md#results).
 - **Keep unsent Codex Messages waiting during a brief listener outage.** When the same conversation returns, Azami can offer the Message again after verifying its seat.
+- **Receive a Team closure notice after a brief outage.** If a Codex conversation's connection drops while its Team closes, the notice can reach the same conversation when the connection returns, even though the Team's seats are gone.
 - **Verify native delivery before reporting it.** Codex checks available receipt history before retrying an uncertain delivery. Pending failure notices are withdrawn when their original Message is delivered.
 - **Reduce wait and network overhead.** Waiting Message scans skip an unnecessary Team start lookup, and RPC sockets send small writes without waiting for TCP batching. The Picker and terminal notice writes retry interrupted system calls.
 - **Keep terminal integration in the plugin.** The Herdr plugin owns picker presentation and plugin setup. Azami retains seat authorization and Delivery decisions. See [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
@@ -288,11 +289,6 @@ These December 6–7 development entries describe the
   sending input that Claude Code would drop. Registrations written with a
   group-writable mode are accepted inside a private sessions directory.
   See [reused panes](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-check-the-live-claude-code-identity-in-a-reused-pane).
-- A held Team closure notice can reach its original Codex conversation after
-  the connection returns, even after the Team's seats have been removed.
-- A Message can reach its original seated conversation after it returns when
-  the Worker confirms that the live offer ended before input despite a missing
-  window observation.
 - When the Worker cannot observe the destination before input admission,
   Delivery notices report `observation_unavailable` and direct you to
   check the Worker and target pane. See
