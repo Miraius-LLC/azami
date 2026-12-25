@@ -45,6 +45,8 @@
 
 - **Select a seat by its exact window ID.** Use the ID shown by `azami pane list` when several windows share a label.
 
+- **Send a first message before seating an unused window.** When a conversation has not started, the CLI now refuses with `seat_identity_pending` and names the window instead of reserving a seat that cannot receive work. Picker already asks for the same step. Windows opened with `azami agent create codex` are ready without it.
+
 - **Remove unused Client credential status and revocation code.** Node enrollment and recovery continue to use live approval codes.
 
 - **Start a Team by name from an ordinary terminal.** `azami team create NAME` now uses the window that the running Worker has verified instead of refusing with `member_observation_unavailable`.
