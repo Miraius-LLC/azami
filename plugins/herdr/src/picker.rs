@@ -5,6 +5,8 @@ pub mod draft;
 pub mod modal;
 pub mod panes;
 pub mod reads;
+#[doc(hidden)]
+pub mod seating;
 pub mod terminal;
 
 /// Localized messages owned by the popup.

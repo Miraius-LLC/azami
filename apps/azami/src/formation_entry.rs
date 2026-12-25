@@ -175,35 +175,31 @@ struct EntryPreparation {
     seating_lookup: Option<Vec<u8>>,
 }
 
-#[cfg(all(unix, feature = "bundled-herdr"))]
-pub(super) async fn prepare_picker_addition(
+pub(super) async fn prepare_seating(
     selector: &MemberArgs,
-    origin: &MemberConnectionBinding,
-    request: &azami_client::ApplySeatingPlanRequest,
+    intent: &[u8],
+    command_id: &str,
     lookup: bool,
+    binding: &mut Option<MemberConnectionBinding>,
+    deadline: Instant,
+    #[cfg(unix)] pane: Option<TargetId>,
 ) -> Result<PreparedFormationEntry, Failure> {
-    let intent = request.seating_intent.as_deref().ok_or_else(incompatible)?;
-    let mut binding = Some(origin.clone());
-    let proof = prepare_entry(
+    prepare_entry(
         selector,
         Intent::MemberSeating(intent),
-        Some(&request.command_id),
+        Some(command_id),
         false,
-        &mut binding,
-        deadline().await?,
+        binding,
+        deadline,
         EntryPreparation {
-            pane: Some(origin.pane.clone()),
+            #[cfg(unix)]
+            pane,
             seating_lookup: lookup.then(|| intent.to_vec()),
             ..Default::default()
         },
     )
     .await?
-    .ok_or_else(incompatible)?;
-    let selected = actor(&proof)?;
-    if selected.run != selector.run || selected.as_member != selector.as_member {
-        return Err(incompatible());
-    }
-    Ok(proof)
+    .ok_or_else(incompatible)
 }
 
 #[cfg(all(unix, feature = "bundled-herdr"))]
@@ -642,7 +638,7 @@ pub(super) fn incompatible() -> Failure {
     Failure::MemberConnection(ClientError::ProtocolIncompatible)
 }
 
-async fn deadline() -> Result<Instant, Failure> {
+pub(super) async fn deadline() -> Result<Instant, Failure> {
     let budget_ms = LocalWorkerConfiguration::load().and_then(|configuration| {
         Ok(configuration
             .resolve()?
@@ -1163,20 +1159,17 @@ pub(super) async fn dispatch_team_mutation(
             seating.infer_addition(&actor, &status.vacant_role_ids)?;
             selector = actor;
         }
-        let prepared = prepare_entry(
+        let prepared = prepare_seating(
             &selector,
-            Intent::MemberSeating(&seating.intent),
-            Some(&seating.command_id),
-            false,
+            &seating.intent,
+            &seating.command_id,
+            seating.lookup,
             binding,
             deadline,
-            EntryPreparation {
-                seating_lookup: seating.lookup.then(|| seating.intent.clone()),
-                ..Default::default()
-            },
+            #[cfg(unix)]
+            None,
         )
-        .await?
-        .ok_or_else(incompatible)?;
+        .await?;
         let selected = actor(&prepared)?;
         if !selector.as_member.is_empty() && selector.as_member != selected.as_member {
             return Err(Failure::MemberSelection(
@@ -1193,20 +1186,18 @@ pub(super) async fn dispatch_team_mutation(
             if !seating.can_reconcile() || error.report().code != "client_outcome_unknown" {
                 return Err(error.for_member(&selected));
             }
-            let recovered = prepare_entry(
+            let recovered = prepare_seating(
                 &selected,
-                Intent::MemberSeating(&seating.intent),
-                Some(&seating.command_id),
-                false,
+                &seating.intent,
+                &seating.command_id,
+                true,
                 binding,
                 deadline,
-                EntryPreparation {
-                    seating_lookup: Some(seating.intent.clone()),
-                    ..Default::default()
-                },
+                #[cfg(unix)]
+                None,
             )
             .await;
-            let Ok(Some(recovered)) = recovered else {
+            let Ok(recovered) = recovered else {
                 return Err(error.for_member(&selected));
             };
             if !same_seats(&original, &recovered.scope.actors)

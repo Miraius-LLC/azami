@@ -26,6 +26,7 @@ use azami_i18n::{Catalog, CatalogError};
 use azami_plugin_herdr::picker::controls::{Action, Controls, Edit, Editing, Panel, Place};
 use azami_plugin_herdr::picker::panes::{self, Binding, Pane, PaneData};
 use azami_plugin_herdr::picker::reads::{self, Directory, Pending, Updates};
+use azami_plugin_herdr::picker::seating::{self, ConfirmationError};
 use azami_plugin_herdr::picker::terminal::{PaneState, Tab};
 use azami_plugin_herdr::picker::{Activity, PickerAgent, PickerOrigin, PickerWindow};
 use create::{Enrolled, Outcome};
@@ -442,54 +443,47 @@ impl Popup {
         };
         let (actor, _) = team.source();
         addition.failure = None;
-        if addition.attempted {
-            // A committed addition is independent of the selected windows' current bindings.
-            match team.recorded(addition).await {
-                Ok(true) => {
-                    if let Some(addition) = self.addition.take() {
-                        self.addition_result = Some((addition, None));
-                    }
-                    return;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    addition.failure = Some(error);
-                    self.message = Some("herdr-picker-add-unknown");
-                    return;
-                }
-            }
-        }
-
-        if let Err(message) = recheck_local_seats(
-            self.origin.pane.as_deref(),
-            enrolled.node(),
-            addition.rows.iter().map(|row| &row.binding),
-            "herdr-picker-add-changed",
+        let result = seating::confirm(
+            addition.attempted,
+            async || team.recorded(addition).await,
+            async || {
+                recheck_local_seats(
+                    self.origin.pane.as_deref(),
+                    enrolled.node(),
+                    addition.rows.iter().map(|row| &row.binding),
+                    "herdr-picker-add-changed",
+                )
+                .await
+            },
+            async || team.confirm(addition).await,
         )
-        .await
-        {
-            if addition.attempted {
-                addition.failure = Some(
-                    addition
-                        .recovery(actor)
-                        .failure(azami_client::ClientError::OutcomeUnknown),
-                );
-                self.message = Some("herdr-picker-add-unknown");
-            } else {
-                self.addition = None;
-                self.message = Some(message);
-            }
-            return;
-        }
-
-        addition.attempted = true;
-        match team.confirm(addition).await {
+        .await;
+        match result {
             Ok(notice) => {
-                if let Some(addition) = self.addition.take() {
+                if let Some(mut addition) = self.addition.take() {
+                    addition.attempted = true;
                     self.addition_result = Some((addition, notice));
                 }
             }
-            Err(Failure::MemberConnection(error)) => {
+            Err(ConfirmationError::Lookup(error)) => {
+                addition.failure = Some(error);
+                self.message = Some("herdr-picker-add-unknown");
+            }
+            Err(ConfirmationError::Targets(message)) => {
+                if addition.attempted {
+                    addition.failure = Some(
+                        addition
+                            .recovery(actor)
+                            .failure(azami_client::ClientError::OutcomeUnknown),
+                    );
+                    self.message = Some("herdr-picker-add-unknown");
+                } else {
+                    self.addition = None;
+                    self.message = Some(message);
+                }
+            }
+            Err(ConfirmationError::Apply(Failure::MemberConnection(error))) => {
+                addition.attempted = true;
                 self.message = Some(match error {
                     azami_client::ClientError::OutcomeUnknown
                     | azami_client::ClientError::DeadlineExceeded
@@ -499,11 +493,13 @@ impl Popup {
                 });
                 addition.failure = Some(addition.recovery(actor).failure(error));
             }
-            Err(error @ Failure::SeatingWindowOccupied { .. }) => {
+            Err(ConfirmationError::Apply(error @ Failure::SeatingWindowOccupied { .. })) => {
+                addition.attempted = true;
                 self.message = None;
                 addition.failure = Some(error);
             }
-            Err(error) => {
+            Err(ConfirmationError::Apply(error)) => {
+                addition.attempted = true;
                 self.message = Some("herdr-picker-source-unavailable");
                 addition.failure = Some(error);
             }

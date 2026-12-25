@@ -342,14 +342,34 @@ impl Team {
         })
     }
 
-    pub(super) async fn recorded(&self, addition: &Addition) -> Result<bool, Failure> {
-        let proof = crate::formation_entry::prepare_picker_addition(
+    async fn prepare_addition(
+        &self,
+        addition: &Addition,
+        lookup: bool,
+    ) -> Result<azami_client::formation_entry::PreparedFormationEntry, Failure> {
+        use crate::formation_entry::{actor, deadline, incompatible, prepare_seating};
+
+        let request = &addition.request;
+        let intent = request.seating_intent.as_deref().ok_or_else(incompatible)?;
+        let proof = prepare_seating(
             &self.actor,
-            &self.origin,
-            &addition.request,
-            true,
+            intent,
+            &request.command_id,
+            lookup,
+            &mut Some(self.origin.clone()),
+            deadline().await?,
+            Some(self.origin.pane.clone()),
         )
         .await?;
+        let selected = actor(&proof)?;
+        if selected.run != self.actor.run || selected.as_member != self.actor.as_member {
+            return Err(incompatible());
+        }
+        Ok(proof)
+    }
+
+    pub(super) async fn recorded(&self, addition: &Addition) -> Result<bool, Failure> {
+        let proof = self.prepare_addition(addition, true).await?;
         let view = proof
             .scope
             .seating_view
@@ -361,13 +381,7 @@ impl Team {
     pub(super) async fn confirm(&self, addition: &Addition) -> Result<Option<String>, Failure> {
         use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
 
-        let proof = crate::formation_entry::prepare_picker_addition(
-            &self.actor,
-            &self.origin,
-            &addition.request,
-            false,
-        )
-        .await?;
+        let proof = self.prepare_addition(addition, false).await?;
         let result = proof
             .execute(addition.request.clone().into())
             .await
