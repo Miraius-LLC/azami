@@ -1316,6 +1316,7 @@ impl DirectDeliveryService for WorkerTransport {
         use azami_storage::messages::DirectMessageOutcome;
         let reported_route = request.route.as_known();
         let message = request.delivery_id.starts_with("delivery:message:");
+        let report = request.delivery_id.starts_with("delivery:report:");
         use azami_protocol::azami::v1::codex_delivery_check::State;
         let check = request.codex_check.as_option();
         let state = check.and_then(|check| check.state.as_known());
@@ -1397,7 +1398,7 @@ impl DirectDeliveryService for WorkerTransport {
                 DirectMessageOutcome::HandedOff
             }
             Some(DirectDeliveryOutcome::NotHandedOff)
-                if request.delivery_id.starts_with("delivery:report:")
+                if report
                     && request.reconciliation_pending == Some(false)
                     && request.direct_offer_reference.is_some()
                     && !request.reason.trim().is_empty() =>
@@ -1445,7 +1446,7 @@ impl DirectDeliveryService for WorkerTransport {
             );
         let (outcome, offer_outcome) = match outcome {
             DirectMessageOutcome::InputUnknown(_)
-                if message
+                if (message || report)
                     && request.reconciliation_pending == Some(true)
                     && matches!(
                         reported_route,

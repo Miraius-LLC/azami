@@ -4363,7 +4363,7 @@ async fn report_responds_while_the_direct_dispatch_gate_is_held() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    report_handover_with_locked_dispatch(database.url(), None).await;
+    exercise_direct_reports(database.url(), DirectReportCase::Handover).await;
     database.close().expect("remove the closed SQLite fixture");
 }
 
@@ -4372,7 +4372,11 @@ async fn direct_report_does_not_follow_a_different_native_conversation() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    report_handover_with_locked_dispatch(database.url(), Some("tty:report-fixture")).await;
+    exercise_direct_reports(
+        database.url(),
+        DirectReportCase::ChangedWindow("tty:report-fixture"),
+    )
+    .await;
     database.close().expect("remove the closed SQLite fixture");
 }
 
@@ -4381,7 +4385,11 @@ async fn direct_report_does_not_follow_a_different_herdr_conversation() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    report_handover_with_locked_dispatch(database.url(), Some("herdr:report-fixture")).await;
+    exercise_direct_reports(
+        database.url(),
+        DirectReportCase::ChangedWindow("herdr:report-fixture"),
+    )
+    .await;
     database.close().expect("remove the closed SQLite fixture");
 }
 
@@ -4390,7 +4398,7 @@ async fn direct_report_does_not_follow_a_different_herdr_conversation() {
 async fn postgres_direct_report_does_not_follow_a_different_native_conversation() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url();
-    report_handover_with_locked_dispatch(url, Some("tty:report-fixture")).await;
+    exercise_direct_reports(url, DirectReportCase::ChangedWindow("tty:report-fixture")).await;
 }
 
 #[tokio::test]
@@ -4398,7 +4406,7 @@ async fn postgres_direct_report_does_not_follow_a_different_native_conversation(
 async fn postgres_direct_report_does_not_follow_a_different_herdr_conversation() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url();
-    report_handover_with_locked_dispatch(url, Some("herdr:report-fixture")).await;
+    exercise_direct_reports(url, DirectReportCase::ChangedWindow("herdr:report-fixture")).await;
 }
 
 #[tokio::test]
@@ -4406,14 +4414,42 @@ async fn postgres_direct_report_does_not_follow_a_different_herdr_conversation()
 async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url();
-    report_handover_with_locked_dispatch(url, None).await;
+    exercise_direct_reports(url, DirectReportCase::Handover).await;
 }
 
-async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<&str>) {
+#[derive(Clone, Copy)]
+enum DirectReportCase<'a> {
+    Handover,
+    ChangedWindow(&'a str),
+    CodexPickup,
+}
+
+#[tokio::test]
+async fn queued_codex_report_waits_for_pickup() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::CodexPickup).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_queued_codex_report_waits_for_pickup() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::CodexPickup).await;
+}
+
+async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
     use azami_application::{RunCommand, RunPrincipal};
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::{
         ListAssignmentReportsRequest, ReportKind, SubmitReportRequest,
+    };
+
+    let changed_window = match case {
+        DirectReportCase::ChangedWindow(window) => Some(window),
+        _ => None,
     };
 
     Fixture::with_database(url).await.run(async |fixture| {
@@ -4606,6 +4642,64 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
             .send()
             .await
     };
+    if matches!(case, DirectReportCase::CodexPickup) {
+        use azami_protocol::azami::v1::DirectDeliveryRoute;
+
+        for (command, picked_up) in [("report-picked-up", true), ("report-unconfirmed", false)] {
+            submit(command, body).await.unwrap().error_for_status().unwrap();
+            let id = format!("delivery:report:{command}");
+            let offer = next_for(&mut subscription, &id).await;
+            assert_eq!(offer.member_id, "lead");
+            assert!(offer.message.body.ends_with(body));
+            let outcome = async |outcome: DirectDeliveryOutcome, pending: bool| {
+                fixture
+                    .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                    .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        connection_generation: "reports".into(),
+                        delivery_id: id.clone(),
+                        outcome: outcome.into(),
+                        route: DirectDeliveryRoute::CodexQueued.into(),
+                        reason: if outcome == DirectDeliveryOutcome::InputUnknown {
+                            "Codex queued the delivery but its start is unconfirmed.".into()
+                        } else {
+                            String::new()
+                        },
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: offer.direct_offer_reference.clone(),
+                        reconciliation_pending: Some(pending),
+                        ..Default::default()
+                    }).unwrap())
+                    .send().await.unwrap().error_for_status().unwrap();
+            };
+            let notice_count = async || {
+                azami_storage::test_fixtures::fixture_direct_message_notice_count(
+                    &transport.storage, &id
+                ).await.unwrap()
+            };
+            outcome(DirectDeliveryOutcome::InputUnknown, true).await;
+            assert_eq!(notice_count().await, 0, "queue acceptance published Unknown before pickup");
+
+            // Advance the same offer, as the Worker does after observing the
+            // matching input or reaching the end of reconciliation.
+            if picked_up {
+                outcome(DirectDeliveryOutcome::HandedOff, false).await;
+                assert_eq!(notice_count().await, 0, "confirmed pickup produced an Unknown notice");
+            } else {
+                outcome(DirectDeliveryOutcome::InputUnknown, false).await;
+                outcome(DirectDeliveryOutcome::InputUnknown, false).await;
+                let notice = next_for(&mut subscription, &format!("non-delivery:{id}")).await;
+                assert_eq!(notice.member_id, "author");
+                assert_eq!(notice_count().await, 1);
+            }
+            transport.push_direct_node("node", Some("lead")).await;
+            use futures_util::FutureExt as _;
+            while let Some(frame) = subscription.next().now_or_never() {
+                let frame = frame.unwrap().unwrap();
+                assert!(frame.delivery_id != id || frame.message.body.is_empty());
+            }
+        }
+        return;
+    }
     if let Some(window) = changed_window {
         let (_, gate) = transport.connections.direct_gate("node").unwrap();
         let dispatch = gate.lock().await;

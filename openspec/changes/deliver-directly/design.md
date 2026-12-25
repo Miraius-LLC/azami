@@ -204,7 +204,9 @@ thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again without writing input. A matching client
 message ID or delivery reference in conversation history establishes handoff.
 For Messages, a queue match or an active conversation keeps the offer unresolved
-without a sender notice. Codex can dequeue the input before the prompt hook
+without a sender notice. Reports use the same read-only reconciliation and
+suppress failure notices while the original offer is under review. They do
+not publish a Message list stage. Codex can dequeue the input before the prompt hook
 finishes and before the user message appears in history. If the original
 conversation is idle and neither queue nor history contains the Message, or the
 window or endpoint can no longer be verified, the Worker reports the outcome as

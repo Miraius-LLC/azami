@@ -44,7 +44,16 @@ pub async fn run(
     report(reviewer, &task, "result", result).await?;
     team.check(lead, reviewer).await?;
     assert_eq!(replayed["result"]["report_id"], report_id, "{replayed}");
-    assert!(lead.has_input_line(progress)?);
+    lead.await_input_line(result).await?;
+    for body in [progress, result] {
+        assert!(lead.has_input_line(body)?, "missing Report input: {body}");
+        assert!(
+            !reviewer.has_matching_input(|input| {
+                input.starts_with("Azami · Report · ") && input.contains(body)
+            })?,
+            "sender received an unconfirmed notice for Report: {body}"
+        );
+    }
     let listed = list::get(lead, false).await?;
     assert_eq!(list::entry(&listed, &task)?["status"], "result_submitted");
     Ok(())

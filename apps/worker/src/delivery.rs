@@ -1462,7 +1462,8 @@ pub mod native_input {
                         .await
                         {
                             Ok(codex::QueueReply::Accepted)
-                                if !offer.delivery_id.starts_with("delivery:message:") =>
+                                if !offer.delivery_id.starts_with("delivery:message:")
+                                    && !offer.delivery_id.starts_with("delivery:report:") =>
                             {
                                 return Ok(DirectInput::Native(
                                     Route::CodexQueued,

@@ -366,6 +366,14 @@ told once with the reason.
 - **THEN** the sender receives at most one unknown notice for that delivery with instructions to check its current stage before resending
 - **AND** a late matching start Receipt updates the original Message to started without resubmitting the input
 
+#### Scenario: Codex accepts a Report into its queue
+
+- **WHEN** Codex accepts a Progress or Result Report into its queue
+- **THEN** the Worker SHALL reconcile the original offer without submitting the body again
+- **AND** the Server SHALL withhold the unconfirmed delivery notice while the Worker is checking pickup
+- **AND** confirmation of pickup SHALL settle the original offer without notifying the sender of a failure
+- **AND** if reconciliation ends without confirming pickup within the existing bounds, the sender SHALL receive at most one unconfirmed delivery notice
+
 #### Scenario: Codex queues other input for an active conversation
 
 - **WHEN** Codex accepts other direct input into the queue after confirming an active conversation
