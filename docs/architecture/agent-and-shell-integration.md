@@ -485,7 +485,8 @@ An existing coordinator can use the same list to add windows, remove seats,
 or exchange Roles with a seated Member. The draft marks each change until you
 confirm it. Seats in other places appear at the end of the list. Seats with
 unfinished Tasks cannot be removed or promoted. Member IDs survive a Role
-exchange. An addition notice lists the seats when the plan only adds Members.
+exchange. Each participant receives their new Role and the matching skill
+command. An addition notice lists the seats when the plan only adds Members.
 If an addition was applied before a later change failed, the review shows
 the completed addition. Press R to check the current seats.
 

@@ -218,11 +218,8 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
         .await?
 }
 
-pub(crate) async fn wait_for_departure(
-    sender: &mut Member,
-    deadline: Instant,
-    id: &str,
-) -> Result<()> {
+/// Wait for the old target to leave the public window inventory.
+pub async fn wait_for_departure(sender: &mut Member, deadline: Instant, id: &str) -> Result<()> {
     timeout_at(deadline, async {
         loop {
             let view = sender.invoke(&["pane", "list"], None).await?;

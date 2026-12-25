@@ -1,5 +1,6 @@
 ## Implementation
 
-- [ ] Exercise create, add, remove, disband and create again through Picker.
+- [x] Exercise create, add, remove, disband and create again through Picker.
 - [x] Route reviewed changes through existing seating operations.
-- [ ] Verify the selected scenarios and synchronize the user guide.
+- [x] Check Role notices for Picker and CLI, including a window-only move.
+- [x] Synchronize the user guide.

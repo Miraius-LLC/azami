@@ -1252,6 +1252,7 @@ formation-notice-member-role = あなたは { $role } です。
 formation-notice-member-coordinator = 司令塔は { $coordinator } です。
 formation-notice-member-wait = 仕事は司令塔から届きます。返事は要りません。届くまで待ってください。
 formation-notice-member-separator = { "" }
+formation-notice-role-changed = チーム「{ $team }」で役割が { $role } に変わりました。azami skills read { $guide } で手引きを読んでください。
 formation-notice-closure = チーム「{ $team }」は解散しました。席は無くなりましたが、この会話はそのまま使えます。返事は要りません。
 
 cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち

@@ -88,6 +88,20 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
                 coordinator,
             )
         }
+        FormationNoticeCopy::RoleChanged(team, role, coordinator) => {
+            let guide = if coordinator { "coordinator" } else { "member" };
+            let render_role = |role| {
+                render(
+                    catalog(tag)?,
+                    "formation-notice-role-changed",
+                    &[("team", team), ("role", role), ("guide", guide)],
+                )
+            };
+            let body = format!("azami: {}", render_role(role)?);
+            formation::is_terminal_member_notice(&body)
+                .then_some(body)
+                .or_else(|| Some(format!("azami: {}", render_role("…")?)))
+        }
         FormationNoticeCopy::Closure { team } => {
             let catalog = catalog(tag)?;
             let body = format!(

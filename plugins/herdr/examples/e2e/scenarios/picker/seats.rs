@@ -9,6 +9,7 @@ pub(crate) async fn run(
     peer: &Path,
     herdr: &Path,
     providers: &[&Provider],
+    cli: bool,
 ) -> Result<()> {
     let lead = providers
         .first()
@@ -20,7 +21,11 @@ pub(crate) async fn run(
     host.enable_worker(&world)?;
     world.start_worker().await?;
     let mut windows = TeamPanes::start(&world, &host, "seat-cycle", lead, member).await?;
-    let result = exercise(&world, &host, &mut windows).await;
+    let result = if cli {
+        exercise_cli(&world, &host, &mut windows).await
+    } else {
+        exercise(&world, &host, &mut windows).await
+    };
     result
         .and(host.stop().await.map_err(Into::into))
         .and(world.finish().await)
@@ -74,6 +79,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     select_candidate(host, &picker, &second.label).await?;
     keys(host, &picker, &["space", "enter"]).await?;
     visible(host, &picker, "--match", "→ Member").await?;
+    println!("Picker seat draft:\n{}", screen(host, &picker).await?);
     assert_eq!(identity(&mut first.member).await?.1, first_id);
     keys(host, &picker, &["tab", "enter"]).await?;
     visible(host, &picker, "--match", "Review seat changes").await?;
@@ -105,28 +111,17 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     let notice = Signal::begin("Both exchanged Members receive their new Role once");
     let mut notice_counts = Vec::new();
     let mut matching_roles = 0;
-    for (new_role, window) in [
-        (member_role.as_str(), &mut lead.member),
-        ("lead", &mut second.member),
+    for (new_role, guide, window) in [
+        (member_role.as_str(), "member", &mut lead.member),
+        ("lead", "coordinator", &mut second.member),
     ] {
-        let history = window
-            .invoke(&["message", "read", "--history", "--team", &team], None)
-            .await?;
-        let role_notices = history["result"]["messages"]
-            .as_array()
-            .ok_or_else(|| io::Error::other("message history omitted messages"))?
-            .iter()
-            .filter_map(|message| message["body"].as_str())
-            .filter(|body| body.contains("Your role changed to "))
-            .collect::<Vec<_>>();
+        let role_notices = role_notices(window, &team).await?;
         println!(
             "Picker coordinator exchange notices for new Role {new_role}: {}",
             role_notices.len()
         );
-        if let [body] = role_notices.as_slice()
-            && body.contains(&format!("Your role changed to {new_role} in Team {TEAM}."))
-        {
-            window.conversation_shows_once(body).await?;
+        if let [body] = role_notices.as_slice() {
+            verify_notice(window, body, TEAM, new_role, guide).await?;
             matching_roles += 1;
         }
         notice_counts.push(role_notices.len());
@@ -139,6 +134,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     visible(host, &picker, "--match", "❯[Confirm]").await?;
     keys(host, &picker, &["right"]).await?;
     visible(host, &picker, "--match", "❯[Disband Team]").await?;
+    println!("Picker disband action:\n{}", screen(host, &picker).await?);
     keys(host, &picker, &["enter"]).await?;
     visible(host, &picker, "--match", "Review Team closure").await?;
     keys(host, &picker, &["c"]).await?;
@@ -167,6 +163,126 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     }
     notice.seen("Both Members received a Role exchange notice");
     Ok(())
+}
+
+async fn exercise_cli(world: &World, host: &Session, windows: &mut TeamPanes) -> Result<()> {
+    use azami_e2e::world::departure::wait_for_departure;
+
+    const NAME: &str = "cli-role-exchange";
+    let lead = &mut windows.lead;
+    let [first, next] = &mut windows.members;
+    let picker = open_picker(world, host, &lead.pane).await?;
+    create(host, &picker, &first.label, NAME).await?;
+    let (team, lead_id, lead_role) = identity(&mut lead.member).await?;
+    let (_, member_id, member_role) = identity(&mut first.member).await?;
+    let welcome = first
+        .member
+        .invoke(&["message", "read", "--history", "--team", &team], None)
+        .await?;
+    let body = welcome["result"]["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["body"].as_str())
+        .find(|body| body.contains("You joined Team"))
+        .ok_or_else(|| io::Error::other("The original Member welcome was not registered"))?;
+    first.member.conversation_shows_once(body).await?;
+    lead.member
+        .invoke(
+            &[
+                "member",
+                "move",
+                &lead_id,
+                &member_id,
+                "--role",
+                &member_role,
+                "--role",
+                &lead_role,
+            ],
+            None,
+        )
+        .await?;
+    assert_eq!(
+        identity(&mut lead.member).await?,
+        (team.clone(), lead_id.clone(), member_role.clone())
+    );
+    assert_eq!(
+        identity(&mut first.member).await?,
+        (team.clone(), member_id.clone(), lead_role.clone())
+    );
+    let mut old_notice = String::new();
+    for (role, guide, window) in [
+        (&member_role, "member", &mut lead.member),
+        (&lead_role, "coordinator", &mut first.member),
+    ] {
+        let notices = role_notices(window, &team).await?;
+        let [body] = notices.as_slice() else {
+            return Err(io::Error::other(format!(
+                "CLI Role {role} received {} notices",
+                notices.len()
+            ))
+            .into());
+        };
+        verify_notice(window, body, NAME, role, guide).await?;
+        if guide == "member" {
+            old_notice = body.clone();
+        }
+    }
+    host.invoke(&["pane", "close", &lead.pane]).await?;
+    wait_for_departure(&mut first.member, world.deadline, &lead.pane).await?;
+    first.member.await_seating_target(&next.pane).await?;
+    first
+        .member
+        .invoke(&["member", "move", &lead_id, &next.pane], None)
+        .await?;
+    assert_eq!(
+        identity(&mut next.member).await?,
+        (team.clone(), lead_id.clone(), member_role.clone())
+    );
+    assert_eq!(
+        role_notices(&mut next.member, &team).await?,
+        [old_notice.clone()]
+    );
+    assert!(!next.member.has_input_line(&old_notice)?);
+    assert_eq!(role_notices(&mut first.member, &team).await?.len(), 1);
+    println!("CLI Role exchange delivered once to both Members; window-only move wrote no notice");
+    assert_team_alive(
+        TeamCheck::new(&team),
+        [
+            Seat::new(&member_id, &lead_role, &mut first.member),
+            Seat::new(&lead_id, &member_role, &mut next.member),
+        ],
+    )
+    .await
+}
+
+async fn role_notices(window: &mut Member, team: &str) -> Result<Vec<String>> {
+    let history = window
+        .invoke(&["message", "read", "--history", "--team", team], None)
+        .await?;
+    Ok(history["result"]["messages"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("message history omitted messages"))?
+        .iter()
+        .filter_map(|message| message["body"].as_str())
+        .filter(|body| body.contains("Your role changed to "))
+        .map(str::to_owned)
+        .collect())
+}
+
+async fn verify_notice(
+    window: &Member,
+    body: &str,
+    team: &str,
+    role: &str,
+    guide: &str,
+) -> Result<()> {
+    let expected =
+        format!("Your role changed to {role} in Team {team}. Use azami skills read {guide}.");
+    if !body.contains(&expected) {
+        return Err(io::Error::other(format!("Role notice did not contain {expected:?}")).into());
+    }
+    window.conversation_shows_once(body).await
 }
 
 async fn create(host: &Session, picker: &str, member: &str, name: &str) -> Result<()> {

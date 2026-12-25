@@ -231,3 +231,4 @@ the changes before committing. Disbanding SHALL require its own review.
 
 - **WHEN** the coordinator confirms an eligible Member as the next coordinator
 - **THEN** the two Members exchange Roles in one seating plan and retain their Member IDs
+- **AND** each receives one Formation Message with the Team, new Role, and its skill command

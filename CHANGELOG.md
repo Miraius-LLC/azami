@@ -59,6 +59,7 @@
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
 - **Manage Team seats in one Picker list.** Use Space to mark additions, removals, or a coordinator exchange. Use Tab to reach Confirm, Disband Team, and Close. Picker reviews the changes before writing and shows why a seat with unfinished Tasks cannot move.
+- **Receive a notice when your Role changes.** Picker and `member move --role` send each affected Member their new Role, Team, and skill command.
 - **Use the seated CLI in a verified Windows conversation.** The CLI uses shared Formation entry for Tasks, Team changes, Member operations, and Messages from a conversation verified by the Windows Worker.
 - **Get seating results without waiting for delivery cleanup.** Membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.
