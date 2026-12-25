@@ -1068,6 +1068,7 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
     let client = load_worker(&target, &credentials);
     let worker = client.connect_worker(handshake()).await.unwrap();
     let stream = worker.subscribe_deliveries().await.unwrap();
+    let storage = Storage::connect(&database_url).await.unwrap();
     let native_session = "fixture-hook-session";
     let correlation_token = "a".repeat(64);
     // SHA-256 of the fixture's 64-byte correlation token.
@@ -1076,18 +1077,21 @@ async fn verify_accepted_hook_receipt_recovery(database_url: Option<&str>) {
         0x09, 0xf4, 0x39, 0x85, 0x1d, 0xb4, 0x3d, 0x0b, 0xa5, 0x99, 0x73, 0x37, 0xdf, 0x15, 0x46,
         0x68, 0xeb,
     ];
-    for (_, delivery) in &runs {
-        worker
-            .bind_delivery_session(BindDeliverySessionRequest {
+    for (run, delivery) in &runs {
+        admit_fixture_hook_input(
+            &storage,
+            run,
+            &worker,
+            BindDeliverySessionRequest {
                 command_id: format!("replacement-test-bind:{delivery}"),
                 delivery_id: (*delivery).into(),
                 session_id: fixture_session(delivery),
                 native_session_id: Some(native_session.into()),
                 token_digest: token_digest.clone(),
                 ..Default::default()
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await;
     }
     use azami_worker::hook_receipts::{
         Listener, ReceiptIntake, ReceiptStore, run_connection_with_persistent_receipts,
@@ -2736,17 +2740,21 @@ async fn native_hook_receipt_matches_the_canonical_id_and_preserves_the_ledger_b
     .unwrap();
     let worker = client.connect_worker(handshake()).await.unwrap();
     let subscription = worker.subscribe_deliveries().await.unwrap();
-    worker
-        .bind_delivery_session(BindDeliverySessionRequest {
+    let storage = Storage::connect(&database_url).await.unwrap();
+    admit_fixture_hook_input(
+        &storage,
+        &run,
+        &worker,
+        BindDeliverySessionRequest {
             command_id: "test-bind".into(),
             delivery_id: DELIVERY.into(),
             session_id: SESSION.into(),
             native_session_id: Some(NATIVE_SESSION.into()),
             token_digest: Sha256::digest(frame.correlation_token().as_bytes()).to_vec(),
             ..Default::default()
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await;
 
     let receipt = |id: &str, token: &str| RecordDeliveryReceiptRequest {
         command_id: "hook-command".into(),
@@ -3886,6 +3894,53 @@ async fn receipt_events_for(database_url: &str, run: &RunId, id: &str) -> Vec<St
 
 async fn seed_delivery(database_url: &str, run: &RunId, node: &str) {
     seed_delivery_with_id(database_url, run, node, DELIVERY).await;
+}
+
+async fn admit_fixture_hook_input(
+    storage: &Storage,
+    run: &RunId,
+    worker: &ConnectedWorker,
+    request: azami_client::BindDeliverySessionRequest,
+) {
+    let delivery = DeliveryId(request.delivery_id.clone());
+    let session = request.session_id.clone();
+    let offer = format!("hook-offer:{}", delivery.0);
+    storage
+        .append_run_event(&NewLedgerEvent {
+            event_id: offer.clone(),
+            occurred_at: 4,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some(worker.node_id().into()),
+            command_id: Some(offer),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: delivery.clone(),
+                    generation: worker.generation().into(),
+                    previous_generation: None,
+                },
+            },
+        })
+        .await
+        .unwrap();
+    let bind = worker.bind_delivery_session(request).await.unwrap();
+    storage
+        .append_delivery_input_admission(
+            &delivery,
+            worker.node_id(),
+            azami_formation::DeliveryInputBinding {
+                generation: worker.generation(),
+                expected_session_id: &session,
+                bind_event_id: &bind,
+            },
+            (500, 500),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 fn fixture_session(delivery: &str) -> String {

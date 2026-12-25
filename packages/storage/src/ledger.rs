@@ -2862,12 +2862,6 @@ fn active_delivery_bind<'a>(
         .map(|row| &row.entry)
 }
 
-/// Recognize the stored Herdr identity of an independently launched Codex session.
-pub fn is_stock_codex_session(session: &str) -> bool {
-    session.starts_with('[')
-        && serde_json::from_str::<[String; 3]>(session).is_ok_and(|[_, agent, _]| agent == "codex")
-}
-
 async fn validate_receipt_admission(
     transaction: &mut LedgerWriteTx,
     rows: HistoryEvents<'_>,
@@ -2925,10 +2919,11 @@ async fn validate_receipt_admission(
     if require_input_admission && hook_evidence.is_none() {
         return Err(invalid_evidence("hook_evidence_required"));
     }
+    let has_hook_evidence = hook_evidence.is_some();
     // Match the active Bind independent of the ID form in the receipt request.
     // A reference for a retired Bind grants no authority over a replacement Bind.
     let Some(bind) = active_delivery_bind(rows, delivery) else {
-        return if require_input_admission {
+        return if has_hook_evidence {
             Err(invalid_evidence("active_bind_missing"))
         } else {
             Ok(())
@@ -2946,11 +2941,9 @@ async fn validate_receipt_admission(
     else {
         return Err(invalid_evidence("bind_kind_mismatch"));
     };
-    let require_input_admission =
-        require_input_admission || (hook_evidence.is_some() && is_stock_codex_session(session_id));
     const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
         WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
-    let registered = if let Some(command) = &bind.command_id {
+    let registered = if !has_hook_evidence && let Some(command) = &bind.command_id {
         match transaction.connection() {
             LedgerConnection::Sqlite(connection) => {
                 sqlx::query_scalar::<_, bool>(SQL)
@@ -2973,7 +2966,7 @@ async fn validate_receipt_admission(
     } else {
         false
     };
-    if !(registered || require_input_admission) {
+    if !(registered || has_hook_evidence) {
         return Ok(());
     }
 

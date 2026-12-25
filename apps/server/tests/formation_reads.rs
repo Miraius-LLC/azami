@@ -313,9 +313,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         ),
         (
             "offer-task",
-            RunTransition::ReserveDeliveryOffer {
+            RunTransition::ReserveFencedDeliveryOffer {
                 delivery: delivery.clone(),
                 generation: "generation".into(),
+                previous_generation: None,
             },
         ),
     ] {
@@ -373,6 +374,39 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         delivery: &delivery,
         occurred_at,
     };
+    let hook = DeliveryHookEvidence {
+        session_id: binding.session_id.clone(),
+        token_digest: [7; 32],
+    };
+    let bind = lifecycle
+        .bind_delivery_session_with_credential(
+            (&binding.node_id, None),
+            &receipt_command("bind", 1_200),
+            azami_formation::DeliveryBindEvidence::native(
+                hook.clone(),
+                Some("native-session".into()),
+            ),
+            false,
+            Some("generation"),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    storage
+        .append_delivery_input_admission(
+            &delivery,
+            &binding.node_id,
+            azami_formation::DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: &binding.session_id,
+                bind_event_id: &bind,
+            },
+            (500, 500),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     let event_id = lifecycle
         .record_delivery_receipt(
             &binding.node_id,
@@ -401,19 +435,6 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         (1, 234_000_000)
     );
 
-    let hook = DeliveryHookEvidence {
-        session_id: binding.session_id.clone(),
-        token_digest: [7; 32],
-    };
-    lifecycle
-        .bind_delivery_session(
-            &binding.node_id,
-            &receipt_command("bind", 1_300),
-            hook.clone(),
-            Some("native-session".into()),
-        )
-        .await
-        .unwrap();
     lifecycle
         .record_delivery_receipt(
             &binding.node_id,

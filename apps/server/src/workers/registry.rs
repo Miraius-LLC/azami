@@ -1897,7 +1897,9 @@ impl WorkerConnections {
                         .map(|launch| launch.session());
                     let stock_recovery = ExternalSession::classify(&new.session_id)
                         .is_owned_codex()
-                        && azami_storage::is_stock_codex_session(&old.session_id)
+                        && old.session_id.starts_with('[')
+                        && serde_json::from_str::<[String; 3]>(&old.session_id)
+                            .is_ok_and(|[_, agent, _]| agent == "codex")
                         && (native.is_none() && owned.is_none());
                     (stock_recovery || native.is_some() || owned.is_some())
                         && native != Some(old.session_id.as_str())

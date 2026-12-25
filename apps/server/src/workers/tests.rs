@@ -4328,6 +4328,24 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .unwrap();
     };
     if matches!(case, DeliveryWorkerRpcCase::Closure) {
+        let handoff = DeliveryId("late-pane-handoff".into());
+        prepare_delivery(&handoff, [8; 32], false).await;
+        publish(1, Some("session"), false);
+        assert_eq!(begin("session").await.unwrap().status(), StatusCode::OK);
+        transport
+            .lifecycle
+            .record_delivery_receipt(
+                &node,
+                &DeliveryCommand {
+                    command_id: "received-before-close",
+                    delivery: &delivery,
+                    occurred_at: 4,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
         let command = |id| RunCommand {
             run: &run,
             command_id: id,
@@ -4368,7 +4386,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert_eq!(ended.status(), StatusCode::BAD_REQUEST);
         assert!(ended.text().await.unwrap().contains("run_ended"));
 
-        publish(1, Some("session"), false);
+        publish(2, Some("session"), false);
         let late_receipt = |command_id| DeliveryCommand {
             command_id,
             delivery: &delivery,
@@ -4378,7 +4396,10 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .lifecycle
             .record_delivery_receipt(
                 &node,
-                &late_receipt("received-after-end"),
+                &DeliveryCommand {
+                    delivery: &handoff,
+                    ..late_receipt("received-after-end")
+                },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
             )

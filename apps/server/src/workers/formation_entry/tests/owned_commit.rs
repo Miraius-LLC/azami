@@ -30,6 +30,138 @@ async fn postgres_owned_formation_entry_loss_boundaries() {
     contract(&url).await;
 }
 
+#[tokio::test]
+async fn sqlite_native_hook_requires_input_admission() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    native_hook_admission_contract(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_native_hook_requires_input_admission() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    native_hook_admission_contract(database.url()).await;
+}
+
+async fn native_hook_admission_contract(url: &str) {
+    use azami_protocol::azami::v1::{
+        DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+        RecordDeliveryReceiptRequest, RecordDeliveryReceiptRequestOwnedView,
+    };
+
+    const TOKEN: &str = "native-hook-admission-worker";
+    const OTHER_NODE: &str = "different-node";
+    const OTHER_TOKEN: &str = "different-worker-credential";
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let (lifecycle, binding, _) = named_team_fixture_with_session(
+        &storage,
+        true,
+        "opaque-native-session",
+        "native-hook-admission",
+        super::super::super::digest(TOKEN),
+    )
+    .await;
+    let team = RunId("run:native-hook-admission-review".into());
+    let transport = WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        crate::config::TokenHashes::default(),
+    );
+    connect(&transport, &binding.node_id, "original-generation");
+    let full = (
+        "native-full-reference",
+        "unregistered-native-token",
+        true,
+        false,
+    );
+    let cases = [
+        RETIRED_DELIVERIES[0],
+        RETIRED_DELIVERIES[1],
+        full,
+        ("native-unadmitted-short", "d476d1a4", false, true),
+    ];
+    seed_native_deliveries(&storage, &lifecycle, &team, &binding, &cases).await;
+    connect(&transport, &binding.node_id, GENERATION);
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        OTHER_NODE,
+        NAMED_ORIGIN,
+        &super::super::super::digest(OTHER_TOKEN),
+    )
+    .await
+    .unwrap();
+    connect(&transport, OTHER_NODE, GENERATION);
+
+    let before = storage.read_run_events(&team).await.unwrap();
+    for (reason, credential, thread, token, error_code) in [
+        (
+            "other-bind",
+            TOKEN,
+            "existing-thread",
+            cases[1].1,
+            connectrpc::ErrorCode::FailedPrecondition,
+        ),
+        (
+            "other-thread",
+            TOKEN,
+            "different-thread",
+            full.1,
+            connectrpc::ErrorCode::FailedPrecondition,
+        ),
+        (
+            "other-node",
+            OTHER_TOKEN,
+            "existing-thread",
+            full.1,
+            connectrpc::ErrorCode::NotFound,
+        ),
+    ] {
+        let wire =
+            RecordDeliveryReceiptRequestOwnedView::from_owned(&RecordDeliveryReceiptRequest {
+                command_id: reason.into(),
+                connection_generation: Some(GENERATION.into()),
+                receipt: DeliveryReceipt {
+                    delivery_id: format!("delivery:{}", full.0),
+                    stage: ReceiptStage::TurnStarted.into(),
+                    source: ReceiptSource::AgentHook.into(),
+                    ..Default::default()
+                }
+                .into(),
+                hook_evidence: DeliveryHookEvidence {
+                    session_id: thread.into(),
+                    token_digest: Sha256::digest(token).to_vec(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let Err(error) = transport
+            .record_delivery_receipt(
+                fixture_context(credential),
+                ServiceRequest::from_parts(wire.view(), wire.bytes()),
+            )
+            .await
+        else {
+            panic!("accepted a Receipt with {reason}");
+        };
+        assert_eq!(error.code, error_code, "{reason}: {error:?}");
+        assert_eq!(
+            storage.read_run_events(&team).await.unwrap(),
+            before,
+            "{reason}"
+        );
+    }
+    verify_native_receipts(&storage, &transport, &team, &fixture_context(TOKEN), &cases).await;
+    azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
 async fn contract(url: &str) {
     let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
@@ -667,9 +799,9 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     )
     .await;
 
-    seed_retired_deliveries(storage, &lifecycle, &team, &binding).await;
+    seed_native_deliveries(storage, &lifecycle, &team, &binding, &RETIRED_DELIVERIES).await;
     // Reject an old-form Receipt without input admission even before the seat moves.
-    verify_retired_receipts(storage, &transport, &team, &ctx, false).await;
+    verify_native_receipts(storage, &transport, &team, &ctx, &RETIRED_DELIVERIES[..1]).await;
     let coordinator = SeatBinding {
         pane_id: "third".into(),
         session_id: "third".into(),
@@ -835,22 +967,23 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         .unwrap();
     assert_eq!(received.receipt, message.receipt);
     assert_eq!(received.body.as_deref(), Some(message_body));
-    verify_retired_receipts(storage, &transport, &team, &ctx, true).await;
+    verify_native_receipts(storage, &transport, &team, &ctx, &RETIRED_DELIVERIES[..2]).await;
 }
 
-const RETIRED_DELIVERIES: [(&str, &str, bool); 3] = [
-    ("retired-unadmitted", "d476d1a1", false),
-    ("retired-admitted", "d476d1a2", true),
-    ("retired-non-submission", "d476d1a3", true),
+const RETIRED_DELIVERIES: [(&str, &str, bool, bool); 3] = [
+    ("retired-unadmitted", "d476d1a1", false, false),
+    ("retired-admitted", "d476d1a2", true, true),
+    ("retired-non-submission", "d476d1a3", true, true),
 ];
 
 // These reservations and admissions model records left by the earlier matched
 // deployment. The migration does not create a session or an admission for them.
-async fn seed_retired_deliveries(
+async fn seed_native_deliveries(
     storage: &Storage,
     lifecycle: &RunLifecycle,
     team: &RunId,
     binding: &SeatBinding,
+    cases: &[(&str, &str, bool, bool)],
 ) {
     use azami_application::DeliveryCommand;
     use azami_formation::{
@@ -870,7 +1003,7 @@ async fn seed_retired_deliveries(
             ..binding.clone()
         },
     };
-    for (command_id, reference, admit) in RETIRED_DELIVERIES {
+    for &(command_id, reference, admit, register_reference) in cases {
         lifecycle
             .create_task_with_fenced_delivery(
                 &RunCommand {
@@ -907,7 +1040,7 @@ async fn seed_retired_deliveries(
                     evidence,
                     Some("existing-thread".into()),
                 ),
-                admit,
+                register_reference,
                 Some("original-generation"),
                 || Ok(()),
             )
@@ -955,12 +1088,12 @@ async fn seed_retired_deliveries(
     }
 }
 
-async fn verify_retired_receipts(
+async fn verify_native_receipts(
     storage: &Storage,
     transport: &WorkerTransport,
     team: &RunId,
     ctx: &RequestContext,
-    verify_admitted: bool,
+    cases: &[(&str, &str, bool, bool)],
 ) {
     use azami_formation::RunTransition;
     use azami_protocol::azami::v1::{
@@ -968,19 +1101,16 @@ async fn verify_retired_receipts(
         RecordDeliveryReceiptRequest, RecordDeliveryReceiptRequestOwnedView,
     };
 
-    for (delivery, reference, admitted) in RETIRED_DELIVERIES {
-        if delivery == "retired-non-submission" || (admitted && !verify_admitted) {
-            continue;
-        }
+    for &(delivery, reference, admitted, registered) in cases {
         let before = storage.read_run_events(team).await.unwrap();
         let command_id = format!("{delivery}-receipt");
         let wire =
             RecordDeliveryReceiptRequestOwnedView::from_owned(&RecordDeliveryReceiptRequest {
                 command_id: command_id.clone(),
                 connection_generation: Some(GENERATION.into()),
-                require_input_admission: admitted,
+                require_input_admission: admitted && registered,
                 receipt: DeliveryReceipt {
-                    delivery_id: if admitted {
+                    delivery_id: if registered {
                         reference.into()
                     } else {
                         format!("delivery:{delivery}")
