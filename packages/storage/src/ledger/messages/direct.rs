@@ -1685,7 +1685,8 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
                      SET outcome_ms = $5,
-                         reason = CASE WHEN d.input_unknown = 1 OR d.reason IN ($8, $11) THEN d.reason ELSE $6 END,
+                         reason = CASE WHEN d.input_unknown = 1 OR d.reason = $11
+                                  OR (d.kind <> 'message' AND d.reason = $8) THEN d.reason ELSE $6 END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
                                   OR d.kind = 'message')

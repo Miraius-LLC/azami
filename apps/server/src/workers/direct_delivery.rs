@@ -1412,10 +1412,7 @@ impl DirectDeliveryService for WorkerTransport {
             {
                 DirectMessageOutcome::CodexAwaitingPickup
             }
-            Some(DirectDeliveryOutcome::InputUnknown)
-                if !request.reason.trim().is_empty()
-                    && request.reason != azami_storage::messages::DIRECT_WINDOW_MISSING =>
-            {
+            Some(DirectDeliveryOutcome::InputUnknown) if !request.reason.trim().is_empty() => {
                 DirectMessageOutcome::InputUnknown(&request.reason)
             }
             _ => {
@@ -1481,7 +1478,7 @@ impl DirectDeliveryService for WorkerTransport {
             window,
             request.direct_offer_reference.as_deref(),
         );
-        let (placement, plain_claude) = match placement {
+        let (placement, plain_claude, input_offer) = match placement {
             Ok(Some(offer)) => offer,
             Ok(None) => return Response::ok(ReportDirectDeliveryOutcomeResponse::default()),
             Err(error)
@@ -1494,6 +1491,9 @@ impl DirectDeliveryService for WorkerTransport {
             }
             Err(error) => return Err(error),
         };
+        if codex_waiting && !input_offer {
+            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        }
         let claude_advanced = message
             && matches!(outcome, DirectMessageOutcome::NotHandedOff(reason)
                 if reason == azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT)

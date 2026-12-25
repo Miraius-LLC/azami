@@ -255,7 +255,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                             )
                             .unwrap()
                             .as_ref()
-                            .map(|(placement, _)| placement.as_str()),
+                            .map(|(placement, ..)| placement.as_str()),
                         Some(placement.as_str()),
                         "the ordinary Message and the closure notice use the same retired placement"
                     );
@@ -1478,14 +1478,19 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         assert!(!fresh.retransmission);
         assert!(!fresh.recovery_check_id.is_empty());
         assert!(worker.next().now_or_never().is_none());
-        // The original readiness is stale when the socket disappears before input.
+        // The recovered listener can disappear again before the next input.
+        lose_observation(&fresh).await;
+        assert_eq!(input_evidence(&fresh).await, 1);
         outcome("codex-replacement", &fresh, State::HeldBeforeInput, "").await;
+        assert_eq!(input_evidence(&fresh).await, 2, "a new before-input refusal must resolve a second observation loss");
         heartbeat("codex-replacement").await;
         let check = next(&mut worker).await;
         assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
         outcome("codex-replacement", &check, State::Loaded, "run:b").await;
         let fresh = next(&mut worker).await;
         assert_eq!(fresh.message.message_id, first_id);
+        assert_eq!(fresh.message.body, "First Message");
+        assert!(!fresh.retransmission);
         assert!(!fresh.recovery_check_id.is_empty());
         // A generic definitive refusal must preserve the socket condition too.
         report_with_reference(
@@ -2113,6 +2118,29 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 if frame.delivery_id == offer.delivery_id {
                     assert_eq!(frame.action.as_known(), Some(DeliveryAction::WithdrawDirect));
                 }
+            }
+
+            let generation = "codex-before-reconciliation";
+            let mut worker = connect(generation);
+            observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+            let receipt = send_from(binding, "run:b", "The original response may have been lost").await;
+            let id = format!("delivery:{}", receipt.message_id);
+            let original = next_for(&mut worker, &id).await;
+            lose_observation(&original).await;
+            assert_eq!(input_evidence(&original).await, 1);
+            drop(worker);
+            let generation = "codex-reconciliation-only";
+            let mut worker = connect(generation);
+            observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+            let check = next_for(&mut worker, &original.delivery_id).await;
+            assert!(check.retransmission);
+            assert_ne!(check.direct_offer_reference, original.direct_offer_reference);
+            outcome(generation, &check, State::HeldBeforeInput, "").await;
+            assert_eq!(input_evidence(&check).await, 1, "a history-only offer cannot prove input never happened");
+            heartbeat(generation).await;
+            while let Some(frame) = worker.next().now_or_never() {
+                let frame = frame.unwrap().unwrap();
+                assert_ne!(frame.delivery_id, original.delivery_id);
             }
         }).await;
     };

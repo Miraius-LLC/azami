@@ -552,7 +552,7 @@ impl WorkerConnections {
         })
     }
 
-    /// Return the placement and whether the current offer targets plain Claude.
+    /// Return the placement, whether it targets plain Claude, and whether it is for input.
     pub(in crate::workers) fn direct_offer_placement(
         &self,
         node: &str,
@@ -560,7 +560,7 @@ impl WorkerConnections {
         delivery: &str,
         window: &str,
         reference: Option<&str>,
-    ) -> Result<Option<(String, bool)>, ConnectError> {
+    ) -> Result<Option<(String, bool, bool)>, ConnectError> {
         let mut nodes = self.nodes();
         let offer = current(&mut nodes, node, generation)?
             .direct
@@ -578,6 +578,7 @@ impl WorkerConnections {
                 (
                     offer.placement.clone(),
                     azami_formation::PlainClaudeSession::parse(&offer.session).is_some(),
+                    !offer.retransmission,
                 )
             }));
         }
