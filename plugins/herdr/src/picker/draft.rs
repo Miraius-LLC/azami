@@ -49,18 +49,12 @@ impl<F: PartialEq> Draft<F> {
             .map(|(_, role)| *role)
     }
 
-    pub fn cycle_by(&mut self, panes: &[Pane], forward: bool, count: usize) {
-        let Some(binding) = panes.get(self.focus).and_then(|pane| pane.binding.as_ref()) else {
+    pub fn cycle(&mut self, panes: &[Pane], count: usize) {
+        let Some(binding) = panes.get(self.focus).and_then(Pane::vacancy) else {
             return;
         };
         let current = self.choice(binding).map_or(0, |role| role + 1);
-        let next = if forward {
-            (current + 1) % (count + 1)
-        } else if current == 0 {
-            count
-        } else {
-            current - 1
-        };
+        let next = (current + 1) % (count + 1);
         self.placements.retain(|(target, _)| target != binding);
         if let Some(role) = next.checked_sub(1) {
             self.placements.push((binding.clone(), role));
@@ -68,10 +62,7 @@ impl<F: PartialEq> Draft<F> {
     }
 
     pub fn reconcile(&mut self, panes: &[Pane]) -> bool {
-        let available: HashSet<_> = panes
-            .iter()
-            .filter_map(|pane| pane.binding.as_ref())
-            .collect();
+        let available: HashSet<_> = panes.iter().filter_map(Pane::vacancy).collect();
         let before = self.placements.len();
         self.placements
             .retain(|(target, _)| available.contains(target));

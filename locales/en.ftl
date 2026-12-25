@@ -1252,6 +1252,7 @@ formation-notice-member-role = Your role is { $role }.
 formation-notice-member-coordinator = Your coordinator is { $coordinator }.
 formation-notice-member-wait = Wait for work from the coordinator. No reply needed.
 formation-notice-member-separator = { " " }
+formation-notice-role-changed = Your role changed to { $role } in Team { $team }. Use azami skills read { $guide }.
 formation-notice-closure = Team { $team } has closed. Your seat was removed, and this conversation stays open. No reply needed.
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.

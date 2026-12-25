@@ -35,18 +35,19 @@ async fn prepare(
 }
 
 #[derive(Default)]
-pub(super) struct EntryPreparation {
+pub(super) struct EntryPreparation<'a> {
     #[cfg(unix)]
     pane: Option<TargetId>,
     message: Option<PrepareTeamMessage>,
     seating_lookup: Option<Vec<u8>>,
+    observed: Option<&'a MemberConfiguration>,
 }
 
 #[cfg(all(
     feature = "bundled-herdr",
     any(target_os = "linux", target_os = "macos")
 ))]
-impl EntryPreparation {
+impl EntryPreparation<'_> {
     pub(super) fn with_pane(pane: TargetId) -> Self {
         Self {
             pane: Some(pane),
@@ -89,7 +90,7 @@ pub(super) async fn prepare_entry(
     reconcile_only: bool,
     binding: &mut Option<MemberConnectionBinding>,
     deadline: Instant,
-    entry: EntryPreparation,
+    entry: EntryPreparation<'_>,
 ) -> Result<Option<PreparedFormationEntry>, Failure> {
     use azami_client::formation_entry::{SelectionCandidates, Targets};
 
@@ -98,6 +99,7 @@ pub(super) async fn prepare_entry(
         pane,
         message,
         seating_lookup,
+        observed,
     } = entry;
     let fresh_write = !reconcile_only
         && matches!(
@@ -119,23 +121,38 @@ pub(super) async fn prepare_entry(
         ),
         failure => failure,
     };
-    #[cfg(unix)]
-    let configuration = match pane {
-        Some(pane) => MemberConfiguration::for_pane(pane)?,
-        None => MemberConfiguration::capture().await?,
+    let captured;
+    let configuration = if let Some(observed) = observed {
+        observed
+    } else {
+        #[cfg(unix)]
+        {
+            captured = match pane {
+                Some(pane) => MemberConfiguration::for_pane(pane)?,
+                None => MemberConfiguration::capture().await?,
+            };
+        }
+        #[cfg(windows)]
+        {
+            captured = MemberConfiguration::capture().await?;
+        }
+        &captured
     };
-    #[cfg(windows)]
-    let configuration = MemberConfiguration::capture().await?;
     let settings = configuration.resolve()?;
-    let (_, selected) = tokio::time::timeout_at(
-        deadline,
-        configured_member_binding(&configuration, &settings, binding),
-    )
-    .await
-    .unwrap_or(Err(Failure::MemberPreparationTimedOut {
-        deadline: deadline.into_std(),
-    }))
-    .map_err(verification_failure)?;
+    let selected = if observed.is_some() {
+        binding.clone().ok_or_else(incompatible)?
+    } else {
+        tokio::time::timeout_at(
+            deadline,
+            configured_member_binding(configuration, &settings, binding),
+        )
+        .await
+        .unwrap_or(Err(Failure::MemberPreparationTimedOut {
+            deadline: deadline.into_std(),
+        }))
+        .map_err(verification_failure)?
+        .1
+    };
     let client = enrolled_worker_client(
         &selected.origin,
         settings.non_replayable_unary_deadline_ms().get(),
@@ -264,7 +281,7 @@ pub(super) async fn prepare_entry(
         let recheck = async {
             let (_, current) = tokio::time::timeout_at(
                 deadline,
-                observe_member_connection(&configuration, &configuration.resolve()?),
+                observe_member_connection(configuration, &configuration.resolve()?),
             )
             .await
             .map_err(|_| Failure::MemberPreparationTimedOut {
@@ -609,17 +626,40 @@ async fn execute_read(
     intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
     deadline: Instant,
+    observed: Option<&MemberConfiguration>,
 ) -> Result<WireResult, Failure> {
     let actors = prepared.scope.actors.clone();
     let targets = prepared.scope.target_ids.clone();
     let mut delay = std::time::Duration::from_millis(100);
     loop {
         let mut expiry = ClientError::DeadlineExceeded;
+        // A Picker may show its verified seats when this window cannot list
+        // the coordinator directory. The names come from the same Prepare.
+        let own_teams = (observed.is_some()
+            && matches!(intent, Intent::TeamList(request) if request.page_token.is_empty()))
+        .then(|| azami_client::ListActiveTeamsResponse {
+            teams: prepared
+                .scope
+                .actors
+                .iter()
+                .map(|actor| azami_client::ActiveTeam {
+                    team_id: actor.team_id.clone(),
+                    team_name: actor.team_name.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
         match prepared.execute(command.clone()).await {
             Err(
                 error @ ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(_)),
             ) => expiry = error,
             Err(ClientError::Unavailable | ClientError::FormationIssuerChanged) => {}
+            Err(error) if error.explicitly_requires_team_actor() => {
+                return own_teams
+                    .map(|teams| WireResult::Teams(Box::new(teams)))
+                    .ok_or(Failure::MemberConnection(error));
+            }
             result => return result.map_err(Failure::MemberConnection),
         }
         prepared = loop {
@@ -630,7 +670,18 @@ async fn execute_read(
             }
             match tokio::time::timeout_at(
                 deadline,
-                prepare(selector, intent, None, false, binding, deadline),
+                prepare_entry(
+                    selector,
+                    intent,
+                    None,
+                    false,
+                    binding,
+                    deadline,
+                    EntryPreparation {
+                        observed,
+                        ..Default::default()
+                    },
+                ),
             )
             .await
             {
@@ -1192,7 +1243,7 @@ async fn unique_team_status(
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, azami_client::ReadRunStatusResponse), Failure> {
     let team = (!selector.run.is_empty()).then_some(selector.run.as_str());
-    let prepared = contexts(team, Intent::TeamShow, binding)
+    let prepared = contexts(team, Intent::TeamShow, binding, None)
         .await?
         .ok_or_else(incompatible)?;
     let ([actor], ContextViews::Status(rows)) = (prepared.actors.as_slice(), prepared.views) else {
@@ -1642,6 +1693,7 @@ pub(super) async fn dispatch_single_task(
                 },
                 binding,
                 deadline,
+                None,
             )
             .await
             .map_err(|failure| {
@@ -1831,7 +1883,7 @@ async fn read_message_from(
     };
     let actor = actor(&proof)?;
     let command = WireCommand::ReadMessage(Box::new(request.clone()));
-    let result = execute_read(proof, &actor, command, intent, binding, deadline).await;
+    let result = execute_read(proof, &actor, command, intent, binding, deadline, None).await;
     Ok((actor, result))
 }
 
@@ -1852,13 +1904,27 @@ pub(super) async fn contexts(
     team: Option<&str>,
     intent: Intent<'_>,
     binding: &mut Option<MemberConnectionBinding>,
+    observed: Option<&MemberConfiguration>,
 ) -> Result<Option<PreparedContexts>, Failure> {
     let selector = MemberArgs {
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
     let deadline = deadline().await?;
-    let Some(prepared) = prepare(&selector, intent, None, false, binding, deadline).await? else {
+    let Some(prepared) = prepare_entry(
+        &selector,
+        intent,
+        None,
+        false,
+        binding,
+        deadline,
+        EntryPreparation {
+            observed,
+            ..Default::default()
+        },
+    )
+    .await?
+    else {
         return Ok(None);
     };
     let actors = prepared
@@ -1924,6 +1990,7 @@ pub(super) async fn contexts(
         intent,
         binding,
         deadline,
+        observed,
     )
     .await?;
     let views = match (intent, result) {
@@ -2255,6 +2322,7 @@ pub(super) async fn move_member(
             (!args.team.is_empty()).then_some(args.team.as_str()),
             Intent::MemberShow,
             binding,
+            None,
         )
         .await
         .map_err(rebind_coordinator_failure)?

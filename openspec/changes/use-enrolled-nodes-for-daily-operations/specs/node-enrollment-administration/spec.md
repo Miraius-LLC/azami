@@ -183,6 +183,7 @@ former `--move` spelling SHALL be rejected.
 
 - **WHEN** a coordinator moves two Members with finished work to each other's Roles
 - **THEN** the Ledger records one seating plan and preserves both Member and conversation identities
+- **AND** each moved Member receives one notice with their Team, new Role, and matching skill command
 - **AND** a refused entry leaves both Roles unchanged
 
 ### Requirement: Use Member move for CLI seat recovery

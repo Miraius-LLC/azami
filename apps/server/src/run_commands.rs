@@ -53,6 +53,7 @@ pub enum FormationNoticeCopy<'a> {
         role: &'a str,
         coordinator: &'a str,
     },
+    RoleChanged(&'a str, &'a str, bool),
     Closure {
         team: &'a str,
     },
@@ -1491,6 +1492,12 @@ pub(crate) async fn apply_seating_with_authority(
             true,
             request.formation_notice_language.is_some(),
         )
+    } else if plan
+        .changes
+        .iter()
+        .any(|change| matches!(change, SeatingChange::Reseat { .. }))
+    {
+        renderer.map(role_change_notices)
     } else {
         None
     };
@@ -1596,6 +1603,33 @@ pub(crate) async fn apply_seating_with_authority(
         formation_notice_status,
         ..Default::default()
     }))
+}
+
+fn role_change_notices(renderer: FormationNoticeRenderer) -> Arc<azami_storage::FormationNotice> {
+    use azami_formation::RunTransition::ChangeSeat;
+    Arc::new(move |run, entries| {
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let ChangeSeat(SeatingChange::Reseat {
+                    member,
+                    destination,
+                    ..
+                }) = &entry.event.transition
+                else {
+                    return None;
+                };
+                let coordinator = *destination == run.start_facts().definition.coordinator;
+                let copy = FormationNoticeCopy::RoleChanged(
+                    run.name()?.as_str(),
+                    &destination.0,
+                    coordinator,
+                );
+                let body = renderer(run.communication_tag().unwrap_or("en"), copy)?;
+                Some((member.clone(), body))
+            })
+            .collect()
+    })
 }
 
 fn requested_formation_notice(

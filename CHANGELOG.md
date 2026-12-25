@@ -58,7 +58,10 @@
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
-- **Add windows in Picker with Space.** Choose a vacant Role or press N to name a new one. The review shows the machine and pane even when labels match. If a window says **Waiting for conversation**, send its first message and keep Picker open. Keys still work while the window list refreshes. Other windows can change while you confirm the selected seats.
+- **Manage Team seats in one Picker list.** Use Space to mark additions, removals, or a coordinator exchange. Use Tab to reach Confirm, Disband Team, and Close. Picker reviews each change on one line, preserves pending marks when a different seat changes, and checks the outcome in place if an adjustment or closure reply is lost.
+- **Receive a notice when your Role changes.** Picker and `member move --role` send each affected Member their new Role, Team, and skill command.
+- **See the same Teams in Picker and the CLI.** The Teams tab lists every Team that `azami team list` shows, including Teams coordinated from another registered machine.
+- **Keep a Codex window available while it starts a tool.** A short-lived child process that repeats the Codex launch arguments no longer makes the window look ambiguous.
 - **Use the seated CLI in a verified Windows conversation.** The CLI uses shared Formation entry for Tasks, Team changes, Member operations, and Messages from a conversation verified by the Windows Worker.
 - **Get seating results without waiting for delivery cleanup.** Membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.

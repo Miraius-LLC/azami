@@ -4447,7 +4447,12 @@ mod worker_connection {
         let test_pending_seats = popup.is_none();
         let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
-        if test_pending_seats {
+        if test_pending_seats
+            || matches!(
+                popup,
+                Some(picker::Scenario::CustomRole | picker::Scenario::MixedExchangeLost)
+            )
+        {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
         if localized_pending || disband || matches!(popup, Some(picker::Scenario::Create("en"))) {
@@ -4566,7 +4571,16 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let proxy = if matches!(popup, Some(picker::Scenario::Create(_))) {
+        let proxy = if matches!(
+            popup,
+            Some(
+                picker::Scenario::Create(_)
+                    | picker::Scenario::ExchangeLost
+                    | picker::Scenario::MixedExchangeLost
+                    | picker::Scenario::ClosureLost
+                    | picker::Scenario::RemovalLost
+            )
+        ) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
                     .await;
@@ -4713,6 +4727,40 @@ mod worker_connection {
                 }
                 picker::Scenario::NameOnly(language) => {
                     picker::exercise_name_only(&fixture, &socket, language).await;
+                }
+                picker::Scenario::ExchangeLost => {
+                    picker::exercise_exchange_lost(&fixture, &socket, proxy.as_ref().unwrap())
+                        .await;
+                }
+                picker::Scenario::MixedExchangeLost => {
+                    picker::exercise_mixed_exchange_lost(
+                        &fixture,
+                        &socket,
+                        proxy.as_ref().unwrap(),
+                    )
+                    .await;
+                }
+                picker::Scenario::ClosureLost => {
+                    picker::exercise_closure_lost(&fixture, &socket, proxy.as_ref().unwrap()).await;
+                }
+                picker::Scenario::RemovalLost => {
+                    picker::exercise_removal_lost(&fixture, &socket, proxy.as_ref().unwrap()).await;
+                }
+                picker::Scenario::StaleRemoval { split_additions } => {
+                    picker::exercise_stale_removal(
+                        &fixture,
+                        &socket,
+                        split_additions,
+                        async || {
+                            verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            report_panes(2, Some("replacement-session"), false, "test-session")
+                                .await;
+                        },
+                    )
+                    .await;
+                }
+                picker::Scenario::CustomRole => {
+                    picker::exercise_custom_role(&fixture, &socket).await;
                 }
                 picker::Scenario::ShortReview => {
                     picker::exercise_short(&fixture, &socket).await;

@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use azami_cli::{
     Failure, enrolled_create_id, enrolled_create_source, lookup_enrolled_create,
-    read_enrolled_panes, submit_enrolled_create,
+    submit_enrolled_create,
 };
 use azami_client::{
-    Client, ClientError, ReadPickerViewResponse, SeatAdd, SeatTarget, StartRunResponse,
-    WorkerCreateSource,
+    Client, ClientError, EnrolledTeamSummary, ReadPickerViewRequest, ReadPickerViewResponse,
+    ReadRunStatusRequest, SeatAdd, SeatTarget, StartRunResponse, WorkerCreateSource,
 };
 
 use super::Intent;
@@ -85,7 +85,44 @@ impl Enrolled {
     pub(super) async fn panes(&self) -> Result<ReadPickerViewResponse, ClientError> {
         let source = enrolled_create_source((&self.pane, &self.session), &())
             .map_err(|_| ClientError::InvalidConfiguration)?;
-        read_enrolled_panes(&self.client, &source).await
+        self.client
+            .read_picker_view(ReadPickerViewRequest {
+                worker_create: Some(source).into(),
+                enrolled_current_panes: true,
+                ..Default::default()
+            })
+            .await
+    }
+
+    pub(super) async fn team_summary(
+        &self,
+        origin: &crate::MemberConnectionBinding,
+        team: &str,
+        deadline: tokio::time::Instant,
+    ) -> Option<EnrolledTeamSummary> {
+        let source = enrolled_create_source((&self.pane, &self.session), &()).ok()?;
+        let reply = tokio::time::timeout_at(
+            deadline,
+            self.client.read_picker_view(ReadPickerViewRequest {
+                worker_create: Some(source).into(),
+                enrolled_team_status: Some(ReadRunStatusRequest {
+                    run_id: team.to_owned(),
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        super::super::picker_entry::verify_picker_binding(&*self.host, origin, deadline)
+            .await
+            .ok()?;
+        reply
+            .enrolled_team_status
+            .into_option()
+            .filter(|summary| summary.team_id == team)
     }
 
     pub(super) fn pane(&self) -> &str {

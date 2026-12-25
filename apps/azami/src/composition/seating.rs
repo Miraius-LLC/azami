@@ -12,8 +12,8 @@ use std::{
 
 use azami_cli::{Failure, Language};
 use azami_client::{
-    Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
+    ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::PublicValue;
 use azami_formation::{FormationDefinition, TeamName};
@@ -33,7 +33,9 @@ use tokio::{
 };
 
 use crate::{
+    MemberCaller, MemberConfiguration, MemberConnectionBinding, TeamStatusRead,
     brand_logo::{Background, Layout, Logo, Style, Surface},
+    formation_entry::ContextViews,
     terminal_screen::{Screen, clip, plain, wrap},
 };
 use create::Enrolled;
@@ -92,25 +94,36 @@ impl PopupBackend {
             .map_err(|error| *error)
     }
 
-    async fn view(
+    async fn team_binding(
         &self,
         source: &str,
         window: &str,
-        mut request: ReadPickerViewRequest,
-    ) -> Result<ReadPickerViewResponse, &'static str> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let client = self.client()?;
+        deadline: Instant,
+    ) -> Result<(MemberConfiguration, Option<MemberConnectionBinding>), &'static str> {
         let target = self.source(source, window, deadline).await?;
-        let adopted = target.session.as_deref().ok_or(reads::SOURCE_OBSERVATION)?;
-        request.worker_create = Some(
-            azami_cli::enrolled_create_source((&target.target, adopted), &())
-                .map_err(|_| "herdr-picker-create-connect")?,
+        let pane = azami_plugin::TargetId(target.target.clone());
+        let session =
+            azami_plugin::SessionId(target.session.clone().ok_or(reads::SOURCE_OBSERVATION)?);
+        let configuration = MemberConfiguration::new(
+            pane.clone(),
+            MemberCaller::Observed(Arc::new(super::ResolvedAdapterMember::new(target))),
+            None,
         )
-        .into();
-        timeout_at(deadline, client.read_picker_view(request))
-            .await
-            .map_err(|_| READ_TIMEOUT)?
-            .map_err(|error| read_error(&error))
+        .map_err(|error| picker_connection_error(&error))?;
+        let origin = configuration
+            .resolve()
+            .map_err(|error| picker_connection_error(&error))?
+            .server_url
+            .ok_or("herdr-picker-create-connect")?
+            .value
+            .to_string();
+        let binding = MemberConnectionBinding {
+            origin,
+            pane,
+            session,
+            owned_generation: String::new(),
+        };
+        Ok((configuration, Some(binding)))
     }
 }
 
@@ -223,23 +236,22 @@ impl Backend for PopupBackend {
         window: &str,
         page_token: String,
     ) -> Result<(Vec<TeamRow>, String), &'static str> {
-        let response = self
-            .view(
-                source,
-                window,
-                ReadPickerViewRequest {
-                    enrolled_team_directory: Some(ListActiveTeamsRequest {
-                        page_token,
-                        ..Default::default()
-                    })
-                    .into(),
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (caller, mut binding) = self.team_binding(source, window, deadline).await?;
+        let (response, _) = timeout_at(
+            deadline,
+            crate::read_team_directory(
+                ListActiveTeamsRequest {
+                    page_token,
                     ..Default::default()
                 },
-            )
-            .await?
-            .enrolled_team_directory
-            .into_option()
-            .ok_or("herdr-picker-incompatible")?;
+                &mut binding,
+                Some(&caller),
+            ),
+        )
+        .await
+        .map_err(|_| READ_TIMEOUT)?
+        .map_err(|error| team_read_error(&error))?;
         Ok((
             response
                 .teams
@@ -254,23 +266,37 @@ impl Backend for PopupBackend {
     }
 
     async fn detail(&self, source: &str, window: &str, team: &str) -> Result<Status, &'static str> {
-        let detail = self
-            .view(
-                source,
-                window,
-                ReadPickerViewRequest {
-                    enrolled_team_status: Some(ReadRunStatusRequest {
-                        run_id: team.into(),
-                        ..Default::default()
-                    })
-                    .into(),
-                    ..Default::default()
-                },
-            )
-            .await?
-            .enrolled_team_status
-            .into_option()
-            .ok_or("herdr-picker-incompatible")?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (caller, mut binding) = self.team_binding(source, window, deadline).await?;
+        let detail = timeout_at(
+            deadline,
+            crate::read_team_status(Some(team), &mut binding, Some(&caller)),
+        )
+        .await
+        .map_err(|_| READ_TIMEOUT)?
+        .map_err(|error| match &error {
+            Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch) => {
+                "herdr-picker-team-status-denied"
+            }
+            Failure::MemberConnection(client)
+                if matches!(client.code(), "run_not_found" | "team_actor_required") =>
+            {
+                "herdr-picker-team-status-denied"
+            }
+            _ => team_read_error(&error),
+        })?;
+        let detail = match detail {
+            TeamStatusRead::Member(prepared) => {
+                let ContextViews::Status(statuses) = prepared.views else {
+                    return Err("herdr-picker-incompatible");
+                };
+                let [current] = statuses.as_slice() else {
+                    return Err("herdr-picker-incompatible");
+                };
+                return Ok(status(current));
+            }
+            TeamStatusRead::Enrolled(summary) => summary,
+        };
         let mut members = Vec::new();
         let mut vacant_role_ids = Vec::new();
         for role in detail.roles {
@@ -295,9 +321,6 @@ impl Backend for PopupBackend {
         })
     }
 
-    fn set_revision(team: &mut seats::Team, revision: String) {
-        team.set_revision(revision);
-    }
     fn addition(
         &self,
         team: &seats::Team,
@@ -316,7 +339,7 @@ impl Backend for PopupBackend {
         use azami_client::ClientError;
         let (actor, _) = team.source();
         let map_error = |title, failure: Failure| WriteError {
-            review_again: title == Some("herdr-picker-add-changed"),
+            review_again: title != Some("herdr-picker-add-unknown"),
             title,
             message: matches!(failure, Failure::SeatingWindowOccupied { .. })
                 .then(|| failure.terminal_report(self.language).message),
@@ -374,6 +397,70 @@ impl Backend for PopupBackend {
         })
     }
 
+    async fn adjust(
+        &self,
+        team: &seats::Team,
+        changes: &SeatChanges,
+        additions: Option<&seats::Addition>,
+        command: &str,
+        lookup: bool,
+    ) -> Result<AdjustmentOutcome, WriteError> {
+        let bindings = additions
+            .into_iter()
+            .flat_map(|addition| &addition.bindings)
+            .chain(changes.reviewed().filter_map(|row| row.binding.as_ref()));
+        if !lookup {
+            verify_reviewed_windows(bindings, "herdr-picker-add-changed")
+                .await
+                .map_err(|title| WriteError {
+                    review_again: true,
+                    title: Some(title),
+                    message: None,
+                    next_commands: Vec::new(),
+                })?;
+        }
+        team.adjust(changes, additions, command, lookup)
+            .await
+            .or_else(|failure| {
+                let title = match failure {
+                    Failure::MemberConnection(
+                        azami_client::ClientError::OutcomeUnknown
+                        | azami_client::ClientError::DeadlineExceeded
+                        | azami_client::ClientError::Unavailable
+                        | azami_client::ClientError::ServerErrorUnknown,
+                    ) => return Ok(AdjustmentOutcome::Unknown),
+                    _ => "herdr-picker-adjust-refused",
+                };
+                Err(WriteError {
+                    review_again: true,
+                    title: Some(title),
+                    message: Some(failure.terminal_report(self.language).message),
+                    next_commands: Vec::new(),
+                })
+            })
+    }
+
+    fn adjustment_id(&self) -> String {
+        azami_cli::enrolled_create_id()
+    }
+
+    async fn seat_roles(
+        &self,
+        team: &seats::Team,
+        enrolled: &Enrolled,
+    ) -> Option<Vec<(String, String)>> {
+        let (actor, origin) = team.source();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let summary = enrolled.team_summary(origin, &actor.run, deadline).await?;
+        Some(
+            summary
+                .roles
+                .into_iter()
+                .filter_map(|row| Some((row.member_id?, row.role_id)))
+                .collect(),
+        )
+    }
+
     async fn review_closure(
         &self,
         team: &seats::Team,
@@ -392,33 +479,25 @@ impl Backend for PopupBackend {
         &self,
         team: &seats::Team,
         review: &seats::ClosureReview,
+        lookup: bool,
     ) -> Result<ClosureResult, CloseError> {
-        use azami_cli::quote_shell_word as quote;
-        let result = team.close(review, self.language).await.map_err(|error| {
-            let failure = error.terminal_report(self.language);
-            match failure.code {
-                "client_outcome_unknown" => CloseError::Unknown(format!(
-                    "azami team close {} --command-id={}",
-                    quote(&review.status.run_id),
-                    quote(&review.command)
-                )),
-                "closure_seats_changed" => CloseError::Changed(failure.message),
-                _ => CloseError::Refused(failure.message),
-            }
-        })?;
+        let result = team
+            .close(review, self.language, lookup)
+            .await
+            .map_err(|error| {
+                let failure = error.terminal_report(self.language);
+                match failure.code {
+                    "client_outcome_unknown" => CloseError::Unknown,
+                    "closure_seats_changed" => CloseError::Changed(failure.message),
+                    _ => CloseError::Refused(failure.message),
+                }
+            })?;
         Ok(ClosureResult {
             closure_notices_reported: result.closure_notices_reported,
             unconfirmed_notice_roles: result.unconfirmed_notice_roles,
             notice_roles_without_window: result.notice_roles_without_window,
             notice_roles_over_capacity: result.notice_roles_over_capacity,
         })
-    }
-
-    fn close_command(&self, team: &seats::Team) -> String {
-        format!(
-            "azami team close {}",
-            azami_cli::quote_shell_word(&team.source().0.run)
-        )
     }
 
     async fn create(
@@ -457,14 +536,32 @@ fn creation(result: azami_client::StartRunResponse) -> Creation {
 }
 
 fn status(value: &ReadRunStatusResponse) -> Status {
+    let close_input_member = value.close_unresolved_input.as_ref().and_then(|delivery| {
+        let task = value.delivery_recovery.iter().find(|row| {
+            row.current_delivery_id == *delivery || row.root_delivery_id == *delivery
+        })?;
+        value
+            .member_overview
+            .as_option()?
+            .members
+            .iter()
+            .find(|member| {
+                member
+                    .open_tasks
+                    .iter()
+                    .any(|open| open.task_id == task.task_id)
+            })
+            .map(|member| member.member_id.clone())
+    });
     Status {
+        activity_visible: true,
         run_id: value.run_id.clone(),
         team_name: value.team_name.clone(),
         seated_roles: value.seated_roles,
         vacant_role_ids: value.vacant_role_ids.clone(),
         open_assignments: value.open_assignments,
-        close_unresolved_input: value.close_unresolved_input.clone(),
-        communication_tag: value.communication_tag.clone(),
+        close_unresolved_input: value.close_unresolved_input.is_some(),
+        close_input_member,
         members: value.member_overview.as_option().map(|overview| {
             overview
                 .members
@@ -477,6 +574,7 @@ fn status(value: &ReadRunStatusResponse) -> Status {
                         node_id: seat.node_id.clone(),
                         pane_id: seat.pane_id.clone(),
                         node_display_name: seat.node_display_name.clone(),
+                        evidence: None,
                     }),
                     activity: match member.observation.as_option() {
                         Some(observation) if observation.continuity == "stale" => {
@@ -505,22 +603,25 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
         .into_iter()
         .filter_map(|entry| {
             let pane = entry.pane.as_option()?;
-            let usable_revision = entry.binding_revision.filter(|revision| {
-                entry.freshness == ObservationFreshness::Current && !revision.is_empty()
-            });
-            let binding = match (pane.session.as_option(), usable_revision) {
-                (Some(session), Some(revision)) if !session.session_id.is_empty() => {
+            let binding = match pane.session.as_option() {
+                Some(session)
+                    if entry.freshness == ObservationFreshness::Current
+                        && !session.session_id.is_empty() =>
+                {
                     Some(Binding {
                         node: entry.node_id.clone(),
                         pane: pane.pane_id.clone(),
                         session: session.session_id.clone(),
-                        revision,
+                        revision: entry.binding_revision.unwrap_or_default(),
                         local: None,
                     })
                 }
                 _ => None,
             };
-            let state = if binding.is_some() {
+            let state = if binding
+                .as_ref()
+                .is_some_and(|binding| !binding.revision.is_empty())
+            {
                 PaneState::Ready
             } else if entry.freshness == ObservationFreshness::Stale {
                 PaneState::Stale
@@ -612,6 +713,14 @@ fn picker_connection_error(error: &Failure) -> &'static str {
     }
 }
 
+fn team_read_error(error: &Failure) -> &'static str {
+    match error {
+        Failure::MemberConnection(error) => read_error(error),
+        Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
+        _ => "herdr-picker-read-error",
+    }
+}
+
 fn read_error(error: &azami_client::ClientError) -> &'static str {
     use azami_client::ClientError;
     match error {
@@ -658,7 +767,7 @@ async fn load_server(
                 });
                 let vacant_source = panes
                     .iter()
-                    .filter_map(|pane| pane.binding.as_ref())
+                    .filter_map(Pane::vacancy)
                     .any(|binding| enrolled.is_source(binding));
                 let _ = send.send(Update::Enrolled(enrolled));
                 let _ = send.send(Update::Panes(panes));
@@ -692,26 +801,41 @@ async fn load_server(
                         })
                         .collect(),
                 ));
-                let Some(team) = team else {
+                let Some(mut team) = team else {
                     return Ok(());
                 };
-                let needs_revision = team.needs_revision();
-                let (actor, origin) = team.source();
-                let actor = actor.clone();
-                let origin = origin.clone();
+                let mut status = status(&team.status);
+                let read = if team.is_coordinator() {
+                    team.read_seating(&enrolled, settings, deadline)
+                        .await
+                        .map(|view| {
+                            if let Some(seating) = view.seating.as_option() {
+                                for member in status.members.iter_mut().flatten() {
+                                    if let Some(place) = &mut member.seat {
+                                        place.evidence = seating
+                                            .seats
+                                            .iter()
+                                            .find(|seat| {
+                                                seat.member_id == member.member_id
+                                                    && seat.role_id == member.role_id
+                                                    && seat.node_id == place.node_id
+                                                    && seat.pane_id == place.pane_id
+                                            })
+                                            .map(|seat| seats::evidence(&view, seat));
+                                    }
+                                }
+                            }
+                        })
+                } else {
+                    Ok(())
+                };
                 let _ = send.send(Update::Team(Box::new(Team {
-                    status: status(&team.status),
+                    status,
                     can_add: team.can_add(),
                     is_coordinator: team.is_coordinator(),
                     token: team,
                 })));
-                if needs_revision {
-                    let revision =
-                        seats::Team::read_revision(&enrolled, settings, &actor, &origin, deadline)
-                            .await?;
-                    let _ = send.send(Update::Revision(revision));
-                }
-                Ok(())
+                read
             }
             Ok(Err(error))
                 if matches!(
@@ -791,30 +915,6 @@ pub(in crate::composition) async fn run(language: Language, json: bool) -> Resul
             plain,
             wrap,
             member_label: notice::member_label,
-            preview: &|tag, team, lead, rows, addition| {
-                let seats = rows
-                    .iter()
-                    .map(|row| notice::Seat {
-                        member: row.member,
-                        role: row.role,
-                        window: row.window,
-                        activity: match row.activity {
-                            Activity::Idle => notice::Activity::Idle,
-                            Activity::Working => notice::Activity::Working,
-                            Activity::Blocked => notice::Activity::Blocked,
-                            Activity::Done => notice::Activity::Done,
-                            Activity::Unknown => notice::Activity::Unknown,
-                        },
-                    })
-                    .collect::<Vec<_>>();
-                crate::formation_copy::coordinator(
-                    notice::language(Some(tag).filter(|tag| !tag.is_empty()), language.tag()),
-                    team,
-                    lead,
-                    &seats,
-                    addition,
-                )
-            },
         },
     )
     .await

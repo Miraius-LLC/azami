@@ -457,7 +457,9 @@ pub(super) fn leader_binding(
     if mode == "herdr" {
         return Some((
             azami_plugin::TargetId("leader".into()),
-            azami_worker::claude::member_binding(session),
+            azami_plugin::SessionId(
+                serde_json::json!(["herdr:claude", "claude", session]).to_string(),
+            ),
         ));
     }
     let (target, foreground) = azami_worker::claude::native_foreground(pid)?;

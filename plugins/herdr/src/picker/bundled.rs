@@ -1,7 +1,7 @@
 use std::{future::Future, io, path::Path, sync::Arc};
 
 use super::{
-    Activity, PickerWindow,
+    PickerWindow,
     panes::{Binding, Pane},
 };
 
@@ -51,11 +51,12 @@ pub struct Status {
     pub run_id: String,
     pub team_name: Option<String>,
     pub seated_roles: u64,
+    pub activity_visible: bool,
     pub members: Option<Vec<Member>>,
     pub vacant_role_ids: Vec<String>,
     pub open_assignments: u64,
-    pub close_unresolved_input: Option<String>,
-    pub communication_tag: Option<String>,
+    pub close_unresolved_input: bool,
+    pub close_input_member: Option<String>,
 }
 
 #[derive(Default)]
@@ -72,6 +73,14 @@ pub struct MemberPlace {
     pub node_id: String,
     pub pane_id: String,
     pub node_display_name: Option<String>,
+    pub evidence: Option<SeatEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SeatEvidence {
+    pub session: String,
+    pub window: Option<String>,
+    pub revision: Option<String>,
 }
 
 pub struct OpenTask {
@@ -89,7 +98,7 @@ pub struct ClosureResult {
 pub enum CloseError {
     Changed(String),
     Refused(String),
-    Unknown(String),
+    Unknown,
 }
 
 pub struct ClosureReview<T> {
@@ -117,12 +126,35 @@ pub enum Outcome<T> {
 }
 
 pub struct AdditionRow {
+    pub role: String,
+    pub binding: Binding,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SeatedMember {
     pub member: String,
     pub role: String,
-    pub label: String,
-    pub activity: Activity,
-    pub binding: Binding,
-    pub row: usize,
+    pub node: String,
+    pub pane: String,
+    pub evidence: SeatEvidence,
+    #[serde(skip)]
+    pub binding: Option<Binding>,
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct SeatChanges {
+    pub removals: Vec<SeatedMember>,
+    pub exchange: Option<[SeatedMember; 2]>,
+}
+
+impl SeatChanges {
+    pub fn is_empty(&self) -> bool {
+        self.removals.is_empty() && self.exchange.is_none()
+    }
+
+    pub fn reviewed(&self) -> impl Iterator<Item = &SeatedMember> {
+        self.removals.iter().chain(self.exchange.iter().flatten())
+    }
 }
 
 pub enum AdditionAction {
@@ -135,6 +167,11 @@ pub struct WriteError {
     pub title: Option<&'static str>,
     pub message: Option<String>,
     pub next_commands: Vec<String>,
+}
+
+pub enum AdjustmentOutcome {
+    Applied,
+    Unknown,
 }
 
 pub struct Source<E> {
@@ -164,7 +201,6 @@ pub enum Update<E, T> {
     Panes(Vec<Pane>),
     Seats(Vec<Seat>),
     Team(Box<Team<T>>),
-    Revision(String),
     Finished(Option<&'static str>),
 }
 
@@ -210,7 +246,6 @@ pub trait Backend: Send + Sync + 'static {
         window: &str,
         team: &str,
     ) -> impl Future<Output = Result<Status, &'static str>>;
-    fn set_revision(team: &mut Self::Team, revision: String);
     fn addition(
         &self,
         team: &Self::Team,
@@ -223,6 +258,20 @@ pub trait Backend: Send + Sync + 'static {
         addition: &Self::Addition,
         action: AdditionAction,
     ) -> impl Future<Output = Result<Option<String>, WriteError>>;
+    fn adjust(
+        &self,
+        team: &Self::Team,
+        changes: &SeatChanges,
+        additions: Option<&Self::Addition>,
+        command: &str,
+        lookup: bool,
+    ) -> impl Future<Output = Result<AdjustmentOutcome, WriteError>>;
+    fn adjustment_id(&self) -> String;
+    fn seat_roles(
+        &self,
+        team: &Self::Team,
+        enrolled: &Self::Enrolled,
+    ) -> impl Future<Output = Option<Vec<(String, String)>>>;
     fn review_closure(
         &self,
         team: &Self::Team,
@@ -232,8 +281,8 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         team: &Self::Team,
         review: &Self::Closure,
+        lookup: bool,
     ) -> impl Future<Output = Result<ClosureResult, CloseError>>;
-    fn close_command(&self, team: &Self::Team) -> String;
     fn create(
         &self,
         enrolled: &Self::Enrolled,
@@ -246,14 +295,6 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Option<Creation>>;
 }
 
-pub struct PreviewSeat<'a> {
-    pub member: &'a str,
-    pub role: &'a str,
-    pub window: Option<&'a str>,
-    pub activity: Activity,
-}
-
-pub type Preview<'a> = dyn Fn(&str, &str, &str, &[PreviewSeat<'_>], bool) -> Option<String> + 'a;
 pub struct Copy<'a> {
     pub label: &'a dyn Fn(&str) -> String,
     pub count: &'a dyn Fn(&str, usize, usize) -> String,
@@ -264,6 +305,5 @@ pub struct Copy<'a> {
     pub clip: fn(&str, u16) -> String,
     pub plain: fn(&str) -> String,
     pub wrap: fn(&str, u16) -> Vec<String>,
-    pub preview: &'a Preview<'a>,
     pub member_label: fn(&str) -> String,
 }

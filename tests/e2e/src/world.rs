@@ -218,7 +218,7 @@ impl World {
     }
 
     /// Enroll a separate Node against this World's Server.
-    pub(crate) async fn join_node(&self) -> Result<Option<Self>> {
+    pub async fn join_node(&self) -> Result<Option<Self>> {
         let root = node_root()?;
         let path = root.path();
         fs::copy(self.root().join("ca.pem"), path.join("ca.pem"))?;

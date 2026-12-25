@@ -4,7 +4,7 @@ use crossterm::event::KeyCode;
 
 use super::{Closure, Outcome, Popup, Tab};
 use crate::picker::{
-    bundled::{Backend, Copy, PreviewSeat, Status},
+    bundled::{Backend, Copy, Status},
     modal::{self, Modal},
     reads::{self, ReadUpdate},
     terminal as view,
@@ -61,18 +61,16 @@ fn review_fits(popup: &Popup<impl Backend>, copy: &Copy<'_>, width: u16, height:
     modal::fits(
         width,
         height,
-        popup
-            .addition
-            .as_ref()
-            .map(|addition| addition.rows.len() * 2),
-        popup
-            .review
-            .as_ref()
-            .map(|intent| intent.formation.roles.len() + intent.seats.len()),
+        popup.addition.as_ref().map(|addition| {
+            addition.rows.len()
+                + 1
+                + addition.changes.removals.len()
+                + usize::from(addition.changes.exchange.is_some()) * 2
+        }),
+        popup.review.as_ref().map(|intent| intent.seats.len() + 1),
         close_name,
         &modal::Text {
             label: copy.label,
-            plain: copy.plain,
             wrap: copy.wrap,
         },
     )
@@ -91,13 +89,24 @@ pub(super) fn draw(
     let focused = popup.panes.get(popup.draft.focus);
     let node = (popup.tab == Tab::Settings).then(|| popup.backend.node_registered());
     let settings = popup.settings.as_ref();
-    let formation = popup.draft.formation.as_ref();
     let planned_role = |pane: &super::Pane| {
-        let binding = pane.binding.as_ref()?;
-        current.and_then(|team| team.selected(binding)).or_else(|| {
-            let choice = popup.draft.choice(binding)?;
-            Some(formation?.roles.get(choice)?.as_str())
-        })
+        if let Some(team) = current {
+            team.mark(pane).map(t)
+        } else if pane.source && pane.vacancy().is_some() {
+            Some(t("herdr-picker-mark-coordinator"))
+        } else {
+            let choice = popup.draft.choice(pane.vacancy()?)?;
+            if let Some(file) = &popup.draft.formation {
+                let role = file
+                    .roles
+                    .iter()
+                    .filter(|role| *role != &file.coordinator)
+                    .nth(choice)?;
+                Some(format!("→ {role}"))
+            } else {
+                Some(t("herdr-picker-mark-member"))
+            }
+        }
     };
     let title = if matches!(popup.closure, Some(Closure::Review(_))) {
         Some("herdr-picker-close-review")
@@ -121,12 +130,18 @@ pub(super) fn draw(
                 state: pane.state,
                 activity: pane.activity,
                 agent: pane.agent,
-                group: pane
-                    .group
-                    .as_ref()
-                    .map(|(id, name)| (id.as_str(), name.as_str())),
+                group: if pane.place != popup.place {
+                    Some(("other-seats", "herdr-picker-outside-seats"))
+                } else {
+                    pane.group
+                        .as_ref()
+                        .map(|(id, name)| (id.as_str(), name.as_str()))
+                },
                 source: pane.source,
-                visible: pane.place == popup.place,
+                visible: popup.visible(pane),
+                blocked_by_task: current
+                    .and_then(|team| team.member_at(pane))
+                    .is_some_and(|member| !member.open_tasks.is_empty()),
                 planned_role: planned_role(pane),
             })
             .collect(),
@@ -170,27 +185,15 @@ pub(super) fn draw(
             focus: popup.draft.focus,
             path: &popup.draft.path,
             name: &popup.draft.name,
-            roles: formation
-                .map(|formation| formation.roles.iter().map(|role| role.as_str()).collect()),
-            can_pick: current.is_some_and(|team| team.can_add)
-                && focused.is_some_and(|pane| pane.binding.is_some()),
-            can_name_role: current
-                .zip(focused)
-                .is_some_and(|(team, pane)| team.can_name_role(pane)),
+            can_pick: focused.is_some_and(|pane| {
+                pane.vacancy().is_some()
+                    || current.is_some_and(|team| team.member_at(pane).is_some())
+            }),
             can_review: popup.seats.is_empty()
-                || current.is_some_and(|team| team.choices.selected_bindings().next().is_some()),
-            can_edit: focused
-                .and_then(|pane| pane.binding.as_ref())
-                .is_some_and(|binding| {
-                    if popup.seats.is_empty() {
-                        formation.is_some()
-                    } else {
-                        current.is_some_and(|team| {
-                            team.selected(binding).is_some_and(|role| {
-                                team.status.vacant_role_ids.iter().any(|id| id == role)
-                            })
-                        })
-                    }
+                || current.is_some_and(|team| {
+                    !team.draft.additions.is_empty()
+                        || !team.draft.removals.is_empty()
+                        || team.draft.exchange.is_some()
                 }),
         },
         review: view::Review {
@@ -216,10 +219,12 @@ pub(super) fn draw(
         enrolled: popup.enrolled.is_some(),
         loading: popup.loading(),
         can_close: current.is_some_and(|team| team.is_coordinator),
-        can_add: current.is_some_and(|team| team.can_add),
-        planned_count: current.map_or(0, |team| team.choices.selected_bindings().count()),
+        button: popup.button,
         message: popup.message,
-        pane_message: popup.pane_message,
+        pane_message: focused
+            .filter(|pane| current.is_some_and(|team| team.changed(pane)))
+            .map(|_| "herdr-picker-seat-changed-help")
+            .or(popup.pane_message),
         open_shortcuts: popup.open_shortcuts.as_deref(),
         directory: popup.directory.as_ref(),
     };
@@ -247,6 +252,7 @@ fn team_view(status: &Status) -> view::Team<'_> {
         run_id: &status.run_id,
         team_name: status.team_name.as_deref(),
         seated_roles: status.seated_roles.try_into().unwrap_or(usize::MAX),
+        activity_visible: status.activity_visible,
         members: status.members.as_ref().map(|members| {
             members
                 .iter()
@@ -279,6 +285,12 @@ fn review(
                 let status = &review.status;
                 let ready = review.can_close();
                 let members = status.members.as_deref().unwrap_or_default();
+                let member_name = |member: &super::Member| {
+                    member.seat.as_ref().map_or_else(
+                        || (popup.member_label)(&member.member_id),
+                        |seat| window_name(popup, &seat.node_id, &seat.pane_id),
+                    )
+                };
                 modal::Close::Review(modal::CloseReview {
                     name: status.team_name.as_deref().unwrap_or(&status.run_id),
                     seats: status.seated_roles,
@@ -292,7 +304,7 @@ fn review(
                         .iter()
                         .flat_map(|member| {
                             member.open_tasks.iter().map(|task| modal::OpenTask {
-                                role: &member.role_id,
+                                member: member_name(member),
                                 summary: task
                                     .summary
                                     .as_deref()
@@ -301,7 +313,13 @@ fn review(
                             })
                         })
                         .collect(),
-                    unresolved_input: status.close_unresolved_input.as_deref(),
+                    unresolved_input: status.close_unresolved_input,
+                    input_member: members
+                        .iter()
+                        .find(|member| {
+                            Some(&member.member_id) == status.close_input_member.as_ref()
+                        })
+                        .map(member_name),
                     seats_changed: review.seats_changed,
                 })
             }
@@ -313,13 +331,9 @@ fn review(
                 capacity: &reply.notice_roles_over_capacity,
             },
             Closure::Refused(reason) => modal::Close::Refused(reason),
-            Closure::Unknown(command) => modal::Close::Unknown(command),
+            Closure::Unknown(_) => modal::Close::Unknown,
         };
-        let command = popup
-            .team
-            .as_ref()
-            .map(|team| popup.backend.close_command(&team.token));
-        Modal::Close { state, command }
+        Modal::Close(state)
     } else if let Some(outcome) = &popup.outcome {
         match outcome {
             Outcome::Created { result, .. } => Modal::Created {
@@ -334,45 +348,78 @@ fn review(
     } else if let Some((_, status)) = &popup.addition_result {
         Modal::Added(status.as_deref())
     } else if let Some(addition) = &popup.addition {
-        let preview = popup.seats.get(popup.team_index).and_then(|seat| {
-            let rows = addition
-                .rows
-                .iter()
-                .map(|row| PreviewSeat {
-                    member: &row.member,
-                    role: &row.role,
-                    window: Some(&row.label),
-                    activity: row.activity,
-                })
-                .collect::<Vec<_>>();
-            let recorded = popup
-                .team
+        let label = copy.label;
+        let row_status = |applied| {
+            if applied {
+                label("herdr-picker-change-applied")
+            } else if addition.refused {
+                label("herdr-picker-change-pending")
+            } else if addition.changes_unknown {
+                label("herdr-picker-change-unknown")
+            } else {
+                String::new()
+            }
+        };
+        let mut rows = addition
+            .rows
+            .iter()
+            .map(|row| {
+                format!(
+                    "{}{} → {}",
+                    row_status(addition.additions_applied),
+                    window_name(popup, &row.binding.node, &row.binding.pane),
+                    row.role
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.extend(addition.changes.removals.iter().map(|row| {
+            let absent = addition
+                .observed_roles
                 .as_ref()
-                .and_then(|team| team.status.communication_tag.as_deref());
-            (copy.preview)(
-                recorded.unwrap_or_default(),
-                seat.team_name.as_deref().unwrap_or("—"),
-                &seat.role,
-                &rows,
-                true,
+                .is_some_and(|seats| seats.iter().all(|(member, _)| *member != row.member));
+            format!(
+                "{}{}（{}）{}",
+                row_status(absent),
+                window_name(popup, &row.node, &row.pane),
+                row.role,
+                (copy.label)("herdr-picker-mark-remove")
             )
-        });
+        }));
+        if let Some([old, new]) = &addition.changes.exchange {
+            for (from, to) in [(old, new), (new, old)] {
+                let observed = addition
+                    .observed_roles
+                    .iter()
+                    .flatten()
+                    .any(|(member, role)| *member == from.member && *role == to.role);
+                rows.push(format!(
+                    "{}{} → {}",
+                    row_status(observed),
+                    window_name(popup, &from.node, &from.pane),
+                    to.role
+                ));
+            }
+        }
+        let read_roles = addition.changes_unknown && addition.changes.exchange.is_some();
+        let notice = if addition.refused {
+            Some(label("herdr-picker-adjust-remaining"))
+        } else if addition.changes_unknown {
+            read_roles.then(|| label("herdr-picker-roles-observed"))
+        } else if !addition.combined && !addition.rows.is_empty() {
+            Some(if addition.changes.exchange.is_some() {
+                label("herdr-picker-role-and-add-notice-summary")
+            } else {
+                (copy.count)("herdr-picker-notice-summary", addition.rows.len(), 0)
+            })
+        } else {
+            addition
+                .changes
+                .exchange
+                .as_ref()
+                .map(|_| (copy.label)("herdr-picker-role-notice-summary"))
+        };
         Modal::Add {
-            seats: addition
-                .rows
-                .iter()
-                .map(|row| {
-                    (
-                        row.role.as_str(),
-                        modal::Placement {
-                            label: &row.label,
-                            node: &row.binding.node,
-                            pane: &row.binding.pane,
-                            row: Some(row.row),
-                        },
-                    )
-                })
-                .collect(),
+            rows,
             failure_message: addition
                 .failure
                 .as_ref()
@@ -381,59 +428,41 @@ fn review(
                 .failure
                 .as_ref()
                 .map_or_else(Vec::new, |failure| failure.next_commands.clone()),
-            preview,
-            attempted: addition.attempted,
+            notice,
+            help: if addition.refused {
+                "herdr-picker-adjust-refresh-help"
+            } else if read_roles {
+                "herdr-picker-adjust-roles-help"
+            } else if addition.attempted || addition.changes_unknown {
+                "herdr-picker-add-retry-help"
+            } else {
+                "herdr-picker-add-review-help"
+            },
         }
     } else if let Some(intent) = &popup.review {
-        let target = |binding| {
-            popup
-                .panes
-                .iter()
-                .enumerate()
-                .find(|(_, pane)| pane.binding.as_ref() == Some(binding))
-        };
-        let mut seated = intent.seats.iter().peekable();
-        let roles = intent
-            .formation
-            .roles
-            .iter()
-            .map(|role| {
-                let placement = seated.next_if(|seat| seat.role == *role).map(|seat| {
-                    let window = target(&seat.binding);
-                    modal::Placement {
-                        node: &seat.binding.node,
-                        pane: &seat.binding.pane,
-                        label: window.map_or("", |(_, pane)| pane.label.as_str()),
-                        row: window.map(|(index, _)| index),
-                    }
-                });
-                modal::ReviewedRole { role, placement }
-            })
-            .collect();
         let rows = intent
             .seats
             .iter()
             .map(|seat| {
-                let window = target(&seat.binding).map(|(_, pane)| pane);
-                PreviewSeat {
-                    member: &seat.member,
-                    role: &seat.role,
-                    window: window.map(|pane| pane.label.as_str()),
-                    activity: window.map_or(crate::picker::Activity::Unknown, |pane| pane.activity),
-                }
+                format!(
+                    "{} → {}",
+                    window_name(popup, &seat.binding.node, &seat.binding.pane),
+                    seat.role
+                )
             })
-            .collect::<Vec<_>>();
-        let preview = (copy.preview)(
-            &intent.communication,
-            &intent.name,
-            &intent.formation.coordinator,
-            &rows,
-            false,
-        );
+            .collect();
         Modal::Create {
             name: &intent.name,
-            roles,
-            preview,
+            rows,
+            notice: if intent.seats.len() == 1 {
+                (copy.label)("herdr-picker-coordinator-notice-summary")
+            } else {
+                (copy.count)(
+                    "herdr-picker-notice-summary",
+                    intent.seats.len().saturating_sub(1),
+                    0,
+                )
+            },
             enrolled: popup.enrolled.is_some(),
         }
     } else {
@@ -442,11 +471,32 @@ fn review(
     Some(modal.render(
         &modal::Text {
             label: copy.label,
-            plain: copy.plain,
             wrap: copy.wrap,
         },
         height,
         width,
         popup.review_scroll,
     ))
+}
+
+fn window_name(popup: &Popup<impl Backend>, node: &str, pane: &str) -> String {
+    let Some(window) = popup
+        .panes
+        .iter()
+        .find(|window| window.node == node && window.id == pane)
+    else {
+        return "—".into();
+    };
+    if popup
+        .panes
+        .iter()
+        .filter(|other| other.label == window.label)
+        .take(2)
+        .count()
+        > 1
+    {
+        format!("{} ({pane})", window.label)
+    } else {
+        window.label.clone()
+    }
 }

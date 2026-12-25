@@ -23,7 +23,7 @@ use azami_client::{
     any(feature = "bundled-herdr", test),
     any(target_os = "macos", target_os = "linux")
 ))]
-async fn verify_picker_binding(
+pub(super) async fn verify_picker_binding(
     host: &dyn azami_plugin::WorkerHost,
     origin: &MemberConnectionBinding,
     deadline: Instant,
@@ -157,6 +157,7 @@ pub(super) async fn close_from_picker(
     command_id: &str,
     confirmed_seating_revision: Option<u64>,
     language: Language,
+    lookup: bool,
 ) -> Result<azami_client::EndRunResponse, Failure> {
     let mut binding = Some(origin.clone());
     let deadline = deadline().await?;
@@ -164,7 +165,7 @@ pub(super) async fn close_from_picker(
         selector,
         Intent::TeamClose,
         Some(command_id),
-        false,
+        lookup,
         &mut binding,
         deadline,
         EntryPreparation::with_pane(origin.pane.clone()),
