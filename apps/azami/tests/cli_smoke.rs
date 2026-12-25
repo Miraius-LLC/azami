@@ -6659,8 +6659,8 @@ mod worker_connection {
         fn check(&self, keep_active: bool, warm_task_write: bool) {
             let counts = self.0.lock().unwrap();
             let mut budgets = vec![
-                // Prepare resolves the named Team's visible sequence before reading its suffix.
-                ("task create", 19, 2),
+                // Prepare's optional history range is counted separately.
+                ("task create", 18, 2),
                 // A warm Prepare needs 5 exchanges. Execute needs 12, including
                 // the direct Report insert and one reusable admission history read.
                 ("task write", 13, 2),
@@ -6711,22 +6711,23 @@ mod worker_connection {
                 // Team status reads notice evidence in the same authorized snapshot.
                 let notice_reads = usize::from(matches!(command, "team show"));
                 assert_eq!(count.window_notice_reads, notice_reads, "{command}");
-                let history_refreshes = if command == "task write" {
-                    // Execute reuses its admission history, and records the direct Report.
-                    assert_eq!(count.body.history_ranges, 1, "{command}");
-                    assert_eq!(count.body.direct_report_inserts, 1, "{command}");
-                    // Prepare reads the named Team suffix only when recovery has not cached it.
-                    assert!(count.entry.history_ranges <= 1, "{command}");
-                    if warm_task_write {
-                        assert_eq!(count.entry.history_ranges, 0, "{command}: warmed Prepare");
+                let history_refreshes = if matches!(command, "task create" | "task write") {
+                    // Prepare reads the named Team suffix only when it is missing from cache.
+                    let prepare = count.entry.history_ranges;
+                    assert!(prepare <= 1, "{command}: Prepare ranges");
+                    assert_eq!(prepare, count.entry.nonempty_history_ranges, "{command}");
+                    eprintln!("{command}: {prepare} Prepare history ranges");
+                    if command == "task write" {
+                        // Execute reuses its admission history, and records the direct Report.
+                        assert_eq!(count.body.history_ranges, 1, "{command}");
+                        assert_eq!(count.body.direct_report_inserts, 1, "{command}");
+                        if warm_task_write {
+                            assert_eq!(prepare, 0, "{command}: warmed Prepare");
+                        }
+                        assert_eq!(entry, 5 + prepare, "{command}");
+                        assert_eq!(body, 12, "{command}");
                     }
-                    assert_eq!(
-                        count.entry.history_ranges, count.entry.nonempty_history_ranges,
-                        "{command}"
-                    );
-                    assert_eq!(entry, 5 + count.entry.history_ranges, "{command}");
-                    assert_eq!(body, 12, "{command}");
-                    count.entry.history_ranges
+                    prepare
                 } else if keep_active && command == "member show" {
                     // The measured Team is already warm. Prepare can read the
                     // three initial Events of each of the two other active Teams.
