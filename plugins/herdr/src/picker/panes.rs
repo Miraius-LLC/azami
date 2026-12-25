@@ -2,9 +2,7 @@
 
 use serde::Serialize;
 
-use super::{
-    Activity, PickerAgent, PickerWindow, SelectedSeat, controls::Place, terminal::PaneState,
-};
+use super::{Activity, PickerAgent, PickerWindow, controls::Place, terminal::PaneState};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct Binding {
@@ -12,18 +10,6 @@ pub struct Binding {
     pub pane: String,
     pub session: String,
     pub revision: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub window_id: Option<String>,
-}
-
-impl Binding {
-    pub fn selected(&self) -> SelectedSeat<'_> {
-        SelectedSeat {
-            pane: &self.pane,
-            session: &self.session,
-            window: self.window_id.as_deref(),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -111,10 +97,19 @@ pub fn place_windows(
 ) -> Vec<Pane> {
     let mut result = Vec::new();
     for window in windows {
-        let index = observed
-            .iter()
-            .position(|pane| Some(pane.node.as_str()) == local_node && pane.id == window.id);
-        let is_source = Some(window.id.as_str()) == source;
+        let index = observed.iter().position(|pane| {
+            Some(pane.node.as_str()) == local_node
+                && (window
+                    .adopted
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &pane.id)
+                    || (pane.state == PaneState::Pending && pane.id == window.id))
+        });
+        let is_source = window
+            .adopted
+            .as_ref()
+            .map_or(window.id.as_str(), |(id, _)| id.as_str())
+            == source.unwrap_or_default();
         let mut pane = if let Some(index) = index {
             observed.swap_remove(index)
         } else {
@@ -132,21 +127,22 @@ pub fn place_windows(
             }
         };
         if pane.binding.as_ref().is_some_and(|binding| {
-            !binding
-                .selected()
-                .matches(window.session.as_ref(), window.window_id.as_deref())
+            window
+                .adopted
+                .as_ref()
+                .and_then(|(_, session)| session.as_deref())
+                != Some(&binding.session)
         }) {
             pane.binding = None;
             pane.state = PaneState::SessionChanged;
         }
-        if window.repo_unverified && !is_source && !matches!(pane.state, PaneState::SessionChanged)
-        {
+        if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
         }
         pane.source = is_source;
         pane.activity = window.activity;
-        pane.agent = window.agent;
+        pane.agent = pane.agent.or(window.agent);
         pane.group = Some((window.group_id, window.group));
         pane.place = if window.nearby {
             Place::Nearby
@@ -317,6 +313,7 @@ mod tests {
     fn displayed_builds_fallback_details_only_for_missing_seats() {
         let data = PaneData {
             windows: vec![PickerWindow {
+                adopted: Some(("observed".into(), None)),
                 id: "observed".into(),
                 name: "Observed pane".into(),
                 group: String::new(),
@@ -324,7 +321,6 @@ mod tests {
                 nearby: true,
                 activity: Activity::Unknown,
                 agent: None,
-                session: None,
                 window_id: None,
                 repo_unverified: false,
             }],

@@ -4431,7 +4431,7 @@ mod worker_connection {
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
                 .to_owned();
         let test_pending_seats = popup.is_none();
-        let localized_pending = matches!(popup, Some(picker::Scenario::PendingLanguage));
+        let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
@@ -4503,49 +4503,50 @@ mod worker_connection {
             None
         };
         let picker_case = popup.is_some();
-        let report_panes = |sequence, verification_session: Option<&'static str>, duplicate| {
-            let worker = &worker;
-            async move {
-                let panes = [
-                    ("lead-pane", "lead desk", Some("lead-session")),
-                    ("verify-pane", "verify desk", verification_session),
-                ]
-                .into_iter()
-                .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
-                .chain(picker_case.then_some(("docs-pane", "docs desk", Some("docs-session"))))
-                .chain(picker_case.then_some(("test-pane", "test desk", Some("test-session"))))
-                .chain([("operator-pane", "operator desk", Some("operator-session"))])
-                .chain(picker_case.then_some(("self-pane", "self desk", Some("self-session"))))
-                .chain(bool::then_some(
-                    duplicate,
-                    ("other-pane", "observer desk", None),
-                ))
-                .map(|(pane, label, session)| ObservedPane {
-                    pane_id: pane.into(),
-                    label: Some(label.into()),
-                    session: session
-                        .map(|session| ObservedSession {
-                            session_id: format!(r#"["fixture","codex","{session}"]"#),
-                            ..Default::default()
-                        })
-                        .into(),
-                    ..Default::default()
-                })
-                .collect();
-                worker
-                    .report_observations(
-                        sequence,
-                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                            panes,
-                            ..Default::default()
-                        })),
-                    )
-                    .await
-                    .unwrap();
-            }
-        };
+        let report_panes =
+            |sequence, verification_session: Option<&'static str>, duplicate, test_session| {
+                let worker = &worker;
+                async move {
+                    let panes = [
+                        ("lead-pane", "lead desk", Some("lead-session")),
+                        ("verify-pane", "verify desk", verification_session),
+                    ]
+                    .into_iter()
+                    .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
+                    .chain(picker_case.then_some(("docs-pane", "docs desk", Some("docs-session"))))
+                    .chain(picker_case.then_some(("test-pane", "test desk", Some(test_session))))
+                    .chain([("operator-pane", "operator desk", Some("operator-session"))])
+                    .chain(picker_case.then_some(("self-pane", "self desk", Some("self-session"))))
+                    .chain(bool::then_some(
+                        duplicate,
+                        ("other-pane", "observer desk", None),
+                    ))
+                    .map(|(pane, label, session)| ObservedPane {
+                        pane_id: pane.into(),
+                        label: Some(label.into()),
+                        session: session
+                            .map(|session| ObservedSession {
+                                session_id: format!(r#"["fixture","codex","{session}"]"#),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                    worker
+                        .report_observations(
+                            sequence,
+                            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            })),
+                        )
+                        .await
+                        .unwrap();
+                }
+            };
         if popup.is_some() {
-            report_panes(1, Some("verify-session"), false).await;
+            report_panes(1, Some("verify-session"), false, "test-session").await;
         }
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -4621,21 +4622,21 @@ mod worker_connection {
                             "workspaces":[{"workspace_id":"work","number":1,"label":"Work"}],
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
-                                {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","terminal_id":disband.then_some("fixture-lead-terminal"),"agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
+                                {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","terminal_id":"fixture-lead-terminal","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
                                 {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
-                                {"pane_id":"docs-pane","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
-                                {"pane_id":"test-pane","workspace_id":"work","tab_id":"team","label":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "renamed test desk" } else { "test desk" },"cwd":cwd,"agent_status":"blocked","agent_session":{
+                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
+                                {"pane_id":"test-pane","terminal_id":"fixture-test-terminal","workspace_id":"work","tab_id":"team","label":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "renamed test desk" } else { "test desk" },"cwd":cwd,"agent_status":"blocked","agent_session":{
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
                                 }},
-                                {"pane_id":"other-pane","workspace_id":"work","tab_id":"team","label":"other desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"other-session"}},
-                                {"pane_id":"operator-pane","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
-                                {"pane_id":"self-pane","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
+                                {"pane_id":"other-pane","terminal_id":"fixture-other-terminal","workspace_id":"work","tab_id":"team","label":"other desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"other-session"}},
+                                {"pane_id":"operator-pane","terminal_id":"fixture-operator-terminal","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
+                                {"pane_id":"self-pane","terminal_id":"fixture-self-terminal","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
                             ]
                         }}})
                     };
@@ -4654,6 +4655,7 @@ mod worker_connection {
         if let Some(scenario) = popup {
             match scenario {
                 picker::Scenario::Create(language) => {
+                    let sequence = std::sync::atomic::AtomicU64::new(3);
                     picker::exercise(
                         &fixture,
                         &socket,
@@ -4663,12 +4665,31 @@ mod worker_connection {
                         (
                             || async {
                                 verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
-                                report_panes(2, Some("replacement-session"), false).await;
+                                report_panes(2, Some("replacement-session"), false, "test-session")
+                                    .await;
                             },
-                            |changed| {
-                                addition_window_changed
-                                    .store(changed, std::sync::atomic::Ordering::Relaxed)
+                            async |changed| {
+                                use std::sync::atomic::Ordering::Relaxed;
+                                addition_window_changed.store(changed, Relaxed);
+                                let verification = if verify_changed.load(Relaxed) {
+                                    "replacement-session"
+                                } else {
+                                    "verify-session"
+                                };
+                                let addition = if changed {
+                                    "replacement-test-session"
+                                } else {
+                                    "test-session"
+                                };
+                                report_panes(
+                                    sequence.fetch_add(1, Relaxed),
+                                    Some(verification),
+                                    false,
+                                    addition,
+                                )
+                                .await;
                             },
+                            || sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                         ),
                     )
                     .await;
@@ -4682,15 +4703,19 @@ mod worker_connection {
                 picker::Scenario::LegacyLanguage => {
                     picker::exercise_legacy_language(&fixture, &socket, &worker).await;
                 }
-                picker::Scenario::PendingLanguage => {
-                    picker::exercise_pending_language(&fixture, &socket, &worker).await;
+                picker::Scenario::PendingConversation => {
+                    picker::exercise_pending_conversation(&fixture, &socket, &worker).await;
                 }
                 picker::Scenario::Disband(missing) => {
                     picker::exercise_disband(&fixture, &socket, &worker, missing).await;
                 }
                 picker::Scenario::ReadGuards => {
-                    picker::exercise_read_guards(&fixture, &socket, |changed| {
+                    picker::exercise_read_guards(&fixture, &socket, async |changed, publish| {
                         verify_changed.store(changed, std::sync::atomic::Ordering::Relaxed);
+                        if publish {
+                            report_panes(2, Some("replacement-session"), false, "test-session")
+                                .await;
+                        }
                     })
                     .await;
                 }
@@ -4749,9 +4774,12 @@ mod worker_connection {
         .await
         .unwrap()
         .unwrap();
-        tokio::time::timeout_at(deadline, report_panes(1, Some("verify-session"), false))
-            .await
-            .unwrap();
+        tokio::time::timeout_at(
+            deadline,
+            report_panes(1, Some("verify-session"), false, "test-session"),
+        )
+        .await
+        .unwrap();
         let wrong_coordinator = tokio::time::timeout_at(
             deadline,
             invoke_at(
@@ -4880,7 +4908,7 @@ mod worker_connection {
         .unwrap_err();
         assert_eq!(remote_create.code(), "run_actor_required");
         assert!(history("cross-node-initial").await.is_empty());
-        report_panes(2, None, false).await;
+        report_panes(2, None, false, "test-session").await;
 
         let pending = invoke(
             &["--json"],
@@ -5098,13 +5126,13 @@ mod worker_connection {
                 .unwrap()
                 .contains("“verify” @ “verify desk”, “observe” @ “observer desk”")
         );
-        report_panes(3, None, true).await;
+        report_panes(3, None, true, "test-session").await;
         let duplicate = add_pending().await.unwrap();
         assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
         let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
         assert_eq!(duplicate["code"], "invalid_arguments");
         assert_eq!(history("enrolled-start").await, before);
-        report_panes(4, Some("verify-session"), false).await;
+        report_panes(4, Some("verify-session"), false, "test-session").await;
         let mut own_directory = fixture.directory.azami();
         own_directory
             .env_remove("AZAMI_SERVER_URL")

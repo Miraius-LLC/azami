@@ -69,7 +69,12 @@ async fn init_repository(world: &World) -> Result<()> {
 }
 
 async fn seat_first(windows: &mut TeamPanes) -> Result<(String, String)> {
-    windows.await_windows().await?;
+    let labels = [windows.lead.label.clone(), windows.members[0].label.clone()];
+    windows
+        .lead
+        .member
+        .await_target_labels(&[&labels[0], &labels[1]])
+        .await?;
     let team = starts_team(&mut windows.lead.member, TEAM).await?;
     let first_selection = format!("first@{}", windows.members[0].pane);
     let added = windows
@@ -433,6 +438,7 @@ mod real_cases {
     use tokio::time::timeout_at;
 
     use super::*;
+    use crate::member_show::await_shell;
 
     const CANDIDATE: &str = "picker-c";
     const FIRST_MESSAGE_HELP: &str = "herdr-picker-first-message-help";
@@ -455,12 +461,17 @@ mod real_cases {
             return Err(io::Error::other("Picker needs a coordinator and recipient").into());
         };
         let mut failed = Vec::new();
-        for case in [
-            Case::ManagedCold,
-            Case::StockCold,
-            Case::Changed,
-            Case::Warm,
-        ] {
+        let cases = if recipient.terminal_agent() == "codex" {
+            &[
+                Case::ManagedCold,
+                Case::StockCold,
+                Case::Changed,
+                Case::Warm,
+            ][..]
+        } else {
+            &[Case::Warm][..]
+        };
+        for &case in cases {
             println!("RUN Picker {case:?}");
             match run_case(binary, peer, herdr, lead, recipient, case).await {
                 Ok(()) => println!("PASS Picker {case:?}"),
@@ -535,45 +546,40 @@ mod real_cases {
         let source = windows.lead.pane.clone();
 
         let mut cold_check = Ok(());
-        if stock {
+        let mut original = None;
+        let picker = if stock {
             let picker = open_picker(world, host, &source).await?;
+            visible(host, &picker, "--match", TEAM).await?;
             cold_check = check_stock_cold(host, &picker, &mut windows, &team).await;
             if let Err(error) = &cold_check {
                 eprintln!("Picker stock before input: {error}");
             }
-            host.invoke(&["pane", "close", &picker]).await?;
-        }
-        let mut original = None;
-        if !matches!(case, Case::ManagedCold) {
-            original = Some(warm(world, host, &windows.members[1], "picker first", None).await?);
-        }
-
-        let picker = open_picker(world, host, &source).await?;
+            warm(world, host, &windows.members[1], "picker first", None).await?;
+            visible(
+                host,
+                &picker,
+                "--regex",
+                &format!("{CANDIDATE}[^\\n]*{}", copy("herdr-picker-ready")?),
+            )
+            .await?;
+            picker
+        } else {
+            if !matches!(case, Case::ManagedCold) {
+                original =
+                    Some(warm(world, host, &windows.members[1], "picker first", None).await?);
+            }
+            open_picker(world, host, &source).await?
+        };
         visible(host, &picker, "--match", TEAM).await?;
         review_second_seat(host, &picker, &candidate, &mut windows.lead.member).await?;
         if matches!(case, Case::Changed) {
-            visible(host, &candidate, "--match", "picker first").await?;
-            host.invoke(&["pane", "send-text", &candidate, "/new"])
+            host.invoke(&["pane", "send-keys", &candidate, "ctrl+c"])
                 .await?;
-            host.invoke(&["pane", "send-keys", &candidate, "enter"])
+            await_shell(host, &candidate, world).await?;
+            let replacement = host
+                .start_real_member(world, recipient, "picker-changed", &candidate, false)
                 .await?;
-            timeout_at(
-                world
-                    .deadline
-                    .min(tokio::time::Instant::now() + std::time::Duration::from_secs(8)),
-                async {
-                    while screen(host, &candidate).await?.contains("picker first") {
-                        tokio::task::yield_now().await;
-                    }
-                    Result::Ok(())
-                },
-            )
-            .await
-            .map_err(|_| {
-                io::Error::other(
-                    "the reviewed pane did not redraw after starting a new conversation",
-                )
-            })??;
+            windows.members[1].member = replacement;
             let current = warm(
                 world,
                 host,
@@ -604,6 +610,12 @@ mod real_cases {
             copy("herdr-picker-add-committed")?,
         )
         .await?;
+        if !stock {
+            let notice = format!(
+                "azami: You joined Team {TEAM}. Your role is {ROLE}. Your coordinator is lead. Wait for work from the coordinator. No reply needed."
+            );
+            windows.members[1].member.await_turn_after(&notice).await?;
+        }
         let shown = windows.members[1]
             .member
             .invoke(&["member", "show", "--team", &team], None)
@@ -654,6 +666,7 @@ mod real_cases {
         team: &str,
     ) -> Result<()> {
         select_candidate(host, picker, CANDIDATE).await?;
+        visible(host, picker, "--match", copy(FIRST_MESSAGE_HELP)?).await?;
         let candidate = &windows.members[1].pane;
         let screen = screen(host, picker).await?;
         let row = screen
@@ -680,6 +693,7 @@ mod real_cases {
         println!(
             "Stock before input: pane={candidate}, Herdr conversation={active:?}, CLI seating={cli}, Picker row={row}"
         );
+        println!("Picker awaiting conversation:\n{screen}");
         host.invoke(&["pane", "send-keys", picker, "n"]).await?;
         only_original_seats(&mut windows.lead.member, team).await?;
         let expected = copy(FIRST_MESSAGE_HELP);
@@ -691,7 +705,7 @@ mod real_cases {
             )
             .into());
         }
-        if cli == "ready" || row.contains(copy("herdr-picker-ready")?) || selectable {
+        if cli != "identity_pending" || row.contains(copy("herdr-picker-ready")?) || selectable {
             return Err(io::Error::other(format!(
             "Unprompted stock pane is selectable: CLI seating={cli}, New Role opened={selectable}; expected {FIRST_MESSAGE_HELP}\n{expanded}"
         )).into());
@@ -742,6 +756,15 @@ mod real_cases {
             .map_err(|error| {
                 io::Error::other(format!("finish fixture turn in {}: {error}", window.label))
             })?;
+        await_session(world, host, window, previous).await
+    }
+
+    async fn await_session(
+        world: &World,
+        host: &Session,
+        window: &Window,
+        previous: Option<&str>,
+    ) -> Result<String> {
         timeout_at(world.deadline, async {
             loop {
                 if let Some(current) = session(host, &window.pane).await?

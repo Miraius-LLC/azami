@@ -114,10 +114,10 @@ pub(super) async fn picker_statuses(
     host: &dyn azami_plugin::WorkerHost,
     origin: &MemberConnectionBinding,
     deadline: Instant,
-) -> Result<Option<Vec<(MemberArgs, azami_client::ReadRunStatusResponse)>>, Failure> {
+) -> Result<Vec<(MemberArgs, azami_client::ReadRunStatusResponse)>, Failure> {
     let intent = Intent::TeamShow;
     // The Picker already verified the opening binding in its local snapshot.
-    let Some(prepared) = client
+    let prepared = client
         .prepare_formation_entry_until_with_candidates(
             PrepareFormationEntryRequest {
                 version: 1,
@@ -132,9 +132,7 @@ pub(super) async fn picker_statuses(
         )
         .await
         .map_err(Failure::MemberConnection)?
-    else {
-        return Ok(None);
-    };
+        .ok_or_else(incompatible)?;
     verify_picker_binding(host, origin, deadline).await?;
 
     let actors = prepared.scope.actors.clone();
@@ -163,8 +161,7 @@ pub(super) async fn picker_statuses(
                 status,
             ))
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+        .collect()
 }
 
 #[derive(Default)]

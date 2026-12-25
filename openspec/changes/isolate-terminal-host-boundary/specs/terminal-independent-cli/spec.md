@@ -115,7 +115,7 @@ register and wire optional adapters.
 #### Scenario: An adapter renders a seating picker
 
 - **WHEN** a user confirms a proposed seat through the adapter
-- **THEN** the adapter submits that selection through the scoped public contract
+- **THEN** the bundled popup passes the reviewed selection through the executable composition boundary
 - **AND** core verifies the actor, target and placement through the existing seating authority path
 
 #### Scenario: The private Popup entry is invoked with the adapter disabled

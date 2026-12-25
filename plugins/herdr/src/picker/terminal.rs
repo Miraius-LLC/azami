@@ -42,7 +42,7 @@ impl Tab {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PaneState {
     Ready,
     Pending,
@@ -78,9 +78,11 @@ pub struct MemberPlace<'a> {
     pub node_display_name: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Default)]
 pub enum MemberActivity {
     Stale,
     Available(Activity),
+    #[default]
     Unavailable,
 }
 
@@ -189,7 +191,7 @@ pub struct Display<'a> {
     pub wrap: fn(&str, u16) -> Vec<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Ink {
     Text,
     Muted,
@@ -212,7 +214,7 @@ struct Canvas<'a, W> {
     selected: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Panel {
     x: u16,
     y: u16,
@@ -731,7 +733,7 @@ fn picker(
             .panes
             .get(popup.draft.focus)
             .and_then(|pane| match pane.state {
-                PaneState::Pending => Some("herdr-picker-pending-help"),
+                PaneState::Pending => Some("herdr-picker-first-message-help"),
                 PaneState::Stale => Some("herdr-picker-stale-help"),
                 PaneState::Unavailable if popup.seats.is_empty() => {
                     Some("herdr-picker-unavailable-help")
@@ -1527,6 +1529,7 @@ fn settings(
 /// Operations needed by the terminal loop. The application owns the reviewed
 /// write, its credentials and its Command ID.
 pub trait Session {
+    fn idle(&mut self) {}
     fn draw(&self, output: &mut impl Write, width: u16, height: u16) -> io::Result<()>;
     fn loading(&self) -> bool;
     fn apply_read(&mut self) -> impl Future<Output = ()>;
@@ -1542,6 +1545,7 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
             if input_closed(io::stdin())? {
                 return Ok(());
             }
+            session.idle();
             let loading = session.loading();
             if event::poll(Duration::from_millis(if loading { 1 } else { 250 }))? {
                 break;

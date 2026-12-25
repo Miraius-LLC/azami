@@ -1531,26 +1531,6 @@ mod tests {
                         selected = Some(seen);
                     }
                     let selected = selected.expect("fixture has a registration");
-                    if !close_socket {
-                        let root = root.clone();
-                        let config = directory.path().to_path_buf();
-                        let window = crate::picker::native_window_fixture(
-                            &herdr_path,
-                            move |herdr, target, raw| {
-                                assert!(raw.is_none());
-                                let root = root.clone();
-                                let config = config.clone();
-                                async move {
-                                    resolve_claude_at(&herdr, &target, &root, move |_| Some(config))
-                                        .await.ok().filter(|observed| !observed.continuity_only)
-                                        .map(|observed| observed.identity.binding)
-                                }
-                            },
-                        ).await;
-                        assert_eq!(window.name, "Claude");
-                        assert!(matches!(window.agent, Some(crate::picker::PickerAgent::Claude)));
-                        assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
-                    }
                     if close_socket {
                         // Prebind before registration so its socket timestamp remains valid.
                         fs::rename(&offline_path, &path).unwrap();

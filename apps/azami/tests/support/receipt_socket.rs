@@ -110,7 +110,14 @@ pub(super) fn serve_fixture_targets(
                                 break;
                             }
                         };
-                        let window = windows.lock().unwrap().get(&source).cloned().flatten();
+                        let window = windows.lock().unwrap().get(&source).cloned();
+                        let window = match window {
+                            Some(window) => window,
+                            None => match host.window_id_at(&target).await {
+                                Ok(window) => window,
+                                Err(_) => return,
+                            },
+                        };
                         targets.push(target_resolution::Target {
                             source: source.clone(),
                             source_session: Some(session.clone()),

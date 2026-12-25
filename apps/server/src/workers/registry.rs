@@ -1456,21 +1456,17 @@ impl WorkerConnections {
         targets: &[(SeatBinding, String)],
         source: Option<azami_storage::MemberWriteAdmission<'a>>,
     ) -> Option<SeatingCommitCheck<'a>> {
-        let owned = targets
-            .iter()
-            .filter(|(binding, _)| !ExternalSession::classify(&binding.session_id).is_native())
-            .cloned()
-            .collect::<Vec<_>>();
-        if owned.is_empty() && source.is_none() {
+        if targets.is_empty() && source.is_none() {
             return None;
         }
+        let targets = targets.to_vec();
         Some(Box::pin(async move {
             #[cfg(test)]
             self.wait_at_seating_point(SeatingCommitPoint::BeforeCheck)
                 .await;
 
-            // Multiple owned destinations take the same Node gates in Node order.
-            let nodes = owned
+            // Keep every reviewed destination stable until the seating write commits.
+            let nodes = targets
                 .iter()
                 .map(|(binding, _)| binding.node_id.as_str())
                 .chain(
@@ -1483,7 +1479,7 @@ impl WorkerConnections {
             for node in nodes {
                 guards.push(self.authorization_gate(node).lock_owned().await);
             }
-            self.check_seating_bindings(&owned)
+            self.check_seating_bindings(&targets)
                 .map_err(|_| LedgerError::TargetSessionIneligible)?;
             if let Some(source) = source {
                 (source.confirm_live)()?;
@@ -1759,13 +1755,11 @@ impl WorkerConnections {
                     .into(),
                     freshness: freshness.into(),
                     binding_revision: (current
-                        && (observation.can_seat_or_deliver(self.stock_codex_retired())
-                            || (observation.session.is_none() && observation.window_id.is_some())))
+                        && observation.can_seat_or_deliver(self.stock_codex_retired()))
                     .then(|| pane.revision.opaque_token()),
                     seating_issue: (current
                         && !stock_codex
-                        && !observation.can_seat_or_deliver(self.stock_codex_retired())
-                        && (observation.session.is_some() || observation.window_id.is_none()))
+                        && !observation.can_seat_or_deliver(self.stock_codex_retired()))
                     .then(identity_pending_issue)
                     .into(),
                     ..Default::default()
@@ -1826,21 +1820,8 @@ impl WorkerConnections {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
                 }
-                PaneView::Current(pane) if binding.awaiting_session() => {
-                    if pane.observation.window_id != binding.window_id
-                        || pane.observation.session.is_some()
-                        || pane.revision.opaque_token() != *expected
-                        || node
-                            .projection
-                            .panes()
-                            .filter(|candidate| {
-                                candidate.observation.window_id == binding.window_id
-                            })
-                            .count()
-                            != 1
-                    {
-                        return Err(SeatingBindingRejection::SelectionChanged);
-                    }
+                PaneView::Current(_) if binding.awaiting_session() => {
+                    return Err(SeatingBindingRejection::IdentityPending);
                 }
                 PaneView::Current(pane) if pane.observation.owned_launch.is_some() => {
                     if !pane.observation.owned_codex().is_some_and(|launch| {

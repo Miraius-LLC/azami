@@ -29,8 +29,8 @@ about tail latencies on other machines follow from these samples.
 
 ## Conditions
 
-- Entry point: [Picker terminal loop](../../../../apps/azami/src/herdr_picker/terminal.rs)
-  and the staged read in [herdr_picker.rs](../../../../apps/azami/src/herdr_picker.rs).
+- Entry point: [Picker terminal loop](https://github.com/Miraius-LLC/azami/blob/ba780910a73618ce9ffa2815ab4d170e13f9513f/apps/azami/src/herdr_picker/terminal.rs)
+  and the staged read in [herdr_picker.rs](https://github.com/Miraius-LLC/azami/blob/ba780910a73618ce9ffa2815ab4d170e13f9513f/apps/azami/src/herdr_picker.rs).
 - One Apple M5 Pro workstation, macOS 27.3 build 26C62, Rust 1.100.1,
   optimized binaries, a 150 × 39 disposable PTY, and color disabled.
   CPU utilization and background activity were not measured. The live

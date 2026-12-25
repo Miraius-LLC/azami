@@ -1,0 +1,325 @@
+use azami_cli::{
+    Failure, MemberAddRecovery, MemberAddition, MemberArgs, added_member_id, enrolled_create_id,
+    member_add_intent,
+};
+use azami_client::{
+    ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
+    ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatTarget, SeatingChange,
+};
+
+use super::{AdditionRow, Enrolled};
+use crate::MemberConfiguration;
+use azami_config::ResolvedSettings;
+use tokio::time::{Instant, timeout_at};
+
+pub(super) struct Team {
+    actor: MemberArgs,
+    origin: crate::MemberConnectionBinding,
+    pub(super) status: ReadRunStatusResponse,
+    revision: Option<String>,
+}
+
+impl Team {
+    pub(super) fn from_statuses(
+        statuses: Vec<(MemberArgs, ReadRunStatusResponse)>,
+        origin: &crate::MemberConnectionBinding,
+        team_index: usize,
+    ) -> (Vec<DiscoveredMemberSeat>, Option<Self>) {
+        let mut teams: Vec<_> = statuses
+            .into_iter()
+            .filter_map(|(actor, status)| {
+                if status.ended {
+                    return None;
+                }
+                let member = status
+                    .member_overview
+                    .as_option()?
+                    .members
+                    .iter()
+                    .find(|member| member.member_id == actor.as_member)?;
+                let seat = DiscoveredMemberSeat {
+                    run_id: actor.run.clone(),
+                    member_id: actor.as_member.clone(),
+                    role: member.role_id.clone(),
+                    team_name: status.team_name.clone(),
+                    ..Default::default()
+                };
+                let team = Self {
+                    actor,
+                    origin: origin.clone(),
+                    revision: Self::add_revision(&status),
+                    status,
+                };
+                Some((seat, team))
+            })
+            .collect();
+        teams.sort_by(|(left, _), (right, _)| {
+            (&left.run_id, &left.member_id).cmp(&(&right.run_id, &right.member_id))
+        });
+        let index = team_index.min(teams.len().saturating_sub(1));
+        let mut selected = None;
+        let seats = teams
+            .into_iter()
+            .enumerate()
+            .map(|(position, (seat, team))| {
+                if index == position {
+                    selected = Some(team);
+                }
+                seat
+            })
+            .collect();
+        (seats, selected)
+    }
+
+    pub(super) fn source(&self) -> (&MemberArgs, &crate::MemberConnectionBinding) {
+        (&self.actor, &self.origin)
+    }
+
+    // The Picker only adds seats. Add-only plans have no outgoing Member
+    // revisions, so the seating change revision in Team status is sufficient.
+    fn add_revision(status: &ReadRunStatusResponse) -> Option<String> {
+        status
+            .closure_seating_revision
+            .map(|revision| revision.to_string())
+    }
+
+    pub(super) fn needs_revision(&self) -> bool {
+        self.is_coordinator() && self.revision.is_none()
+    }
+
+    pub(super) fn set_revision(&mut self, revision: String) {
+        self.revision = Some(revision);
+    }
+
+    pub(super) async fn read_revision(
+        enrolled: &Enrolled,
+        settings: &ResolvedSettings<'_>,
+        actor: &MemberArgs,
+        origin: &crate::MemberConnectionBinding,
+        deadline: Instant,
+    ) -> Result<Option<String>, &'static str> {
+        let client = timeout_at(deadline, enrolled.member_client(settings, actor, origin))
+            .await
+            .map_err(|_| super::READ_TIMEOUT)?
+            .map_err(|error| super::picker_connection_error(&error))?;
+        Self::revision_from_client(&client, &actor.run, deadline).await
+    }
+
+    async fn revision_from_client(
+        client: &azami_client::Client,
+        run: &str,
+        deadline: Instant,
+    ) -> Result<Option<String>, &'static str> {
+        match timeout_at(
+            deadline,
+            client.read_picker_view(ReadPickerViewRequest {
+                run_id: Some(run.into()),
+                ..Default::default()
+            }),
+        )
+        .await
+        {
+            Ok(Ok(view)) => Ok(view
+                .seating
+                .into_option()
+                .filter(|seating| seating.run_id == run)
+                .map(|seating| seating.seating_plan_revision)
+                .filter(|revision| !revision.is_empty())),
+            Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => Err(super::READ_TIMEOUT),
+            Ok(Err(_)) => Ok(None),
+        }
+    }
+
+    pub(super) fn can_add(&self) -> bool {
+        self.is_coordinator() && self.revision.is_some()
+    }
+
+    pub(super) fn is_coordinator(&self) -> bool {
+        self.status
+            .member_overview
+            .as_option()
+            .is_some_and(|overview| {
+                overview.members.iter().any(|member| {
+                    member.member_id == self.actor.as_member && member.is_coordinator == Some(true)
+                })
+            })
+    }
+
+    pub(super) async fn review_closure(&self, enrolled: &Enrolled) -> Option<ClosureReview> {
+        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone()).ok()?;
+        let client = enrolled
+            .member_client(&configuration.resolve().ok()?, &self.actor, &self.origin)
+            .await
+            .ok()?;
+        let status = client
+            .read_run_status(ReadRunStatusRequest {
+                run_id: self.actor.run.clone(),
+                ..Default::default()
+            })
+            .await
+            .ok()?;
+        ClosureReview::from_status(status, &self.actor)
+    }
+
+    pub(super) async fn close(
+        &self,
+        review: &ClosureReview,
+        language: azami_cli::Language,
+    ) -> Result<azami_client::EndRunResponse, Failure> {
+        crate::formation_entry::close_from_picker(
+            &self.actor,
+            &self.origin,
+            &review.command,
+            review.status.closure_seating_revision,
+            language,
+        )
+        .await
+    }
+
+    pub(super) fn review(
+        &self,
+        rows: &mut [AdditionRow],
+        new_roles: bool,
+        language: azami_cli::Language,
+    ) -> Option<Addition> {
+        if rows.is_empty() || !self.can_add() {
+            return None;
+        }
+        let command = enrolled_create_id();
+        let mut intent = Vec::new();
+        let mut changes = Vec::new();
+        for (index, row) in rows.iter_mut().enumerate() {
+            let binding = &row.binding;
+            let role = &row.role;
+            let target = SeatTarget {
+                node_id: binding.node.clone(),
+                pane_id: binding.pane.clone(),
+                session_id: binding.session.clone(),
+                binding_revision: binding.revision.clone(),
+                ..Default::default()
+            };
+            let option = MemberAddition::for_confirmed_target(role.clone(), &target);
+            intent.push(if new_roles { option.new_role() } else { option });
+            let member = added_member_id(&command, index, role);
+            changes.push(SeatingChange {
+                action: SeatAdd {
+                    role_id: role.clone(),
+                    member_id: member.clone(),
+                    target: target.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            });
+            row.member = member;
+        }
+        Some(Addition {
+            request: ApplySeatingPlanRequest {
+                run_id: self.actor.run.clone(),
+                command_id: command,
+                changes,
+                seating_plan_revision: self.revision.clone()?,
+                seating_intent: Some(member_add_intent(&self.actor, &intent)),
+                formation_notice_language: Some(language.tag().into()),
+                ..Default::default()
+            },
+            inputs: intent,
+        })
+    }
+
+    async fn prepare_addition(
+        &self,
+        addition: &Addition,
+        lookup: bool,
+    ) -> Result<azami_client::formation_entry::PreparedFormationEntry, Failure> {
+        use crate::formation_entry::{actor, deadline, incompatible, prepare_seating};
+
+        let request = &addition.request;
+        let intent = request.seating_intent.as_deref().ok_or_else(incompatible)?;
+        let proof = prepare_seating(
+            &self.actor,
+            intent,
+            &request.command_id,
+            lookup,
+            &mut Some(self.origin.clone()),
+            deadline().await?,
+            Some(self.origin.pane.clone()),
+        )
+        .await?;
+        let selected = actor(&proof)?;
+        if selected.run != self.actor.run || selected.as_member != self.actor.as_member {
+            return Err(incompatible());
+        }
+        Ok(proof)
+    }
+
+    pub(super) async fn recorded(&self, addition: &Addition) -> Result<bool, Failure> {
+        let proof = self.prepare_addition(addition, true).await?;
+        let view = proof
+            .scope
+            .seating_view
+            .as_option()
+            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        addition.recovery(&self.actor).confirmed(view)
+    }
+
+    pub(super) async fn confirm(&self, addition: &Addition) -> Result<Option<String>, Failure> {
+        use azami_client::formation_entry::execute_formation_entry_response::Result as Reply;
+
+        let proof = self.prepare_addition(addition, false).await?;
+        let result = proof
+            .execute(addition.request.clone().into())
+            .await
+            .map_err(Failure::MemberConnection)?;
+        let Reply::AppliedSeating(result) = result else {
+            return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+        };
+        if result.run_id != self.actor.run {
+            return Err(Failure::MemberConnection(ClientError::OutcomeUnknown));
+        }
+        Ok(result.formation_notice_status)
+    }
+}
+
+pub(super) struct ClosureReview {
+    pub(super) status: ReadRunStatusResponse,
+    pub(super) command: String,
+}
+
+impl ClosureReview {
+    pub(super) fn from_status(status: ReadRunStatusResponse, actor: &MemberArgs) -> Option<Self> {
+        let overview = status.member_overview.as_option()?;
+        status.closure_seating_revision?;
+        if status.run_id != actor.run
+            || status.ended
+            || !overview.members.iter().any(|member| {
+                member.member_id == actor.as_member && member.is_coordinator == Some(true)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            status,
+            command: azami_cli::team_close_command_id(None),
+        })
+    }
+
+    pub(super) fn can_close(&self) -> bool {
+        self.status.close_ready == Some(true)
+    }
+}
+
+pub(super) struct Addition {
+    request: ApplySeatingPlanRequest,
+    inputs: Vec<MemberAddition>,
+}
+
+impl Addition {
+    pub(super) fn recovery<'a>(&'a self, actor: &'a MemberArgs) -> MemberAddRecovery<'a> {
+        MemberAddRecovery {
+            actor,
+            additions: &self.inputs,
+            command_id: &self.request.command_id,
+        }
+    }
+}

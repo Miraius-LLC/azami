@@ -24,7 +24,8 @@ are intentionally shared within this deployment; this is not tenant isolation.
 Treat pane labels (window names) as visible to everyone in the deployment.
 Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
-The CLI displays eligible targets and uses `targets` and `target_id` in JSON.
+The CLI displays ready targets and windows waiting for a conversation. It
+uses `targets` and `target_id` in JSON.
 A verified owned launch can list through its enrolled Worker before it has a
 seat. Its own target is marked `is_self: true` when present in that view.
 The Member inventory excludes raw sessions, binding revisions, activity, credentials,
@@ -459,7 +460,14 @@ enrollment. Picker uses that window for the coordinator. The default list
 shows windows in the same workspace and repository, including linked
 worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
-response and is distinct from **idle**. Opening from a seated window
+response and is distinct from **idle**. A window marked **Waiting for
+conversation** stays visible while the Worker waits for its first verified
+conversation. Send the first message in that window. The open Picker makes
+it selectable when the conversation is verified. `azami pane list` shows
+the same waiting status. A managed Codex window can be ready before its
+first prompt when the Worker already knows its conversation.
+
+Opening from a seated window
 shows its Team name and Role. Press N to name the Team, Enter to review,
 and C to create. With no Formation file selected, the invoking window
 gets the single `lead` Role.

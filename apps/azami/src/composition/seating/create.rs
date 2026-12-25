@@ -19,7 +19,6 @@ pub(super) struct Enrolled {
     client: Client,
     node: String,
     host: Arc<dyn WorkerHost>,
-    budget: std::time::Duration,
     pane: String,
     session: String,
 }
@@ -54,7 +53,6 @@ impl Enrolled {
             client,
             node: String::new(),
             host: Arc::new(host),
-            budget: std::time::Duration::from_millis(budget),
             pane,
             session: session.0.clone(),
         })
@@ -74,8 +72,7 @@ impl Enrolled {
         &self,
         origin: &crate::MemberConnectionBinding,
         deadline: tokio::time::Instant,
-    ) -> Result<Option<Vec<(azami_cli::MemberArgs, azami_client::ReadRunStatusResponse)>>, Failure>
-    {
+    ) -> Result<Vec<(azami_cli::MemberArgs, azami_client::ReadRunStatusResponse)>, Failure> {
         crate::formation_entry::picker_statuses(self.client.clone(), &*self.host, origin, deadline)
             .await
     }
@@ -127,20 +124,6 @@ impl Enrolled {
         .await
     }
 
-    pub(super) async fn seats(
-        &self,
-    ) -> Result<Vec<azami_client::DiscoveredMemberSeat>, azami_worker::MemberCredentialExchangeError>
-    {
-        azami_worker::discover_member_seats(
-            &*self.host,
-            &self.client,
-            &TargetId(self.pane.clone()),
-            &azami_plugin::SessionId(self.session.clone()),
-            self.budget,
-        )
-        .await
-    }
-
     pub(super) fn is_source(&self, binding: &super::Binding) -> bool {
         self.node == binding.node && binding.pane == self.pane && binding.session == self.session
     }
@@ -163,7 +146,6 @@ impl Enrolled {
                     pane_id: seat.binding.pane,
                     session_id: seat.binding.session,
                     binding_revision: seat.binding.revision,
-                    window_id: seat.binding.window_id,
                     ..Default::default()
                 }
                 .into(),
@@ -206,7 +188,9 @@ impl Enrolled {
 pub(super) fn refusal(error: ClientError) -> &'static str {
     match error.code() {
         "team_name_conflict" => "herdr-picker-create-name-conflict",
-        "target_session_ineligible" | "seating_plan_stale" => "herdr-picker-create-changed",
+        "target_session_ineligible" | "seating_plan_stale" | "target_selection_changed" => {
+            "herdr-picker-create-changed"
+        }
         "run_actor_required"
         | "client_authentication_failed"
         | "client_member_credential_rejected" => "herdr-picker-create-denied",

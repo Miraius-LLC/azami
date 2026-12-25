@@ -110,7 +110,7 @@ async fn resume(
     Ok(())
 }
 
-async fn await_shell(host: &Session, pane: &str, world: &World) -> Result<()> {
+pub(crate) async fn await_shell(host: &Session, pane: &str, world: &World) -> Result<()> {
     timeout_at(world.deadline, async {
         loop {
             let process = host

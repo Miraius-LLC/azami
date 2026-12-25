@@ -1,5 +1,11 @@
 //! Composition of the executable's optional host adapter.
 
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+mod seating;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn approved_terminal<'a>(
     local: &'a azami_cli::LocalConfig,
@@ -178,7 +184,7 @@ pub(super) fn run_terminal_popup() -> Option<std::process::ExitCode> {
             .enable_all()
             .build()
             .map_err(azami_cli::Failure::OutputFailed)?
-            .block_on(super::herdr_picker::run(language, json))
+            .block_on(seating::run(language, json))
     });
     Some(
         result

@@ -171,7 +171,7 @@ fn list_scenarios() {
     println!("{MEMBER_DELETE}\t@substitute");
     println!("{MEMBER_MOVE}\t@substitute\t@distinct");
     println!("{MEMBER_SHOW}\t@substitute");
-    println!("{PICKER_ADD}\t@substitute");
+    println!("{PICKER_ADD}");
     println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");

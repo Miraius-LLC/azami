@@ -1658,11 +1658,6 @@ impl AgentSession {
         &self.agent
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) fn is_claude(&self) -> bool {
-        self.agent == "claude"
-    }
-
     pub(crate) fn binding_id(&self) -> Option<SessionId> {
         (self.kind == "id" && !self.value.is_empty())
             .then(|| session_binding(&self.source, &self.agent, &self.value))

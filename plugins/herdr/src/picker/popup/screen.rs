@@ -1,57 +1,27 @@
-use std::io::{self, IsTerminal as _, Write};
+use std::io::{self, Write};
 
-use azami_cli::{Failure, Language};
-use azami_i18n::{Catalog, MessageValue};
-use azami_message::formation as notice;
-use azami_plugin_herdr::picker::{
-    Activity,
+use crossterm::event::KeyCode;
+
+use super::{Closure, Outcome, Popup, Tab};
+use crate::picker::{
+    bundled::{Backend, Copy, PreviewSeat, Status},
     modal::{self, Modal},
     reads::{self, ReadUpdate},
     terminal as view,
 };
-use crossterm::event::KeyCode;
 
-use super::{Closure, Outcome, Popup, Tab, label};
-use crate::{
-    brand_logo::{Background, Layout, Logo, Style, Surface},
-    terminal_screen::{Screen, clip, plain, wrap},
-};
-
-const PICKER_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Picker);
-
-pub(super) async fn run(
-    popup: &mut Popup,
-    catalog: &Catalog,
-    language: Language,
-) -> io::Result<()> {
-    let mut screen = Screen::open(io::stdout())?;
-    let mut session = Session {
-        popup,
-        catalog,
-        language,
-        style: Style::detect(io::stdout().is_terminal(), Background::Terminal),
-    };
-    view::run(screen.output(), &mut session).await
+pub(super) struct Session<'a, B: Backend> {
+    pub(super) popup: &'a mut Popup<B>,
+    pub(super) copy: &'a Copy<'a>,
 }
 
-struct Session<'a> {
-    popup: &'a mut Popup,
-    catalog: &'a Catalog,
-    language: Language,
-    style: Style,
-}
-
-impl view::Session for Session<'_> {
+impl<B: Backend> view::Session for Session<'_, B> {
     fn draw(&self, output: &mut impl Write, width: u16, height: u16) -> io::Result<()> {
-        draw(
-            output,
-            self.popup,
-            self.catalog,
-            self.language,
-            width,
-            height,
-            self.style,
-        )
+        draw(output, self.popup, self.copy, width, height)
+    }
+
+    fn idle(&mut self) {
+        self.popup.refresh_pending();
     }
 
     fn loading(&self) -> bool {
@@ -66,7 +36,7 @@ impl view::Session for Session<'_> {
     }
 
     fn confirm_fits(&self, width: u16, height: u16) -> bool {
-        review_fits(self.popup, self.catalog, width, height)
+        review_fits(self.popup, self.copy, width, height)
     }
 
     async fn key(&mut self, key: KeyCode) -> bool {
@@ -74,7 +44,7 @@ impl view::Session for Session<'_> {
     }
 }
 
-fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> bool {
+fn review_fits(popup: &Popup<impl Backend>, copy: &Copy<'_>, width: u16, height: u16) -> bool {
     if popup.tab != Tab::Picker {
         return true;
     }
@@ -101,34 +71,32 @@ fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> boo
             .map(|intent| intent.formation.roles.len() + intent.seats.len()),
         close_name,
         &modal::Text {
-            label: &|key| label(catalog, key),
-            plain,
-            wrap,
+            label: copy.label,
+            plain: copy.plain,
+            wrap: copy.wrap,
         },
     )
 }
 
 pub(super) fn draw(
     output: &mut impl Write,
-    popup: &Popup,
-    catalog: &Catalog,
-    language: Language,
+    popup: &Popup<impl Backend>,
+    copy: &Copy<'_>,
     width: u16,
     height: u16,
-    style: Style,
 ) -> io::Result<()> {
-    let t = |key: &str| label(catalog, key);
-    let render_review = |height, width| review(popup, &t, height, width);
+    let t = copy.label;
+    let render_review = |height, width| review(popup, copy, height, width);
     let current = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
-    let node = (popup.tab == Tab::Settings).then(|| popup.node_client());
-    let settings = popup.settings.as_ref().ok();
+    let node = (popup.tab == Tab::Settings).then(|| popup.backend.node_registered());
+    let settings = popup.settings.as_ref();
     let formation = popup.draft.formation.as_ref();
     let planned_role = |pane: &super::Pane| {
         let binding = pane.binding.as_ref()?;
         current.and_then(|team| team.selected(binding)).or_else(|| {
             let choice = popup.draft.choice(binding)?;
-            Some(formation?.roles.get(choice)?.id.0.as_str())
+            Some(formation?.roles.get(choice)?.as_str())
         })
     };
     let title = if matches!(popup.closure, Some(Closure::Review(_))) {
@@ -195,27 +163,22 @@ pub(super) fn draw(
             endpoint: settings.and_then(|settings| settings.endpoint.as_deref()),
             endpoint_source: settings.and_then(|settings| settings.endpoint_source.as_deref()),
             language_source: settings.and_then(|settings| settings.language_source.as_deref()),
-            node_registered: node.is_some_and(Result::is_ok),
-            diagnostic: node.and_then(|node| node.as_ref().err().copied()),
+            node_registered: node.as_ref().is_some_and(Result::is_ok),
+            diagnostic: node.and_then(Result::err),
         },
         draft: view::Draft {
             focus: popup.draft.focus,
             path: &popup.draft.path,
             name: &popup.draft.name,
-            roles: formation.map(|formation| {
-                formation
-                    .roles
-                    .iter()
-                    .map(|role| role.id.0.as_str())
-                    .collect()
-            }),
-            can_pick: current.is_some_and(super::seats::Team::can_add)
+            roles: formation
+                .map(|formation| formation.roles.iter().map(|role| role.as_str()).collect()),
+            can_pick: current.is_some_and(|team| team.can_add)
                 && focused.is_some_and(|pane| pane.binding.is_some()),
             can_name_role: current
                 .zip(focused)
                 .is_some_and(|(team, pane)| team.can_name_role(pane)),
             can_review: popup.seats.is_empty()
-                || current.is_some_and(|team| team.selected_bindings().next().is_some()),
+                || current.is_some_and(|team| team.choices.selected_bindings().next().is_some()),
             can_edit: focused
                 .and_then(|pane| pane.binding.as_ref())
                 .is_some_and(|binding| {
@@ -244,7 +207,7 @@ pub(super) fn draw(
                 Some(Closure::Review(_)) => Some("herdr-picker-close-blocked"),
                 _ => None,
             },
-            fits: review_fits(popup, catalog, width, height),
+            fits: review_fits(popup, copy, width, height),
             scroll: popup.review_scroll,
             editing: popup.edit.is_some(),
             show_message: popup.closure.is_none(),
@@ -252,35 +215,13 @@ pub(super) fn draw(
         },
         enrolled: popup.enrolled.is_some(),
         loading: popup.loading(),
-        can_close: current.is_some_and(super::seats::Team::is_coordinator),
-        can_add: current.is_some_and(super::seats::Team::can_add),
-        planned_count: current.map_or(0, |team| team.selected_bindings().count()),
+        can_close: current.is_some_and(|team| team.is_coordinator),
+        can_add: current.is_some_and(|team| team.can_add),
+        planned_count: current.map_or(0, |team| team.choices.selected_bindings().count()),
         message: popup.message,
         pane_message: popup.pane_message,
         open_shortcuts: popup.open_shortcuts.as_deref(),
         directory: popup.directory.as_ref(),
-    };
-    let count = |key: &str, number: usize, shown: usize| {
-        catalog
-            .render(
-                key,
-                &[
-                    ("n", MessageValue::Text(&number.to_string())),
-                    ("shown", MessageValue::Text(&shown.to_string())),
-                ],
-            )
-            .unwrap_or_default()
-    };
-    let more = |number| {
-        catalog
-            .render(
-                "herdr-picker-seats-more",
-                &[(
-                    "n",
-                    MessageValue::Number(f64::from(u32::try_from(number).unwrap_or(u32::MAX))),
-                )],
-            )
-            .unwrap_or_default()
     };
     view::draw(
         output,
@@ -288,51 +229,37 @@ pub(super) fn draw(
         width,
         height,
         &view::Display {
-            label: &t,
-            count: &count,
-            more: &more,
-            language: match language {
-                Language::English => "herdr-picker-language-en",
-                Language::Japanese => "herdr-picker-language-ja",
-            },
-            colors: style.color_count(),
-            logo: &|width, height| PICKER_LOGO.render(width, height, style),
-            clip,
-            plain,
-            wrap,
+            label: t,
+            count: copy.count,
+            more: copy.more,
+            language: copy.language,
+            colors: copy.colors,
+            logo: copy.logo,
+            clip: copy.clip,
+            plain: copy.plain,
+            wrap: copy.wrap,
         },
     )
 }
 
-fn team_view(status: &azami_client::ReadRunStatusResponse) -> view::Team<'_> {
+fn team_view(status: &Status) -> view::Team<'_> {
     view::Team {
         run_id: &status.run_id,
         team_name: status.team_name.as_deref(),
         seated_roles: status.seated_roles.try_into().unwrap_or(usize::MAX),
-        members: status.member_overview.as_option().map(|overview| {
-            overview
-                .members
+        members: status.members.as_ref().map(|members| {
+            members
                 .iter()
                 .map(|member| view::Member {
                     member_id: &member.member_id,
                     role_id: &member.role_id,
-                    is_coordinator: member.is_coordinator == Some(true),
-                    seat: member.seat.as_option().map(|seat| view::MemberPlace {
+                    is_coordinator: member.is_coordinator,
+                    seat: member.seat.as_ref().map(|seat| view::MemberPlace {
                         node_id: &seat.node_id,
                         pane_id: &seat.pane_id,
                         node_display_name: seat.node_display_name.as_deref(),
                     }),
-                    activity: match member.observation.as_option() {
-                        Some(observation) if observation.continuity == "stale" => {
-                            view::MemberActivity::Stale
-                        }
-                        Some(observation) if observation.available => {
-                            view::MemberActivity::Available(Activity::observed(
-                                observation.activity.as_deref(),
-                            ))
-                        }
-                        _ => view::MemberActivity::Unavailable,
-                    },
+                    activity: member.activity,
                 })
                 .collect()
         }),
@@ -341,8 +268,8 @@ fn team_view(status: &azami_client::ReadRunStatusResponse) -> view::Team<'_> {
 }
 
 fn review(
-    popup: &Popup,
-    t: &impl Fn(&str) -> String,
+    popup: &Popup<impl Backend>,
+    copy: &Copy<'_>,
     height: usize,
     width: u16,
 ) -> Option<(Vec<String>, String)> {
@@ -351,10 +278,7 @@ fn review(
             Closure::Review(review) => {
                 let status = &review.status;
                 let ready = review.can_close();
-                let members = status
-                    .member_overview
-                    .as_option()
-                    .map_or(&[][..], |overview| overview.members.as_slice());
+                let members = status.members.as_deref().unwrap_or_default();
                 modal::Close::Review(modal::CloseReview {
                     name: status.team_name.as_deref().unwrap_or(&status.run_id),
                     seats: status.seated_roles,
@@ -391,12 +315,10 @@ fn review(
             Closure::Refused(reason) => modal::Close::Refused(reason),
             Closure::Unknown(command) => modal::Close::Unknown(command),
         };
-        let command = popup.team.as_ref().map(|team| {
-            format!(
-                "azami team close {}",
-                azami_cli::quote_shell_word(&team.source().0.run)
-            )
-        });
+        let command = popup
+            .team
+            .as_ref()
+            .map(|team| popup.backend.close_command(&team.token));
         Modal::Close { state, command }
     } else if let Some(outcome) = &popup.outcome {
         match outcome {
@@ -405,9 +327,7 @@ fn review(
                 id: &result.run_id,
                 status: result.formation_notice_status.as_deref(),
             },
-            Outcome::Unknown(pending) => {
-                Modal::Unknown(azami_client::start_run_id(&pending.command))
-            }
+            Outcome::Unknown { run_id, .. } => Modal::Unknown(run_id.clone()),
         }
     } else if let Some(edit) = &popup.edit {
         Modal::Edit(edit)
@@ -418,19 +338,19 @@ fn review(
             let rows = addition
                 .rows
                 .iter()
-                .map(|row| notice::Seat {
+                .map(|row| PreviewSeat {
                     member: &row.member,
                     role: &row.role,
                     window: Some(&row.label),
-                    activity: activity(row.activity),
+                    activity: row.activity,
                 })
                 .collect::<Vec<_>>();
             let recorded = popup
                 .team
                 .as_ref()
                 .and_then(|team| team.status.communication_tag.as_deref());
-            crate::formation_copy::coordinator(
-                notice::language(recorded, popup.language.tag()),
+            (copy.preview)(
+                recorded.unwrap_or_default(),
                 seat.team_name.as_deref().unwrap_or("—"),
                 &seat.role,
                 &rows,
@@ -443,7 +363,7 @@ fn review(
                 .iter()
                 .map(|row| {
                     (
-                        &*row.role,
+                        row.role.as_str(),
                         modal::Placement {
                             label: &row.label,
                             node: &row.binding.node,
@@ -453,19 +373,14 @@ fn review(
                     )
                 })
                 .collect(),
-            failure_message: addition.failure.as_ref().and_then(|failure| {
-                matches!(failure, Failure::SeatingWindowOccupied { .. })
-                    .then(|| failure.terminal_report(popup.language).message)
-            }),
-            next_commands: addition.failure.as_ref().map_or_else(Vec::new, |failure| {
-                // Keep retries inside the Picker so they retain the confirmed window bindings.
-                failure
-                    .report()
-                    .next_commands
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            }),
+            failure_message: addition
+                .failure
+                .as_ref()
+                .and_then(|failure| failure.message.clone()),
+            next_commands: addition
+                .failure
+                .as_ref()
+                .map_or_else(Vec::new, |failure| failure.next_commands.clone()),
             preview,
             attempted: addition.attempted,
         }
@@ -483,7 +398,7 @@ fn review(
             .roles
             .iter()
             .map(|role| {
-                let placement = seated.next_if(|seat| seat.role == role.id.0).map(|seat| {
+                let placement = seated.next_if(|seat| seat.role == *role).map(|seat| {
                     let window = target(&seat.binding);
                     modal::Placement {
                         node: &seat.binding.node,
@@ -492,10 +407,7 @@ fn review(
                         row: window.map(|(index, _)| index),
                     }
                 });
-                modal::ReviewedRole {
-                    role: &role.id.0,
-                    placement,
-                }
+                modal::ReviewedRole { role, placement }
             })
             .collect();
         let rows = intent
@@ -503,19 +415,18 @@ fn review(
             .iter()
             .map(|seat| {
                 let window = target(&seat.binding).map(|(_, pane)| pane);
-                notice::Seat {
+                PreviewSeat {
                     member: &seat.member,
                     role: &seat.role,
                     window: window.map(|pane| pane.label.as_str()),
-                    activity: window
-                        .map_or(notice::Activity::Unknown, |pane| activity(pane.activity)),
+                    activity: window.map_or(crate::picker::Activity::Unknown, |pane| pane.activity),
                 }
             })
             .collect::<Vec<_>>();
-        let preview = crate::formation_copy::coordinator(
+        let preview = (copy.preview)(
             &intent.communication,
             &intent.name,
-            &intent.formation.coordinator.0,
+            &intent.formation.coordinator,
             &rows,
             false,
         );
@@ -530,91 +441,12 @@ fn review(
     };
     Some(modal.render(
         &modal::Text {
-            label: t,
-            plain,
-            wrap,
+            label: copy.label,
+            plain: copy.plain,
+            wrap: copy.wrap,
         },
         height,
         width,
         popup.review_scroll,
     ))
-}
-
-fn activity(value: Activity) -> notice::Activity {
-    match value {
-        Activity::Idle => notice::Activity::Idle,
-        Activity::Working => notice::Activity::Working,
-        Activity::Blocked => notice::Activity::Blocked,
-        Activity::Done => notice::Activity::Done,
-        Activity::Unknown => notice::Activity::Unknown,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocked_close_shows_unavailable_task_description_and_member_command() {
-        for (language, message) in [
-            (Language::English, "Task description unavailable"),
-            (Language::Japanese, "仕事の説明を表示できません"),
-        ] {
-            let catalog = super::super::product_catalog(language).unwrap();
-            let command = "azami team close 'run:demo'";
-            let modal = Modal::Close {
-                state: modal::Close::Review(modal::CloseReview {
-                    name: "demo",
-                    seats: 1,
-                    ready: false,
-                    open_members: 1,
-                    open_tasks: 1,
-                    tasks: vec![modal::OpenTask {
-                        role: "lead",
-                        summary: None,
-                        has_result: false,
-                    }],
-                    unresolved_input: None,
-                    seats_changed: false,
-                }),
-                command: Some(command.into()),
-            };
-            let (rows, controls) = modal.render(
-                &modal::Text {
-                    label: &|key| label(&catalog, key),
-                    plain,
-                    wrap,
-                },
-                20,
-                92,
-                0,
-            );
-            assert!(rows.iter().any(|row| row.contains(message)), "{rows:?}");
-            assert!(rows.iter().any(|row| row == command), "{rows:?}");
-            assert_eq!(controls, label(&catalog, "herdr-picker-close-refresh-help"));
-        }
-    }
-
-    #[test]
-    fn a_scrolled_close_review_keeps_the_team_name_visible() {
-        let mut popup = Popup::start(Err(crate::Failure::InvalidArguments));
-        let team = "release-team";
-        popup.closure = Some(Closure::Review(Box::new(
-            super::super::seats::ClosureReview {
-                status: azami_client::ReadRunStatusResponse {
-                    team_name: Some(team.into()),
-                    ..Default::default()
-                },
-                command: "close-fixture".into(),
-                seats_changed: false,
-            },
-        )));
-        let catalog = super::super::product_catalog(Language::English).unwrap();
-        let text = |key: &str| label(&catalog, key);
-        let (first, _) = review(&popup, &text, 6, 32).unwrap();
-        popup.review_scroll = usize::MAX;
-        let (last, _) = review(&popup, &text, 6, 32).unwrap();
-        assert_ne!(first[..6], last[..6]);
-        assert!(last[..6].iter().any(|row| row.contains(team)), "{last:?}");
-    }
 }

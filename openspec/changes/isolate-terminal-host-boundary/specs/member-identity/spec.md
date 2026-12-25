@@ -53,3 +53,17 @@ target and a display label as observations.
 - **THEN** the CLI reports an unavailable observation
 - **AND** the recorded seat keeps its existing address
 - **AND** the same invocation can use that seat after the correspondence is confirmed
+
+#### Scenario: A visible window has not started a conversation
+
+- **WHEN** an agent window appears without a verified conversation
+- **THEN** the terminal picker shows it with guidance to send the first message
+- **AND** the window and the target list report that it is waiting for a conversation
+- **AND** the seating operation refuses to reserve it
+- **AND** the open picker makes the same window selectable once the Worker publishes a verified conversation
+
+#### Scenario: A verified conversation changes after selection
+
+- **WHEN** the Worker publishes a different conversation or window before the reviewed seating commits
+- **THEN** the existing seating authority rejects the reviewed binding
+- **AND** the seating and its notices are left unrecorded

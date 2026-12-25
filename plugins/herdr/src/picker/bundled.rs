@@ -1,0 +1,264 @@
+use std::{future::Future, io, path::Path, sync::Arc};
+
+use super::{
+    Activity, PickerWindow,
+    panes::{Binding, Pane},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Formation {
+    pub roles: Vec<String>,
+    pub coordinator: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Placement {
+    pub role: String,
+    pub member: String,
+    pub binding: Binding,
+}
+
+#[derive(Debug)]
+pub struct Intent {
+    pub formation: Formation,
+    pub formation_toml: String,
+    pub name: String,
+    pub seats: Vec<Placement>,
+    pub communication: String,
+}
+
+#[derive(Default)]
+pub struct Settings {
+    pub endpoint: Option<String>,
+    pub endpoint_source: Option<String>,
+    pub language_source: Option<String>,
+}
+
+pub struct TeamRow {
+    pub team_id: String,
+    pub team_name: Option<String>,
+}
+
+pub struct Seat {
+    pub run_id: String,
+    pub member_id: String,
+    pub role: String,
+    pub team_name: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Status {
+    pub run_id: String,
+    pub team_name: Option<String>,
+    pub seated_roles: u64,
+    pub members: Option<Vec<Member>>,
+    pub vacant_role_ids: Vec<String>,
+    pub open_assignments: u64,
+    pub close_unresolved_input: Option<String>,
+    pub communication_tag: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Member {
+    pub member_id: String,
+    pub role_id: String,
+    pub is_coordinator: bool,
+    pub seat: Option<MemberPlace>,
+    pub activity: super::terminal::MemberActivity,
+    pub open_tasks: Vec<OpenTask>,
+}
+
+pub struct MemberPlace {
+    pub node_id: String,
+    pub pane_id: String,
+    pub node_display_name: Option<String>,
+}
+
+pub struct OpenTask {
+    pub summary: Option<String>,
+    pub has_result: bool,
+}
+
+pub struct ClosureResult {
+    pub closure_notices_reported: Option<bool>,
+    pub unconfirmed_notice_roles: Vec<String>,
+    pub notice_roles_without_window: Vec<String>,
+    pub notice_roles_over_capacity: Vec<String>,
+}
+
+pub enum CloseError {
+    Changed(String),
+    Refused(String),
+    Unknown(String),
+}
+
+pub struct ClosureReview<T> {
+    pub status: Status,
+    pub approved: bool,
+    pub seats_changed: bool,
+    pub token: T,
+}
+
+impl<T> ClosureReview<T> {
+    pub fn can_close(&self) -> bool {
+        !self.seats_changed && self.approved
+    }
+}
+
+pub struct Creation {
+    pub team_name: String,
+    pub run_id: String,
+    pub formation_notice_status: Option<String>,
+}
+
+pub enum Outcome<T> {
+    Created { result: Creation, lookup: T },
+    Unknown { run_id: String, lookup: T },
+}
+
+pub struct AdditionRow {
+    pub member: String,
+    pub role: String,
+    pub label: String,
+    pub activity: Activity,
+    pub binding: Binding,
+    pub row: usize,
+}
+
+pub struct WriteError {
+    pub review_again: bool,
+    pub title: Option<&'static str>,
+    pub message: Option<String>,
+    pub next_commands: Vec<String>,
+}
+
+pub struct Source<E> {
+    pub node: String,
+    pub pane: String,
+    pub session: String,
+    pub token: E,
+}
+
+impl<E> Source<E> {
+    pub fn is_source(&self, binding: &Binding) -> bool {
+        self.node == binding.node && self.pane == binding.pane && self.session == binding.session
+    }
+}
+
+pub struct Team<T> {
+    pub status: Status,
+    pub can_add: bool,
+    pub is_coordinator: bool,
+    pub token: T,
+}
+
+pub enum Update<E, T> {
+    Window(String),
+    Windows(Vec<PickerWindow>, bool),
+    Enrolled(Arc<Source<E>>),
+    Panes(Vec<Pane>),
+    Seats(Vec<Seat>),
+    Team(Box<Team<T>>),
+    Revision(String),
+    Finished(Option<&'static str>),
+}
+
+pub struct Target {
+    pub source: String,
+    pub adopted: String,
+    pub session: Option<String>,
+    pub window: Option<String>,
+}
+
+/// Executable-provided operations for this bundled popup only.
+pub trait Backend: Send + Sync + 'static {
+    type Enrolled: Send + Sync + 'static;
+    type Team: Send + Sync + 'static;
+    type Addition;
+    type Closure;
+    type Lookup;
+
+    fn settings(&self) -> Option<Settings>;
+    fn node_registered(&self) -> Result<(), &'static str>;
+    fn parse(source: &str) -> io::Result<Formation>;
+    fn standard_formation(name: &str) -> Option<String>;
+    fn valid_name(name: &str) -> bool;
+    fn communication(&self, directory: Option<&Path>) -> String;
+    fn resolve(&self) -> impl Future<Output = Result<Vec<Target>, &'static str>>;
+    fn read(
+        &self,
+        source: String,
+        window: String,
+        team_index: usize,
+        deadline: tokio::time::Instant,
+        updates: &tokio::sync::mpsc::UnboundedSender<Update<Self::Enrolled, Self::Team>>,
+    ) -> impl Future<Output = Option<&'static str>>;
+    fn page(
+        &self,
+        source: &str,
+        window: &str,
+        page: String,
+    ) -> impl Future<Output = Result<(Vec<TeamRow>, String), &'static str>>;
+    fn detail(
+        &self,
+        source: &str,
+        window: &str,
+        team: &str,
+    ) -> impl Future<Output = Result<Status, &'static str>>;
+    fn set_revision(team: &mut Self::Team, revision: String);
+    fn addition(
+        &self,
+        team: &Self::Team,
+        rows: &mut [AdditionRow],
+        new_roles: bool,
+    ) -> Option<Self::Addition>;
+    fn confirm(
+        &self,
+        team: &Self::Team,
+        addition: &Self::Addition,
+        attempted: bool,
+    ) -> impl Future<Output = Result<Option<String>, WriteError>>;
+    fn review_closure(
+        &self,
+        team: &Self::Team,
+        enrolled: &Self::Enrolled,
+    ) -> impl Future<Output = Option<ClosureReview<Self::Closure>>>;
+    fn close(
+        &self,
+        team: &Self::Team,
+        review: &Self::Closure,
+    ) -> impl Future<Output = Result<ClosureResult, CloseError>>;
+    fn close_command(&self, team: &Self::Team) -> String;
+    fn create(
+        &self,
+        enrolled: &Self::Enrolled,
+        intent: Intent,
+    ) -> impl Future<Output = Result<Outcome<Self::Lookup>, &'static str>>;
+    fn lookup(
+        &self,
+        enrolled: &Self::Enrolled,
+        pending: &Self::Lookup,
+    ) -> impl Future<Output = Option<Creation>>;
+}
+
+pub struct PreviewSeat<'a> {
+    pub member: &'a str,
+    pub role: &'a str,
+    pub window: Option<&'a str>,
+    pub activity: Activity,
+}
+
+pub type Preview<'a> = dyn Fn(&str, &str, &str, &[PreviewSeat<'_>], bool) -> Option<String> + 'a;
+pub struct Copy<'a> {
+    pub label: &'a dyn Fn(&str) -> String,
+    pub count: &'a dyn Fn(&str, usize, usize) -> String,
+    pub more: &'a dyn Fn(usize) -> String,
+    pub language: &'static str,
+    pub colors: u16,
+    pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,
+    pub clip: fn(&str, u16) -> String,
+    pub plain: fn(&str) -> String,
+    pub wrap: fn(&str, u16) -> Vec<String>,
+    pub preview: &'a Preview<'a>,
+    pub member_label: fn(&str) -> String,
+}

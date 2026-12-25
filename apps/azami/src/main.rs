@@ -9,11 +9,6 @@ mod composition;
 mod formation_copy;
 #[cfg(any(unix, windows))]
 mod formation_entry;
-#[cfg(all(
-    feature = "bundled-herdr",
-    any(target_os = "macos", target_os = "linux")
-))]
-mod herdr_picker;
 mod open_wait_checkpoint;
 #[cfg(unix)]
 mod private_state;
@@ -2192,13 +2187,14 @@ async fn write_target_contexts(
     write_pane_contexts(node, &mut bytes, true, language).await?;
     let inventory = serde_json::from_slice(&bytes)
         .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
-    write_eligible_target_inventory(inventory, output, json)
+    write_target_inventory(inventory, output, json, language)
 }
 
-fn write_eligible_target_inventory(
+fn write_target_inventory(
     mut inventory: serde_json::Value,
     output: &mut dyn io::Write,
     json: bool,
+    language: Language,
 ) -> Result<(), Failure> {
     let result = &mut inventory["result"];
     if let Some(contexts) = result
@@ -2206,10 +2202,10 @@ fn write_eligible_target_inventory(
         .and_then(serde_json::Value::as_array_mut)
     {
         for context in contexts {
-            relabel_target_inventory(&mut context["result"], output, json)?;
+            relabel_target_inventory(&mut context["result"], output, json, language)?;
         }
     } else {
-        relabel_target_inventory(result, output, json)?;
+        relabel_target_inventory(result, output, json, language)?;
     }
     if json {
         serde_json::to_writer(output, &inventory)
@@ -2222,6 +2218,7 @@ fn relabel_target_inventory(
     result: &mut serde_json::Value,
     output: &mut dyn io::Write,
     json: bool,
+    language: Language,
 ) -> Result<(), Failure> {
     let mut panes = result["panes"].take();
     result
@@ -2231,12 +2228,10 @@ fn relabel_target_inventory(
     let targets = panes.as_array_mut().ok_or(Failure::InvalidArguments)?;
     targets.retain(|pane| {
         pane["freshness"] == "current"
-            && (pane["seating"]["status"] == "ready"
-                // The Server can issue a seating revision for a verified
-                // empty window, before any conversation is running in it.
-                || pane["binding_revision"]
-                    .as_str()
-                    .is_some_and(|revision| !revision.is_empty()))
+            && matches!(
+                pane["seating"]["status"].as_str(),
+                Some("ready" | "identity_pending")
+            )
     });
     for pane in targets {
         let id = pane["pane_id"].take();
@@ -2244,12 +2239,26 @@ fn relabel_target_inventory(
             .ok_or(Failure::InvalidArguments)?
             .remove("pane_id");
         if !json {
-            write_target_line(
-                output,
-                id.as_str().unwrap_or_default(),
-                pane["label"].as_str(),
-                false,
-            )?;
+            let id = id.as_str().unwrap_or_default();
+            if pane["seating"]["status"] == "identity_pending" {
+                let status = azami_cli::product_catalog(language)
+                    .ok()
+                    .and_then(|catalog| {
+                        catalog
+                            .render("cli-pane-waiting-for-conversation", &[])
+                            .ok()
+                    })
+                    .unwrap_or_else(|| "Waiting for conversation".into());
+                writeln!(
+                    output,
+                    "{}\t{}\t{status}",
+                    id.escape_debug(),
+                    pane["label"].as_str().unwrap_or_default().escape_debug(),
+                )
+                .map_err(Failure::OutputFailed)?;
+            } else {
+                write_target_line(output, id, pane["label"].as_str(), false)?;
+            }
         }
         pane["target_id"] = id;
     }
@@ -2275,17 +2284,18 @@ fn write_target_line(
 
 #[cfg(test)]
 #[test]
-fn target_inventory_filters_ineligible_operator_and_member_panes() {
+fn target_inventory_lists_waiting_and_ready_operator_and_member_panes() {
     use serde_json::json;
 
     let operator = json!({"actor":{"mode":"operator"},"result":{"panes":[
         {"pane_id":"eligible","label":"ready window","freshness":"current","binding_revision":"revision","seating":{"status":"ready"}},
-        {"pane_id":"empty","freshness":"current","binding_revision":"empty-window-revision","seating":{"status":"unknown"}},
+        {"pane_id":"empty","freshness":"current","binding_revision":null,"seating":{"status":"identity_pending"}},
         {"pane_id":"expired","freshness":"stale","binding_revision":null,"seating":{"status":"stale"}},
         {"pane_id":"no-revision","freshness":"current","binding_revision":null,"seating":{"status":"unknown"}}
     ]}});
     let member = json!({"result":{"contexts":[{"actor":{"mode":"member"},"result":{"panes":[
         {"pane_id":"eligible","label":"ready window","freshness":"current","eligible":true,"seating":{"status":"ready"}},
+        {"pane_id":"empty","label":"cold window","freshness":"current","eligible":false,"seating":{"status":"identity_pending"}},
         {"pane_id":"expired","freshness":"stale","eligible":false,"seating":{"status":"stale"}},
         {"pane_id":"occupied","freshness":"current","eligible":false,"seating":{"status":"unknown"}}
     ]}}]}});
@@ -2294,20 +2304,20 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
             operator,
             "/result/targets",
             &["eligible", "empty"][..],
-            "eligible\tready window\nempty\n",
+            "eligible\tready window\nempty\t\tWaiting for conversation\n",
         ),
         (
             member,
             "/result/contexts/0/result/targets",
-            &["eligible"][..],
-            "eligible\tready window\n",
+            &["eligible", "empty"][..],
+            "eligible\tready window\nempty\tcold window\tWaiting for conversation\n",
         ),
     ] {
         let mut output = Vec::new();
-        write_eligible_target_inventory(input.clone(), &mut output, false).unwrap();
+        write_target_inventory(input.clone(), &mut output, false, Language::English).unwrap();
         assert_eq!(output, expected_output.as_bytes());
         output.clear();
-        write_eligible_target_inventory(input, &mut output, true).unwrap();
+        write_target_inventory(input, &mut output, true, Language::English).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
         let targets = value.pointer(path).unwrap().as_array().unwrap();
         assert_eq!(

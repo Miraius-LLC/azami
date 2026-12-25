@@ -49,7 +49,9 @@ done
 
 Follow any Codex hook trust prompts. Give the lead one short turn, such as
 “Reply ready”, so Herdr can report the conversation that authorizes Team
-creation. The reviewer can stay at its first prompt.
+creation. Give the reviewer a short turn as well. If Picker shows
+**Waiting for conversation**, send the first message in that window and
+return to the open Picker once the row is selectable.
 
 <a id="start-a-formation-run"></a>
 

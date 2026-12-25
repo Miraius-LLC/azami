@@ -1,0 +1,773 @@
+//! Executable binding for the bundled seating popup.
+
+mod create;
+mod seats;
+
+use std::{
+    io::{self, IsTerminal as _},
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+use azami_cli::{Failure, Language};
+use azami_client::{
+    Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+};
+use azami_config::PublicValue;
+use azami_formation::{FormationDefinition, TeamName};
+use azami_i18n::MessageValue;
+use azami_plugin_herdr::picker::{
+    self, Activity, PickerAgent,
+    bundled::*,
+    controls::Place,
+    panes::{Binding, Pane},
+    reads,
+    terminal::{MemberActivity, PaneState},
+};
+use azami_worker::target_resolution::Target as Resolved;
+use tokio::{
+    sync::mpsc,
+    time::{Instant, timeout_at},
+};
+
+use crate::{
+    brand_logo::{Background, Layout, Logo, Style, Surface},
+    terminal_screen::{Screen, clip, plain, wrap},
+};
+use create::Enrolled;
+
+const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
+
+struct PopupBackend {
+    language: Language,
+    source: OnceLock<Resolved>,
+    client: OnceLock<Result<Client, &'static str>>,
+}
+
+impl PopupBackend {
+    async fn source(
+        &self,
+        source: &str,
+        window: &str,
+        deadline: Instant,
+    ) -> Result<Resolved, &'static str> {
+        let target = timeout_at(deadline, super::adapter_targets(vec![source.to_owned()]))
+            .await
+            .map_err(|_| READ_TIMEOUT)?
+            .map_err(|_| reads::SOURCE_OBSERVATION)?
+            .into_iter()
+            .find(|target| {
+                target.source == source
+                    && target.source_window.as_deref() == Some(window)
+                    && target.session.is_some()
+            })
+            .ok_or(reads::SOURCE_OBSERVATION)?;
+        let original = self.source.get_or_init(|| target.clone());
+        if original != &target {
+            return Err(reads::SOURCE_OBSERVATION);
+        }
+        Ok(target)
+    }
+
+    fn client(&self) -> Result<&Client, &'static str> {
+        self.client
+            .get_or_init(|| {
+                (|| {
+                    let configuration = crate::LocalWorkerConfiguration::load()?;
+                    let settings = configuration.resolve()?;
+                    let origin = settings
+                        .server_url
+                        .as_ref()
+                        .ok_or(Failure::MissingFormationServerOrigin)?;
+                    crate::enrolled_worker_client(
+                        origin.value.as_str(),
+                        settings.unary_deadline_ms.value.get(),
+                    )
+                })()
+                .map_err(|error| node_setup_message(error, public_settings().is_ok()))
+            })
+            .as_ref()
+            .map_err(|error| *error)
+    }
+
+    async fn view(
+        &self,
+        source: &str,
+        window: &str,
+        mut request: ReadPickerViewRequest,
+    ) -> Result<ReadPickerViewResponse, &'static str> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let client = self.client()?;
+        let target = self.source(source, window, deadline).await?;
+        let adopted = target.session.as_deref().ok_or(reads::SOURCE_OBSERVATION)?;
+        request.worker_create = Some(
+            azami_cli::enrolled_create_source((&target.target, adopted), &())
+                .map_err(|_| "herdr-picker-create-connect")?,
+        )
+        .into();
+        timeout_at(deadline, client.read_picker_view(request))
+            .await
+            .map_err(|_| READ_TIMEOUT)?
+            .map_err(|error| read_error(&error))
+    }
+}
+
+impl Backend for PopupBackend {
+    type Enrolled = Enrolled;
+    type Team = seats::Team;
+    type Addition = seats::Addition;
+    type Closure = seats::ClosureReview;
+    type Lookup = create::Unconfirmed;
+
+    fn settings(&self) -> Option<Settings> {
+        public_settings().ok()
+    }
+    fn node_registered(&self) -> Result<(), &'static str> {
+        self.client().map(|_| ())
+    }
+    fn parse(source: &str) -> io::Result<Formation> {
+        let definition = FormationDefinition::from_toml(source)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(Formation {
+            coordinator: definition.coordinator.0,
+            roles: definition.roles.into_iter().map(|role| role.id.0).collect(),
+        })
+    }
+    fn standard_formation(name: &str) -> Option<String> {
+        Some(azami_cli::default_team_formation(
+            &TeamName::parse(name).ok()?,
+        ))
+    }
+    fn valid_name(name: &str) -> bool {
+        TeamName::parse(name).is_ok()
+    }
+    fn communication(&self, directory: Option<&Path>) -> String {
+        azami_cli::formation_communication_tag(directory, self.language)
+    }
+    async fn resolve(&self) -> Result<Vec<Target>, &'static str> {
+        super::adapter_targets(Vec::new())
+            .await
+            .map_err(|_| reads::SOURCE_OBSERVATION)
+            .map(|targets| {
+                targets
+                    .into_iter()
+                    .map(|target| Target {
+                        source: target.source,
+                        adopted: target.target,
+                        session: target.session,
+                        window: target.source_window,
+                    })
+                    .collect()
+            })
+    }
+    async fn read(
+        &self,
+        source: String,
+        window: String,
+        team_index: usize,
+        deadline: Instant,
+        send: &mpsc::UnboundedSender<Update<Enrolled, seats::Team>>,
+    ) -> Option<&'static str> {
+        let target = match self.source(&source, &window, deadline).await {
+            Ok(target) => target,
+            Err(error) => return Some(error),
+        };
+        let Ok(configuration) =
+            crate::MemberConfiguration::for_pane(azami_plugin::TargetId(target.target.clone()))
+        else {
+            return Some("herdr-picker-create-connect");
+        };
+        let Ok(settings) = configuration.resolve() else {
+            return Some("herdr-picker-create-connect");
+        };
+        load_server(target, &settings, team_index, deadline, send).await
+    }
+    async fn page(
+        &self,
+        source: &str,
+        window: &str,
+        page_token: String,
+    ) -> Result<(Vec<TeamRow>, String), &'static str> {
+        let response = self
+            .view(
+                source,
+                window,
+                ReadPickerViewRequest {
+                    enrolled_team_directory: Some(ListActiveTeamsRequest {
+                        page_token,
+                        ..Default::default()
+                    })
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .enrolled_team_directory
+            .into_option()
+            .ok_or("herdr-picker-incompatible")?;
+        Ok((
+            response
+                .teams
+                .into_iter()
+                .map(|row| TeamRow {
+                    team_id: row.team_id,
+                    team_name: row.team_name,
+                })
+                .collect(),
+            response.next_page_token,
+        ))
+    }
+
+    async fn detail(&self, source: &str, window: &str, team: &str) -> Result<Status, &'static str> {
+        let detail = self
+            .view(
+                source,
+                window,
+                ReadPickerViewRequest {
+                    enrolled_team_status: Some(ReadRunStatusRequest {
+                        run_id: team.into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .enrolled_team_status
+            .into_option()
+            .ok_or("herdr-picker-incompatible")?;
+        let mut members = Vec::new();
+        let mut vacant_role_ids = Vec::new();
+        for role in detail.roles {
+            if let Some(member_id) = role.member_id {
+                members.push(Member {
+                    member_id,
+                    role_id: role.role_id,
+                    is_coordinator: role.coordinator,
+                    ..Member::default()
+                });
+            } else {
+                vacant_role_ids.push(role.role_id);
+            }
+        }
+        Ok(Status {
+            run_id: detail.team_id,
+            team_name: Some(detail.team_name),
+            seated_roles: members.len() as u64,
+            members: Some(members),
+            vacant_role_ids,
+            ..Status::default()
+        })
+    }
+
+    fn set_revision(team: &mut seats::Team, revision: String) {
+        team.set_revision(revision);
+    }
+    fn addition(
+        &self,
+        team: &seats::Team,
+        rows: &mut [AdditionRow],
+        new_roles: bool,
+    ) -> Option<seats::Addition> {
+        team.review(rows, new_roles, self.language)
+    }
+
+    async fn confirm(
+        &self,
+        team: &seats::Team,
+        addition: &seats::Addition,
+        attempted: bool,
+    ) -> Result<Option<String>, WriteError> {
+        use azami_client::ClientError;
+        let (actor, _) = team.source();
+        let map_error = |title, failure: Failure| WriteError {
+            review_again: title == Some("herdr-picker-add-changed"),
+            title,
+            message: matches!(failure, Failure::SeatingWindowOccupied { .. })
+                .then(|| failure.terminal_report(self.language).message),
+            next_commands: failure
+                .report()
+                .next_commands
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        if attempted
+            && team
+                .recorded(addition)
+                .await
+                .map_err(|error| map_error(Some("herdr-picker-add-unknown"), error))?
+        {
+            return Ok(None);
+        }
+        team.confirm(addition).await.map_err(|error| match error {
+            Failure::MemberConnection(error) => {
+                let title = match error {
+                    ClientError::OutcomeUnknown
+                    | ClientError::DeadlineExceeded
+                    | ClientError::Unavailable
+                    | ClientError::ServerErrorUnknown => "herdr-picker-add-unknown",
+                    _ if matches!(
+                        error.code(),
+                        "target_session_ineligible"
+                            | "seating_plan_stale"
+                            | "target_selection_changed"
+                            | "target_observation_stale"
+                            | "target_seat_unavailable"
+                            | "seat_binding_changed"
+                            | "seat_identity_pending"
+                    ) =>
+                    {
+                        "herdr-picker-add-changed"
+                    }
+                    _ => create::refusal(error),
+                };
+                map_error(Some(title), addition.recovery(actor).failure(error))
+            }
+            error @ Failure::SeatingWindowOccupied { .. } => map_error(None, error),
+            error => map_error(Some("herdr-picker-source-unavailable"), error),
+        })
+    }
+
+    async fn review_closure(
+        &self,
+        team: &seats::Team,
+        enrolled: &Enrolled,
+    ) -> Option<ClosureReview<seats::ClosureReview>> {
+        let token = team.review_closure(enrolled).await?;
+        Some(ClosureReview {
+            status: status(&token.status),
+            approved: token.can_close(),
+            seats_changed: false,
+            token,
+        })
+    }
+
+    async fn close(
+        &self,
+        team: &seats::Team,
+        review: &seats::ClosureReview,
+    ) -> Result<ClosureResult, CloseError> {
+        use azami_cli::quote_shell_word as quote;
+        let result = team.close(review, self.language).await.map_err(|error| {
+            let failure = error.terminal_report(self.language);
+            match failure.code {
+                "client_outcome_unknown" => CloseError::Unknown(format!(
+                    "azami team close {} --command-id={}",
+                    quote(&review.status.run_id),
+                    quote(&review.command)
+                )),
+                "closure_seats_changed" => CloseError::Changed(failure.message),
+                _ => CloseError::Refused(failure.message),
+            }
+        })?;
+        Ok(ClosureResult {
+            closure_notices_reported: result.closure_notices_reported,
+            unconfirmed_notice_roles: result.unconfirmed_notice_roles,
+            notice_roles_without_window: result.notice_roles_without_window,
+            notice_roles_over_capacity: result.notice_roles_over_capacity,
+        })
+    }
+
+    fn close_command(&self, team: &seats::Team) -> String {
+        format!(
+            "azami team close {}",
+            azami_cli::quote_shell_word(&team.source().0.run)
+        )
+    }
+
+    async fn create(
+        &self,
+        enrolled: &Enrolled,
+        intent: Intent,
+    ) -> Result<Outcome<create::Unconfirmed>, &'static str> {
+        match enrolled.confirm(intent).await.map_err(create::refusal)? {
+            create::Outcome::Created { result, lookup } => Ok(Outcome::Created {
+                result: creation(result),
+                lookup,
+            }),
+            create::Outcome::Unknown(lookup) => Ok(Outcome::Unknown {
+                run_id: azami_client::start_run_id(&lookup.command),
+                lookup,
+            }),
+        }
+    }
+
+    async fn lookup(&self, enrolled: &Enrolled, pending: &create::Unconfirmed) -> Option<Creation> {
+        enrolled.lookup(pending).await.map(creation)
+    }
+}
+
+fn creation(result: azami_client::StartRunResponse) -> Creation {
+    Creation {
+        team_name: result.team_name,
+        run_id: result.run_id,
+        formation_notice_status: result.formation_notice_status,
+    }
+}
+
+fn status(value: &ReadRunStatusResponse) -> Status {
+    Status {
+        run_id: value.run_id.clone(),
+        team_name: value.team_name.clone(),
+        seated_roles: value.seated_roles,
+        vacant_role_ids: value.vacant_role_ids.clone(),
+        open_assignments: value.open_assignments,
+        close_unresolved_input: value.close_unresolved_input.clone(),
+        communication_tag: value.communication_tag.clone(),
+        members: value.member_overview.as_option().map(|overview| {
+            overview
+                .members
+                .iter()
+                .map(|member| Member {
+                    member_id: member.member_id.clone(),
+                    role_id: member.role_id.clone(),
+                    is_coordinator: member.is_coordinator == Some(true),
+                    seat: member.seat.as_option().map(|seat| MemberPlace {
+                        node_id: seat.node_id.clone(),
+                        pane_id: seat.pane_id.clone(),
+                        node_display_name: seat.node_display_name.clone(),
+                    }),
+                    activity: match member.observation.as_option() {
+                        Some(observation) if observation.continuity == "stale" => {
+                            MemberActivity::Stale
+                        }
+                        Some(observation) if observation.available => MemberActivity::Available(
+                            Activity::observed(observation.activity.as_deref()),
+                        ),
+                        _ => MemberActivity::Unavailable,
+                    },
+                    open_tasks: member
+                        .open_tasks
+                        .iter()
+                        .map(|task| OpenTask {
+                            summary: task.summary.clone(),
+                            has_result: task.has_result,
+                        })
+                        .collect(),
+                })
+                .collect()
+        }),
+    }
+}
+fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
+    view.panes
+        .into_iter()
+        .filter_map(|entry| {
+            let pane = entry.pane.as_option()?;
+            let usable_revision = entry.binding_revision.filter(|revision| {
+                entry.freshness == ObservationFreshness::Current && !revision.is_empty()
+            });
+            let binding = match (pane.session.as_option(), usable_revision) {
+                (Some(session), Some(revision)) if !session.session_id.is_empty() => {
+                    Some(Binding {
+                        node: entry.node_id.clone(),
+                        pane: pane.pane_id.clone(),
+                        session: session.session_id.clone(),
+                        revision,
+                    })
+                }
+                _ => None,
+            };
+            let state = if binding.is_some() {
+                PaneState::Ready
+            } else if entry.freshness == ObservationFreshness::Stale {
+                PaneState::Stale
+            } else if entry.freshness == ObservationFreshness::Current
+                && (entry
+                    .seating_issue
+                    .as_option()
+                    .is_some_and(|issue| issue.reason == SeatingIssueReason::IdentityPending))
+            {
+                PaneState::Pending
+            } else {
+                PaneState::Unavailable
+            };
+            Some(Pane {
+                node: entry.node_id,
+                id: pane.pane_id.clone(),
+                label: pane.label.clone().unwrap_or_default(),
+                state,
+                binding,
+                activity: if entry.freshness == ObservationFreshness::Current {
+                    Activity::observed(
+                        pane.session
+                            .as_option()
+                            .and_then(|session| session.activity.as_deref()),
+                    )
+                } else {
+                    Activity::Unknown
+                },
+                agent: pane.session.as_option().and_then(|session| {
+                    match session.agent_runtime_id.as_deref() {
+                        Some("claude-code") => Some(PickerAgent::Claude),
+                        Some("codex") => Some(PickerAgent::Codex),
+                        _ => None,
+                    }
+                }),
+                group: None,
+                place: Place::Nearby,
+                source: false,
+            })
+        })
+        .collect()
+}
+
+fn public_settings() -> Result<Settings, Failure> {
+    let configuration = crate::LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
+    let public = settings.explain();
+    let source = |key| {
+        public.settings.get(key).map(|setting| {
+            let source = &setting.source;
+            source
+                .path
+                .as_deref()
+                .or(source.identifier.as_deref())
+                .unwrap_or(source.kind.as_str())
+                .to_owned()
+        })
+    };
+    let endpoint = public
+        .settings
+        .get("server_url")
+        .and_then(|setting| match &setting.value {
+            PublicValue::Text(value) => Some(value.to_string()),
+            _ => None,
+        });
+    Ok(Settings {
+        endpoint,
+        endpoint_source: source("server_url"),
+        language_source: source("lang"),
+    })
+}
+
+fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {
+    match error {
+        Failure::MissingFormationServerOrigin => "herdr-picker-endpoint-help",
+        Failure::WorkerEnrollmentMissing => "herdr-picker-node-missing",
+        Failure::WorkerCredentialStore => "herdr-picker-node-unreadable",
+        Failure::InvalidConfiguration { .. } if settings_readable => "herdr-picker-node-unreadable",
+        Failure::MemberConnection(_) => "herdr-picker-node-endpoint",
+        _ => "herdr-picker-settings-error",
+    }
+}
+
+fn picker_connection_error(error: &Failure) -> &'static str {
+    match error {
+        Failure::MemberConnection(azami_client::ClientError::DeadlineExceeded)
+        | Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
+        _ => "herdr-picker-create-connect",
+    }
+}
+
+fn read_error(error: &azami_client::ClientError) -> &'static str {
+    use azami_client::ClientError;
+    match error {
+        ClientError::DeadlineExceeded => READ_TIMEOUT,
+        ClientError::ProtocolIncompatible => "herdr-picker-incompatible",
+        ClientError::AuthenticationFailed
+        | ClientError::RemoteAuthenticationRejected
+        | ClientError::MemberCredentialRejected => "herdr-picker-denied",
+        ClientError::RunRejected(_) if error.exit_code() == 6 => "herdr-picker-denied",
+        _ => "herdr-picker-read-error",
+    }
+}
+
+async fn load_server(
+    target: Resolved,
+    settings: &azami_config::ResolvedSettings<'_>,
+    team_index: usize,
+    deadline: Instant,
+    send: &mpsc::UnboundedSender<Update<Enrolled, seats::Team>>,
+) -> Option<&'static str> {
+    let Some(session) = target.session.clone().map(azami_plugin::SessionId) else {
+        return Some(reads::SOURCE_OBSERVATION);
+    };
+    let source = target.target.clone();
+    let host = super::ResolvedAdapterMember::new(target);
+    let enrolled = match Enrolled::new(source, &session, host, settings) {
+        Ok(enrolled) => enrolled,
+        Err(error) => return Some(picker_connection_error(&error)),
+    };
+    let panes = async {
+        let inspected = match timeout_at(deadline, enrolled.clone().inspect()).await {
+            Ok(Ok(inspected)) => inspected,
+            Ok(Err(error)) => return Err(picker_connection_error(&error)),
+            Err(_) => return Err(READ_TIMEOUT),
+        };
+        match timeout_at(deadline, enrolled.panes()).await {
+            Ok(Ok(view)) => {
+                let panes = observations(view);
+                let vacant_source = panes
+                    .iter()
+                    .filter_map(|pane| pane.binding.as_ref())
+                    .any(|binding| inspected.is_source(binding));
+                let _ = send.send(Update::Enrolled(Arc::new(Source {
+                    node: inspected.node().to_owned(),
+                    pane: inspected.pane().to_owned(),
+                    session: session.0.clone(),
+                    token: inspected,
+                })));
+                let _ = send.send(Update::Panes(panes));
+                Ok(vacant_source)
+            }
+            Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => Err(READ_TIMEOUT),
+            Ok(Err(azami_client::ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::ObservationMissing
+                | azami_client::MemberBindingFailure::ObservationUnavailable(_),
+            ))) => Err(reads::SOURCE_OBSERVATION),
+            Ok(Err(error)) => Err(create::refusal(error)),
+        }
+    };
+    let team = async {
+        let Some(origin) = enrolled.member_binding(settings) else {
+            return Err("herdr-picker-create-connect");
+        };
+        match timeout_at(deadline, enrolled.statuses(&origin, deadline)).await {
+            Err(_) => Err(READ_TIMEOUT),
+
+            Ok(Ok(statuses)) => {
+                let (seats, team) = seats::Team::from_statuses(statuses, &origin, team_index);
+                let _ = send.send(Update::Seats(
+                    seats
+                        .into_iter()
+                        .map(|seat| Seat {
+                            run_id: seat.run_id,
+                            member_id: seat.member_id,
+                            role: seat.role,
+                            team_name: seat.team_name,
+                        })
+                        .collect(),
+                ));
+                let Some(team) = team else {
+                    return Ok(());
+                };
+                let needs_revision = team.needs_revision();
+                let (actor, origin) = team.source();
+                let actor = actor.clone();
+                let origin = origin.clone();
+                let _ = send.send(Update::Team(Box::new(Team {
+                    status: status(&team.status),
+                    can_add: team.can_add(),
+                    is_coordinator: team.is_coordinator(),
+                    token: team,
+                })));
+                if needs_revision
+                    && let Some(revision) =
+                        seats::Team::read_revision(&enrolled, settings, &actor, &origin, deadline)
+                            .await?
+                {
+                    let _ = send.send(Update::Revision(revision));
+                }
+                Ok(())
+            }
+            Ok(Err(error))
+                if matches!(
+                    &error,
+                    Failure::MemberConnection(error) if error.code() == "member_pane_unseated"
+                ) =>
+            {
+                Err("herdr-picker-source-unavailable")
+            }
+            Ok(Err(error)) => Err(picker_connection_error(&error)),
+        }
+    };
+    reads::finish_pane_read(panes, team, READ_TIMEOUT).await
+}
+
+pub(in crate::composition) async fn run(language: Language, json: bool) -> Result<(), Failure> {
+    use azami_message::formation as notice;
+    if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(Failure::InvalidArguments);
+    }
+    crate::capture_config_environment(|xdg, home| {
+        let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref())
+            .map_err(|_| Failure::InvalidArguments)?;
+        if super::approved_terminal(&local, home.as_deref(), xdg.as_deref()).is_none() {
+            return Err(Failure::PluginUnavailable { id: "herdr".into() });
+        }
+        Ok(())
+    })?;
+    let host = super::active_terminal_endpoint().and_then(|endpoint| picker::host(endpoint).ok());
+    let catalog = azami_cli::product_catalog(language)
+        .and_then(|catalog| catalog.with_source(picker::catalog_source(language.tag())))
+        .map_err(|_| Failure::InvalidArguments)?;
+    let mut screen = Screen::open(io::stdout()).map_err(Failure::OutputFailed)?;
+    let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
+    let logo = Logo::new(Layout::Horizontal, Surface::Picker);
+    picker::run(
+        screen.output(),
+        PopupBackend {
+            language,
+            source: OnceLock::new(),
+            client: OnceLock::new(),
+        },
+        host,
+        &Copy {
+            label: &|key| catalog.render(key, &[]).unwrap_or_else(|_| key.to_owned()),
+            count: &|key, number, shown| {
+                catalog
+                    .render(
+                        key,
+                        &[
+                            ("n", MessageValue::Text(&number.to_string())),
+                            ("shown", MessageValue::Text(&shown.to_string())),
+                        ],
+                    )
+                    .unwrap_or_default()
+            },
+            more: &|number| {
+                catalog
+                    .render(
+                        "herdr-picker-seats-more",
+                        &[(
+                            "n",
+                            MessageValue::Number(f64::from(
+                                u32::try_from(number).unwrap_or(u32::MAX),
+                            )),
+                        )],
+                    )
+                    .unwrap_or_default()
+            },
+            language: match language {
+                Language::English => "herdr-picker-language-en",
+                Language::Japanese => "herdr-picker-language-ja",
+            },
+            colors: style.color_count(),
+            logo: &|width, height| logo.render(width, height, style),
+            clip,
+            plain,
+            wrap,
+            member_label: notice::member_label,
+            preview: &|tag, team, lead, rows, addition| {
+                let seats = rows
+                    .iter()
+                    .map(|row| notice::Seat {
+                        member: row.member,
+                        role: row.role,
+                        window: row.window,
+                        activity: match row.activity {
+                            Activity::Idle => notice::Activity::Idle,
+                            Activity::Working => notice::Activity::Working,
+                            Activity::Blocked => notice::Activity::Blocked,
+                            Activity::Done => notice::Activity::Done,
+                            Activity::Unknown => notice::Activity::Unknown,
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                crate::formation_copy::coordinator(
+                    notice::language(Some(tag).filter(|tag| !tag.is_empty()), language.tag()),
+                    team,
+                    lead,
+                    &seats,
+                    addition,
+                )
+            },
+        },
+    )
+    .await
+    .map_err(Failure::OutputFailed)
+}

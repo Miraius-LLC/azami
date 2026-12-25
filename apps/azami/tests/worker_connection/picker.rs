@@ -27,7 +27,7 @@ pub(super) enum Scenario {
     ShortReview,
     ReadGuards,
     LegacyLanguage,
-    PendingLanguage,
+    PendingConversation,
     Disband(Disband),
 }
 
@@ -424,6 +424,7 @@ async fn verify_notice_capacity(
     worker: &ConnectedWorker,
     team: &str,
     deliveries: &mut DeliverySubscription,
+    observation_sequence: u64,
 ) {
     use azami_formation::{MemberId, RunId};
     use azami_storage::test_fixtures::{
@@ -440,7 +441,7 @@ async fn verify_notice_capacity(
     // the current observation. Fixture notices stay pending without being offered.
     worker
         .report_observations(
-            3,
+            observation_sequence,
             WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
                 panes: vec![ObservedPane {
                     pane_id: "lead-pane".into(),
@@ -503,7 +504,11 @@ pub(super) async fn exercise(
     language: &str,
     worker: &ConnectedWorker,
     proxy: Option<&super::response_loss::Proxy>,
-    (change_window, change_addition_window): (impl AsyncFnOnce(), impl Fn(bool)),
+    (change_window, mut change_addition_window, next_observation): (
+        impl AsyncFnOnce(),
+        impl AsyncFnMut(bool),
+        impl FnOnce() -> u64,
+    ),
 ) {
     let ja = language == "ja";
     let mut popup = Popup::open(fixture, socket, language);
@@ -732,7 +737,7 @@ pub(super) async fn exercise(
             review.contains("チーム「demo」に席を追加しました"),
             "{review}"
         );
-        change_addition_window(true);
+        change_addition_window(true).await;
         seated.press(b"c");
         tokio::task::block_in_place(|| {
             seated.frame("A selected window or the seating plan changed.")
@@ -740,7 +745,7 @@ pub(super) async fn exercise(
         let after_refusal = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(after_refusal.seated_roles, 2);
         assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
-        change_addition_window(false);
+        change_addition_window(false).await;
         seated.press(b"r");
         tokio::task::block_in_place(|| seated.ready_pane("test desk"));
         seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
@@ -776,7 +781,7 @@ pub(super) async fn exercise(
             collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
         let committed = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(committed.seated_roles, 4);
-        change_addition_window(true);
+        change_addition_window(true).await;
         let lookup = proxy
             .unwrap()
             .hold_next("POST /azami.v1.WorkerService/PrepareFormationEntry ".into());
@@ -796,7 +801,7 @@ pub(super) async fn exercise(
         let reconciled = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(reconciled.seated_roles, committed.seated_roles);
         assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
-        change_addition_window(false);
+        change_addition_window(false).await;
         let delta = added_seats.remove("lead-pane").unwrap();
         for (pane, role) in [("docs-pane", "docs"), ("test-pane", "test")] {
             assert_welcome(
@@ -906,7 +911,15 @@ pub(super) async fn exercise(
         );
         let status = coordinator_status(fixture, team).await;
         assert_eq!(status.seated_roles, 6);
-        verify_notice_capacity(fixture, socket, worker, team, &mut deliveries).await;
+        verify_notice_capacity(
+            fixture,
+            socket,
+            worker,
+            team,
+            &mut deliveries,
+            next_observation(),
+        )
+        .await;
     }
     println!("review {language}: {reviewed}\ncreated {language}: {success}");
 }
@@ -1069,7 +1082,7 @@ async fn picker_refuses_mixed_observations_and_can_close_while_git_waits() {
 pub(super) async fn exercise_read_guards(
     fixture: &ServerFixture,
     socket: &Path,
-    change_local_session: impl Fn(bool),
+    mut change_local_session: impl AsyncFnMut(bool, bool),
 ) {
     let foreign = socket.with_extension("foreign");
     let _other_socket = tokio::net::UnixListener::bind(&foreign).unwrap();
@@ -1114,7 +1127,7 @@ pub(super) async fn exercise_read_guards(
     assert!(review.contains("verify — Unseated"), "{review}");
     assert!(!review.contains("verify  →  verify desk"), "{review}");
     assert!(active_teams(fixture).await.is_empty());
-    change_local_session(false);
+    change_local_session(false, false).await;
     changing.press(b"\x1b");
     tokio::task::block_in_place(|| changing.settled_frame("Session changed"));
     changing.press(b"r");
@@ -1122,8 +1135,8 @@ pub(super) async fn exercise_read_guards(
     changing.press(b"E\r");
     let review = tokio::task::block_in_place(|| changing.frame("Review initial seating"));
     assert!(review.contains("verify  →  verify desk"), "{review}");
-    // Change only the local session. The Server still accepts the old view.
-    change_local_session(true);
+    // Publish the replacement while the old binding is still under review.
+    change_local_session(true, true).await;
     changing.press(b"c");
     tokio::task::block_in_place(|| changing.frame("A selected window changed or is occupied."));
     assert!(active_teams(fixture).await.is_empty());
@@ -1155,6 +1168,7 @@ pub(super) async fn exercise_read_guards(
     );
     slow.press(b"\t");
     tokio::task::block_in_place(|| slow.frame("[Teams]"));
+    tokio::task::block_in_place(|| slow.frame("No active Teams in this directory."));
     slow.press(b"\x1b");
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
@@ -1191,10 +1205,10 @@ async fn picker_formation_messages_use_the_actor_language_for_an_untagged_team()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn picker_sends_only_the_localized_first_turn_to_a_pending_window() {
+async fn picker_does_not_reserve_a_window_waiting_for_a_conversation() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-pending-language"),
-        Some(Scenario::PendingLanguage),
+        Some(Scenario::PendingConversation),
     )
     .await;
 }
@@ -1602,12 +1616,11 @@ pub(super) async fn exercise_disband(
     );
 }
 
-pub(super) async fn exercise_pending_language(
+pub(super) async fn exercise_pending_conversation(
     fixture: &ServerFixture,
     socket: &Path,
     worker: &ConnectedWorker,
 ) {
-    use azami_formation::{Run, RunId, RunTransition};
     use azami_plugin::{TargetId, WorkerHost as _};
 
     let target = TargetId("verify-pane".into());
@@ -1648,76 +1661,15 @@ pub(super) async fn exercise_pending_language(
     worker.report_observations(2, observed(None)).await.unwrap();
     let mut popup = Popup::open(fixture, socket, "en");
     tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
-    popup.press(b"ndemo\re\x1b[BE\r");
+    popup.press(b"\x1b[B");
+    let frame = tokio::task::block_in_place(|| {
+        popup.frame("Send the first message to make this window selectable.")
+    });
+    assert!(frame.contains("verify desk"), "{frame}");
+    popup.press(b"ndemo\r\x1b[Ae\x1b[BE\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
-    assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
-    popup.press(b"c");
-    tokio::task::block_in_place(|| popup.frame("Team created"));
-    let notice = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        notice.action.as_known(),
-        Some(azami_client::DeliveryAction::SeatingNotice)
-    );
-    assert_eq!(notice.pane_id, "verify-pane");
-    assert_eq!(notice.window_id.as_deref(), Some(window.as_str()));
-    assert!(notice.message.as_option().is_none());
-    assert_eq!(
-        notice.seating_notice.body.as_deref(),
-        Some(
-            "azami: チーム「demo」に入りました。あなたは verify です。司令塔は lead です。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。"
-        )
-    );
-
-    let run_id = RunId(notice.run_id);
-    let status = coordinator_status(fixture, &run_id.0).await;
-    assert_eq!(status.communication_tag.as_deref(), Some("ja"));
-    assert_eq!(status.seated_roles, 2);
-    let storage = azami_storage::Storage::connect(&fixture.database_url)
-        .await
-        .unwrap();
-    let check_notices = async || {
-        let events = storage
-            .read_run_events(&run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|row| row.entry.event)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(
-                    event.transition,
-                    RunTransition::RecordOperatorMessage { .. }
-                ))
-                .count(),
-            1,
-            "only the coordinator receives a stored Message"
-        );
-        Run::replay(&events).unwrap()
-    };
-    assert!(
-        check_notices()
-            .await
-            .seat_binding(&azami_formation::MemberId("member-2".into()))
-            .unwrap()
-            .awaiting_session()
-    );
-    worker
-        .report_observations(3, observed(Some(r#"["fixture","codex","first-turn"]"#)))
-        .await
-        .unwrap();
-    assert!(
-        !check_notices()
-            .await
-            .seat_binding(&azami_formation::MemberId("member-2".into()))
-            .unwrap()
-            .awaiting_session()
-    );
+    assert!(reviewed.contains("verify — Unseated"), "{reviewed}");
+    assert!(active_teams(fixture).await.is_empty());
     assert!(
         tokio::time::timeout(Duration::from_millis(100), deliveries.receive())
             .await

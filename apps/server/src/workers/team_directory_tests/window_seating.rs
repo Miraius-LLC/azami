@@ -2509,6 +2509,9 @@ enum Arrival {
 }
 
 async fn exercise(url: &str, arrival: Arrival) {
+    use crate::observations::PaneView;
+    use sha2::Digest as _;
+
     const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'late'\n";
     Fixture::with_database(url)
         .await
@@ -2629,7 +2632,16 @@ async fn exercise(url: &str, arrival: Arrival) {
                     pane_id: id.into(),
                     session_id,
                     window_id,
-                    binding_revision: found.binding_revision.unwrap(),
+                    binding_revision: found.binding_revision.unwrap_or_else(|| {
+                        connections
+                            .with_active_projection("node", |_, projection| {
+                                let PaneView::Current(pane) = projection.pane(id) else {
+                                    panic!("fixture window disappeared");
+                                };
+                                pane.revision.opaque_token()
+                            })
+                            .unwrap()
+                    }),
                     ..Default::default()
                 }
             };
@@ -2659,30 +2671,81 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .await
                     .unwrap()
             };
-            let response = create("window-first-team", "window-first")
-                .await
-                .error_for_status()
-                .unwrap();
-            let created: StartRunResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
-            let run = RunId(created.run_id);
-            if with_seating_notices {
-                expect_notice(
-                    tokio::time::timeout(
-                        Duration::from_secs(1),
-                        futures_util::StreamExt::next(&mut subscription),
-                    )
+            let rejected = create("window-first-team", "window-first").await;
+            assert!(rejected.status().is_client_error());
+            assert!(
+                rejected
+                    .text()
                     .await
                     .unwrap()
-                    .unwrap()
-                    .unwrap(),
-                    "reader",
-                    "reader",
-                );
-            }
-            create("window-first-team", "window-first")
+                    .contains("target_session_ineligible")
+            );
+            let run = RunId(azami_protocol::start_run_id("window-first-team"));
+            let store = &fixture.transport.storage;
+            assert!(store.read_run_events(&run).await.unwrap().is_empty());
+            // An existing pending placement must still attach and resume delivery.
+            let legacy_seat = |role: &str, session: &str| SeatingChange::Add {
+                role: RoleId(role.into()),
+                member: MemberId(format!("{role}-member")),
+                binding: SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: role.into(),
+                    window_id: session.is_empty().then(|| format!("w-{role}")),
+                    session_id: session.into(),
+                },
+            };
+            let lifecycle = &fixture.transport.lifecycle;
+            lifecycle
+                .start_named_with_seating(
+                    &SeatingCommand {
+                        run: &run,
+                        command_id: "window-first-team",
+                        occurred_at: 1,
+                        actor: &SeatingActor::Operator {
+                            operator_id: "operator".into(),
+                        },
+                    },
+                    InitialSeating {
+                        start: RunStart {
+                            definition: FormationDefinition::from_toml(FORMATION).unwrap(),
+                            definition_digest: hex::encode(sha2::Sha256::digest(
+                                FORMATION.as_bytes(),
+                            )),
+                            azami_version: env!("CARGO_PKG_VERSION").into(),
+                            policy_version: "1".into(),
+                            enrolled_create: None,
+                        },
+                        operator_id: "operator".into(),
+                        communication_tag: None,
+                        source_run: None,
+                        seats: vec![
+                            legacy_seat("lead", "lead-session"),
+                            legacy_seat("reader", ""),
+                        ],
+                    },
+                    azami_formation::TeamName::parse("window-first").unwrap(),
+                    None,
+                    |_| true,
+                )
                 .await
-                .error_for_status()
                 .unwrap();
+            let replay = create("window-first-team", "window-first").await;
+            assert!(
+                replay.status().is_success(),
+                "{}",
+                replay.text().await.unwrap()
+            );
+            fixture
+                .transport
+                .remember_seating_windows(
+                    &run,
+                    &[(
+                        MemberId("lead-member".into()),
+                        azami_storage::seating_event_id("window-first-team", 1),
+                        "w-lead".into(),
+                    )],
+                )
+                .await;
             assert!(
                 tokio::time::timeout(
                     Duration::from_millis(20),
@@ -2697,7 +2760,6 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .status()
                     .is_success()
             );
-            let store = &fixture.transport.storage;
             let seats = store.direct_seats_for_team(&run).await.unwrap();
             assert_eq!(seats["lead-member"].2.as_deref(), Some("w-lead"));
             assert!(
@@ -2777,10 +2839,63 @@ async fn exercise(url: &str, arrival: Arrival) {
                 apply(command, change, seat(role, target).into()).await
             };
             let prior_tester = target("tester");
-            add("seat-reviewer-window", "reviewer", target("reviewer"))
-                .await
-                .error_for_status()
-                .unwrap();
+            let rejected = add("new-reviewer-window", "reviewer", target("reviewer")).await;
+            assert!(rejected.status().is_client_error());
+            assert!(
+                rejected
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("target_session_ineligible")
+            );
+            let seed_reviewer = async |command, member: MemberId| {
+                let mut change = legacy_seat("reviewer", "");
+                if let SeatingChange::Add { member: placed, .. } = &mut change {
+                    *placed = member.clone();
+                }
+                let changes = [change];
+                let outcome = lifecycle
+                    .apply_seating_plan(
+                        &SeatingCommand {
+                            run: &run,
+                            command_id: command,
+                            occurred_at: 2,
+                            actor: &SeatingActor::Member {
+                                member: MemberId("lead-member".into()),
+                                role: RoleId("lead".into()),
+                                session_id: "lead-session".into(),
+                            },
+                        },
+                        &read().await.seating_revision(&changes),
+                        &changes,
+                        |_| true,
+                    )
+                    .await
+                    .unwrap();
+                if with_seating_notices {
+                    connections.send_seating_notice(
+                        "node",
+                        outcome.sequences[1],
+                        Delivery {
+                            action: DeliveryAction::SeatingNotice.into(),
+                            delivery_id: azami_storage::seating_event_id(command, 1),
+                            run_id: run.0.clone(),
+                            member_id: member.0,
+                            pane_id: "reviewer".into(),
+                            window_id: Some("w-reviewer".into()),
+                            seating_notice: azami_protocol::azami::v1::SeatingNotice {
+                                team_name: "window-first".into(),
+                                role_name: "reviewer".into(),
+                                coordinator_name: "lead".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        },
+                    );
+                }
+            };
+            seed_reviewer("seat-reviewer-window", MemberId("reviewer-member".into())).await;
             if with_seating_notices {
                 expect_notice(
                     tokio::time::timeout(
@@ -2809,53 +2924,26 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .is_client_error()
             );
             if with_seating_notices {
-                let target = target("reviewer");
                 let outgoing = MemberId("reviewer-member".into());
                 let successor = MemberId("replacement-member".into());
                 let role = RoleId("reviewer".into());
-                let changes = [
-                    (
-                        "vacate-reviewer-window",
-                        SeatingChange::Vacate {
-                            role: role.clone(),
-                            member: outgoing.clone(),
-                        },
-                        azami_protocol::azami::v1::seating_change::Action::Vacate(Box::new(
-                            SeatVacate {
-                                role_id: role.0.clone(),
-                                member_id: outgoing.0,
-                                ..Default::default()
-                            },
-                        )),
-                    ),
-                    (
-                        "replace-reviewer-window",
-                        SeatingChange::Add {
-                            role: role.clone(),
-                            member: successor.clone(),
-                            binding: SeatBinding {
-                                node_id: target.node_id.clone(),
-                                pane_id: target.pane_id.clone(),
-                                session_id: target.session_id.clone(),
-                                window_id: target.window_id.clone(),
-                            },
-                        },
-                        azami_protocol::azami::v1::seating_change::Action::Add(Box::new(SeatAdd {
-                            role_id: role.0,
-                            member_id: successor.0,
-                            target: target.into(),
-                            ..Default::default()
-                        })),
-                    ),
-                ];
-                for (command, change, action) in changes {
-                    let response = apply(command, change, Some(action)).await;
-                    assert!(
-                        response.status().is_success(),
-                        "{command}: {}",
-                        response.text().await.unwrap()
-                    );
-                }
+                apply(
+                    "vacate-reviewer-window",
+                    SeatingChange::Vacate {
+                        role: role.clone(),
+                        member: outgoing.clone(),
+                    },
+                    SeatVacate {
+                        role_id: role.0,
+                        member_id: outgoing.0,
+                        ..Default::default()
+                    }
+                    .into(),
+                )
+                .await
+                .error_for_status()
+                .unwrap();
+                seed_reviewer("replace-reviewer-window", successor).await;
                 let mut next_notice = async || {
                     tokio::time::timeout(
                         Duration::from_secs(1),
