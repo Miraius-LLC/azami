@@ -44,7 +44,7 @@ async fn run_one(
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
     init_repository(&world).await?;
-    let host = Session::start(herdr, world.root(), world.deadline).await?;
+    let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
     world.start_worker().await?;
     let mut windows = TeamPanes::start(&world, &host, "picker", first, second).await?;
@@ -523,7 +523,7 @@ mod real_cases {
     ) -> Result<()> {
         let mut world = World::start_real(binary, peer).await?;
         init_repository(&world).await?;
-        let host = Session::start(herdr, world.root(), world.deadline).await?;
+        let host = Session::start(herdr, &world).await?;
         let result = exercise(&mut world, &host, lead, recipient, case).await;
         result
             .and(host.stop().await.map_err(Into::into))

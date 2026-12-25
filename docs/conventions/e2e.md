@@ -104,6 +104,7 @@ Every scene has the same shape:
   `pane/list` separately judges the first inventory response from a newly
   opened window. A pending observation must give an actionable next read.
   Judge that first response even if a later inventory would succeed.
+- Give every loop that waits for a signal an absolute deadline.
 - Fix an order of events with a signal the harness controls. When a defect
   depends on order, cover the orders together.
 - Name the event and the failed part in the failure message, so a reader

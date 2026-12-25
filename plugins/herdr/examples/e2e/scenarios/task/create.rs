@@ -23,7 +23,7 @@ pub(super) async fn first_task(
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             let mut world = World::start(binary, peer).await?;
-            let host = Session::start(herdr, world.root(), world.deadline).await?;
+            let host = Session::start(herdr, &world).await?;
             host.enable_worker(&world)?;
             world.start_worker().await?;
             let mut main = TeamPanes::start(&world, &host, "new", first, second).await?;
@@ -104,7 +104,7 @@ pub(super) async fn first_real_task(
         println!("EVENT BEGIN {}", events[0]);
         let signal = Signal::begin(format!("first Task preparation via {launch}"));
         let mut world = World::start_real(binary, peer).await?;
-        let host = Session::start(herdr, world.root(), world.deadline).await?;
+        let host = Session::start(herdr, &world).await?;
         host.enable_worker(&world)?;
         world.start_worker().await?;
         let result = real_trial(&world, &host, first, second, direct, events, &signal).await;

@@ -23,7 +23,7 @@ pub(super) async fn run(
                 azami_e2e::world::AgentMode::Substitute => World::start(binary, peer).await?,
                 azami_e2e::world::AgentMode::Real => World::start_real(binary, peer).await?,
             };
-            let host = Session::start(herdr, world.root(), world.deadline).await?;
+            let host = Session::start(herdr, &world).await?;
             host.enable_worker(&world)?;
             world.start_worker().await?;
             let mut main = TeamPanes::start(&world, &host, "main", first, second).await?;

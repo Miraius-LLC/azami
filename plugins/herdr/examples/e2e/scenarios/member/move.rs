@@ -41,7 +41,7 @@ async fn replace(
     new: &Provider,
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
-    let host = Session::start(herdr, world.root(), world.deadline).await?;
+    let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
     world.start_worker().await?;
     let mut windows = TeamPanes::start(&world, &host, "move", coordinator, old).await?;

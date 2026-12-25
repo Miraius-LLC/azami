@@ -39,7 +39,7 @@ async fn resume(
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             let mut world = World::start(binary, peer).await?;
-            let host = Session::start(herdr, world.root(), world.deadline).await?;
+            let host = Session::start(herdr, &world).await?;
             host.enable_worker(&world)?;
             world.start_worker().await?;
             let mut main = TeamPanes::start(&world, &host, "resume", first, second).await?;

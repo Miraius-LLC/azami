@@ -4,20 +4,25 @@ use azami_e2e::{
     Member, Result, World,
     providers::{HostProfileSetup, Provider},
 };
+use azami_plugin::unix_process::{process_info, worker_effective_uid};
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsStr,
     fs, io,
     io::Write as _,
+    num::NonZeroU64,
     os::unix::{ffi::OsStrExt as _, fs::FileTypeExt},
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Child, Stdio},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
-    process::{Child, Command},
+    process::Command,
     time::{Instant, sleep, timeout_at},
 };
 
@@ -38,6 +43,7 @@ fn executable() -> Option<PathBuf> {
 
 pub(super) struct Session {
     root: PathBuf,
+    fixture: Arc<tempfile::TempDir>,
     executable: PathBuf,
     server: Child,
     socket: PathBuf,
@@ -45,23 +51,27 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) async fn start(
+    pub(super) async fn start(executable: &Path, world: &World) -> io::Result<Self> {
+        Self::start_in(executable, world.root_lease(), world.deadline).await
+    }
+
+    async fn start_in(
         executable: &Path,
-        directory: &Path,
+        fixture: Arc<tempfile::TempDir>,
         deadline: Instant,
     ) -> io::Result<Self> {
         let executable = executable.canonicalize()?;
-        let root = directory.canonicalize()?.join("host");
+        let root = fixture.path().canonicalize()?.join("host");
         fs::create_dir(&root)?;
         for name in ["config", "data", "state", "cache", "runtime"] {
             fs::create_dir(root.join(name))?;
         }
         write_codex_first_input_hook(&root, &executable)?;
-        Self::start_server(executable, root, deadline).await
+        Self::start_server(executable, root, fixture, deadline).await
     }
 
     pub(super) async fn attach(executable: &Path, world: World) -> Result<(World, Rc<Self>)> {
-        let host = Rc::new(Self::start(executable, world.root(), world.deadline).await?);
+        let host = Rc::new(Self::start(executable, &world).await?);
         host.enable_worker(&world)?;
         let owner = Rc::downgrade(&host);
         let world =
@@ -100,6 +110,7 @@ impl Session {
     async fn start_server(
         executable: PathBuf,
         root: PathBuf,
+        fixture: Arc<tempfile::TempDir>,
         deadline: Instant,
     ) -> io::Result<Self> {
         let log = fs::File::options()
@@ -107,6 +118,7 @@ impl Session {
             .append(true)
             .open(root.join("server.log"))?;
         let server = command_at(&root, &executable)
+            .into_std()
             .arg("server")
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -114,6 +126,7 @@ impl Session {
             .spawn()?;
         let mut session = Self {
             root,
+            fixture,
             executable,
             server,
             socket: PathBuf::new(),
@@ -328,23 +341,79 @@ impl Session {
     }
 
     pub(super) async fn stop(mut self) -> io::Result<()> {
-        let output = self.output(&["server", "stop"]).await?;
-        if !output.status.success() {
-            return Err(io::Error::other("isolated Herdr rejected server stop"));
+        tokio::task::spawn_blocking(move || self.shutdown())
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    fn shutdown(&mut self) -> io::Result<()> {
+        if self.server.try_wait()?.is_some() {
+            return Ok(());
         }
-        let exit = timeout_at(self.deadline, self.server.wait()).await??;
-        if !exit.success() || self.socket.exists() {
-            return Err(io::Error::other("isolated Herdr did not close its socket"));
+        let descendants = OwnedProcesses::descendants(self.server.id());
+        // The scene deadline may already have expired. Stop the host normally
+        // before reaping descendants that escaped its terminal groups.
+        let stopped = if self.socket.as_os_str().is_empty() {
+            Ok(())
+        } else {
+            self.stop_terminals()
+        };
+        let server = (|| {
+            if self.server.try_wait()?.is_none() {
+                self.server.kill()?;
+                self.server.wait()?;
+            }
+            Ok(())
+        })();
+        let children = descendants.and_then(OwnedProcesses::reap);
+        stopped.and(server).and(children)
+    }
+
+    fn stop_terminals(&mut self) -> io::Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut stop = command_at(&self.root, &self.executable)
+            .into_std()
+            .args(["server", "stop"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let result = (|| loop {
+            if let Some(status) = stop.try_wait()? {
+                if !status.success() {
+                    break Err(io::Error::other(format!(
+                        "isolated Herdr stop exited {status}"
+                    )));
+                }
+                if let Some(exit) = self.server.try_wait()? {
+                    break if exit.success() && !self.socket.exists() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("isolated Herdr did not close its socket"))
+                    };
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "isolated Herdr stop timed out",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        })();
+        if result.is_err() {
+            let _ = stop.kill();
+            let _ = stop.wait();
         }
-        Ok(())
+        result
     }
 
     pub(super) async fn restart(self) -> io::Result<Self> {
         let executable = self.executable.clone();
         let root = self.root.clone();
+        let fixture = self.fixture.clone();
         let deadline = self.deadline;
         self.stop().await?;
-        Self::start_server(executable, root, deadline).await
+        Self::start_server(executable, root, fixture, deadline).await
     }
 
     pub(super) async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
@@ -384,6 +453,92 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("isolated Herdr cleanup: {error}");
+        }
+    }
+}
+
+struct OwnedProcesses {
+    uid: u32,
+    processes: Vec<(Pid, NonZeroU64)>,
+}
+
+impl OwnedProcesses {
+    fn descendants(root: u32) -> io::Result<Self> {
+        let uid = worker_effective_uid().ok_or_else(|| io::Error::other("missing fixture UID"))?;
+        let list = std::process::Command::new("/bin/ps")
+            .args(["-ax", "-o", "pid=,ppid="])
+            .output()?;
+        if !list.status.success() {
+            return Err(io::Error::other("could not list fixture descendants"));
+        }
+        let mut children = BTreeMap::<u32, Vec<Pid>>::new();
+        for line in String::from_utf8_lossy(&list.stdout).lines() {
+            let mut fields = line.split_whitespace();
+            let pid = fields
+                .next()
+                .and_then(|field| field.parse().ok())
+                .and_then(Pid::from_raw);
+            let parent = fields.next().and_then(|field| field.parse().ok());
+            if let (Some(pid), Some(parent)) = (pid, parent) {
+                children.entry(parent).or_default().push(pid);
+            }
+        }
+        let mut parents = vec![root];
+        let mut processes = Vec::new();
+        while let Some(parent) = parents.pop() {
+            for pid in children.remove(&parent).unwrap_or_default() {
+                if let Some(info) = process_info(pid.as_raw_pid().cast_unsigned())
+                    && info.uid == uid
+                    && info.parent == parent
+                    && !info.exited
+                {
+                    processes.push((pid, info.generation));
+                    parents.push(pid.as_raw_pid().cast_unsigned());
+                }
+            }
+        }
+        Ok(Self { uid, processes })
+    }
+
+    fn alive(&self, pid: Pid, generation: NonZeroU64) -> bool {
+        process_info(pid.as_raw_pid().cast_unsigned()).is_some_and(|info| {
+            info.uid == self.uid && info.generation == generation && !info.exited
+        })
+    }
+
+    fn reap(self) -> io::Result<()> {
+        let mut result: io::Result<()> = Ok(());
+        for &(pid, generation) in self.processes.iter().rev() {
+            if self.alive(pid, generation)
+                && let Err(error) = kill_process(pid, Signal::KILL)
+                && error != rustix::io::Errno::SRCH
+            {
+                result = Err(error.into());
+            }
+        }
+        result?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while self
+            .processes
+            .iter()
+            .any(|&(pid, generation)| self.alive(pid, generation))
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "fixture descendants did not exit",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+}
+
 fn write_shell_word(mut output: impl io::Write, word: &OsStr) -> io::Result<()> {
     output.write_all(b" '")?;
     for byte in word.as_bytes() {
@@ -420,14 +575,117 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn private_session_cleans_up_after_scene_error_and_timeout() -> Result<()> {
+        use rustix::process::test_kill_process;
+
+        let Some(executable) = executable() else {
+            eprintln!("SKIP: the isolated fixture test requires Herdr");
+            return Ok(());
+        };
+        let mut failures = Vec::new();
+        for ending in ["success", "error", "timeout"] {
+            let root = Arc::new(tempfile::Builder::new().prefix("aze-").tempdir_in("/tmp")?);
+            let path = root.path().to_owned();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut session = Session::start_in(&executable, root.clone(), deadline).await?;
+            let pane = session.workspace_pane(&path).await?;
+            let ready = path.join("ready");
+            let detached = path.join("detached");
+            let mut agent = Command::new("/bin/sh");
+            agent.args([
+                "-c",
+                "trap '' HUP TERM; \"$1\" --ignored --exact real::tests::detached_fixture_agent & echo $$ > \"$2\"; wait",
+                "fixture-agent",
+            ]);
+            agent
+                .arg(env::current_exe()?)
+                .arg(&ready)
+                .env("AZAMI_E2E_DETACHED_PID", &detached);
+            session.launch(&pane, agent).await?;
+            let mut pids = Vec::new();
+            for marker in [ready, detached] {
+                let pid = timeout_at(deadline, async {
+                    let mut observe = tokio::time::interval(Duration::from_millis(10));
+                    loop {
+                        if let Ok(value) = fs::read_to_string(&marker)
+                            && let Ok(pid) = value.trim().parse()
+                            && let Some(pid) = Pid::from_raw(pid)
+                        {
+                            break pid;
+                        }
+                        observe.tick().await;
+                    }
+                })
+                .await?;
+                assert!(test_kill_process(pid).is_ok(), "fixture agent never ran");
+                pids.push(pid);
+            }
+            // A host can outlive the World that originally owned the directory.
+            drop(root);
+            let shutdown = match ending {
+                "success" => session.stop().await,
+                "timeout" => {
+                    session.deadline = Instant::now();
+                    assert!(
+                        timeout_at(session.deadline, std::future::pending::<()>())
+                            .await
+                            .is_err()
+                    );
+                    session.stop().await
+                }
+                _ => {
+                    // An early scene error drops the host before explicit shutdown.
+                    drop(session);
+                    Ok(())
+                }
+            };
+            let gone = timeout_at(Instant::now() + Duration::from_secs(1), async {
+                let mut observe = tokio::time::interval(Duration::from_millis(10));
+                while pids.iter().any(|pid| {
+                    process_info(pid.as_raw_pid().cast_unsigned()).is_some_and(|info| !info.exited)
+                }) {
+                    observe.tick().await;
+                }
+            })
+            .await
+            .is_ok();
+            eprintln!(
+                "{ending}: shutdown={shutdown:?}, pane exited={gone}, root removed={}",
+                !path.exists()
+            );
+            if !gone {
+                for pid in pids {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+            if shutdown.is_err() || !gone || path.exists() {
+                failures.push(ending);
+            }
+        }
+        assert!(failures.is_empty(), "fixture cleanup failed: {failures:?}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "spawned by the isolated Herdr cleanup regression"]
+    fn detached_fixture_agent() {
+        let Some(pid_file) = env::var_os("AZAMI_E2E_DETACHED_PID") else {
+            return;
+        };
+        let pid = rustix::process::setsid().unwrap();
+        fs::write(pid_file, pid.as_raw_pid().to_string()).unwrap();
+        std::thread::park_timeout(Duration::from_secs(30));
+    }
+
+    #[tokio::test]
     async fn private_real_session_can_move_and_close_the_same_pane() {
         let Some(executable) = executable() else {
             eprintln!("SKIP: the isolated fixture test requires Herdr");
             return;
         };
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let root = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
-        let session = Session::start(&executable, root.path(), deadline)
+        let session = Session::start_in(&executable, root.clone(), deadline)
             .await
             .unwrap();
         assert!(
@@ -472,9 +730,9 @@ mod tests {
             eprintln!("SKIP: the isolated fixture test requires Herdr");
             return;
         };
-        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
-        let session = Session::start(&executable, directory.path(), deadline)
+        let session = Session::start_in(&executable, directory.clone(), deadline)
             .await
             .unwrap();
         let pane = session.workspace_pane(directory.path()).await.unwrap();
@@ -489,9 +747,14 @@ mod tests {
         let old_pane = session.invoke(&["pane", "get", &pane]).await.unwrap();
         let root = session.root.clone();
         session.stop().await.unwrap();
-        let session = Session::start_server(executable.canonicalize().unwrap(), root, deadline)
-            .await
-            .unwrap();
+        let session = Session::start_server(
+            executable.canonicalize().unwrap(),
+            root,
+            directory,
+            deadline,
+        )
+        .await
+        .unwrap();
         let after = session.invoke(&["pane", "get", &pane]).await.unwrap();
         assert_eq!(after["result"]["pane"]["label"], "before-restart");
         let restored = after["result"]["pane"]["pane_id"].as_str().unwrap();

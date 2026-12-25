@@ -18,7 +18,7 @@ pub(super) async fn run(
                 AgentMode::Substitute => World::start(binary, peer).await?,
                 AgentMode::Real => World::start_real(binary, peer).await?,
             };
-            let host = Session::start(herdr, world.root(), world.deadline).await?;
+            let host = Session::start(herdr, &world).await?;
             host.enable_worker(&world)?;
             world.start_worker().await?;
             let mut main = TeamPanes::start(&world, &host, "main", first, second).await?;

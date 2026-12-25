@@ -123,7 +123,7 @@ pub struct World {
     agents: AgentMode,
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
-    root: tempfile::TempDir,
+    root: std::sync::Arc<tempfile::TempDir>,
     seat_history: Rc<SeatHistory>,
 }
 
@@ -207,7 +207,7 @@ impl World {
             agents,
             member_launcher: None,
             postgres,
-            root,
+            root: root.into(),
             seat_history: Rc::default(),
         };
         if agents == AgentMode::Real {
@@ -238,7 +238,7 @@ impl World {
             agents: self.agents,
             member_launcher: None,
             postgres: None,
-            root,
+            root: root.into(),
             seat_history: Rc::default(),
         };
         if node.agents == AgentMode::Real {
@@ -285,6 +285,11 @@ impl World {
 
     pub fn root(&self) -> &Path {
         self.root.path()
+    }
+
+    /// Keep the isolated directory alive while an external terminal host shuts down.
+    pub fn root_lease(&self) -> std::sync::Arc<tempfile::TempDir> {
+        self.root.clone()
     }
 
     pub fn cli(&self) -> Result<Command> {
