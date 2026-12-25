@@ -508,6 +508,9 @@ pub(super) struct PendingWindowNoticeAttempt {
     pub(super) finished: tokio::sync::oneshot::Receiver<(tokio::time::Instant, bool)>,
 }
 
+#[cfg(test)]
+type WaitingDirectRead = tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>;
+
 #[derive(Default)]
 pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
@@ -518,6 +521,8 @@ pub(super) struct DirectDispatchState {
         Mutex<Option<tokio::sync::oneshot::Sender<PendingWindowNoticeAttempt>>>,
     #[cfg(test)]
     pub(super) node_dispatches: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) fail_pending_window_notice: AtomicBool,
     #[cfg(test)]
@@ -919,6 +924,15 @@ impl DirectDispatcher {
         let observed_window = pane
             .and_then(|pane| windows.get(pane))
             .and_then(|window| window.window_id.as_deref());
+        #[cfg(test)]
+        {
+            let pause = self.state.before_waiting_direct_read.lock().unwrap().take();
+            if let Some(pause) = pause {
+                let (resume, waiting) = tokio::sync::oneshot::channel();
+                pause.send(resume).unwrap();
+                waiting.await.unwrap();
+            }
+        }
         let waiting = match self
             .storage
             .waiting_direct_messages_for_window(node, pane, observed_window)

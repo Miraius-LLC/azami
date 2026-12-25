@@ -538,6 +538,202 @@ async fn observe_closure_window(fixture: &Fixture, team: &str, generation: &str)
 }
 
 #[tokio::test]
+async fn sqlite_direct_dispatch_uses_the_window_after_session_attachment() {
+    Fixture::sqlite(direct_dispatch_uses_the_window_after_session_attachment()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_direct_dispatch_uses_the_window_after_session_attachment() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(direct_dispatch_uses_the_window_after_session_attachment())
+        .await;
+}
+
+fn direct_dispatch_uses_the_window_after_session_attachment() -> impl AsyncFnOnce(&mut Fixture) {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::MessageScope;
+    use futures_util::FutureExt as _;
+
+    async |fixture| {
+        const NODE: &str = "node";
+        const GENERATION: &str = "generation";
+        const SENDER: &str = "run:sender";
+        const RECIPIENT: &str = "run:recipient";
+        const WINDOW: &str = "recipient-window";
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        let storage = &transport.storage;
+        fixture.seed(SENDER, "owner").await;
+        let recipient = RunId(RECIPIENT.into());
+        let member = MemberId("leader".into());
+        transport.lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &recipient,
+                    command_id: "start-recipient",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator { operator_id: "owner".into() },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                        ).unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "owner".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: RoleId("lead".into()),
+                        member: member.clone(),
+                        binding: SeatBinding {
+                            node_id: NODE.into(),
+                            pane_id: RECIPIENT.into(),
+                            window_id: Some(WINDOW.into()),
+                            session_id: String::new(),
+                        },
+                    }],
+                },
+                |_| true,
+            )
+            .await.unwrap();
+
+        connections.connect(
+            NODE,
+            GENERATION,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        let mut stream = connections.subscribe(NODE, GENERATION).unwrap();
+        let pane = |name: &str, window: &str, session: Option<&str>| ObservedPane {
+            pane_id: name.into(),
+            window_id: Some(window.into()),
+            session: session
+                .map(|session_id| ObservedSession {
+                    session_id: session_id.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let observe = |sequence, recipient| {
+            connections
+                .report_observations(
+                    NODE,
+                    ReportObservationsRequest {
+                        connection_generation: GENERATION.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![pane(SENDER, "sender-window", Some(SENDER)), recipient],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        observe(1, pane(RECIPIENT, WINDOW, None));
+        storage
+            .remember_direct_window(NODE, SENDER, SENDER, "sender-window")
+            .await
+            .unwrap();
+        let binding = SeatBinding {
+            node_id: NODE.into(),
+            pane_id: SENDER.into(),
+            session_id: SENDER.into(),
+            window_id: None,
+        };
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &RunId(SENDER.into()),
+            member: &member,
+            binding: &binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let send = async |body: &[u8]| {
+            let prepared = storage
+                .prepare_message(
+                    scope,
+                    MessageRoute::TeamCoordinator(recipient.clone()),
+                    Sha256::digest(body).into(),
+                )
+                .await
+                .unwrap();
+            let written = storage
+                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+                .await
+                .unwrap();
+            format!("delivery:{}", written.receipt.id)
+        };
+        let delivery = send(b"Wait for the original conversation").await;
+        observe(
+            2,
+            pane(RECIPIENT, "different-window", Some("different-session")),
+        );
+        let (pause, reached) = tokio::sync::oneshot::channel();
+        *transport
+            .direct_dispatch
+            .before_waiting_direct_read
+            .lock()
+            .unwrap() = Some(pause);
+        let attach = async {
+            let resume = reached.await.unwrap();
+            observe(3, pane(RECIPIENT, WINDOW, Some("original-session")));
+            let windows = connections.direct_windows(NODE).unwrap();
+            transport
+                .complete_observed_window(
+                    NODE,
+                    GENERATION,
+                    RECIPIENT,
+                    &windows[RECIPIENT],
+                    scope.credential,
+                )
+                .await;
+            let waiting = storage
+                .waiting_direct_messages(NODE, Some(RECIPIENT))
+                .await
+                .unwrap();
+            assert!(waiting.iter().any(|row| row.delivery_id == delivery));
+            resume.send(()).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(transport.push_direct_node(NODE, Some(RECIPIENT)), attach);
+        })
+        .await
+        .expect("attach the conversation before the waiting deliveries are read");
+        let offer = next(&mut stream).await;
+        assert_eq!(
+            offer.delivery_id, delivery,
+            "a restored window must receive the original Message: {}",
+            offer.message.body
+        );
+        assert_eq!(offer.expected_session_id, "original-session");
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, &delivery)
+                .await
+                .unwrap(),
+            0,
+            "dispatch must not record a notice for the restored window",
+        );
+        assert!(stream.next().now_or_never().is_none());
+    }
+}
+
+#[tokio::test]
 async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
     Fixture::sqlite(waiting_message_and_late_refusal()).await;
 }
