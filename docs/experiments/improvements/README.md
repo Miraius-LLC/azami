@@ -162,6 +162,7 @@ for the source format.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-25 | check | Compare warm E2E job counts on Linux | On hold | The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early. | [Record](../check/e2e-scene-parallelism.md#linux-warm-sweep) |
 | 2026-12-25 | check | Compare warm E2E job counts on macOS | On hold | The repeated one-job sample gained one failed scene. Two and four jobs shortened wall time while changing which scenes failed. | [Record](../check/e2e-scene-parallelism.md#macos-warm-sweep) |
+| 2026-12-25 | distribution | Build a Linux amd64 Server image with a native Rust compiler | On hold | The cross-built image passed a PostgreSQL 19 registry probe. The native build and the existing approval smoke check still need verification. | [Record](../distribution/server-image-cross-compilation.md#decision) |
 | 2026-12-25 | herdr | Measure idle Herdr session registration for real agents | On hold | Idle Claude registered by 34 ms after detection, idle Codex had no Herdr ID, and stock first input emitted an ID-bearing notice in both revisions. | [Record](../herdr/idle-agent-session-registration.md) |
 | 2026-12-24 | check | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
 | 2026-12-24 | cli | Survey Message and Member latency after the command cutover | On hold | Successful command p95 stayed below 53 ms and idle Codex read-start p95 was 56.12 ms. Four prepared Message queries switched plans without a sustained slowdown. | [Record](../cli/message/message-and-member-latency-survey.md) |
@@ -317,6 +318,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-25 | distribution | First native Rust compiler image build attempt | Stopped | APT rejected the misspelled Debian cross-compiler package name. | [Record](../distribution/server-image-cross-compilation.md#first-attempt) |
 | 2026-12-24 | check | Schedule independent E2E scenes concurrently | Stopped | The shared host was released after one cold run whose product revision predates the ordinary-terminal fix. | [Record](../check/e2e-scene-parallelism.md#results) |
 | 2026-12-24 | cli | Qualify the close and cancel latency fixture | Stopped | The first two reference pilots hit argument validation and delivery-admission guards before the normal completion path. | [Record](../cli/task/task-latency-recheck.md#pilots-and-stopped-cases) |
 | 2026-12-24 | server | Start a local PostgreSQL cancellation-index cohort | Stopped | Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host. | [Record](../server/current-recovery-contention.md#stopped) |
@@ -375,6 +377,8 @@ for the source format.
 
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
 - **Compare warm E2E job counts on macOS** — Repeat the mixed workload with stable scene outcomes before considering a different default. ([Record](../check/e2e-scene-parallelism.md#macos-warm-sweep))
+- **Build a Linux amd64 Server image with a native Rust compiler** — Run the Dockerfile and current image checks on native Linux amd64, and repeat paired builds under matched cache and load before making a general speed claim. ([Record](../distribution/server-image-cross-compilation.md#decision))
+- **First native Rust compiler image build attempt** — Use Debian's package name and rerun the same Buildx command on the same profile. ([Record](../distribution/server-image-cross-compilation.md#first-attempt))
 - **Compare real Claude startup adoption with early Herdr reconciliation** — Repeat the comparison when a real Claude ID is observed missing after detection and verify Worker adoption on both revisions. ([Record](../herdr/claude-initial-adoption.md))
 - **Measure idle Herdr session registration for real agents** — Measure verified Worker adoption and first Task delivery under the same idle-then-input schedule before changing the budget. ([Record](../herdr/idle-agent-session-registration.md))
 - **Schedule independent E2E scenes concurrently** — Supply the approved current product executable, then establish a fresh warm baseline and repeat the quick stage at jobs 1, 2, 4, 8, and 16. ([Record](../check/e2e-scene-parallelism.md#results))
