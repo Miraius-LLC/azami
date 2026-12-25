@@ -788,7 +788,7 @@ pub(super) async fn exercise(
 ) {
     let ja = language == "ja";
     let mut popup = Popup::open(fixture, socket, language);
-    let ready = if ja { "この窓" } else { "This window" };
+    let ready = "lead desk";
     let review = if ja {
         "最初の着席を確認"
     } else {
@@ -810,10 +810,12 @@ pub(super) async fn exercise(
     assert!(!initial.contains("lead-session"));
 
     // Name the Team, assign both roles, and review. All inputs fit on the opening screen.
-    popup.press(b"ndemo\re\x1b[BE\r");
+    popup.press(b"ndemo\r");
+    focus_next(&mut popup, "verify desk");
+    popup.press(b" \t\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame(review));
-    assert!(reviewed.contains("lead  →  lead desk"), "{reviewed}");
-    assert!(reviewed.contains("verify  →  verify desk"), "{reviewed}");
+    assert!(reviewed.contains("lead desk → lead"), "{reviewed}");
+    assert!(reviewed.contains("verify desk → verify"), "{reviewed}");
     assert!(teams().await.is_empty());
 
     if !ja {
@@ -824,9 +826,9 @@ pub(super) async fn exercise(
         popup.press(b"\r");
         tokio::task::block_in_place(|| popup.frame(review));
     }
-    // The reviewed binding changes before C. The original draft must stay editable.
+    // The reviewed binding changes before confirmation. The draft stays editable.
     change_window().await;
-    popup.press(b"c");
+    popup.press(b"\r");
     let refused = tokio::task::block_in_place(|| {
         popup.frame(if ja {
             "窓が変わったか使用中"
@@ -846,12 +848,19 @@ pub(super) async fn exercise(
         })
     });
     assert!(refreshed.contains("demo") && refreshed.contains("lead"));
-    popup.press(b"E\r");
+    popup.press(b"\t");
+    if !refreshed
+        .lines()
+        .any(|row| row.contains("❯") && row.contains("verify desk"))
+    {
+        focus_next(&mut popup, "verify desk");
+    }
+    popup.press(b" \t\r");
     tokio::task::block_in_place(|| popup.frame(review));
     let lost = proxy
         .filter(|_| ja)
         .map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
-    popup.press(b"c");
+    popup.press(b"\r");
     if let Some(lost) = lost {
         tokio::time::timeout(Duration::from_secs(5), lost.arrived)
             .await
@@ -884,8 +893,8 @@ pub(super) async fn exercise(
     assert!(success.contains(&listed[0].id().0), "{success}");
     let status = coordinator_status(fixture, &listed[0].id().0).await;
     assert_eq!(status.seated_roles, 2);
-    for key in [b"\r", b"c"] {
-        popup.press(key);
+    for _ in 0..2 {
+        popup.press(b"\r");
         tokio::task::block_in_place(|| popup.frame(created));
     }
     let pane = "lead-pane";
@@ -942,7 +951,9 @@ pub(super) async fn exercise(
     let expected = if ja { "チーム demo" } else { "Team demo" };
     let frame = tokio::task::block_in_place(|| seated.frame(expected));
     assert!(
-        frame.contains("demo · lead") && frame.contains("lead desk"),
+        frame
+            .lines()
+            .any(|row| row.contains("lead desk") && row.contains("★ lead")),
         "{frame}"
     );
     assert!(
@@ -990,31 +1001,28 @@ pub(super) async fn exercise(
         let mut member = Popup::open_at(fixture, socket, language, "verify-pane");
         let member_frame = tokio::task::block_in_place(|| member.frame("Team demo"));
         assert!(member_frame.contains("verify desk"));
-        assert!(!member_frame.contains("space select"), "{member_frame}");
-        member.press(b"\x1b[B nignored\r\rc");
+        member.press(b" ");
+        tokio::task::block_in_place(|| member.frame("This seat cannot add Members."));
+        member.press(b"\t\r");
         let status = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(status.seated_roles, 2);
 
-        assert!(!frame.contains("space select"), "{frame}");
-        seated.press(b"\x1b[B\x1b[B");
-        tokio::task::block_in_place(|| seated.frame("space select"));
-        seated.press(b"ndocs\r\x1b[Bntest\r\r");
-        let mut review = tokio::task::block_in_place(|| seated.frame("Review seats to add"));
+        focus_next(&mut seated, "verify desk");
+        focus_next(&mut seated, "docs desk");
+        seated.press(b" ");
+        focus_next(&mut seated, "test desk");
+        seated.press(b" \t\r");
+        let review = tokio::task::block_in_place(|| seated.frame("Review seat changes"));
         assert!(
-            review.contains("docs  →  docs desk") && review.contains("test  →  test desk"),
+            review.contains("docs desk → member-2") && review.contains("test desk → member-3"),
             "{review}"
         );
-        if !review.contains("チーム「demo」に席を追加しました") {
-            seated.press(b"\x1b[B");
-            review =
-                tokio::task::block_in_place(|| seated.frame("チーム「demo」に席を追加しました"));
-        }
         assert!(
-            review.contains("チーム「demo」に席を追加しました"),
+            review.contains("The coordinator and 2 new Members will receive a notice."),
             "{review}"
         );
         change_addition_window(true, false).await;
-        seated.press(b"c");
+        seated.press(b"\r");
         tokio::task::block_in_place(|| {
             seated.frame("A selected window or the seating plan changed.")
         });
@@ -1024,12 +1032,16 @@ pub(super) async fn exercise(
         change_addition_window(false, true).await;
         seated.press(b"r");
         tokio::task::block_in_place(|| seated.ready_pane("test desk"));
-        seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
-        tokio::task::block_in_place(|| seated.frame("Review seats to add"));
+        seated.press(b"\t\r");
+        let reviewed = tokio::task::block_in_place(|| seated.frame("Review seat changes"));
+        assert!(
+            reviewed.contains("docs desk → member-2") && reviewed.contains("test desk → member-3"),
+            "{reviewed}"
+        );
         let lost = proxy
             .expect("the supported English fixture has a response proxy")
             .hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
-        seated.press(b"c");
+        seated.press(b"\r");
         tokio::time::timeout(Duration::from_secs(5), lost.arrived)
             .await
             .unwrap()
@@ -1061,7 +1073,7 @@ pub(super) async fn exercise(
         let lookup = proxy
             .unwrap()
             .hold_next("POST /azami.v1.WorkerService/PrepareFormationEntry ".into());
-        seated.press(b"c");
+        seated.press(b"\r");
         tokio::time::timeout(Duration::from_secs(5), lookup.arrived)
             .await
             .unwrap()
@@ -1073,13 +1085,13 @@ pub(super) async fn exercise(
             .unwrap();
         assert!(read.contains(" 200 "), "{read}");
         lookup.return_response.send(()).unwrap();
-        tokio::task::block_in_place(|| seated.frame("Seats added."));
+        tokio::task::block_in_place(|| seated.frame("Seat changes applied."));
         let reconciled = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(reconciled.seated_roles, committed.seated_roles);
         assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
         change_addition_window(false, true).await;
         let delta = added_seats.remove("lead-pane").unwrap();
-        for (pane, role) in [("docs-pane", "docs"), ("test-pane", "test")] {
+        for (pane, role) in [("docs-pane", "member-2"), ("test-pane", "member-3")] {
             assert_welcome(
                 fixture,
                 socket,
@@ -1267,48 +1279,40 @@ async fn enrolled_popup_blocks_creation_until_the_complete_review_fits() {
 }
 
 pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path) {
-    for (language, height, guidance, ready, confirm) in [
+    for (language, height, guidance, confirm) in [
         (
             "en",
             13,
             "Make this window larger to review every seat.",
-            "This window",
-            "c create Team",
+            "↵ create Team",
         ),
         (
             "ja",
-            15,
+            14,
             "すべての席を確認できるよう、窓を広げてください。",
-            "この窓",
-            "c チームを作成",
+            "↵ チームを作成",
         ),
     ] {
         let mut popup = Popup::open(fixture, socket, language);
-        let draft = tokio::task::block_in_place(|| popup.settled_frame(ready));
-        assert!(draft.contains(if language == "ja" {
-            "e 役割"
-        } else {
-            "e role"
-        }));
-        popup.press(b"ndemo\re\r");
+        tokio::task::block_in_place(|| popup.settled_frame("lead desk"));
+        popup.press(b"ndemo\r\t\r");
         let vacant = tokio::task::block_in_place(|| popup.frame(confirm));
-        assert!(vacant.contains(if language == "ja" {
-            "verify — 空席"
-        } else {
-            "verify — Unseated"
-        }));
+        assert!(vacant.contains("lead desk → lead"), "{vacant}");
+        assert!(!vacant.contains("verify desk →"), "{vacant}");
         popup.press(b"\x1b");
-        tokio::task::block_in_place(|| popup.settled_frame(ready));
-        popup.press(b"\x1b[BE\r");
+        tokio::task::block_in_place(|| popup.settled_frame("lead desk"));
+        popup.press(b"\t");
+        focus_next(&mut popup, "verify desk");
+        popup.press(b" \t\r");
         let review = tokio::task::block_in_place(|| popup.frame(confirm));
-        assert!(review.contains("lead  →  lead desk") && review.contains("verify  →  verify desk"));
+        assert!(review.contains("lead desk → lead") && review.contains("verify desk → verify"));
 
         if language == "en" {
             resize(&popup.terminal, 12, 29);
             popup.press(b"?");
             let narrow = tokio::task::block_in_place(|| popup.frame("Make"));
             assert!(!narrow.contains("→") && !narrow.contains(confirm));
-            popup.press(b"c");
+            popup.press(b"\r");
             tokio::task::block_in_place(|| popup.frame("Make"));
             resize(&popup.terminal, 92, 29);
             popup.press(b"?");
@@ -1320,22 +1324,23 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path) {
         popup.press(b"?");
         let short = tokio::task::block_in_place(|| popup.frame(guidance));
         assert!(
-            !short.contains(confirm) && !short.contains("  →  "),
+            !short.contains(confirm) && !short.contains(" → "),
             "{short}"
         );
         println!("{language} ({height} rows): {short}");
-        // Escape proves the application consumed the preceding C and stayed in the review.
-        popup.press(b"c\x1b");
+        // Escape proves the application consumed Enter and stayed in the review.
+        popup.press(b"\r\x1b");
         tokio::task::block_in_place(|| popup.frame("formation.toml"));
         assert!(active_teams(fixture).await.is_empty());
 
         if language == "ja" {
             resize(&popup.terminal, 92, 29);
-            // Remove the second assignment. The review still names that Role as vacant.
-            popup.press(b"e\r");
+            // Remove the second assignment from the review before submitting.
+            popup.press(b"\t \t\r");
             let review = tokio::task::block_in_place(|| popup.frame(confirm));
-            assert!(review.contains("verify — 空席"));
-            popup.press(b"c");
+            assert!(review.contains("lead desk → lead"), "{review}");
+            assert!(!review.contains("verify desk →"), "{review}");
+            popup.press(b"\r");
             tokio::task::block_in_place(|| popup.frame("チームを作成しました"));
             assert_eq!(active_teams(fixture).await.len(), 1);
             let team = active_teams(fixture).await.pop().unwrap();
