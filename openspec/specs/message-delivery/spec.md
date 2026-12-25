@@ -307,3 +307,42 @@ SHALL still require separate agent-side evidence.
 
 - **WHEN** Codex acknowledges queue insertion without evidence of input acceptance
 - **THEN** the Worker does not use the acknowledgement as a Receipt
+
+### Requirement: Record permission before native input and reconcile its original attempt
+
+A native offer SHALL be fenced to the current destination and Worker
+generation. A provider write SHALL require committed input permission for
+the offer. A Receipt SHALL identify its original attempt. A possible
+submission SHALL remain unresolved until reconciled and SHALL NOT
+authorize another submission.
+
+#### Scenario: An offer is stale or permission is missing
+
+- **WHEN** a native offer has no current committed input permission
+- **THEN** there SHALL be no provider write
+- **AND** missing capability, expired permission, unverified destination, or oversized input SHALL retain its refusal or deferral reason
+
+#### Scenario: Native input may already have started
+
+- **WHEN** the provider response is uncertain after possible input
+- **THEN** recovery SHALL keep the original attempt and SHALL NOT repeat the input
+- **AND** a correlated late Receipt can settle that attempt
+
+#### Scenario: Submission is verified not to have happened
+
+- **WHEN** recovery verifies that the original attempt did not send input
+- **THEN** the original Delivery MAY be offered again through the current recovery path
+
+### Requirement: Keep hook ownership and reject unsupported evidence
+
+Hook install and uninstall SHALL preserve unverified definitions. Current
+native hook evidence SHALL pass the supported marker, conversation, and
+input admission checks. An invalid or unsupported Azami marker SHALL NOT
+authorize Delivery or be treated as an ordinary prompt. A durable Receipt
+SHALL remain eligible for forwarding through the verified local listener
+after an interruption.
+
+#### Scenario: Hook repair finds a routing conflict
+
+- **WHEN** an existing hook definition cannot be verified as owned
+- **THEN** the installer SHALL leave it intact and indicate the conflict

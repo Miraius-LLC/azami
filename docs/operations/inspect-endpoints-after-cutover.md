@@ -82,4 +82,4 @@ hooks and the host/child match the supported paths and the Worker
 reconnects and handles a current Delivery and Receipt. A remaining archived transcript or an unknown
 hook is evidence to classify, not a reason to delete it. Report findings
 only. Retire a path only on the scope and schedule established by the
-[endpoint retirement design](../../openspec/changes/retire-legacy-endpoint-paths/design.md).
+[endpoint retirement design](../../openspec/changes/archive/2026-12-25-retire-legacy-endpoint-paths/design.md).

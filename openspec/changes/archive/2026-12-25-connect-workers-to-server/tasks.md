@@ -40,17 +40,17 @@
     recovery timing in the replacement fixture. Document where operators
     can read Worker diagnostics.
 
-- [ ] 3.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
+- [ ] 3.2 Use the [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In Worker connection fixtures, reject a stale target after reconnect and
   ensure an old generation cannot replace the current binding.
 - [x] 3.4 Run workspace checks and strict OpenSpec validation.
   These checks cover the current implementation. The
-  [single-host acceptance record](../../../docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+  [single-host acceptance record](../../../../docs/experiments/formation/single-host-acceptance.md#acceptance-status)
   supplies live Worker and Receipt evidence. Task 3.2 also requires the
   reconnect and stale-binding cases listed above.
 
 Controlled measurements from task 3.3 moved to
-[Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).
+[Worker connection measurements](../../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).
 
 ## Herdr activity reconciliation
 
@@ -60,4 +60,4 @@ Controlled measurements from task 3.3 moved to
   snapshots and activity-only changes without events or timing sleeps.
 - [x] Recover from a removed and recreated Herdr socket and discard a
   snapshot invalidated during reconnection. Record the cadence decision in
-  the [30-pane experiment](../../../docs/experiments/herdr/observation-snapshot-cadence.md).
+  the [30-pane experiment](../../../../docs/experiments/herdr/observation-snapshot-cadence.md).

@@ -60,7 +60,7 @@ for object groups, short agent operations, and Advanced help presentation.
 The v0.0.3 follow-up extends `pane list` using the existing picker response.
 It adds no RPC, protocol field, credential path, or Ledger write. Reuse
 pending-identity detection and guidance from
-[Worker connection task 2.3.1](../../connect-workers-to-server/tasks.md).
+[Worker connection task 2.3.1](../2026-12-25-connect-workers-to-server/tasks.md).
 
 Derive a per-pane seating status in this order:
 

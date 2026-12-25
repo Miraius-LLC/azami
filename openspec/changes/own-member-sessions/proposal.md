@@ -23,7 +23,7 @@ Result.
   use observed-window rebind when Codex is reopened in its verified window.
   Preserve eligible Codex and Claude Code routes.
 - Qualify Windows Codex, macOS Codex, and macOS Antigravity before v0.0.3.
-  Qualify [automatic Task Delivery to owned Codex](../deliver-tasks-to-owned-codex/tasks.md)
+  Qualify [automatic Task Delivery to verified Codex conversations](tasks.md#consolidated-acceptance)
   and the follow-on workflow parity. Antigravity uses the manual workflow.
 
 ## Capabilities

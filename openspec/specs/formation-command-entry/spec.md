@@ -141,3 +141,16 @@ the Ledger.
 - **THEN** the addition uses that verified window's identity
 - **AND** if several windows can be seated, the CLI shows the candidates and does not add a Member
 - **AND** if candidates share a label, the CLI explains how to choose one by giving it a unique label before using `ROLE@LABEL`
+
+### Requirement: Use the current seated entry for Task and Team operations
+
+Supported seated Task and Team commands SHALL use the shared entry for
+read, write, and wait. A refused preparation SHALL prevent mutation
+dispatch. Missing shared capability or required overview evidence SHALL
+return typed incompatibility. Report input SHALL be consumed at most
+once. Recipient-only views SHALL keep their limited scope.
+
+#### Scenario: A current seated peer cannot provide the prepared operation
+
+- **WHEN** the Server cannot prepare a supported seated command or omits its required overview
+- **THEN** the CLI SHALL explain the incompatibility without executing a different operation

@@ -78,7 +78,7 @@ uses manual Task handling. A matching Linux or macOS
 Worker and an eligible owned launch can also receive Tasks automatically and
 record a turn-start Receipt. Windows uses the owned launcher and the manual
 tools until the Windows launcher migration (stage 3). See
-the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
+the [automatic Delivery qualification](../../openspec/changes/own-member-sessions/tasks.md).
 
 If the window has more than one Member placement, launch it with
 `azami agent create codex --team TEAM-ID --member MEMBER-ID` and seat that

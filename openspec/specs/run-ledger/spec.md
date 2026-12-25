@@ -301,3 +301,25 @@ An admission rejection SHALL leave the database journal mode unchanged.
 - **THEN** another connection can commit a Task cancellation while the reader remains open
 - **AND** the reader continues to see its original snapshot
 - **AND** a new read sees the committed cancellation
+
+### Requirement: Preserve current records and their write gates
+
+The v0.0.3 Server SHALL replay current records from its supported fresh
+Ledger baseline and reject retired row forms without rewriting them.
+Reader admission for a supported activation pair SHALL be independent of
+rejecting retired Event rows. Fenced offers and current deferrals SHALL
+retain Event Registry and Reader lease checks. Input permission SHALL
+follow committed evidence. A missing gate SHALL NOT enable an older
+write form or a weaker admission check.
+
+#### Scenario: A supported Ledger is reopened by a declared replacement
+
+- **WHEN** startup opens a Ledger whose current record formats and activation evidence the replacement supports
+- **THEN** the Server SHALL preserve Team history, placements, Reports, Delivery and Receipt correlation, and recorded Command results
+- **AND** old evidence SHALL NOT permit duplicate input
+
+#### Scenario: A supplied seating intent is unsupported
+
+- **WHEN** a plan supplies an obsolete or mismatched seating intent
+- **THEN** the Server SHALL reject it before changing placements or appending Events
+- **AND** the current ordinary plan and separate Role-add intent retain their own scopes

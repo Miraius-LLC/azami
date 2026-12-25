@@ -50,3 +50,8 @@ real service managers on both platforms, and unattended update eligibility.
 An old single-process Worker requires an explicit restart to introduce the
 managed host. A live upgrade only retries a verified transition-owned exit
 within the same host. A lost host or an ambiguous exit requires inspection.
+
+## Consolidated acceptance
+
+- [ ] Qualify current install, repair and replacement around endpoints and hooks, including preserving unowned service definitions, refusal of unsupported marker formats, saved Receipt continuity and rejected incompatible child replacement, and actionable configuration and rollback guidance.
+- [ ] Exercise repeat hook installation, route and ownership conflicts, and error recovery with isolated homes. Preserve independently edited provider settings and verify that a conflict is detected before either provider file is changed.

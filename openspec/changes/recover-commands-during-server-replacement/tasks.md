@@ -20,3 +20,7 @@ Use sequential replacement with confirmed drain, reader retirement and process e
 - [ ] 2.2 Keep unresolved incompatible registrations blocking mandatory new versions after expiry. On both adapters, pause an admitted old RPC through expiry, attempt the first append, and resume it. Also test failed retirement, a first mandatory Role addition, and continued shared-format work without a writer-fence wait.
 - [ ] 2.3 Separate side-effect-free append eligibility from activation for Worker Check/Seal and reoffers. Start from an unused Event pair. Verify the probe leaves the registry unchanged, recheck at fenced append, and retain the pause and admission checks.
 - [ ] 2.4 Verify approved prior-reader admission after startup and shared writes, and refusal after the first incompatible Event. Re-run Stage 1 acceptance using the updated candidate and record the fallback boundary.
+
+## Consolidated acceptance
+
+- [ ] On matching current builds, verify Windows seated status and typed rejection of missing shared entry or status evidence, and qualify retained SQLite and PostgreSQL Ledgers with unchanged current records and Receipts, same-ID retries, and rollback to the corresponding build and backup.

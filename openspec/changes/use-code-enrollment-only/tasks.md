@@ -176,3 +176,7 @@ found zero differences from the pre-run snapshot. The cause of the initial
 difference remains unknown.
 
 - [ ] Repeat the native Windows enrollment check in an interactive standard-user session, verify the Credential Manager inventory before and after, and account for the earlier wrapper discrepancy.
+
+## Consolidated acceptance
+
+- [ ] Qualify an enrolled Worker on current matching builds through disconnect and reconnect. Verify the same authenticated Node, scoped Member authority, a fresh sequence and snapshot, refusal of stale observations, and continuity of live work and Receipts.

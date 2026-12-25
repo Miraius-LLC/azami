@@ -93,3 +93,28 @@ Report history for the selected targets and filter.
 - **WHEN** an authorized caller names a Task and supplies `--after=0`
 - **THEN** wait returns the first qualifying Report for that Task if one exists
 - **AND** its returned continuation resumes after that Report
+
+### Requirement: Read and return Reports through prepared wait
+
+A Task wait SHALL read under the prepared authority for the pinned seat
+and placement. Explicit Task waits SHALL read bounded ordered groups and
+advance each Task position only through consumed reports. A matching
+Report SHALL carry its identity, any retained body, and the continuation
+cursor. Explicit waits SHALL identify other Tasks as unconfirmed. All-open
+wait SHALL leave that field absent.
+
+#### Scenario: A bounded group has a match before its last Task
+
+- **WHEN** a seated caller waits on explicit Tasks and an ordered group contains a qualifying Report
+- **THEN** the wait SHALL return that Report under current authority and SHALL NOT advance past unread Reports or mark other Tasks as confirmed
+
+#### Scenario: A held wait resumes
+
+- **WHEN** a held wait loses its connection before the deadline and the same seat is verified again
+- **THEN** the wait SHALL resume with its original cursor and deadline and remain interruptible
+
+#### Scenario: The current sweep has more work
+
+- **WHEN** targets remain unvisited, a continuation remains unread, or new evidence appears
+- **THEN** the wait SHALL allow immediate reads
+- **AND** an idle sweep MAY use a bounded held read and SHALL back off when no new evidence is available

@@ -12,7 +12,7 @@ reason = "The first sweep uses 15 application SQL exchanges for all four candida
 ## Preregistration
 
 Use the four cases and the SQL counting boundary from the
-[batch design](../../../openspec/changes/batch-task-wait-reads/design.md#source-count)
+[batch design](../../../openspec/changes/archive/2026-12-25-batch-task-wait-reads/design.md#source-count)
 and the [shared entry fixture](shared-command-entry-counts.md#preregistration).
 Count application statements and transaction boundaries on local disposable
 PostgreSQL 19. Treat the logged successful COMMIT as evidence of its one BEGIN,

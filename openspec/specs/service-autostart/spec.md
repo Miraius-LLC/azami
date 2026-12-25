@@ -71,3 +71,17 @@ Setup and service registration SHALL probe the selected endpoint.
 
 - **WHEN** `HERDR_SESSION` would select the endpoint but has invalid syntax
 - **THEN** Azami reports a configuration error with instructions to correct or unset the variable
+
+### Requirement: Preserve the registered Worker and Receipt intake during compatible replacement
+
+Managed Worker child replacement SHALL verify the selected executable and
+require the running host and replacement child to share the managed child
+contract before preparation. An unsupported or unowned registration SHALL
+be preserved and diagnosed with the applicable next action. A change to the
+managed contract requires restarting the selected host and child together.
+Current Receipt intake SHALL continue during compatible child replacement.
+
+#### Scenario: The selected child has a different contract
+
+- **WHEN** the selected executable cannot use the running host's child contract
+- **THEN** replacement SHALL refuse before preparation and keep the running child active

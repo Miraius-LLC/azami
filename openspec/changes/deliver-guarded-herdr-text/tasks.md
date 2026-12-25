@@ -9,9 +9,10 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   no such precondition on prompt or pane input operations. Recheck host
   support before wiring the route. Source: delivery task 2.2 upstream work
   and **Bind Herdr submission to the intended session**.
-- [ ] 1.2 When read-only checks find no eligible native route, select
-  guarded Herdr before admission only if deployment policy enables it
-  and the same live session can be guaranteed. Keep the original Delivery
+- [ ] 1.2 Select guarded Herdr before admission only for an agent without
+  a supported direct route and when the same live conversation can be
+  verified through submission. Defer if a supported direct route is
+  temporarily unavailable. Keep the original Delivery
   and use its single admission. Never fall back after a possible native
   submission or after admission on another route. Reject a replaced
   session without typing or sending submit keys. Defer visibly with no

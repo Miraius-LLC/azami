@@ -66,7 +66,7 @@ The pane displays live responses, accepts user prompts and offers explicit
 approval, denial, interruption and exit. Preserve provider policy and show
 the request being approved. Do not simulate assent or replay a pending
 approval. Automatic Task turns follow the
-[owned Codex Delivery gate](../deliver-tasks-to-owned-codex/design.md#use-one-input-boundary).
+[owned Codex Delivery gate](../archive/2026-12-25-deliver-tasks-to-owned-codex/design.md#use-one-input-boundary).
 Process terminal/provider EOF,
 quit and cancellation while an approval is pending. Revoke the launch and
 close the tool path first, discard queued input and deny or cancel pending
@@ -351,7 +351,7 @@ to inspect the Task. A withdrawn launch cannot recover access.
 
 ### Release choice and mixed Nodes
 
-Qualify [owned Codex Delivery](../deliver-tasks-to-owned-codex/design.md#rollout-and-scope).
+Qualify the [current Codex Delivery routes](tasks.md#consolidated-acceptance).
 Defer manual-only Windows Delivery before offer reservation.
 
 For an explicit recovery to a verified owned Codex placement, register a

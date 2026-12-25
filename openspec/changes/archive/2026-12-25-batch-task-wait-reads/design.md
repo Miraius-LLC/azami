@@ -2,7 +2,7 @@
 
 ## Context
 
-Base `67cc2684` includes [shared command entry](../share-formation-command-entry/proposal.md) and `06793289`. The
+Base `67cc2684` includes [shared command entry](../../share-formation-command-entry/proposal.md) and `06793289`. The
 latter fixed the in-process cursor reset. `TaskWaitState::request` uses
 the server token while paging and the last consumed page's sequence at
 the tail. `consume` advances the page only after processing it. The same
@@ -10,11 +10,11 @@ invocation already avoids fetching consumed pages again at the CLI
 boundary. However, the Server still reads and replays the full Team
 history for each page, then reads and replays it again for nonempty
 pages to authorize the retained-body query. This separates the
-[Task wait cursor fix](../../../docs/research/whole-system-review-2026-12-15.md#do-in-order)
+[Task wait cursor fix](../../../../docs/research/whole-system-review-2026-12-15.md#do-in-order)
 from the remaining Server-side history reads and replays.
-[Wait state](../../../apps/cli/src/task_wait.rs#L112),
-[prepared reader](../../../apps/server/src/workers/formation_entry.rs#L853),
-[report read](../../../packages/application/src/run_reads.rs#L450).
+[Wait state](../../../../apps/cli/src/task_wait.rs#L112),
+[prepared reader](../../../../apps/server/src/workers/formation_entry.rs#L853),
+[report read](../../../../packages/application/src/run_reads.rs#L450).
 
 ## Source count
 
@@ -23,7 +23,7 @@ including BEGIN, advisory lock and COMMIT, on a healthy first attempt.
 Pool checkout, implicit driver work, network handshakes and local pane
 observations are outside this count. SQLite has analogous database
 operations without network round trips. The
-[existing counted fixture](../../../docs/experiments/storage/shared-command-entry-counts.md)
+[existing counted fixture](../../../../docs/experiments/storage/shared-command-entry-counts.md)
 independently records 38 before shared entry and 20 after it for a
 first-page Result. This design ran no new measurement.
 
@@ -35,11 +35,11 @@ first-page Result. This design ran no new measurement.
 | Initialized reader, nonempty page | Empty-page path plus a second BEGIN, registration SELECT, Team history SELECT, bodies SELECT and COMMIT | 9 |
 | First Result page | Prepare + open + nonempty page | 20 |
 
-Source anchors are [prepare](../../../apps/server/src/workers/formation_entry.rs#L238),
-[open and admission](../../../apps/server/src/workers/formation_entry.rs#L690),
-[placement load](../../../packages/storage/src/ledger/member_entry.rs#L36),
-[per-page and body storage boundaries](../../../packages/storage/src/ledger/member_entry.rs#L214),
-and [transaction modes](../../../packages/storage/src/ledger.rs#L113).
+Source anchors are [prepare](../../../../apps/server/src/workers/formation_entry.rs#L238),
+[open and admission](../../../../apps/server/src/workers/formation_entry.rs#L690),
+[placement load](../../../../packages/storage/src/ledger/member_entry.rs#L36),
+[per-page and body storage boundaries](../../../../packages/storage/src/ledger/member_entry.rs#L214),
+and [transaction modes](../../../../packages/storage/src/ledger.rs#L113).
 The existing fixture attributes open to the body, so its 6 + 14 agrees
 with the source decomposition of 11 + 9. The initialized reader checks
 its bearer in memory and does not rerun prepare/open on a healthy page.
@@ -156,5 +156,5 @@ nonempty groups, separately from preparation. Count history rows in
 addition to statements so repeated Event replay remains visible.
 Before any new performance trial, record the fixtures, measurements
 and acceptance criteria under the
-[experiment contract](../../../docs/experiments/README.md#shared-experiment-contract).
+[experiment contract](../../../../docs/experiments/README.md#shared-experiment-contract).
 The estimates here are neither latency measurements nor benchmarks.

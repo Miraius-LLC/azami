@@ -606,7 +606,7 @@ from another stage.
 reconciliation and visible deferral paths in
 [`add-message-delivery` 2.1–2.3](../../../openspec/changes/add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation).
 Use the reconnect path in
-[`connect-workers-to-server` 2.1](../../../openspec/changes/connect-workers-to-server/tasks.md#2-connect-and-project)
+[`connect-workers-to-server` 2.1](../../../openspec/changes/archive/2026-12-25-connect-workers-to-server/tasks.md#2-connect-and-project)
 and the Run end and Delivery fencing work in
 [Run lifecycle tasks 7.3 and 7.3.2](../../../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md#7-candidate-and-run-completion).
 The CLI must expose status, inbox, and the end operation under

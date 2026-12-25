@@ -30,7 +30,7 @@ body and pagination behavior.
 
 ## Impact
 
-Uses [shared command entry](../share-formation-command-entry/design.md)
-and preserves the [Task wait guide](../../../docs/task-wait.md).
+Uses [shared command entry](../../share-formation-command-entry/design.md)
+and preserves the [Task wait guide](../../../../docs/task-wait.md).
 Changes the wait client, server and storage read boundary. The release
 uses matched peers and the existing ledger. No migration is required.

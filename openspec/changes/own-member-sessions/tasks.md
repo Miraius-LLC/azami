@@ -268,3 +268,7 @@ and the Claude attachment cases remain open in their respective work.
   for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
   Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on
   the implementation candidate.
+
+## Consolidated acceptance
+
+- [ ] Qualify the current dedicated Codex route for Task and Message input and Reports, including approval and interruption, exact conversation and attempt, committed admission before input, expiry, ambiguous outcomes, late Receipts, cancellation and restart without repeated input.

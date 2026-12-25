@@ -20,7 +20,7 @@ Worker revocation while the initial authorization snapshot remains open.
 The original read succeeds and the next rejects. The CLI fixture exercises
 ordered Progress before a refusal, the rejected Task and consumed cursor,
 and an early match before a later refusal. The PostgreSQL budget checks
-first and continued pages. The [count record](../../../docs/experiments/storage/task-wait-batch-counts.md)
+first and continued pages. The [count record](../../../../docs/experiments/storage/task-wait-batch-counts.md)
 preserves the one- and eight-target before and after counts. The
 batch loop's paused-clock regression checks idle sweeps over one, eight,
 nine, and seventeen Tasks. The CLI fixture executes the suggested command

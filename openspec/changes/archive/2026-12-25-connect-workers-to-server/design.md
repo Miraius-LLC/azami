@@ -8,7 +8,7 @@ execution. The server already defines a handshake, a delivery stream, and a
 receipt operation. Use generated bindings and the shared client for those
 operations. Keep host I/O behind the bundled provider in `plugins/herdr`,
 configuration in `azami-config`, and Formation rules in the domain and
-application layers. [Layout and boundaries](../../../docs/adr/0002-layout-and-boundaries.md) · [Transport](../../../docs/adr/0003-protocol-transport-and-auth.md) · [Delivery and state](../../../docs/adr/0004-delivery-and-state.md)
+application layers. [Layout and boundaries](../../../../docs/adr/0002-layout-and-boundaries.md) · [Transport](../../../../docs/adr/0003-protocol-transport-and-auth.md) · [Delivery and state](../../../../docs/adr/0004-delivery-and-state.md)
 
 ## Goals / Non-Goals
 
@@ -110,11 +110,11 @@ session again before requesting a replacement. The server rechecks the
 binding before issuing the replacement. The caller can then reconnect
 and inspect Run state. Recovery neither replays the failed command nor
 switches actors.
-[Server client credential recovery](../add-server-client/design.md)
+[Server client credential recovery](../../add-server-client/design.md)
 
 `establish-formation-run-lifecycle` owns command authorization for the Operator and the
 current coordinator Member, the Run start and end Events, and actor
-provenance. Use the Operator definition in [the context glossary](../../../CONTEXT.md). `add-message-delivery` owns the record
+provenance. Use the Operator definition in [the context glossary](../../../../CONTEXT.md). `add-message-delivery` owns the record
 of Member guidance message keys and named arguments. The `azami-i18n`
 change owns the catalog and Worker-side rendering.
 
@@ -143,7 +143,7 @@ the live server remains pending.
 The picker and Run lifecycle contracts own command preconditions. The
 provider checks the live binding again at input submission under the
 host services contract.
-[Server client observation boundary](../add-server-client/design.md)
+[Server client observation boundary](../../add-server-client/design.md)
 
 ### Repository evidence
 
@@ -190,11 +190,11 @@ observation subscriptions, conditional sends, non-secret settings, and
 SemVer. It follows AgentDefinition and precedes this change. The Worker
 uses those services, resolves settings through `azami-config`, and keeps
 credentials outside the plugin interface.
-[Public plugin boundary](../../../docs/adr/0006-plugins.md)
+[Public plugin boundary](../../../../docs/adr/0006-plugins.md)
 
-Use the [host services contract](../extend-plugin-host-services/specs/plugin-host-services/spec.md)
+Use the [host services contract](../../extend-plugin-host-services/specs/plugin-host-services/spec.md)
 for the submission operation and evidence, and the
-[Message Delivery route conditions](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+[Message Delivery route conditions](../../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
 for route order and eligibility. For v0.0.2, acceptance exercises the
 Claude Code and Codex native routes. If no eligible route can hand off, the Worker
 reports the deferral and its reason to the server so the coordinator can
@@ -217,7 +217,7 @@ and new binary in the supported overlap must be able to use the durable
 state during the replacement. Defer incompatible changes until the old
 processes are retired. No-stop means the Run and local work survive and
 resume without a global drain. A brief server API interruption is allowed.
-[Storage compatibility](../../../docs/adr/0005-storage-and-speed.md) · [Acceptance scope](../../../docs/adr/0007-phase-1-scope-and-central-server.md)
+[Storage compatibility](../../../../docs/adr/0005-storage-and-speed.md) · [Acceptance scope](../../../../docs/adr/0007-phase-1-scope-and-central-server.md)
 
 After a live subscription has renewed its lease, its next disconnect can
 schedule one earlier, jittered reconnect probe. The probe's transport work
@@ -233,12 +233,12 @@ rate estimate for that cycle, with no measured log volume. An initial
 unreachable Server does not meet the established-stream condition.
 Keep the existing events and consider a multi-outage fixture and a
 distinct first-connection diagnostic before changing the sampling policy.
-See the [Worker stream loop](../../../apps/worker/src/connection.rs).
+See the [Worker stream loop](../../../../apps/worker/src/connection.rs).
 
 ### Configuration and performance
 
 Resolve the five Worker settings in the
-[shared settings registry](../add-shared-config/keys.md). Use
+[shared settings registry](../../add-shared-config/keys.md). Use
 `worker.heartbeat_interval_ms`, `server.worker_lease_timeout_ms`,
 `worker.reconnect_initial_delay_ms`, `worker.reconnect_max_delay_ms`, and
 `server.repository_read_max_bytes` with the types, defaults and
@@ -267,7 +267,7 @@ targets and do not describe measured performance.
 | Delivery | Worker receives offer to adapter outcome, and server accepts dispatch to a persisted available Receipt | 100 ms for Worker overhead excluding host I/O, 500 ms for server-local elapsed time on a responsive fixture |
 | Reconnect | Server ready again to Worker stream restored and fresh snapshot visible | 3 s |
 
-The [Worker connection measurements](../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections)
+The [Worker connection measurements](../../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections)
 define how to evaluate these targets. Keep deterministic correctness
 cases in CI.
 
@@ -293,7 +293,7 @@ Reconcile after five seconds without a successful snapshot using a separate
 local socket. A persistent status-only change on a healthy provider is
 observed within the five-second interval plus the two-second read budget.
 Server receipt additionally depends on Worker scheduling and report transport.
-The [30-pane experiment](../../../docs/experiments/herdr/observation-snapshot-cadence.md)
+The [30-pane experiment](../../../../docs/experiments/herdr/observation-snapshot-cadence.md)
 records the interval decision. Only differences become reports to the Server.
 The reported receive time describes the last report for the pane. A quiet, unchanged pane
 can retain an old receive time. The service status probe verifies an independent

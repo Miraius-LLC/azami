@@ -1,6 +1,6 @@
 ## Context
 
-[ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md) governs
+[ADR 0013](../../../../docs/adr/0013-fresh-ledger-release-cutover.md) governs
 the move to a fresh Ledger with matching builds. Separate the CLI's
 choice of peer path, the Server's admission of a native Worker, and the
 Ledger writer's choice of event representation. A peer capability tells
@@ -16,7 +16,7 @@ and Reader leases govern the third boundary.
   classifications.
 - Keep wire identifiers and tombstones, stored event decoders and
   versions, and the baseline migrations. Follow
-  [the separate code-enrollment change](../use-code-enrollment-only/tasks.md)
+  [the separate code-enrollment change](../../use-code-enrollment-only/tasks.md)
   for credential and rebind work.
 
 ## Decisions
@@ -34,9 +34,9 @@ Map missing shared support to the existing typed incompatibility at the
 affected boundary. An older peer's scope error for all-open wait does
 not authorize switching modes. Keep existing authorization and input
 failures specific. The fallback at issue begins in
-[the client Prepare exchange](../../../packages/client/src/formation_entry.rs)
-and reaches [the CLI shared dispatcher](../../../apps/azami/src/formation_entry.rs)
-or [its standalone paths](../../../apps/azami/src/main.rs). Removing
+[the client Prepare exchange](../../../../packages/client/src/formation_entry.rs)
+and reaches [the CLI shared dispatcher](../../../../apps/azami/src/formation_entry.rs)
+or [its standalone paths](../../../../apps/azami/src/main.rs). Removing
 the standalone RPCs as a group would break independent callers.
 
 On writes, retain the original command ID and actor/intent identity when
@@ -57,9 +57,9 @@ before its body is returned.
 | Operator Team name-to-ID lookup | Keep the existing requested-name and returned-ID validation. The overview is unused. |
 
 Keep each check at its consumer or route boundary. The independent
-[client status read](../../../packages/client/src/lib.rs) also serves
+[client status read](../../../../packages/client/src/lib.rs) also serves
 narrow requests. The
-[shared entry](../../../apps/server/src/workers/formation_entry.rs) uses
+[shared entry](../../../../apps/server/src/workers/formation_entry.rs) uses
 its existing Prepare and Execute exchange without an extra Handshake.
 A present overview can describe limited visibility, no current
 observation, a stale observation, or a closed Team.
@@ -67,11 +67,11 @@ observation, a stale observation, or a closed Team.
 ### Validate supplied seating intent before mutation (G)
 
 Use the version 2 seating-plan envelope emitted by
-[the CLI's seating workflows](../../../apps/cli/src/formation.rs).
+[the CLI's seating workflows](../../../../apps/cli/src/formation.rs).
 Check all callers of the seating mutation, including the picker.
 Preserve the separate version 3 Role-add envelope and routes without
 a supplied envelope. Reject version 1 even on a replay attempt at
-[the Server entry](../../../apps/server/src/run_commands.rs). Leave
+[the Server entry](../../../../apps/server/src/run_commands.rs). Leave
 stored digests intact and keep the existing actor and intent checks on
 same-ID requests. Normalizing old bytes into a current intent would
 change the identity used for replay.
@@ -88,8 +88,8 @@ The existing wire request is enough to open the common stream.
 
 Before reserving or dispatching native input, check the destination and
 the negotiated capabilities for the current generation at the
-[Server admission and Bind boundary](../../../apps/server/src/workers.rs)
-and [offer registry](../../../apps/server/src/workers/registry.rs).
+[Server admission and Bind boundary](../../../../apps/server/src/workers.rs)
+and [offer registry](../../../../apps/server/src/workers/registry.rs).
 Native input requires offers, input admission, and fenced reoffer
 support. A native route that calls Bind also requires Delivery Receipt
 capability, which the Bind RPC checks on the current generation.
@@ -115,7 +115,7 @@ after a Receipt-only reconnect without native input capability.
 ### Keep reader gates and retire only old-reader write substitutions (K)
 
 After H2 and H3, audit the current writers for fenced offers and
-deferral in [the Ledger adapter](../../../packages/storage/src/ledger.rs).
+deferral in [the Ledger adapter](../../../../packages/storage/src/ledger.rs).
 Where the only purpose of a downgrade is allowing an old reader to
 continue, require the intended event kind/version to be active. Use the
 existing reader-gate, deferral, or reoffer path applicable at that
@@ -179,7 +179,7 @@ Run the compatibility replacement tests before deleting the
 corresponding old-success checks.
 
 Deploy only under the
-[cutover and rollback procedure](../../../docs/operations/upgrade-v0-0-3.md):
+[cutover and rollback procedure](../../../../docs/operations/upgrade-v0-0-3.md):
 drain the old pair and reconcile outstanding results and Receipts,
 preserve its backup, and switch to matching builds with a fresh Ledger.
 To roll back, restore the previous build, Ledger, and terminal context

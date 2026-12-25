@@ -64,7 +64,7 @@ records the evidence behind the route choices.
 ## 3. Measure Worker connections and projections
 
 Use the
-[provisional Worker budgets](../connect-workers-to-server/design.md).
+[provisional Worker budgets](../archive/2026-12-25-connect-workers-to-server/design.md).
 
 - [ ] 3.1 Evaluate the design's Worker connect, observation projection,
   repository read, Delivery overhead, and reconnect targets on a

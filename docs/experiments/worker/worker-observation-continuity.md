@@ -25,5 +25,5 @@ The Worker suite passed five tests, including three subscription tests.
 This fixture exercises continuity at the Worker boundary. The server
 projection, real disconnect and restart behavior, and the end-to-end
 latency budget remain in the
-[Worker connection tasks](../../../openspec/changes/connect-workers-to-server/tasks.md).
+[Worker connection tasks](../../../openspec/changes/archive/2026-12-25-connect-workers-to-server/tasks.md).
 Runtime latency is unmeasured.

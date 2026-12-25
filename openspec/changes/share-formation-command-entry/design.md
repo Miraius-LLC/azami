@@ -192,7 +192,7 @@ that placement. An occupant who returns to the same pane and session
 under a later placement cannot continue the old cursor.
 
 cannot trigger a singleton fallback that bypasses the check.
-[Batched Task wait reads](../batch-task-wait-reads/proposal.md) use this
+[Batched Task wait reads](../archive/2026-12-25-batch-task-wait-reads/proposal.md) use this
 contract for batch negotiation. That design records the inspected baseline,
 `67cc2684`.
 

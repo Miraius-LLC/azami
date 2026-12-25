@@ -2,9 +2,6 @@
 
 - [x] 1.1 Wait for the single Execute snapshot and Message shared-entry
   integration. Use the landed typed preparation, retry and observation checks.
-  Apply this delta after `wait-for-task-reports`, `batch-task-wait-reads` and
-  `return-task-reports-from-held-waits` and `rename-run-to-team` when
-  consolidating the specs.
 - [x] 1.2 Extend prepared wait with all-open mode and regenerate protocol
   bindings. Use current coordinator and Report-read authority and the
   existing open predicate. Reuse Team wakes, body reads, capacity and drain.
@@ -81,3 +78,8 @@ fast path and the 32-waiter drain on SQLite.
   check after the implementation and documentation updates.
 
 - [ ] Complete the remaining held-wait measurements in task 2.5 for long idle, large histories, and mixed Reports, and record the results.
+
+## Consolidated acceptance
+
+- [ ] Verify bounded explicit-Task page groups under the current prepared authority, including consumed-page positions, mixed body and item failures, continuation fairness, and bounded idle backoff. Record SQL and response-size bounds in the existing wait qualification.
+- [ ] Verify held waits return the matching Report and body within the original authority, cursor, and deadline. Keep explicit and all-open regressions, notification-loss and saturation checks, and record commit-to-body latency and drain under the current wait qualification.

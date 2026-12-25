@@ -37,5 +37,5 @@ The CLI executable, prepared reader, shared Report submit handler and
 Server phase gate own the change. It uses matched peers, the current
 Ledger schema and one Server. No release setting, command, or migration
 is needed. The spec deltas build on
-[batched Task wait](../batch-task-wait-reads/) and
-[Task report waiting](../archive/2026-12-21-wait-for-task-reports/).
+[batched Task wait](../2026-12-25-batch-task-wait-reads/) and
+[Task report waiting](../2026-12-21-wait-for-task-reports/).

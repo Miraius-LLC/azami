@@ -83,3 +83,7 @@ build completes the manual Member workflow.
   stable ZIP after publication. Verify macOS Homebrew and Linux mise from
   the same release, retain Linuxbrew tap behavior, and test that WinGet
   catalog delay or rejection leaves both channels available.
+
+## Consolidated acceptance
+
+- [ ] Qualify automatic Task pickup on a standard-user Windows ordinary terminal via the supported Codex route. Verify one input and one correlated start Receipt, manual approval, Message and Report round trip, and continuity after Worker and agent restart.

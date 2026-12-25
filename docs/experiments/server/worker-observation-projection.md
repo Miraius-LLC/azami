@@ -46,6 +46,6 @@ and the projection integration suite passed 15 and 5 cases respectively.
 The fixtures required no change to projection behavior.
 
 Live RPC intake, the client read path, and restart acceptance are tracked
-in [the Worker connection tasks](../../../openspec/changes/connect-workers-to-server/tasks.md).
+in [the Worker connection tasks](../../../openspec/changes/archive/2026-12-25-connect-workers-to-server/tasks.md).
 End-to-end observation latency remains unmeasured until the client can read
 a live, Worker-fed projection.

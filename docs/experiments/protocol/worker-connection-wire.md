@@ -31,7 +31,7 @@ The restart fixture verifies what the wire can represent. It models separate
 handshakes and serialized requests, without a running Worker or a server
 process. Connection fencing, single-submission behavior, durable Ledger
 recovery, and compatible server replacement were outside this wire fixture.
-See [the Worker connection tasks](../../../openspec/changes/connect-workers-to-server/tasks.md)
+See [the Worker connection tasks](../../../openspec/changes/archive/2026-12-25-connect-workers-to-server/tasks.md)
 for runtime test scope and the [Live VM acceptance](../../release/v0-0-2.md#live-vm-acceptance)
 for observed reconnections and server replacement. This fixture did not
 measure connection or reconnection latency. The design records provisional

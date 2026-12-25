@@ -33,7 +33,7 @@ applicable checks with matching components.
 The independent baseline is `origin/develop` at `7969851f`. The owned
 route baseline is `1fe0c4cd` on the automatic Delivery change, plus its
 two terminal fixes once integrated into develop. Verify the landed
-behavior against the [automatic Delivery tasks](../deliver-tasks-to-owned-codex/tasks.md)
+behavior against the [automatic Delivery tasks](../archive/2026-12-25-deliver-tasks-to-owned-codex/tasks.md)
 before starting work that depends on it. Start those branches from
 the integrated develop revision.
 

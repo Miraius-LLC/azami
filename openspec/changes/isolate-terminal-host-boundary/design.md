@@ -320,7 +320,7 @@ verified local observation and launch evidence. The Server keeps
 authorization gate. The [seat reconnect design](../archive/2026-12-21-reconnect-member-seat/design.md)
 retains its predecessor proof and recovery rules.
 
-The companion [owned Delivery design](../deliver-tasks-to-owned-codex/design.md)
+The companion [owned Delivery design](../archive/2026-12-25-deliver-tasks-to-owned-codex/design.md)
 places opaque recorded Bind evidence in Formation as
 `NativeHook { session_id, token_digest, native_session_id }` or
 `Owned { session_id, revision_digest }`. It places construction and
@@ -915,7 +915,7 @@ Ledger state where the operation is rejected. The extraction checks and the Herd
 | Give the owned Delivery route a narrow core interface to the current verified launch and its revocation. Reuse the existing native owner, Worker generation, Server gate and typed Bind evidence. A temporary private adapter supplies the existing terminal facts through composition. Maintain one source of proof and the existing write boundary. | Exercise launch verification, the first reconnect snapshot and revocation during admission and response release. Check typed refusal without input or a new Ledger effect. Verify that the Delivery caller depends only on core evidence. |
 
 Connect the route through the core-owned provider connection and run
-the [automatic Delivery design](../deliver-tasks-to-owned-codex/design.md)
+the [automatic Delivery design](../archive/2026-12-25-deliver-tasks-to-owned-codex/design.md)
 qualification before stock retirement. Keep console and model turns,
 authorization, admission and correlated turn-start Receipts ordered on
 the core-owned provider connection. Verify no input before admission or

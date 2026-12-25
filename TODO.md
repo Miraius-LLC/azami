@@ -6,9 +6,9 @@ evidence in the linked change, review, or experiment.
 ## Rebuild from the end-to-end baseline
 
 - [ ] Continue rebuilding against the [end-to-end baseline](docs/independent-e2e.md#read-the-results).
-  The baseline is in place. Finish window recognition, including windows
-  opened before the Worker, and finish verified window selection and the
-  plugin boundary. Then consolidate seat authority, seating changes, and
+  Finish window recognition and the plugin boundary. Keep a verified
+  window usable when it opens before the Worker, and keep seat selection
+  tied to that window's current conversation. Then consolidate seat authority, seating changes, and
   conversation recovery before consolidating Task delivery and cancellation
   and settling Message and Report outcomes. Close each stage when its
   failing scenarios pass, preceding successes still hold, and the replaced

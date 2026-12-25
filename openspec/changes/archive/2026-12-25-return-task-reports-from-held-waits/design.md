@@ -26,7 +26,7 @@ unrelated reads.
 ### Publish a Team wake after commit
 
 Both direct and prepared Report submission reach
-[`submit_report_with_authority`](../../../apps/server/src/run_commands.rs#L1004).
+[`submit_report_with_authority`](../../../../apps/server/src/run_commands.rs#L1004).
 It returns only after the application write succeeds. Publish a wake there
 after successful return from the write, before encoding the response.
 An acknowledged same-ID replay may wake again, which coalesces and cannot
@@ -35,7 +35,7 @@ transaction work. A committed Report whose signal is missing is found
 by the periodic read. The signal carries no Report content.
 
 The existing `observations_changed` watch in
-[`WorkerConnections`](../../../apps/server/src/workers/registry.rs#L133)
+[`WorkerConnections`](../../../../apps/server/src/workers/registry.rs#L133)
 tracks a Worker generation and Herdr observations. Its events are unrelated
 to Report commits, and the reporter and watcher may use different Workers.
 There is no existing Report commit signal to reuse. Use Tokio broadcast
@@ -101,8 +101,8 @@ existing read policy. A cancellation with no match can time out.
 ### Drain with the existing reader recovery path
 
 Use the existing Server phase receiver in
-[`WorkerTransport`](../../../apps/server/src/workers.rs#L172) and
-[`quiesce_api`](../../../apps/server/src/lib.rs#L271). Prioritize phase
+[`WorkerTransport`](../../../../apps/server/src/workers.rs#L172) and
+[`quiesce_api`](../../../../apps/server/src/lib.rs#L271). Prioritize phase
 and request cancellation over sleep and the next check. On leaving
 Ready, release a held request promptly with the usual retryable
 unavailable response, without advancing positions. Drop any in-flight
@@ -137,11 +137,11 @@ ended between selection and body lookup cannot disclose the body. Do not change 
 pagination of other targets. `observed_progress` remains metadata.
 
 After selection, use the same prepared reader for its existing
-[`ReadTask`](../../../apps/server/src/workers/formation_entry.rs#L737)
+[`ReadTask`](../../../../apps/server/src/workers/formation_entry.rs#L737)
 operation with the matched Task, page size one, and the preceding Report's
 page token on that Task (zero for its first Report). Apply the page-size limit
 before fetching bodies, reusing the
-[`task read` body path](../../../packages/application/src/run_reads.rs#L527)
+[`task read` body path](../../../../packages/application/src/run_reads.rs#L527)
 and its retention, authorization and observation checks. Verify the
 returned Task ID, Report ID and sequence exactly before displaying any
 text. No body is emitted on a newer snapshot's authority refusal.

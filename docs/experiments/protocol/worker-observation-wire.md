@@ -29,6 +29,6 @@ including the generated-binding check.
 
 These tests exercise Protobuf round trips and generation. Credential and
 generation checks, duplicate handling, and projection freshness remain in
-[the Worker connection tasks](../../../openspec/changes/connect-workers-to-server/tasks.md).
+[the Worker connection tasks](../../../openspec/changes/archive/2026-12-25-connect-workers-to-server/tasks.md).
 End-to-end observation latency is unmeasured until the Worker publishes to a
 live server and a client can read the resulting projection.

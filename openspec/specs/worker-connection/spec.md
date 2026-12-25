@@ -353,3 +353,50 @@ or Node identifiers.
 
 - **WHEN** pairing, join, recover, or revoke runs, or startup build-identity logging is emitted
 - **THEN** this presentation adds no lifecycle notices to enrollment commands and does not modify startup logging
+
+### Requirement: Keep the enrolled Worker and its observations scoped to the current Node
+
+The Server SHALL derive Node identity from the Worker credential for the
+registered Server origin. The Worker SHALL protect the credential and
+negotiate its current capabilities before opening the outbound stream.
+The Server SHALL issue scoped Member credentials only for current verified
+Node, seat and conversation bindings.
+
+#### Scenario: An enrolled Worker reconnects
+
+- **WHEN** an enrolled Worker reconnects to its registered Server
+- **THEN** its credential SHALL select the same Node and its new generation SHALL publish a fresh snapshot
+- **AND** ordered updates SHALL extend the snapshot in that generation
+
+#### Scenario: The observation stream loses continuity
+
+- **WHEN** the Worker lease or observation continuity is lost
+- **THEN** the Server SHALL withhold the observations or mark them stale
+- **AND** placement SHALL use the Node-scoped projection and opaque binding revisions, independent of pane labels
+
+### Requirement: Negotiate native input capabilities
+
+The common Worker connection SHALL verify the authenticated Node and
+its current generation. Before reservation or dispatch, a native route
+SHALL require its negotiated input and Receipt capabilities. Receipt
+forwarding and observation remain available on qualified connections
+without native input permission.
+
+#### Scenario: A required input capability is absent
+
+- **WHEN** the active Worker lacks a capability required for the selected native route
+- **THEN** the Server SHALL refuse or defer the route without creating an input permission
+- **AND** an authenticated late Receipt can still be correlated with its original attempt
+
+### Requirement: Keep host services scoped to the verified conversation
+
+Workers SHALL use the public integration boundary for observation,
+resolved host settings, and any host-assisted input. The adapter SHALL
+verify the expected conversation at submission or report the route
+unavailable before input. A pane observation alone SHALL NOT prove a
+Receipt.
+
+#### Scenario: A window changes conversation before host submission
+
+- **WHEN** the expected conversation is no longer current
+- **THEN** the host service SHALL refuse input without reporting a handoff

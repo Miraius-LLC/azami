@@ -37,7 +37,7 @@ Update only entries whose previous generated content is still verifiably owned. 
 
 When a marked hook names a different prior executable, stage 1 can verify the exact Homebrew launcher path for a supported release. The path written in the hook must be the public `bin/azami` entry under the standard installation prefix for that release and resolve to the expected versioned keg executable. The executable bytes must also match the attested release digest, and the command and route must match exactly. A user-selected copy, symlink, or direct keg path is a conflict even when the file bytes match. The installer checks the evidence offline without running the old target.
 
-The separate `preserve-codex-hook-routing` change owns the saved-route evidence and publication recovery. It binds the saved socket and Codex home to the generated command so a later install can reuse omitted routing values across shell environments while preserving ambiguous or edited entries. Worker activation does not depend on it.
+Keep the existing route and ownership conflict checks when qualifying repeat installation and repair. Preserve independently edited provider settings.
 
 `worker install`, `hooks install`, and `skills install` remain separate intents. Skills retain their existing revision hash, backup, and edit-conflict rules. No Homebrew formula `post_install`, personal LaunchAgent mutation by Homebrew, or `brew services` ownership transfer is introduced. `brew update` refreshes package metadata; `brew upgrade` may replace the package; repeating azami's install operations reconciles the user-owned integrations afterward. Acquisition stays with the package manager.
 

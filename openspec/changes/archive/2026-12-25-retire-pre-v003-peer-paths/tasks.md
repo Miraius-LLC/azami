@@ -150,8 +150,8 @@
 ## Workflow follow-up
 
 - When archiving, apply the overview delta after its originating
-  [status change](../archive/2026-12-21-show-run-member-status/proposal.md) so the old
+  [status change](../2026-12-21-show-run-member-status/proposal.md) so the old
   unsupported-peer success requirement is replaced.
 - Apply the shared-entry delta after the originating
-  [shared-entry change](../share-formation-command-entry/proposal.md)
+  [shared-entry change](../../share-formation-command-entry/proposal.md)
   so the mixed-peer requirement reflects the retired routes.

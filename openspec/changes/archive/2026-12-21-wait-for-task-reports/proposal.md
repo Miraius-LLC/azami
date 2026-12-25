@@ -1,6 +1,6 @@
 # Wait for Task reports
 
-Superseded by [held Task report waits](../../return-task-reports-from-held-waits/proposal.md) and [waiting for all open Tasks](../../wait-for-all-open-task-reports/proposal.md).
+Superseded by [held Task report waits](../2026-12-25-return-task-reports-from-held-waits/proposal.md) and [waiting for all open Tasks](../../wait-for-all-open-task-reports/proposal.md).
 
 ## Why
 

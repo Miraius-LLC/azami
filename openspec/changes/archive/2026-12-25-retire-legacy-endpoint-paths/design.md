@@ -20,9 +20,9 @@ Server or Ledger migration.
 
 ### Order of deployment
 
-Use the [endpoint inspection](../../../docs/operations/inspect-endpoints-after-cutover.md)
+Use the [endpoint inspection](../../../../docs/operations/inspect-endpoints-after-cutover.md)
 after the fresh-Ledger cutover. The earlier reconciliation step in the
-[upgrade guide](../../../docs/operations/upgrade-v0-0-3.md#2-resolve-old-operations-before-changing-the-cli)
+[upgrade guide](../../../../docs/operations/upgrade-v0-0-3.md#2-resolve-old-operations-before-changing-the-cli)
 still runs before the old Server stops. Settle uncertain input and spooled
 Receipts using the original scope, build, and Command ID. If they cannot
 be resolved, keep the old pair and evidence available for approved
@@ -51,8 +51,8 @@ the fresh Ledger or infer non-submission from an empty spool.
 
 ### M1 — Delivery marker framing
 
-[DeliveryFrame](../../../packages/message/src/lib.rs) currently reads
-v1, v2 and v3. The [Worker](../../../apps/worker/src/delivery.rs) creates
+[DeliveryFrame](../../../../packages/message/src/lib.rs) currently reads
+v1, v2 and v3. The [Worker](../../../../apps/worker/src/delivery.rs) creates
 a compact token for its v2 frame and retains that text when native
 binding does not register the v3 short reference. v2 is a supported
 variant today, even on the same binary. Remove v1 success when its drain
@@ -69,7 +69,7 @@ Continue accepting durable evidence saved by current code.
 
 ### M2 — Managed delivery child protocol
 
-[The managed Worker](../../../apps/azami/src/managed_worker.rs) uses a
+[The managed Worker](../../../../apps/azami/src/managed_worker.rs) uses a
 single child protocol contract. This contract, the host control version,
 and the installed package version are distinct. Before sending Prepare
 to the running child, the host probes the pinned executable with its
@@ -89,8 +89,8 @@ admission requirements for late evidence.
 
 ### M3 — Hook execution and intake
 
-Separate [hook ownership](../../../apps/cli/src/hook_settings.rs) from
-[receipt intake](../../../apps/worker/src/receipt_host.rs). Keep verified
+Separate [hook ownership](../../../../apps/cli/src/hook_settings.rs) from
+[receipt intake](../../../../apps/worker/src/receipt_host.rs). Keep verified
 v0.0.2 fingerprints for migration and uninstall, the current ownership
 marker, and the warning without edits for unfamiliar hooks. Keep provider
 settings which Azami does not own, atomic writes and current per-file
@@ -110,7 +110,7 @@ the same build. Preserve old fingerprints for safe uninstall tests.
 
 ### M4 — Service definitions
 
-[Worker service ownership](../../../apps/azami/src/worker_service.rs)
+[Worker service ownership](../../../../apps/azami/src/worker_service.rs)
 compares the manager's registration and the owned definition. Keep
 explicit endpoint and configuration selection, status and restart, and
 launchd and systemd refusal to overwrite unknown definitions. Retire
@@ -125,7 +125,7 @@ unavailable manager is a separate outcome from a missing service.
 
 ### O — Global TOML
 
-[The shared config loader](../../../packages/config/src/lib.rs) has
+[The shared config loader](../../../../packages/config/src/lib.rs) has
 two legacy paths. Server startup and migration read system and user
 files through the global Server parser; CLI user loading can treat
 legacy server-only content as an empty layer. Replace both exceptions
@@ -139,15 +139,15 @@ migration with conflicting system, user and deployment files. Compare
 the effective targets before and after conversion with the actual
 launch arguments, environment and working directory, keeping resolved
 values private. Keep [the migration
-guide](../../../docs/configuration.md#migrate-unversioned-global-toml)
+guide](../../../../docs/configuration.md#migrate-unversioned-global-toml)
 available after refusal is implemented. Reconcile this delta with
-[the shared config change](../add-shared-config/) when those requirements
+[the shared config change](../../add-shared-config/) when those requirements
 are archived.
 
 ### Event Registry boundary
 
-[Server startup](../../../apps/server/src/lib.rs) registers a reader before
-Ready. [The registry](../../../packages/storage/src/ledger/event_registry.rs)
+[Server startup](../../../../apps/server/src/lib.rs) registers a reader before
+Ready. [The registry](../../../../packages/storage/src/ledger/event_registry.rs)
 persists supported pairs in `azami_ledger_active_events` independent of
 Event rows. Retiring a reader does not clear the activated set. This is why
 the first deployment's `run_started_with_communication` v1 advertisement
@@ -160,7 +160,7 @@ rows. Ordinary managed restart and Receipt forwarding still use the
 existing Server contract.
 
 Keep the [actual first-deployment Server replacement
-tests](../../../apps/azami/tests/shared_entry_compat.rs) on SQLite and
+tests](../../../../apps/azami/tests/shared_entry_compat.rs) on SQLite and
 PostgreSQL. They compare the old activation set and candidate admission
 using the same Ledger. Run them before shipping the combined removals,
 along with the current Receipt and managed-restart tests. A future need
