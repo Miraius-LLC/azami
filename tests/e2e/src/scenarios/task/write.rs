@@ -120,7 +120,7 @@ pub async fn while_coordinator_closed(
 
         let resumed = lead.control_session_id();
         println!("COORDINATOR RESUMED {resumed:?}");
-        let new_target = reopened_target(world, &mut lead, &old_target, retain).await;
+        let new_target = reopened_target(&mut lead, &old_target, retain).await;
         println!(
             "REOPEN target={new_target} retained={retain} prior_tty={:?}",
             terminal.tty()?
@@ -195,21 +195,29 @@ pub async fn while_coordinator_closed(
     outcome
 }
 
-async fn reopened_target(
-    world: &World,
-    member: &mut Member,
-    old_target: &str,
-    retained: bool,
-) -> String {
-    use crate::world::departure::ready_target;
-    let observed = if retained {
-        member
-            .await_target_id(old_target)
-            .await
-            .map(|()| old_target.to_owned())
-    } else {
-        ready_target(world, member).await
-    };
+async fn reopened_target(member: &mut Member, old_target: &str, retained: bool) -> String {
+    let observed: Result<String> =
+        async {
+            let output = member.invoke(&["pane", "list"], None).await?;
+            let rows = crate::world::departure::target_rows(&output)?;
+            let process_label = format!(" ({})", member.provider_pid()?);
+            let row = rows.into_iter().find(|row| {
+                if retained {
+                    row["target_id"] == old_target
+                } else {
+                    row["is_self"] == true
+                        || row["label"]
+                            .as_str()
+                            .is_some_and(|label| label.ends_with(&process_label))
+                }
+            });
+            Ok(string(
+                &row.ok_or_else(|| std::io::Error::other("reopened target absent from pane list"))?
+                    ["target_id"],
+            )?
+            .to_owned())
+        }
+        .await;
     observed.unwrap_or_else(|error| {
         println!("REOPEN TARGET UNVERIFIED {error}");
         "<unverified>".to_owned()
@@ -272,7 +280,7 @@ async fn reopen_member(
     let received = reviewer.await_input_line(BODY).await;
     let shown = reviewer.invoke(&["member", "show"], None).await;
     let resumed = reviewer.control_session_id()?;
-    let new_target = reopened_target(world, &mut reviewer, &old_target, retain).await;
+    let new_target = reopened_target(&mut reviewer, &old_target, retain).await;
     println!(
         "MEMBER REOPEN target={new_target} retained={retain} conversation={resumed} show={shown:?}"
     );
