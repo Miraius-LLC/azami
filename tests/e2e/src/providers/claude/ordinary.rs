@@ -87,6 +87,10 @@ async fn start_claude(
         Box::pin(async move { send_prompt(&registration, &socket, prompt).await })
             as std::pin::Pin<Box<dyn Future<Output = Result<()>>>>
     });
+    let command = match retained {
+        Some(terminal) => world.retained_launch(terminal, command, &runtime)?,
+        None => command,
+    };
     let mut window = TerminalConversation::start(Launch {
         command,
         terminal,
@@ -101,6 +105,9 @@ async fn start_claude(
         turn_finished: claude::turn_finished,
     })
     .await?;
+    window.provider_pid = fs::read_to_string(runtime.join("terminal-agent.pid"))
+        .ok()
+        .and_then(|value| value.parse().ok());
     window.delivery_socket = Some(delivery_socket);
     window.conversation.set_session_identity(control_session_id);
     Ok(window)

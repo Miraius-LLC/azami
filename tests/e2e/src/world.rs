@@ -44,6 +44,12 @@ pub struct Terminal {
     master: fs::File,
     slave: fs::File,
     owner: Option<TerminalOwner>,
+    retained: Option<std::sync::Arc<RetainedTerminal>>,
+}
+
+struct RetainedTerminal {
+    endpoint: PathBuf,
+    _owner: Child,
 }
 
 struct TerminalOwner {
@@ -65,6 +71,7 @@ impl Terminal {
             master: self.master.try_clone()?,
             slave: self.slave.try_clone()?,
             owner: None,
+            retained: self.retained.clone(),
         })
     }
 
@@ -78,6 +85,7 @@ impl Terminal {
             master,
             slave,
             owner: None,
+            retained: None,
         })
     }
 }
@@ -304,6 +312,91 @@ impl World {
     ) -> Result<(Command, fs::File)> {
         let command = self.terminal_command(program, profile, terminal)?;
         Ok((command, terminal.master.try_clone()?))
+    }
+
+    pub(crate) async fn retained_terminal(&self, name: &str) -> Result<Terminal> {
+        let mut terminal = Terminal::open()?;
+        let endpoint = self.root().join(format!("{name}.terminal.sock"));
+        let mut ready = Console::new(terminal.master.try_clone()?)?;
+        let mut command = Command::new(&self.peer);
+        command
+            .arg("terminal")
+            .arg(&self.peer)
+            .arg("retained-terminal")
+            .arg(&endpoint)
+            .stdin(terminal.slave.try_clone()?)
+            .stdout(terminal.slave.try_clone()?)
+            .stderr(terminal.slave.try_clone()?)
+            .env_clear()
+            .kill_on_drop(true);
+        let mut owner = command.spawn()?;
+        tokio::select! {
+            result = ready.until("retained terminal ready", self.deadline) => result?,
+            status = owner.wait() => return Err(io::Error::other(format!("terminal owner exited: {}", status?)).into()),
+        }
+        terminal.retained = Some(std::sync::Arc::new(RetainedTerminal {
+            endpoint,
+            _owner: owner,
+        }));
+        Ok(terminal)
+    }
+
+    pub(crate) fn retained_launch(
+        &self,
+        terminal: &Terminal,
+        original: Command,
+        runtime: &Path,
+    ) -> Result<Command> {
+        let Some(retained) = &terminal.retained else {
+            return Ok(original);
+        };
+        let command = original.as_std();
+        let args = command.get_args().collect::<Vec<_>>();
+        let prefix = args
+            .iter()
+            .position(|arg| *arg == "terminal")
+            .ok_or_else(|| io::Error::other("missing ordinary terminal launcher"))?;
+        let to_string = |s: &std::ffi::OsStr| {
+            s.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::other("non-UTF-8 terminal launch argument"))
+        };
+        let (program, before, after) = if prefix == 0 {
+            (args[1], &args[..0], &args[2..])
+        } else {
+            (
+                command.get_program(),
+                &args[..prefix - 1],
+                &args[prefix + 1..],
+            )
+        };
+        let arguments = before
+            .iter()
+            .chain(after)
+            .map(|s| to_string(s))
+            .collect::<io::Result<Vec<_>>>()?;
+        let environment = command
+            .get_envs()
+            .filter_map(|(key, value)| value.map(|value| (key, value)))
+            .map(|(key, value)| Ok((to_string(key)?, to_string(value)?)))
+            .collect::<io::Result<Vec<_>>>()?;
+        let launch = serde_json::json!({
+            "program": to_string(program)?,
+            "args": arguments,
+            "env": environment,
+            "cwd": command.get_current_dir(),
+            "pid_file": runtime.join("terminal-agent.pid"),
+        });
+        let request = runtime.join("terminal-request.json");
+        fs::write(&request, serde_json::to_vec(&launch)?)?;
+        let mut client = Command::new(&self.peer);
+        client
+            .arg("retained-terminal-client")
+            .arg(&retained.endpoint)
+            .arg(request)
+            .env_clear()
+            .kill_on_drop(true);
+        Ok(client)
     }
 
     fn terminal_command(
@@ -1440,6 +1533,7 @@ impl Member {
             master,
             slave,
             owner,
+            ..
         } = terminal;
         drop(master);
         drop(slave);

@@ -1,4 +1,4 @@
-use crate::{Member, Result, World, providers::Provider, world::Terminal};
+use crate::{Member, Result, World, providers::Provider};
 
 use super::{create, list, seat, string};
 
@@ -65,7 +65,7 @@ pub async fn while_coordinator_closed(
     if std::env::var_os("AZAMI_E2E_REOPEN_MEMBER").is_some() {
         return reopen_member(world, coordinator, recipient, retain).await;
     }
-    let terminal = Terminal::open()?;
+    let terminal = world.retained_terminal("coordinator").await?;
     let mut lead = coordinator
         .start_on(world, "closed-coordinator", terminal.duplicate()?)
         .await?;
@@ -219,7 +219,7 @@ async fn reopen_member(
 ) -> Result<()> {
     use crate::world::departure::{ready_target, send, wait_for_departure};
     const BODY: &str = "Message recorded while the reviewer terminal was closed.";
-    let terminal = Terminal::open()?;
+    let terminal = world.retained_terminal("member").await?;
     let mut lead = coordinator.start(world, "lead").await?;
     let mut reviewer = recipient
         .start_on(world, "reviewer", terminal.duplicate()?)

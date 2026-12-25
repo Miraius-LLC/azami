@@ -100,6 +100,10 @@ async fn start_codex(
     if let Some(session) = session.or(seeded.as_deref()) {
         command.args(["--", "resume", session]);
     }
+    let command = match retained {
+        Some(terminal) => world.retained_launch(terminal, command, &runtime)?,
+        None => command,
+    };
     let mut window = TerminalConversation::start(Launch {
         command,
         terminal,
@@ -114,8 +118,10 @@ async fn start_codex(
         turn_finished: codex::turn_finished,
     })
     .await?;
-    let owner = window
-        .pid()
+    let owner = fs::read_to_string(runtime.join("terminal-agent.pid"))
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .or_else(|| window.pid())
         .ok_or_else(|| io::Error::other("managed Codex exited"))?;
     let deadline = world
         .deadline

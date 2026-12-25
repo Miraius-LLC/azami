@@ -155,7 +155,7 @@ fn drain(mut terminal: File, mut log: File, stop: UnixStream, deadline: Instant)
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                 ) => {}
-            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error()) => {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 9)) => {
                 return Ok(());
             }
             Err(error) => return Err(error),

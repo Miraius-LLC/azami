@@ -25,6 +25,8 @@ pub async fn run() -> io::Result<()> {
             Err(io::Error::other(format!("start terminal command: {error}")))
         }
         "terminal-owner" => terminal_owner(&args[2]).await,
+        "retained-terminal" => retained_terminal(&args[2]).await,
+        "retained-terminal-client" => retained_terminal_client(&args[2], &args[3]).await,
         _ => crate::providers::peer(&args[1..]).await,
     }
 }
@@ -277,5 +279,64 @@ mod tests {
         client?;
         assert_eq!(count, 2);
         Ok(())
+    }
+}
+
+async fn retained_terminal(endpoint: &std::ffi::OsStr) -> io::Result<()> {
+    let listener = tokio::net::UnixListener::bind(std::path::Path::new(endpoint))?;
+    println!("retained terminal ready");
+    loop {
+        let (stream, _) = listener.accept().await?;
+        serve_terminal_agent(stream).await?;
+    }
+}
+
+async fn serve_terminal_agent(stream: UnixStream) -> io::Result<()> {
+    let mut stream = BufReader::new(stream);
+    let mut line = String::new();
+    if stream.read_line(&mut line).await? == 0 {
+        return Ok(());
+    }
+    let request: Value = serde_json::from_str(&line)?;
+    let path = |key: &str| request[key].as_str().ok_or_else(invalid);
+    let args: Vec<String> = serde_json::from_value(request["args"].clone())?;
+    let env: Vec<(String, String)> = serde_json::from_value(request["env"].clone())?;
+    let mut child = Command::new(path("program")?)
+        .args(args)
+        .env_clear()
+        .envs(env)
+        .current_dir(path("cwd")?)
+        .kill_on_drop(true)
+        .spawn()?;
+    std::fs::write(
+        path("pid_file")?,
+        child.id().ok_or_else(invalid)?.to_string(),
+    )?;
+    line.clear();
+    tokio::select! {
+        status = child.wait() => {
+            let frame = format!("{}\n", status?.code().unwrap_or(1));
+            let _ = stream.get_mut().write_all(frame.as_bytes()).await;
+        }
+        disconnected = stream.read_line(&mut line) => {
+            disconnected?;
+            child.kill().await?;
+        }
+    }
+    Ok(())
+}
+
+async fn retained_terminal_client(
+    endpoint: &std::ffi::OsStr,
+    request: &std::ffi::OsStr,
+) -> io::Result<()> {
+    let mut stream = BufReader::new(UnixStream::connect(std::path::Path::new(endpoint)).await?);
+    stream.get_mut().write_all(&std::fs::read(request)?).await?;
+    stream.get_mut().write_all(b"\n").await?;
+    let mut result = String::new();
+    stream.read_line(&mut result).await?;
+    match result.trim() {
+        "0" => Ok(()),
+        code => Err(io::Error::other(format!("terminal agent exited {code}"))),
     }
 }
