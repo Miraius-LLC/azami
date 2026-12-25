@@ -1218,7 +1218,10 @@ async fn resolve_claude_at(
         .map_err(|_| Rejection::WorkerIdentityUnavailable)?
         .uid();
 
-    let observed = claude_foreground(terminal, target, root, uid).await?;
+    let mut standalone = observation::PendingClaudeProbe::default();
+    let pending = pending.unwrap_or(&mut standalone);
+    let foreground = move || claude_foreground(terminal, target, root, uid);
+    let observed = recheck_foreground(&mut pending.recheck_deadline, foreground).await?;
     let pid = observed.pid;
     let (config, registration, modified) = tokio::task::spawn_blocking(move || {
         let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
@@ -1233,13 +1236,12 @@ async fn resolve_claude_at(
             .clone()
             .filter(|path| std::fs::symlink_metadata(path).is_ok())
     });
-    if let Some(pending) = pending {
-        pending.record(
-            claude_identity(target, registration.session_id.clone()).binding,
-            (observed.pid, observed.generation),
-            observed.terminal_peer,
-        );
-    }
+    let identity = claude_identity(target, registration.session_id.clone());
+    pending.record(
+        identity.binding.clone(),
+        (observed.pid, observed.generation),
+        observed.terminal_peer,
+    );
     let mut socket_file = None;
     let peer = if let Some(path) = &path {
         socket_file = Some(verify_registered_socket(
@@ -1266,7 +1268,8 @@ async fn resolve_claude_at(
     } else {
         None
     };
-    let mut observed = observed.confirm(claude_foreground(terminal, target, root, uid).await?)?;
+    let mut observed =
+        observed.confirm(recheck_foreground(&mut pending.recheck_deadline, foreground).await?)?;
     observed.path.clone_from(&path);
     let confirmed = tokio::task::spawn_blocking(move || {
         let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
@@ -1286,11 +1289,35 @@ async fn resolve_claude_at(
         verify_claude_peer(stream, pid, uid)?;
     }
     Ok(ClaudeObservation {
-        identity: claude_identity(target, confirmed.session_id),
+        identity,
         foreground: observed,
         continuity_only: peer.is_none(),
         version: confirmed.version,
     })
+}
+
+async fn recheck_foreground<F: Future<Output = Result<ClaudeForeground, NativeRouteRejection>>>(
+    budget: &mut Option<tokio::time::Instant>,
+    read: impl Fn() -> F,
+) -> Result<ClaudeForeground, NativeRouteRejection> {
+    use tokio::time::{Instant, sleep_until, timeout_at};
+
+    let mut result = read().await;
+    while matches!(result, Err(NativeRouteRejection::ForegroundMultiple)) {
+        let now = Instant::now();
+        let deadline = *budget.get_or_insert(now + Duration::from_millis(25));
+        let retry = now + Duration::from_millis(4);
+        if retry >= deadline {
+            break;
+        }
+        result = timeout_at(deadline, async {
+            sleep_until(retry).await;
+            read().await
+        })
+        .await
+        .unwrap_or(result);
+    }
+    result
 }
 
 fn verify_claude_peer(
@@ -1890,6 +1917,33 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
+    async fn macos_socket_rechecks_a_transient_claude_child() {
+        for ambiguous_read in [0, 1] {
+            let observed = macos_recheck_fixture(
+                &[0o600],
+                false,
+                &["native-session"],
+                false,
+                Some(ambiguous_read),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(observed.identity.id, "native-session");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_socket_rejects_a_session_change_during_foreground_confirmation() {
+        assert_eq!(
+            macos_recheck_fixture(&[0o600], false, &["native-session"], false, Some(1), true).await,
+            Err(NativeRouteRejection::ForegroundChanged),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
     async fn macos_socket_distinguishes_missing_and_multiple_candidates() {
         for (modes, reason) in [
             (&[][..], NativeRouteRejection::SocketMissing),
@@ -1946,6 +2000,8 @@ mod tests {
         pid: u32,
         name: String,
         change_helpers: bool,
+        ambiguous_read: Option<usize>,
+        registration_to_change: Option<PathBuf>,
     }
 
     #[cfg(target_os = "macos")]
@@ -1999,7 +2055,19 @@ mod tests {
             use std::sync::atomic::Ordering;
             assert_eq!(target.0, "pane");
             let observation = self.observations.fetch_add(1, Ordering::Relaxed);
-            let helpers = if self.change_helpers && observation > 0 {
+            if self
+                .ambiguous_read
+                .is_some_and(|read| observation == read + 1)
+                && let Some(path) = &self.registration_to_change
+            {
+                let mut registration: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                registration["sessionId"] = "replacement-session".into();
+                std::fs::write(path, registration.to_string()).unwrap();
+            }
+            let helpers = if self.ambiguous_read == Some(observation) {
+                &["claude"][..]
+            } else if self.change_helpers && observation > 0 {
                 &["node", "rust-analyzer"][..]
             } else {
                 &[
@@ -2043,6 +2111,26 @@ mod tests {
         change_helpers: bool,
         registrations: &[&str],
         close_socket: bool,
+    ) -> Result<NativeSocket, NativeRouteRejection> {
+        macos_recheck_fixture(
+            socket_modes,
+            change_helpers,
+            registrations,
+            close_socket,
+            None,
+            false,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn macos_recheck_fixture(
+        socket_modes: &[u32],
+        change_helpers: bool,
+        registrations: &[&str],
+        close_socket: bool,
+        ambiguous_read: Option<usize>,
+        change_session: bool,
     ) -> Result<NativeSocket, NativeRouteRejection> {
         use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -2094,6 +2182,8 @@ mod tests {
             pid,
             name: bsd_process_name(&agent_info.pbi_comm).unwrap(),
             change_helpers,
+            ambiguous_read,
+            registration_to_change: change_session.then(|| registry.join(format!("{pid}.json"))),
         };
         let selected = tokio::time::timeout(Duration::from_secs(4), async {
             async {

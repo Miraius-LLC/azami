@@ -248,7 +248,10 @@ pub(super) struct ClaudeEvidence {
 }
 
 #[derive(Default)]
-pub(super) struct PendingClaudeProbe(Option<(SessionId, ClaudeEvidence)>);
+pub(super) struct PendingClaudeProbe {
+    current: Option<(SessionId, ClaudeEvidence)>,
+    pub(super) recheck_deadline: Option<Instant>,
+}
 
 impl PendingClaudeProbe {
     pub(super) fn record(
@@ -257,7 +260,7 @@ impl PendingClaudeProbe {
         process: (u32, std::num::NonZeroU64),
         terminal_peer: Option<TerminalPeer>,
     ) {
-        self.0 = Some((
+        self.current = Some((
             binding,
             ClaudeEvidence {
                 process,
@@ -273,7 +276,7 @@ impl PendingClaudeProbe {
         prior: &PaneObservation,
         previous: ClaudeEvidence,
     ) -> Option<ClaudeEvidence> {
-        let (binding, evidence) = self.0?;
+        let (binding, evidence) = self.current?;
         let session = prior.session.as_ref()?;
         if evidence.process != previous.process
             || evidence.terminal_peer != previous.terminal_peer
@@ -413,6 +416,7 @@ impl ClaudeReconciliation {
         };
         let known = known.into_iter().map(|id| (id, known_deadline, false));
         let discover = discover.map(|id| (id, deadline, true));
+        let mut recheck_deadline = None;
         for (id, deadline, discovering) in known.chain(discover) {
             let retry_interrupted = resume
                 .as_ref()
@@ -436,12 +440,16 @@ impl ClaudeReconciliation {
                 .and_then(|pane| pane.session.as_ref())
                 .map(|session| &session.id);
             let pane_deadline = Instant::now() + PANE_BUDGET;
-            let mut pending = PendingClaudeProbe::default();
+            let mut pending = PendingClaudeProbe {
+                recheck_deadline,
+                ..Default::default()
+            };
             let evidence = tokio::time::timeout_at(
                 deadline.min(pane_deadline),
                 resolve(context, pane, prior, &mut pending),
             )
             .await;
+            recheck_deadline = pending.recheck_deadline;
             if !discovering && !retry_interrupted && evidence.is_err() && deadline < pane_deadline {
                 self.known_cursor = Some(KnownPaneStart {
                     pane_id: id.clone(),
@@ -790,6 +798,65 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_refresh_bounds_thirty_panes_and_publishes_the_last() {
+        use azami_plugin::worker::NativeRouteRejection;
+
+        let previous = claude_panes(30);
+        let mut elapsed = Vec::new();
+        for retries in [false, true] {
+            let mut refreshed = previous.clone();
+            let start = Instant::now();
+            ClaudeReconciliation::default()
+                .reconcile(
+                    &retries,
+                    &mut refreshed,
+                    &previous,
+                    start + Duration::from_secs(2),
+                    |retries, pane, _, pending| {
+                        Box::pin(async move {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                            // The last known pane has an unambiguous foreground.
+                            if pane.target.0 == "pane-9" {
+                                return Some(ClaudeEvidence {
+                                    process: (1, std::num::NonZeroU64::MIN),
+                                    terminal_peer: None,
+                                    continuity_only: false,
+                                });
+                            }
+                            if *retries {
+                                let result = super::super::recheck_foreground(
+                                    &mut pending.recheck_deadline,
+                                    || async { Err(NativeRouteRejection::ForegroundMultiple) },
+                                )
+                                .await;
+                                assert!(matches!(
+                                    result,
+                                    Err(NativeRouteRejection::ForegroundMultiple)
+                                ));
+                            }
+                            None
+                        })
+                    },
+                )
+                .await;
+            assert_eq!(
+                refreshed
+                    .values()
+                    .filter(|pane| pane.session.is_some())
+                    .count(),
+                1
+            );
+            assert!(refreshed["pane-9"].session.is_some());
+            elapsed.push(Instant::now() - start);
+        }
+        let added = elapsed[1] - elapsed[0];
+        assert!(
+            added > Duration::ZERO && added <= Duration::from_millis(25),
+            "added {added:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
