@@ -1,0 +1,130 @@
+//! Compare the Team directory in the Picker and CLI from the same seat.
+
+use std::{collections::BTreeSet, io, path::Path};
+
+use azami_e2e::{Result, World, providers::Provider, world::formation::starts_team};
+
+use crate::{formation::Window, picker_add, real::Session};
+
+pub(super) async fn run(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    [coordinator, neighbor]: [&Provider; 2],
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    picker_add::init_repository(&world).await?;
+    let host = Session::start(herdr, world.root(), world.deadline).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let other = world
+        .join_node()
+        .await?
+        .ok_or_else(|| io::Error::other("requires two Nodes"))?;
+    let pane = host.workspace_pane(world.root()).await?;
+    let mut local = Window::start(&world, &host, coordinator, "directory-lead", &pane).await?;
+    let mut remote = neighbor.start(&other, "remote-lead").await?;
+    let local_name = "picker-local";
+    let remote_name = "picker-remote";
+    let local_team = starts_team(&mut local.member, local_name).await?;
+    let remote_team = starts_team(&mut remote, remote_name).await?;
+
+    let checked = async {
+        let directory = local.member.invoke(&["team", "list"], None).await?;
+        let teams = directory["result"]["teams"]
+            .as_array()
+            .ok_or_else(|| io::Error::other(format!("missing Team directory: {directory}")))?;
+        let names = teams
+            .iter()
+            .filter_map(|row| row["team_name"].as_str())
+            .collect::<BTreeSet<_>>();
+        let nodes = teams
+            .iter()
+            .filter_map(|row| row["coordinator_node_id"].as_str())
+            .collect::<BTreeSet<_>>();
+        if names != BTreeSet::from([local_name, remote_name])
+            || nodes.len() != 2
+            || directory["actor"]["mode"] != "member"
+        {
+            return Err(io::Error::other(format!(
+                "seated CLI did not read the two fixture Nodes' Teams: {directory}"
+            ))
+            .into());
+        }
+
+        let picker = open_teams(&world, &host, &pane).await?;
+        let screen = picker_add::screen(&host, &picker).await?;
+        if !names.iter().all(|name| screen.contains(name))
+            || !screen.lines().any(|line| {
+                line.contains("Active Teams") && line.contains(&format!("{} teams", names.len()))
+            })
+        {
+            return Err(io::Error::other(format!(
+                "Picker directory differs from seated CLI {directory}:\n{screen}"
+            ))
+            .into());
+        }
+
+        let own_first = screen.lines().any(|line| line.contains('❯') && line.contains(local_name));
+        if !own_first {
+            host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
+        }
+        let view = local.member.invoke(&["team", "show", &local_team], None).await?;
+        let observation = &view["result"]["contexts"][0]["result"]["member_overview"]["members"][0]["observation"];
+        let activity = match observation["activity"].as_str() {
+            Some(activity @ ("idle" | "working" | "blocked" | "done" | "unknown"))
+                if observation["availability"] == "available" => activity,
+            _ => return Err(io::Error::other(format!("CLI has no current coordinator observation: {view}")).into()),
+        };
+        host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
+        picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*\b{activity}\b")).await?;
+
+        let denied = local.member.invoke_failure(&["team", "show", &remote_team], None).await?;
+        if !matches!(denied["code"].as_str(), Some("member_selection_no_match" | "team_not_found" | "team_actor_required")) {
+            return Err(io::Error::other(format!("CLI did not report a status access limit: {denied}")).into());
+        }
+        let direction = if own_first { "down" } else { "up" };
+        host.invoke(&["pane", "send-keys", &picker, direction, "enter"]).await?;
+        picker_add::visible(&host, &picker, "--match", "This window cannot read the selected Team's status.").await?;
+        println!("Seated directory: 2 Teams on 2 Nodes, local coordinator state {activity}, remote status denied in CLI and Picker.");
+        host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
+
+        let vacant = host.workspace_pane(world.root()).await?;
+        let mut unseated = Window::start(&world, &host, coordinator, "unseated-directory", &vacant).await?;
+        unseated.member.await_target_labels(&["unseated-directory"]).await?;
+        let enrolled = unseated.member.invoke(&["team", "list"], None).await?;
+        let enrolled_rows = enrolled["result"]["teams"].as_array();
+        if enrolled["actor"]["mode"] != "enrolled_node"
+            || !matches!(enrolled_rows.map(Vec::as_slice), Some([row]) if row["team_id"] == local_team)
+        {
+            return Err(io::Error::other(format!("unseated CLI did not read only the local Team: {enrolled}")).into());
+        }
+        let picker = open_teams(&world, &host, &vacant).await?;
+        let screen = picker_add::screen(&host, &picker).await?;
+        if !screen.contains(local_name) || screen.contains(remote_name)
+            || !screen.lines().any(|line| line.contains("Active Teams") && line.contains("1 teams"))
+        {
+            return Err(io::Error::other(format!("Picker directory differs from unseated CLI {enrolled}:\n{screen}")).into());
+        }
+        host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
+        picker_add::visible(&host, &picker, "--match", "State unavailable").await?;
+        println!("Unseated directory: local Team only, activity unavailable from enrolled Node read.");
+        Ok(())
+    }
+    .await;
+    let host_stopped = host.stop().await.map_err(Into::into);
+    let other_stopped = other.finish().await;
+    let world_stopped = world.finish().await;
+    checked
+        .and(host_stopped)
+        .and(other_stopped)
+        .and(world_stopped)
+}
+
+async fn open_teams(world: &World, host: &Session, source: &str) -> Result<String> {
+    let picker = picker_add::open_picker(world, host, source).await?;
+    picker_add::visible(host, &picker, "--match", "Picker").await?;
+    host.invoke(&["pane", "send-keys", &picker, "tab"]).await?;
+    picker_add::visible(host, &picker, "--regex", r"Active Teams[^\n]*\d+ teams").await?;
+    Ok(picker)
+}

@@ -7,11 +7,19 @@ immutable IDs using the shared directory read. It SHALL fetch detail only
 for the selected Team ID using the shared status read. The TTY popup SHALL
 use the same seat and enrolled Node authority as the terminal CLI.
 
+#### Scenario: Browse Teams from a seated or unseated window
+
+- **GIVEN** active Teams are visible to a seated coordinator, including a Team started on a different Node
+- **WHEN** the coordinator opens the Teams tab from that seat
+- **THEN** the directory matches `azami team list` from the same window
+- **AND** a verified unseated window uses the same enrolled Node directory as `azami team list`
+
 #### Scenario: Inspect a selected Team
 
 - **WHEN** a caller selects a Team in an authorized directory page
 - **THEN** the detail shows the permitted state, Roles, Members and vacancies available from the status read
 - **AND** selection and refresh do not modify a Team
+- **AND** when the current seat cannot read the selected Team's status, the detail reports that access limit without displaying placeholder Member activity
 
 #### Scenario: Distinguish empty and unavailable data
 

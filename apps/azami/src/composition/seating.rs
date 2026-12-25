@@ -12,8 +12,8 @@ use std::{
 
 use azami_cli::{Failure, Language};
 use azami_client::{
-    Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
+    ReadRunStatusResponse, SeatingIssueReason,
 };
 use azami_config::PublicValue;
 use azami_formation::{FormationDefinition, TeamName};
@@ -33,7 +33,9 @@ use tokio::{
 };
 
 use crate::{
+    MemberConnectionBinding, TeamStatusRead,
     brand_logo::{Background, Layout, Logo, Style, Surface},
+    formation_entry::ContextViews,
     terminal_screen::{Screen, clip, plain, wrap},
 };
 use create::Enrolled;
@@ -92,25 +94,25 @@ impl PopupBackend {
             .map_err(|error| *error)
     }
 
-    async fn view(
+    async fn team_binding(
         &self,
         source: &str,
         window: &str,
-        mut request: ReadPickerViewRequest,
-    ) -> Result<ReadPickerViewResponse, &'static str> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let client = self.client()?;
+        deadline: Instant,
+    ) -> Result<MemberConnectionBinding, &'static str> {
         let target = self.source(source, window, deadline).await?;
-        let adopted = target.session.as_deref().ok_or(reads::SOURCE_OBSERVATION)?;
-        request.worker_create = Some(
-            azami_cli::enrolled_create_source((&target.target, adopted), &())
-                .map_err(|_| "herdr-picker-create-connect")?,
-        )
-        .into();
-        timeout_at(deadline, client.read_picker_view(request))
-            .await
-            .map_err(|_| READ_TIMEOUT)?
-            .map_err(|error| read_error(&error))
+        let configuration = crate::LocalWorkerConfiguration::load()
+            .map_err(|error| picker_connection_error(&error))?;
+        let settings = configuration
+            .resolve()
+            .map_err(|error| picker_connection_error(&error))?;
+        let origin = settings.server_url.ok_or("herdr-picker-create-connect")?;
+        Ok(MemberConnectionBinding {
+            origin: origin.value.to_string(),
+            pane: azami_plugin::TargetId(target.target),
+            session: azami_plugin::SessionId(target.session.ok_or(reads::SOURCE_OBSERVATION)?),
+            owned_generation: String::new(),
+        })
     }
 }
 
@@ -223,23 +225,22 @@ impl Backend for PopupBackend {
         window: &str,
         page_token: String,
     ) -> Result<(Vec<TeamRow>, String), &'static str> {
-        let response = self
-            .view(
-                source,
-                window,
-                ReadPickerViewRequest {
-                    enrolled_team_directory: Some(ListActiveTeamsRequest {
-                        page_token,
-                        ..Default::default()
-                    })
-                    .into(),
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let caller = self.team_binding(source, window, deadline).await?;
+        let (response, _) = timeout_at(
+            deadline,
+            crate::read_team_directory(
+                ListActiveTeamsRequest {
+                    page_token,
                     ..Default::default()
                 },
-            )
-            .await?
-            .enrolled_team_directory
-            .into_option()
-            .ok_or("herdr-picker-incompatible")?;
+                &mut Some(caller.clone()),
+                Some(&caller.pane),
+            ),
+        )
+        .await
+        .map_err(|_| READ_TIMEOUT)?
+        .map_err(|error| team_read_error(&error))?;
         Ok((
             response
                 .teams
@@ -254,23 +255,38 @@ impl Backend for PopupBackend {
     }
 
     async fn detail(&self, source: &str, window: &str, team: &str) -> Result<Status, &'static str> {
-        let detail = self
-            .view(
-                source,
-                window,
-                ReadPickerViewRequest {
-                    enrolled_team_status: Some(ReadRunStatusRequest {
-                        run_id: team.into(),
-                        ..Default::default()
-                    })
-                    .into(),
-                    ..Default::default()
-                },
-            )
-            .await?
-            .enrolled_team_status
-            .into_option()
-            .ok_or("herdr-picker-incompatible")?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let caller = self.team_binding(source, window, deadline).await?;
+        let detail = timeout_at(
+            deadline,
+            crate::read_team_status(Some(team), &mut Some(caller.clone()), Some(&caller.pane)),
+        )
+        .await
+        .map_err(|_| READ_TIMEOUT)?
+        .map_err(|error| match &error {
+            Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch) => {
+                "herdr-picker-team-status-denied"
+            }
+            Failure::MemberConnection(client)
+                if matches!(client.code(), "run_not_found" | "team_actor_required") =>
+            {
+                "herdr-picker-team-status-denied"
+            }
+            _ => team_read_error(&error),
+        })?;
+        let detail = match detail {
+            TeamStatusRead::Member(Some(prepared)) => {
+                let ContextViews::Status(statuses) = prepared.views else {
+                    return Err("herdr-picker-incompatible");
+                };
+                let [current] = statuses.as_slice() else {
+                    return Err("herdr-picker-incompatible");
+                };
+                return Ok(status(current));
+            }
+            TeamStatusRead::Member(None) => return Err("herdr-picker-incompatible"),
+            TeamStatusRead::Enrolled(summary) => summary,
+        };
         let mut members = Vec::new();
         let mut vacant_role_ids = Vec::new();
         for role in detail.roles {
@@ -279,6 +295,7 @@ impl Backend for PopupBackend {
                     member_id,
                     role_id: role.role_id,
                     is_coordinator: role.coordinator,
+                    activity: MemberActivity::NotReported,
                     ..Member::default()
                 });
             } else {
@@ -655,6 +672,14 @@ fn picker_connection_error(error: &Failure) -> &'static str {
         Failure::MemberConnection(azami_client::ClientError::DeadlineExceeded)
         | Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
         _ => "herdr-picker-create-connect",
+    }
+}
+
+fn team_read_error(error: &Failure) -> &'static str {
+    match error {
+        Failure::MemberConnection(error) => read_error(error),
+        Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
+        _ => "herdr-picker-read-error",
     }
 }
 

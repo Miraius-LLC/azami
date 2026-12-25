@@ -56,7 +56,7 @@ async fn run_one(
     run_substitute(world, host, windows, second, team, &first_id).await
 }
 
-async fn init_repository(world: &World) -> Result<()> {
+pub(super) async fn init_repository(world: &World) -> Result<()> {
     let mut git = tokio::process::Command::new("git");
     git.args(["init", "--quiet", "--template="])
         .current_dir(world.root())
@@ -326,7 +326,7 @@ async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()>
     visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
 }
 
-async fn screen(host: &Session, pane: &str) -> Result<String> {
+pub(super) async fn screen(host: &Session, pane: &str) -> Result<String> {
     let output = host
         .output(&["pane", "read", pane, "--source", "visible"])
         .await?;
@@ -374,7 +374,12 @@ async fn capture_candidate(
     }
 }
 
-async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> Result<()> {
+pub(super) async fn visible(
+    host: &Session,
+    pane: &str,
+    matcher: &str,
+    expected: &str,
+) -> Result<()> {
     let signal = Signal::begin(format!("Herdr Picker visibility: {expected}"));
     if let Err(error) = host
         .invoke(&[
@@ -404,7 +409,7 @@ async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> R
     Ok(())
 }
 
-async fn open_picker(world: &World, host: &Session, source: &str) -> Result<String> {
+pub(super) async fn open_picker(world: &World, host: &Session, source: &str) -> Result<String> {
     open_picker_in(world, host, source, "en").await
 }
 
