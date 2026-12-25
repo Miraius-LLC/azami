@@ -17,6 +17,9 @@ pub mod windows_foreground;
 mod worker;
 
 #[cfg(unix)]
+pub use observation::{claude_binding, parse_claude_binding};
+
+#[cfg(unix)]
 pub use worker::{HerdrSocketError, HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
 
 /// Read the target of a hook launched from a Herdr pane.

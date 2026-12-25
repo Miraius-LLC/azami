@@ -4074,7 +4074,7 @@ mod tests {
         );
         let stock = SeatBinding {
             pane_id: "shell".into(),
-            session_id: r#"["herdr:codex","codex","old-thread"]"#.into(),
+            session_id: r#"["terminal","codex","old-thread"]"#.into(),
             ..replacement.clone()
         };
         let ordinary = SeatBinding {

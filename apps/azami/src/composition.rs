@@ -24,6 +24,16 @@ pub(super) fn approved_terminal<'a>(
         .filter(|registration| registration.enabled && adapter.registered(home, config))
 }
 
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) const ADAPTER_CLAUDE_BINDING: azami_worker::claude::ConversationBinding =
+    azami_worker::claude::ConversationBinding {
+        encode: azami_plugin_herdr::claude_binding,
+        decode: azami_plugin_herdr::parse_claude_binding,
+    };
+
 #[cfg(windows)]
 pub(super) fn plugin_home() -> Option<std::path::PathBuf> {
     std::env::var_os("USERPROFILE").map(std::path::PathBuf::from)

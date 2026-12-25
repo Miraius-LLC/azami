@@ -132,7 +132,7 @@ fn require_native_qualification(pane: &mut PaneObservation, updates: &dyn Observ
         matches!(
             session.agent_label.as_deref(),
             Some("claude" | "claude-code")
-        ) || crate::claude_binding::parse(&session.id).is_some()
+        )
     }) && updates.qualified_foreground_process(&pane.target).is_none()
     {
         pane.session = None;

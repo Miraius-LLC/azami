@@ -1,12 +1,12 @@
 //! Reconcile raw pane facts against the Worker's native Claude process evidence.
 
 use super::{
-    ForegroundClaudePrompt, ReconnectDestination, ReconnectRejection, ReconnectSource,
-    matches_claude_session,
+    ConversationBinding, ForegroundClaudePrompt, ReconnectDestination, ReconnectRejection,
+    ReconnectSource, TerminalClaude,
 };
 use azami_plugin::{
     HostFuture, PaneObservation, SessionId, SessionObservation, TargetId,
-    worker::{PaneQualification, PaneQualifier, TerminalHost, TerminalPeer},
+    worker::{PaneQualification, PaneQualifier, TerminalPeer},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -34,8 +34,8 @@ struct LaunchHistory {
     incomplete: bool,
 }
 
-#[derive(Default)]
 pub(super) struct ClaudeLaunches {
+    binding: ConversationBinding,
     history: std::sync::Mutex<LaunchHistory>,
     clears: std::sync::Mutex<VecDeque<(ClaudeLaunch, ClaudeLaunch)>>,
     clear_ends: std::sync::Mutex<VecDeque<(ClaudeLaunch, std::time::Instant)>>,
@@ -44,6 +44,16 @@ pub(super) struct ClaudeLaunches {
 }
 
 impl ClaudeLaunches {
+    pub(super) fn new(binding: ConversationBinding) -> Self {
+        Self {
+            binding,
+            history: Default::default(),
+            clears: Default::default(),
+            clear_ends: Default::default(),
+            changed: Default::default(),
+            observed: Default::default(),
+        }
+    }
     pub fn history(&self) -> Vec<ClaudeLaunch> {
         self.history
             .lock()
@@ -134,7 +144,7 @@ impl ClaudeLaunches {
                 });
                 let previous = seen.and_then(|index| history.launches.remove(index));
                 let transcript = previous.and_then(|launch| launch.transcript).or_else(|| {
-                    let id = crate::claude_binding::parse(&session.id)?;
+                    let id = (self.binding.decode)(&session.id)?;
                     super::observed_claude_transcript(stamp.process, &id)
                 });
                 if history.launches.len() == MAX_LAUNCHES
@@ -164,7 +174,7 @@ impl ClaudeLaunches {
             at.elapsed() < CLEAR_PAIR_WINDOW && !ancestry.contains(&known.process)
         });
         if let Some(previous) = history.iter().rev().find(|known| {
-            ancestry.contains(&known.process) && matches_claude_session(&known.binding, session)
+            ancestry.contains(&known.process) && self.binding.matches(&known.binding, session)
         }) {
             if ends.len() == 512 {
                 ends.pop_front();
@@ -232,7 +242,7 @@ impl ClaudeLaunches {
             .lock()
             .expect("observed Claude sessions")
             .get(&target.0)
-            .is_some_and(|binding| matches_claude_session(binding, session))
+            .is_some_and(|binding| self.binding.matches(binding, session))
     }
 
     pub fn refresh(&self) {
@@ -336,7 +346,7 @@ impl ClaudeReconciliation {
 
     async fn refresh(
         &mut self,
-        terminal: &dyn TerminalHost,
+        terminal: &TerminalClaude,
         panes: &mut Panes,
         previous: &Panes,
         deadline: Instant,
@@ -506,7 +516,7 @@ fn claude_candidate(pane: &PaneObservation) -> bool {
 }
 
 pub(super) async fn resolve_claude_pane(
-    terminal: &dyn TerminalHost,
+    terminal: &TerminalClaude,
     pane: &mut PaneObservation,
     prior: Option<&SessionId>,
     pending: Option<&mut PendingClaudeProbe>,
@@ -515,45 +525,47 @@ pub(super) async fn resolve_claude_pane(
         return None;
     }
     let mut process = None;
-    pane.session =
-        match super::resolve_claude_for_observation(terminal, &pane.target, pending).await {
-            Ok(observed)
-                if !observed.continuity_only
-                    || prior == Some(&observed.identity.binding)
-                    || pane
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.id == observed.identity.binding) =>
-            {
-                process = Some(ClaudeEvidence {
-                    process: observed.generation(),
-                    terminal_peer: observed.terminal_peer(),
-                    continuity_only: observed.continuity_only,
-                });
-                Some(SessionObservation {
-                    window_rebind_verified: false,
-                    id: observed.identity.binding,
-                    agent_label: Some(observed.identity.agent_label),
-                    activity: pane
-                        .session
-                        .as_ref()
-                        .and_then(|session| session.activity.clone()),
-                })
-            }
-            _ => None,
-        };
+    pane.session = match terminal
+        .resolve_for_observation(&pane.target, pending)
+        .await
+    {
+        Ok(observed)
+            if !observed.continuity_only
+                || prior == Some(&observed.identity.binding)
+                || pane
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == observed.identity.binding) =>
+        {
+            process = Some(ClaudeEvidence {
+                process: observed.generation(),
+                terminal_peer: observed.terminal_peer(),
+                continuity_only: observed.continuity_only,
+            });
+            Some(SessionObservation {
+                window_rebind_verified: false,
+                id: observed.identity.binding,
+                agent_label: Some(observed.identity.agent_label),
+                activity: pane
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.activity.clone()),
+            })
+        }
+        _ => None,
+    };
     process
 }
 
 pub(super) struct Qualification {
-    terminal: Arc<dyn TerminalHost>,
+    terminal: Arc<TerminalClaude>,
     launches: Option<Arc<ClaudeLaunches>>,
     state: ClaudeReconciliation,
 }
 
 impl Qualification {
     pub(super) fn new(
-        terminal: Arc<dyn TerminalHost>,
+        terminal: Arc<TerminalClaude>,
         launches: Option<Arc<ClaudeLaunches>>,
     ) -> Self {
         Self {
@@ -606,7 +618,7 @@ impl PaneQualifier for Qualification {
 mod tests {
     #[test]
     fn only_the_current_qualified_session_can_skip_a_startup_probe() {
-        let launches = ClaudeLaunches::default();
+        let launches = ClaudeLaunches::new(super::super::TEST_BINDING);
         let target = TargetId("fixture-pane".into());
         let name = target.0.clone();
         let proof = ClaudeEvidence {
@@ -621,7 +633,7 @@ mod tests {
             workspace_id: None,
             window_id: None,
             session: Some(SessionObservation {
-                id: claude_identity(&target, session.into()).binding,
+                id: claude_identity(super::super::TEST_BINDING, &target, session.into()).binding,
                 agent_label: Some("claude-code".into()),
                 activity: None,
                 window_rebind_verified: false,
@@ -667,8 +679,8 @@ mod tests {
         let pid = std::process::id();
         let (start, _) = process_stamp(pid, uid).unwrap();
         let terminal_peer = Some(TerminalPeer { uid, pid, start });
-        let launches = ClaudeLaunches::default();
-        let old = claude_identity(&target, "old".into()).binding;
+        let launches = ClaudeLaunches::new(super::super::TEST_BINDING);
+        let old = claude_identity(super::super::TEST_BINDING, &target, "old".into()).binding;
         let reused = std::num::NonZeroU64::new(start.get().checked_add(1).unwrap()).unwrap();
         {
             let mut history = launches.history.lock().unwrap();
@@ -690,7 +702,7 @@ mod tests {
                 });
             }
         }
-        let identity = claude_identity(&target, "replacement".into());
+        let identity = claude_identity(super::super::TEST_BINDING, &target, "replacement".into());
         let old_destination = ReconnectDestination {
             identity: identity.clone(),
             claude: (pid, start),
@@ -736,12 +748,12 @@ mod tests {
 
     #[test]
     fn a_clear_requires_matching_end_and_start_from_the_observed_launch() {
-        let launches = ClaudeLaunches::default();
+        let launches = ClaudeLaunches::new(super::super::TEST_BINDING);
         let target = TargetId("pane".into());
         let process = (42, std::num::NonZeroU64::MIN);
         let launch = |session: &str| ClaudeLaunch {
             target: target.clone(),
-            binding: claude_identity(&target, session.into()).binding,
+            binding: claude_identity(super::super::TEST_BINDING, &target, session.into()).binding,
             process,
             transcript: None,
             terminal_peer: None,
@@ -755,7 +767,7 @@ mod tests {
             .push_back(original.clone());
         let cleared = launch("after-clear");
         let prompt = ForegroundClaudePrompt {
-            identity: claude_identity(&target, "after-clear".into()),
+            identity: claude_identity(super::super::TEST_BINDING, &target, "after-clear".into()),
             anchor_target: target.clone(),
             anchor_binding: cleared.binding.clone(),
             anchor_process: process,

@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use azami_config::{Environment, Invocation, ResolveInputs};
 use azami_plugin::{ObservationChange, TargetId, WorkerHost, worker::ReceiptSessionMatch};
 use azami_plugin_herdr::HerdrWorkerProvider;
-use azami_worker::claude::ClaudeHost;
+use azami_worker::claude::{ClaudeHost, ConversationBinding};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -119,7 +119,13 @@ async fn late_receipt_matches_exactly_one_raw_session_without_a_foreground_query
     let terminal = HerdrWorkerProvider::new(fixture.socket.clone())
         .host(None)
         .unwrap();
-    let host = ClaudeHost::with_terminal(Arc::new(terminal));
+    let host = ClaudeHost::with_terminal(
+        Arc::new(terminal),
+        ConversationBinding {
+            encode: azami_plugin_herdr::claude_binding,
+            decode: azami_plugin_herdr::parse_claude_binding,
+        },
+    );
 
     for (other_session, expected) in [
         ("blocked", ReceiptSessionMatch::Match),

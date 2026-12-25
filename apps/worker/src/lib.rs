@@ -3,7 +3,6 @@
 mod catalog;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod claude;
-mod claude_binding;
 mod connection;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod continuation;
@@ -75,9 +74,6 @@ pub fn activate_provider(
         })
         .transpose()
 }
-
-#[cfg(unix)]
-pub use claude_binding::matches_claude_session;
 
 // Synthetic Unix PIDs must not resolve to real processes in parallel tests.
 #[cfg(all(test, unix))]

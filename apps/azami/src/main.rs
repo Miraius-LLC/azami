@@ -3250,7 +3250,7 @@ async fn observe_member_connection(
                         any(target_os = "linux", target_os = "macos")
                     ))]
                     {
-                        let expected = caller.map(azami_worker::claude::member_binding);
+                        let expected = caller.map(composition::ADAPTER_CLAUDE_BINDING.encode);
                         let candidates = if *adopted {
                             Vec::new()
                         } else {
@@ -3764,13 +3764,14 @@ async fn run_worker(
                 any(target_os = "linux", target_os = "macos")
             ))]
             let local_host = match native_host.clone() {
-                Some(terminal) => azami_worker::claude::ClaudeHost::with_terminal(terminal.clone())
-                    .with_selection_reader(move |sources, qualifier| {
-                        let terminal = terminal.clone();
-                        Box::pin(
-                            async move { terminal.observe_selection(sources, qualifier).await },
-                        )
-                    }),
+                Some(terminal) => azami_worker::claude::ClaudeHost::with_terminal(
+                    terminal.clone(),
+                    composition::ADAPTER_CLAUDE_BINDING,
+                )
+                .with_selection_reader(move |sources, qualifier| {
+                    let terminal = terminal.clone();
+                    Box::pin(async move { terminal.observe_selection(sources, qualifier).await })
+                }),
                 None => azami_worker::claude::ClaudeHost::new(None),
             };
             #[cfg(all(

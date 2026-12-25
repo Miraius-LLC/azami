@@ -26,9 +26,17 @@ pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
 };
 
-/// Encode the expected binding from a Claude conversation reported by the caller.
-pub fn member_binding(session: &str) -> SessionId {
-    crate::claude_binding::encode(session)
+/// The terminal adapter's stored binding format for Claude conversations.
+#[derive(Clone, Copy)]
+pub struct ConversationBinding {
+    pub encode: fn(&str) -> SessionId,
+    pub decode: fn(&SessionId) -> Option<String>,
+}
+
+impl ConversationBinding {
+    fn matches(self, binding: &SessionId, session: &str) -> bool {
+        !session.is_empty() && *binding == (self.encode)(session)
+    }
 }
 
 /// Qualify a registered conversation using foreground facts from the adapter.
@@ -177,11 +185,11 @@ impl ClaudeHost {
     }
 
     /// Use the Worker qualification for local pane evidence when a terminal is present.
-    pub fn with_terminal<T>(terminal: Arc<T>) -> Self
+    pub fn with_terminal<T>(terminal: Arc<T>, binding: ConversationBinding) -> Self
     where
         T: WorkerHost + azami_plugin::worker::TerminalHost + 'static,
     {
-        let qualified = Arc::new(qualified::QualifiedHost::new(terminal));
+        let qualified = Arc::new(qualified::QualifiedHost::new(terminal, binding));
         Self {
             qualified: Some(Arc::clone(&qualified)),
             ..Self::new(Some(qualified))

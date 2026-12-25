@@ -5,10 +5,8 @@ mod observation;
 const VERIFIED_CLAUDE_VERSION: &str = "2.1.348";
 const HOOK_OBSERVATION_INTERVAL: Duration = Duration::from_millis(50);
 
-use crate::{
-    continuation::{ClaudeHookCaller, ClaudeTranscriptId, ForegroundClaudePrompt},
-    matches_claude_session,
-};
+use super::ConversationBinding;
+use crate::continuation::{ClaudeHookCaller, ClaudeTranscriptId, ForegroundClaudePrompt};
 #[cfg(target_os = "macos")]
 use azami_plugin::unix_process::macos_process_generation;
 use azami_plugin::unix_process::{
@@ -29,29 +27,59 @@ use std::{
     time::Duration,
 };
 
+struct TerminalClaude {
+    terminal: Arc<dyn TerminalHost>,
+    binding: ConversationBinding,
+}
+
+impl TerminalClaude {
+    async fn resolve(&self, target: &TargetId) -> Result<ClaudeObservation, NativeRouteRejection> {
+        self.resolve_for_observation(target, None).await
+    }
+
+    async fn resolve_for_observation(
+        &self,
+        target: &TargetId,
+        pending: Option<&mut observation::PendingClaudeProbe>,
+    ) -> Result<ClaudeObservation, NativeRouteRejection> {
+        resolve_claude_at(
+            self.terminal.as_ref(),
+            self.binding,
+            target,
+            Path::new("/private/tmp/cc-socks"),
+            claude_process_config,
+            pending,
+        )
+        .await
+    }
+}
+
 /// Worker-owned Claude qualification over a terminal provider.
 pub(super) struct QualifiedHost {
-    terminal: Arc<dyn TerminalHost>,
+    context: Arc<TerminalClaude>,
     provider: Arc<dyn WorkerHost>,
     launches: Arc<observation::ClaudeLaunches>,
 }
 
 impl QualifiedHost {
     /// Keep verified Claude history local to this Worker.
-    pub fn new<T>(provider: Arc<T>) -> Self
+    pub fn new<T>(provider: Arc<T>, binding: ConversationBinding) -> Self
     where
         T: TerminalHost + WorkerHost + 'static,
     {
         Self {
-            terminal: provider.clone(),
+            context: Arc::new(TerminalClaude {
+                terminal: provider.clone(),
+                binding,
+            }),
             provider,
-            launches: Arc::default(),
+            launches: Arc::new(observation::ClaudeLaunches::new(binding)),
         }
     }
 
     pub(super) fn selection_qualifier(&self) -> Box<dyn azami_plugin::worker::PaneQualifier> {
         Box::new(observation::Qualification::new(
-            Arc::clone(&self.terminal),
+            Arc::clone(&self.context),
             None,
         ))
     }
@@ -59,6 +87,7 @@ impl QualifiedHost {
     pub(super) async fn refresh_session_start(&self, target: &TargetId, session: &str) {
         if !self.launches.observes(target, session)
             && self
+                .context
                 .terminal
                 .wait_for_session(target, "claude-code", session)
                 .await
@@ -70,15 +99,16 @@ impl QualifiedHost {
 
 impl WorkerHost for QualifiedHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-        self.terminal
+        self.context
+            .terminal
             .observe_qualified(Some(Box::new(observation::Qualification::new(
-                Arc::clone(&self.terminal),
+                Arc::clone(&self.context),
                 Some(Arc::clone(&self.launches)),
             ))))
     }
 
     fn supports_owned_observations(&self) -> bool {
-        self.terminal.supports_owned_observations()
+        self.context.terminal.supports_owned_observations()
     }
 
     fn member_binding_at<'a>(
@@ -87,10 +117,9 @@ impl WorkerHost for QualifiedHost {
         expected: Option<&'a SessionId>,
     ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
         Box::pin(async move {
-            let mut pane = self.terminal.pane_at(target).await?;
+            let mut pane = self.context.terminal.pane_at(target).await?;
             if let Some(pane) = &mut pane {
-                observation::resolve_claude_pane(self.terminal.as_ref(), pane, expected, None)
-                    .await;
+                observation::resolve_claude_pane(&self.context, pane, expected, None).await;
             }
             Ok(pane.and_then(|pane| pane.session.map(|session| session.id)))
         })
@@ -100,7 +129,7 @@ impl WorkerHost for QualifiedHost {
         &self,
     ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(async {
-            let inventory = self.terminal.inventory(None).await?;
+            let inventory = self.context.terminal.inventory(None).await?;
             let mut identities = inventory.sessions;
             identities.retain(|identity| identity.agent_label != "claude-code");
             for target in inventory.candidates {
@@ -112,7 +141,7 @@ impl WorkerHost for QualifiedHost {
                     continue;
                 }
                 let target = target.target;
-                if let Ok(observed) = resolve_claude(self.terminal.as_ref(), &target).await
+                if let Ok(observed) = self.context.resolve(&target).await
                     && !observed.continuity_only
                 {
                     identities.push(observed.identity);
@@ -127,7 +156,7 @@ impl WorkerHost for QualifiedHost {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
         Box::pin(async move {
-            let inventory = self.terminal.inventory(Some(target)).await?;
+            let inventory = self.context.terminal.inventory(Some(target)).await?;
             if inventory
                 .sessions
                 .iter()
@@ -135,7 +164,9 @@ impl WorkerHost for QualifiedHost {
             {
                 return Ok(inventory.sessions);
             }
-            Ok(resolve_claude(self.terminal.as_ref(), target)
+            Ok(self
+                .context
+                .resolve(target)
                 .await
                 .ok()
                 .filter(|observed| !observed.continuity_only)
@@ -150,7 +181,7 @@ impl WorkerHost for QualifiedHost {
         target: &'a TargetId,
         pid: u32,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
-        self.terminal.is_foreground_process(target, pid)
+        self.context.terminal.is_foreground_process(target, pid)
     }
     fn window_id_at<'a>(
         &'a self,
@@ -202,11 +233,7 @@ impl WorkerHost for QualifiedHost {
         &'a self,
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<NativeSocket, NativeRouteRejection>> {
-        Box::pin(async move {
-            resolve_claude(self.terminal.as_ref(), target)
-                .await?
-                .socket()
-        })
+        Box::pin(async move { self.context.resolve(target).await?.socket() })
     }
 
     fn native_socket_with_identity<'a>(
@@ -214,7 +241,7 @@ impl WorkerHost for QualifiedHost {
         target: &'a azami_plugin::TargetId,
     ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>> {
         Box::pin(async move {
-            let observed = resolve_claude(self.terminal.as_ref(), target).await?;
+            let observed = self.context.resolve(target).await?;
             let identity = observed.identity.clone();
             Ok((observed.socket()?, identity))
         })
@@ -233,7 +260,7 @@ impl WorkerHost for QualifiedHost {
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-        self.terminal.submit(submission)
+        self.context.terminal.submit(submission)
     }
 }
 
@@ -265,9 +292,7 @@ impl QualifiedHost {
                     if matches.next().is_some() {
                         return Ok(());
                     }
-                    if let Ok(observed) =
-                        resolve_claude(self.terminal.as_ref(), &identity.target).await
-                    {
+                    if let Ok(observed) = self.context.resolve(&identity.target).await {
                         if let Some(prompt) =
                             observed.into_verified_prompt(&caller.ancestry, session)
                         {
@@ -303,8 +328,7 @@ impl QualifiedHost {
                     if matches.next().is_some() {
                         return Ok(None);
                     }
-                    if let Ok(observed) =
-                        resolve_claude(self.terminal.as_ref(), &identity.target).await
+                    if let Ok(observed) = self.context.resolve(&identity.target).await
                         && !observed.continuity_only
                     {
                         let Some(mut prompt) =
@@ -314,8 +338,13 @@ impl QualifiedHost {
                         };
                         let history = self.launches.history();
                         let clear = self.launches.clear_anchor(&prompt);
-                        if let Some((anchor, target)) =
-                            resolve_continuation_anchor(&prompt, &history, clear).await?
+                        if let Some((anchor, target)) = resolve_continuation_anchor(
+                            self.context.binding,
+                            &prompt,
+                            &history,
+                            clear,
+                        )
+                        .await?
                             && let Some(source) = anchor.transcript
                         {
                             prompt.anchor_target = anchor.target;
@@ -340,9 +369,7 @@ impl QualifiedHost {
         prompt: &'a ForegroundClaudePrompt,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         Box::pin(async move {
-            let Ok(observed) =
-                resolve_claude(self.terminal.as_ref(), &prompt.identity.target).await
-            else {
+            let Ok(observed) = self.context.resolve(&prompt.identity.target).await else {
                 return Ok(false);
             };
             self.launches.refresh();
@@ -422,6 +449,7 @@ impl QualifiedHost {
             for identity in self.native_sessions().await.map_err(|_| unverified)? {
                 if identity.agent_label != "claude-code" {
                     if let Ok((foreground, Some(_))) = self
+                        .context
                         .terminal
                         .stamped_foreground(&identity.target, uid)
                         .await
@@ -437,7 +465,7 @@ impl QualifiedHost {
                     }
                     continue;
                 }
-                if let Ok(observed) = resolve_claude(self.terminal.as_ref(), &identity.target).await
+                if let Ok(observed) = self.context.resolve(&identity.target).await
                     && !observed.continuity_only
                     && observed.identity == identity
                     && caller.ancestry.contains(&observed.generation())
@@ -487,17 +515,22 @@ impl QualifiedHost {
         destination: &'a ReconnectDestination,
     ) -> HostFuture<'a, bool> {
         Box::pin(async move {
-            resolve_claude(self.terminal.as_ref(), &destination.identity.target)
+            self.context
+                .resolve(&destination.identity.target)
                 .await
                 .is_ok_and(|observed| observed.matches_reconnect(destination))
         })
     }
 }
 
-fn claude_identity(target: &TargetId, session: String) -> NativeSessionIdentity {
+fn claude_identity(
+    binding: ConversationBinding,
+    target: &TargetId,
+    session: String,
+) -> NativeSessionIdentity {
     NativeSessionIdentity {
         target: target.clone(),
-        binding: crate::claude_binding::encode(&session),
+        binding: (binding.encode)(&session),
         agent_label: "claude-code".into(),
         id: session,
     }
@@ -643,6 +676,7 @@ fn capture_ancestry(peer_pid: u32, uid: u32) -> Option<ClaudeHookCaller> {
 }
 
 async fn resolve_continuation_anchor(
+    binding: ConversationBinding,
     prompt: &ForegroundClaudePrompt,
     history: &[observation::ClaudeLaunch],
     clear: Option<observation::ClaudeLaunch>,
@@ -658,7 +692,14 @@ async fn resolve_continuation_anchor(
             clear.transcript.as_ref()?.open_matching()?;
             clear
         } else {
-            continuation_anchor(&prompt, &history, &config, &target, &mut destination)?
+            continuation_anchor(
+                binding,
+                &prompt,
+                &history,
+                &config,
+                &target,
+                &mut destination,
+            )?
         };
         let uid = worker_effective_uid()?;
         (process_stamp(process.0, uid)?.0 == process.1).then_some((anchor, target))
@@ -668,6 +709,7 @@ async fn resolve_continuation_anchor(
 }
 
 fn continuation_anchor(
+    binding: ConversationBinding,
     prompt: &ForegroundClaudePrompt,
     history: &[observation::ClaudeLaunch],
     config: &Path,
@@ -715,9 +757,10 @@ fn continuation_anchor(
     } else {
         source
     };
-    let mut sources = history.iter().rev().filter(|known| {
-        known.process != process && matches_claude_session(&known.binding, source_id)
-    });
+    let mut sources = history
+        .iter()
+        .rev()
+        .filter(|known| known.process != process && binding.matches(&known.binding, source_id));
     if let Some(anchor) = sources.next() {
         if sources.any(|other| other.target != anchor.target) {
             return None;
@@ -744,7 +787,7 @@ fn continuation_anchor(
         if !fork
             && history.iter().any(|known| {
                 known.process != process
-                    && matches_claude_session(&known.binding, source_id)
+                    && binding.matches(&known.binding, source_id)
                     && process_stamp(known.process.0, uid)
                         .is_some_and(|(generation, _)| generation == known.process.1)
             })
@@ -1105,7 +1148,7 @@ impl ClaudeForeground {
     fn confirm(mut self, mut latest: Self) -> Result<Self, NativeRouteRejection> {
         if latest.terminal_peer != self.terminal_peer {
             // Delivery can still use the verified Claude socket. Reconnect
-            // has no Herdr generation when the foreground reads disagree.
+            // has no terminal generation when the foreground reads disagree.
             self.terminal_peer = None;
             latest.terminal_peer = None;
         }
@@ -1178,30 +1221,9 @@ impl ClaudeObservation {
     }
 }
 
-pub(crate) async fn resolve_claude(
-    terminal: &dyn TerminalHost,
-    target: &azami_plugin::TargetId,
-) -> Result<ClaudeObservation, NativeRouteRejection> {
-    resolve_claude_for_observation(terminal, target, None).await
-}
-
-async fn resolve_claude_for_observation(
-    terminal: &dyn TerminalHost,
-    target: &TargetId,
-    pending: Option<&mut observation::PendingClaudeProbe>,
-) -> Result<ClaudeObservation, NativeRouteRejection> {
-    resolve_claude_at(
-        terminal,
-        target,
-        Path::new("/private/tmp/cc-socks"),
-        claude_process_config,
-        pending,
-    )
-    .await
-}
-
 async fn resolve_claude_at(
     terminal: &dyn TerminalHost,
+    binding: ConversationBinding,
     target: &azami_plugin::TargetId,
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
@@ -1236,7 +1258,7 @@ async fn resolve_claude_at(
             .clone()
             .filter(|path| std::fs::symlink_metadata(path).is_ok())
     });
-    let identity = claude_identity(target, registration.session_id.clone());
+    let identity = claude_identity(binding, target, registration.session_id.clone());
     pending.record(
         identity.binding.clone(),
         (observed.pid, observed.generation),
@@ -1534,6 +1556,12 @@ fn private_macos_socket_path(
 }
 
 #[cfg(test)]
+const TEST_BINDING: ConversationBinding = ConversationBinding {
+    encode: |session| SessionId(format!("terminal:{session}")),
+    decode: |binding| binding.0.strip_prefix("terminal:").map(str::to_owned),
+};
+
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;
     #[cfg(target_os = "macos")]
@@ -1616,7 +1644,7 @@ mod tests {
         let target = TargetId("pane".into());
         let start = NonZeroU64::MIN;
         let observed = |session: &str| ClaudeObservation {
-            identity: claude_identity(&target, session.into()),
+            identity: claude_identity(TEST_BINDING, &target, session.into()),
             foreground: ClaudeForeground {
                 terminal_peer: Some(TerminalPeer {
                     uid: 42,
@@ -1647,7 +1675,7 @@ mod tests {
     #[test]
     fn use_requires_the_qualified_live_foreground_runtime() {
         let observation = |version: Option<&str>, continuity_only| ClaudeObservation {
-            identity: claude_identity(&TargetId("pane".into()), "new".into()),
+            identity: claude_identity(TEST_BINDING, &TargetId("pane".into()), "new".into()),
             foreground: ClaudeForeground {
                 terminal_peer: None,
                 pid: 42,
@@ -1683,12 +1711,12 @@ mod tests {
         let target = TargetId("pane".into());
         let original = observation::ClaudeLaunch {
             target: target.clone(),
-            binding: claude_identity(&target, "old-conversation".into()).binding,
+            binding: claude_identity(TEST_BINDING, &target, "old-conversation".into()).binding,
             process: (pid, generation),
             transcript: None,
             terminal_peer: None,
         };
-        let identity = claude_identity(&target, "unrelated-conversation".into());
+        let identity = claude_identity(TEST_BINDING, &target, "unrelated-conversation".into());
         let prompt = ForegroundClaudePrompt {
             anchor_target: target,
             anchor_binding: identity.binding.clone(),
@@ -1704,6 +1732,7 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         let (target, mut file) = ClaudeTranscript::open(path).unwrap();
         let candidate = continuation_anchor(
+            TEST_BINDING,
             &prompt,
             std::slice::from_ref(&original),
             directory.path(),
@@ -2201,10 +2230,16 @@ mod tests {
                     .unwrap();
 
                     let config = directory.path().to_path_buf();
-                    let seen =
-                        resolve_claude_at(&terminal, &target, &root, move |_| Some(config), None)
-                            .await?
-                            .socket()?;
+                    let seen = resolve_claude_at(
+                        &terminal,
+                        TEST_BINDING,
+                        &target,
+                        &root,
+                        move |_| Some(config),
+                        None,
+                    )
+                    .await?
+                    .socket()?;
                     assert_eq!(&seen.identity.id, registered_session);
                     if let Some(prior) = &selected {
                         let prior: &NativeSocket = prior;
@@ -2218,9 +2253,15 @@ mod tests {
                     fs::rename(outage_path, &path).unwrap();
                     sockets.clear();
                     let config = directory.path().to_path_buf();
-                    let observed =
-                        resolve_claude_at(&terminal, &target, &root, move |_| Some(config), None)
-                            .await?;
+                    let observed = resolve_claude_at(
+                        &terminal,
+                        TEST_BINDING,
+                        &target,
+                        &root,
+                        move |_| Some(config),
+                        None,
+                    )
+                    .await?;
                     assert_eq!(observed.identity, selected.identity);
                     assert_eq!(observed.generation().1, selected.process_generation);
                     assert!(observed.continuity_only);

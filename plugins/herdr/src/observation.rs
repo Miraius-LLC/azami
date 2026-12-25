@@ -67,9 +67,8 @@ impl ClaudeEvidence {
             .into_iter()
             .filter_map(|(id, evidence)| {
                 let session = &panes.get(&id)?.session.as_ref()?.id;
-                let [source, provider, session] =
-                    serde_json::from_str::<[String; 3]>(&session.0).ok()?;
-                (source == "herdr:claude" && provider == "claude").then_some((
+                let session = parse_claude_binding(session)?;
+                Some((
                     id,
                     Self {
                         owner: ProcessConversation {
@@ -1758,8 +1757,18 @@ impl AgentSession {
     }
 }
 
-pub(crate) fn claude_binding(session: &str) -> SessionId {
-    session_binding("herdr:claude", "claude", session)
+const CLAUDE_SOURCE: &str = "herdr:claude";
+const CLAUDE_AGENT: &str = "claude";
+
+/// Encode a Claude conversation using the binding stored for Herdr seats.
+pub fn claude_binding(session: &str) -> SessionId {
+    session_binding(CLAUDE_SOURCE, CLAUDE_AGENT, session)
+}
+
+/// Recover the native conversation ID from a Herdr Claude binding.
+pub fn parse_claude_binding(binding: &SessionId) -> Option<String> {
+    let [source, agent, session] = serde_json::from_str::<[String; 3]>(&binding.0).ok()?;
+    (source == CLAUDE_SOURCE && agent == CLAUDE_AGENT).then_some(session)
 }
 
 pub(crate) fn runtime_id(label: &str) -> Option<&'static str> {
@@ -2172,6 +2181,31 @@ mod tests {
     use tokio::{io::AsyncWriteExt as _, net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn reads_and_preserves_the_stored_claude_binding() {
+        let stored = SessionId(r#"["herdr:claude","claude","legacy-session"]"#.into());
+        assert_eq!(
+            parse_claude_binding(&stored).as_deref(),
+            Some("legacy-session")
+        );
+        assert_eq!(claude_binding("legacy-session"), stored);
+        assert_ne!(claude_binding("replacement-session"), stored);
+        let pane: Pane = serde_json::from_value(json!({
+            "pane_id": "pane",
+            "agent_session": {
+                "agent": "claude", "source": CLAUDE_SOURCE, "kind": "id", "value": "legacy-session"
+            }
+        }))
+        .unwrap();
+        let observed = pane.into_observation().unwrap().session.unwrap();
+        assert_eq!(observed.id, stored);
+        assert_eq!(observed.agent_label.as_deref(), Some("claude-code"));
+        assert_eq!(
+            parse_claude_binding(&session_binding("herdr:codex", "codex", "legacy-session")),
+            None
+        );
+    }
 
     #[test]
     fn terminal_labels_map_to_only_their_exact_runtime_id() {
