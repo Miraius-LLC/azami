@@ -1043,13 +1043,14 @@ pub(super) async fn exercise(
     assert_eq!(seat["seat"]["pane_id"], pane);
     let mut seated = Popup::open(fixture, socket, language);
     let expected = if ja { "チーム demo" } else { "Team demo" };
-    let frame = tokio::task::block_in_place(|| seated.frame(expected));
-    assert!(
-        frame
-            .lines()
-            .any(|row| row.contains("lead desk") && row.contains("★ lead")),
-        "{frame}"
-    );
+    let frame = tokio::task::block_in_place(|| {
+        seated.wait_for_frame(expected, Duration::from_secs(5), |frame| {
+            frame.contains(expected)
+                && frame
+                    .lines()
+                    .any(|row| row.contains("lead desk") && row.contains("★ lead"))
+        })
+    });
     assert!(
         !frame.contains("node_id") && !frame.contains("lead-pane"),
         "{frame}"
@@ -1093,7 +1094,13 @@ pub(super) async fn exercise(
     );
     if !ja {
         let mut member = Popup::open_at(fixture, socket, language, "verify-pane");
-        let member_frame = tokio::task::block_in_place(|| member.frame("Team demo"));
+        let member_frame = tokio::task::block_in_place(|| {
+            member.wait_for_frame(
+                "the Member can use the seat keys",
+                Duration::from_secs(5),
+                |frame| frame.contains("Team demo") && frame.contains("space role"),
+            )
+        });
         assert!(member_frame.contains("verify desk"));
         member.press(b" ");
         tokio::task::block_in_place(|| member.frame("This seat cannot add Members."));
@@ -1125,7 +1132,16 @@ pub(super) async fn exercise(
         assert_eq!(after_refusal.ledger_sequence, status.ledger_sequence);
         change_addition_window(false, true).await;
         seated.press(b"r");
-        tokio::task::block_in_place(|| seated.ready_pane("test desk"));
+        tokio::task::block_in_place(|| {
+            seated.wait_for_frame("both unchanged marks", Duration::from_secs(5), |frame| {
+                frame.contains("space role")
+                    && ["docs desk", "test desk"].into_iter().all(|name| {
+                        frame
+                            .lines()
+                            .any(|row| row.contains(name) && row.contains("→ Member"))
+                    })
+            })
+        });
         seated.press(b"\t\r");
         let reviewed = tokio::task::block_in_place(|| seated.frame("Review seat changes"));
         assert!(
@@ -1424,7 +1440,13 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path) {
         println!("{language} ({height} rows): {short}");
         // Escape proves the application consumed Enter and stayed in the review.
         popup.press(b"\r\x1b");
-        tokio::task::block_in_place(|| popup.frame("formation.toml"));
+        tokio::task::block_in_place(|| {
+            popup.frame(if language == "ja" {
+                "❯[確定]"
+            } else {
+                "❯[Confirm]"
+            })
+        });
         assert!(active_teams(fixture).await.is_empty());
 
         if language == "ja" {
