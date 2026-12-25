@@ -43,6 +43,7 @@
 
 ### Improvements
 
+- **Avoid a mistaken window notice while a conversation attaches.** A Message that is about to arrive no longer tells its sender that the recipient window could not be found when the conversation attaches at the same moment.
 - **Find Teams on other Nodes from a coordinator seat.** `azami team list` shows active Teams for the same owner across registered Nodes.
 
 - **Select a seat by its exact window ID.** Use the ID shown by `azami pane list` when several windows share a label.
