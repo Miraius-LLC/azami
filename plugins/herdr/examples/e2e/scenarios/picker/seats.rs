@@ -2,6 +2,8 @@
 
 use super::*;
 
+const TEAM: &str = "picker-cycle";
+
 pub(crate) async fn run(
     binary: &Path,
     peer: &Path,
@@ -29,7 +31,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     let [first, second] = &mut windows.members;
     let picker = open_picker(world, host, &lead.pane).await?;
     visible(host, &picker, "--match", "Actions").await?;
-    create(host, &picker, &first.label, "picker-cycle").await?;
+    create(host, &picker, &first.label, TEAM).await?;
     let (team, lead_id, _) = identity(&mut lead.member).await?;
     let (_, first_id, _) = identity(&mut first.member).await?;
 
@@ -81,7 +83,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     let roster = lead.member.invoke(&["team", "show", &team], None).await?;
     let members = roster["result"]["contexts"][0]["result"]["member_overview"]["members"]
         .as_array()
-        .ok_or_else(|| io::Error::other(format!("member list omitted members: {roster}")))?;
+        .ok_or_else(|| io::Error::other(format!("team show omitted members: {roster}")))?;
     assert_eq!(members.len(), 2, "{roster}");
     assert!(members.iter().all(|member| member["member_id"] != first_id));
     keys(host, &picker, &["q"]).await?;
@@ -94,27 +96,40 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     visible(host, &picker, "--match", "Seat changes applied.").await?;
     assert_eq!(
         identity(&mut lead.member).await?,
-        (team.clone(), lead_id, member_role)
+        (team.clone(), lead_id, member_role.clone())
     );
     assert_eq!(
         identity(&mut second.member).await?,
         (team.clone(), second_id, "lead".into())
     );
-    for (role, window) in [
-        ("former coordinator", &mut lead.member),
-        ("coordinator", &mut second.member),
+    let notice = Signal::begin("Both exchanged Members receive their new Role once");
+    let mut notice_counts = Vec::new();
+    let mut matching_roles = 0;
+    for (new_role, window) in [
+        (member_role.as_str(), &mut lead.member),
+        ("lead", &mut second.member),
     ] {
         let history = window
             .invoke(&["message", "read", "--history", "--team", &team], None)
             .await?;
         let role_notices = history["result"]["messages"]
             .as_array()
-            .into_iter()
-            .flatten()
+            .ok_or_else(|| io::Error::other("message history omitted messages"))?
+            .iter()
             .filter_map(|message| message["body"].as_str())
-            .filter(|body| body.contains("role changed") || body.contains("roles changed"))
-            .count();
-        println!("Picker coordinator exchange role notices for {role}: {role_notices}");
+            .filter(|body| body.contains("Your role changed to "))
+            .collect::<Vec<_>>();
+        println!(
+            "Picker coordinator exchange notices for new Role {new_role}: {}",
+            role_notices.len()
+        );
+        if let [body] = role_notices.as_slice()
+            && body.contains(&format!("Your role changed to {new_role} in Team {TEAM}."))
+        {
+            window.conversation_shows_once(body).await?;
+            matching_roles += 1;
+        }
+        notice_counts.push(role_notices.len());
     }
     keys(host, &picker, &["q"]).await?;
 
@@ -142,7 +157,16 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
             Seat::new(&member_id, &member_role, &mut first.member),
         ],
     )
-    .await
+    .await?;
+    if notice_counts != [1, 1] || matching_roles != 2 {
+        notice.missing();
+        return Err(io::Error::other(format!(
+            "Expected one Role exchange notice per Member, observed {notice_counts:?} and {matching_roles} with the expected Role"
+        ))
+        .into());
+    }
+    notice.seen("Both Members received a Role exchange notice");
+    Ok(())
 }
 
 async fn create(host: &Session, picker: &str, member: &str, name: &str) -> Result<()> {
