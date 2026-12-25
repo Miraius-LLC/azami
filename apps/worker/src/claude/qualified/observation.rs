@@ -539,12 +539,15 @@ pub(super) async fn resolve_claude_pane(
 
 pub(super) struct Qualification {
     terminal: Arc<dyn TerminalHost>,
-    launches: Arc<ClaudeLaunches>,
+    launches: Option<Arc<ClaudeLaunches>>,
     state: ClaudeReconciliation,
 }
 
 impl Qualification {
-    pub(super) fn new(terminal: Arc<dyn TerminalHost>, launches: Arc<ClaudeLaunches>) -> Self {
+    pub(super) fn new(
+        terminal: Arc<dyn TerminalHost>,
+        launches: Option<Arc<ClaudeLaunches>>,
+    ) -> Self {
         Self {
             terminal,
             launches,
@@ -564,7 +567,9 @@ impl PaneQualifier for Qualification {
             self.state
                 .refresh(self.terminal.as_ref(), panes, previous, deadline.into())
                 .await;
-            self.launches.record(panes, &self.state.evidence);
+            if let Some(launches) = &self.launches {
+                launches.record(panes, &self.state.evidence);
+            }
             self.state
                 .evidence
                 .iter()
@@ -582,7 +587,10 @@ impl PaneQualifier for Qualification {
     }
 
     fn changed(&self) -> HostFuture<'_, ()> {
-        Box::pin(self.launches.changed.notified())
+        match &self.launches {
+            Some(launches) => Box::pin(launches.changed.notified()),
+            None => Box::pin(std::future::pending()),
+        }
     }
 }
 

@@ -3782,7 +3782,13 @@ async fn run_worker(
                 any(target_os = "linux", target_os = "macos")
             ))]
             let local_host = match native_host.clone() {
-                Some(terminal) => azami_worker::claude::ClaudeHost::with_terminal(terminal),
+                Some(terminal) => azami_worker::claude::ClaudeHost::with_terminal(terminal.clone())
+                    .with_selection_reader(move |sources, qualifier| {
+                        let terminal = terminal.clone();
+                        Box::pin(
+                            async move { terminal.observe_selection(sources, qualifier).await },
+                        )
+                    }),
                 None => azami_worker::claude::ClaudeHost::new(None),
             };
             #[cfg(all(

@@ -220,6 +220,23 @@ impl HerdrWorkerHost {
         self.observation.subscribe()
     }
 
+    /// Qualify the selected windows from a single live terminal snapshot.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub async fn observe_selection(
+        &self,
+        sources: Vec<String>,
+        qualifier: Box<dyn PaneQualifier>,
+    ) -> Result<Vec<azami_plugin::PaneObservation>, HostUnavailable> {
+        crate::observation::observe_selection(
+            &self.socket_path(),
+            sources,
+            qualifier,
+            self.codex_thread,
+            self.foreground_session,
+        )
+        .await
+    }
+
     /// Supply the Worker's conversation checks for dedicated and foreground sessions.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[must_use]

@@ -224,7 +224,7 @@ async fn subscribe(
     let mut dedicated_codex = BTreeMap::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let continuity_only = verify_window_rebinds(
-        &socket,
+        WindowRead::live(&socket),
         &mut current,
         &claude,
         deadline,
@@ -277,8 +277,84 @@ async fn subscribe(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn verify_window_rebinds(
+#[derive(Clone, Copy)]
+struct WindowRead<'a> {
+    socket: &'a Path,
+    recheck: bool,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl<'a> WindowRead<'a> {
+    fn live(socket: &'a Path) -> Self {
+        Self {
+            socket,
+            recheck: true,
+        }
+    }
+
+    async fn is_current(self, target: &TargetId, window: &str) -> bool {
+        !self.recheck
+            || window_id_at(self.socket, target)
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(window)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn observe_selection(
     socket: &Path,
+    sources: Vec<String>,
+    mut qualifier: Box<dyn PaneQualifier>,
+    codex_thread: Option<CodexThreadProbe>,
+    foreground_session: Option<ForegroundSessionProbe>,
+) -> Result<Vec<PaneObservation>, HostUnavailable> {
+    let deadline = snapshot_deadline();
+    let mut stream = subscribe_lifecycle(socket)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    let mut panes = read_stable_snapshot(socket, &mut stream)
+        .await
+        .map_err(|_| HostUnavailable)?;
+    panes.retain(|id, _| sources.contains(id));
+    // Use one window snapshot for the selection. Any change on its
+    // subscription invalidates the proof while the providers are checked.
+    let qualify = async {
+        let evidence = qualifier
+            .reconcile(&mut panes, &Panes::new(), deadline.into_std())
+            .await;
+        let claude = ClaudeReconciliation {
+            evidence: ClaudeEvidence::qualified(&panes, evidence),
+            ..Default::default()
+        };
+        let continuity_only = verify_window_rebinds(
+            WindowRead {
+                socket,
+                recheck: false,
+            },
+            &mut panes,
+            &claude,
+            deadline,
+            codex_thread,
+            foreground_session,
+            &mut BTreeMap::new(),
+        )
+        .await;
+        panes.retain(|id, _| !continuity_only.contains(id));
+        panes.into_values().collect()
+    };
+    tokio::select! {
+        biased;
+        event = stream.event() => event.map(|()| Vec::new()).map_err(|_| HostUnavailable),
+        panes = qualify => Ok(panes),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn verify_window_rebinds(
+    read: WindowRead<'_>,
     current: &mut Panes,
     claude: &ClaudeReconciliation,
     deadline: Instant,
@@ -291,7 +367,7 @@ async fn verify_window_rebinds(
     for (id, pane) in current {
         let limit = deadline.min(Instant::now() + Duration::from_millis(150));
         if !qualify_observed_dedicated_codex(
-            socket,
+            read,
             pane,
             codex_thread,
             limit,
@@ -301,7 +377,7 @@ async fn verify_window_rebinds(
         {
             dedicated_codex.remove(id);
             reconcile_window_session(
-                socket,
+                read,
                 pane,
                 claude.evidence.get(id),
                 limit,
@@ -315,14 +391,13 @@ async fn verify_window_rebinds(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn reconcile_window_session(
-    socket: &Path,
+    read: WindowRead<'_>,
     pane: &mut PaneObservation,
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
     foreground_session: Option<ForegroundSessionProbe>,
 ) {
-    let Some(owner) =
-        prove_window_session(socket, pane, claude, deadline, foreground_session).await
+    let Some(owner) = prove_window_session(read, pane, claude, deadline, foreground_session).await
     else {
         return;
     };
@@ -351,7 +426,7 @@ pub(crate) async fn qualify_dedicated_codex(
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
 ) -> bool {
-    qualify_observed_dedicated_codex(socket, pane, probe, deadline, None).await
+    qualify_observed_dedicated_codex(WindowRead::live(socket), pane, probe, deadline, None).await
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -369,7 +444,7 @@ type DedicatedSessions = BTreeMap<String, DedicatedCodexSession>;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn qualify_observed_dedicated_codex(
-    socket: &Path,
+    read: WindowRead<'_>,
     pane: &mut PaneObservation,
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
@@ -391,7 +466,7 @@ async fn qualify_observed_dedicated_codex(
         return false;
     }
 
-    let discover = || dedicated_codex_socket(socket, &pane.target, window);
+    let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
     let mut awaiting_reply = None;
     let mut verified = None;
     if Instant::now() < deadline {
@@ -402,7 +477,7 @@ async fn qualify_observed_dedicated_codex(
             let id = probe(&endpoint).await;
             awaiting_reply = None;
             let id = id?;
-            (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
+            (read.is_current(&pane.target, window).await
                 && discover().await.ok()?.as_ref() == Some(&endpoint))
             .then(|| (process, session_binding("herdr:codex", "codex", &id)))
         })
@@ -474,7 +549,7 @@ fn update_dedicated_session(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn prove_window_session(
-    socket: &Path,
+    read: WindowRead<'_>,
     pane: &PaneObservation,
     claude: Option<&ClaudeEvidence>,
     deadline: Instant,
@@ -494,7 +569,8 @@ async fn prove_window_session(
         "codex" => None,
         _ => return None,
     };
-    prove_in_current_window(socket, pane, deadline, async {
+    prove_in_current_window(read, pane, deadline, async {
+        let socket = read.socket;
         let processes = foreground_processes(socket, &pane.target).await.ok()?;
         let [process] = processes.as_slice() else {
             return None;
@@ -522,7 +598,7 @@ async fn prove_window_session(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn prove_in_current_window(
-    socket: &Path,
+    read: WindowRead<'_>,
     pane: &PaneObservation,
     deadline: Instant,
     prove: impl Future<Output = Option<SessionId>>,
@@ -533,11 +609,11 @@ async fn prove_in_current_window(
     }
     tokio::time::timeout_at(deadline, async {
         // Each observation includes the socket generation in the window ID.
-        if window_id_at(socket, &pane.target).await.ok()?.as_ref() != Some(window) {
+        if !read.is_current(&pane.target, window).await {
             return None;
         }
         let owner = prove.await?;
-        (window_id_at(socket, &pane.target).await.ok()?.as_ref() == Some(window)).then_some(owner)
+        read.is_current(&pane.target, window).await.then_some(owner)
     })
     .await
     .ok()?
@@ -634,7 +710,7 @@ impl Updates {
                     .await;
             }
             let continuity_only = verify_window_rebinds(
-                &self.socket,
+                WindowRead::live(&self.socket),
                 &mut refreshed,
                 &self.claude,
                 deadline,
@@ -1037,7 +1113,7 @@ pub(crate) async fn session_at(
         resolve_claude_pane(socket, pane, expected, claude_session).await;
         if pane.session.is_none() {
             reconcile_window_session(
-                socket,
+                WindowRead::live(socket),
                 pane,
                 None,
                 Instant::now() + Duration::from_millis(150),
@@ -1368,7 +1444,7 @@ pub(crate) async fn native_sessions_at(
     let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
     if let Some(mut pane) = panes.remove(&target.0) {
         reconcile_window_session(
-            socket,
+            WindowRead::live(socket),
             &mut pane,
             None,
             Instant::now() + Duration::from_millis(150),
@@ -2710,7 +2786,7 @@ mod tests {
                 snapshot(&listener, terminal_after).await;
             };
             let check = prove_in_current_window(
-                &socket,
+                WindowRead::live(&socket),
                 &pane,
                 Instant::now() + Duration::from_secs(2),
                 async {
@@ -2901,7 +2977,7 @@ mod tests {
                 reported.store(has_report, Ordering::Relaxed);
                 let mut panes = snapshot(&socket).await.unwrap();
                 verify_window_rebinds(
-                    &socket,
+                    WindowRead::live(&socket),
                     &mut panes,
                     &ClaudeReconciliation::default(),
                     Instant::now() + Duration::from_secs(2),

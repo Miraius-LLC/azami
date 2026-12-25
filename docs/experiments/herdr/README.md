@@ -9,6 +9,7 @@ Experiments for the host provider in `plugins/herdr`.
 - [Codex session identity before seating](codex-session-identity.md)
 - [Plugin host provider latency](plugin-host-provider-latency.md)
 - [First API request write](first-request-write.md)
+- [Picker confirmation latency](picker-confirmation.md)
 
 <!-- Generated topic decisions -->
 
@@ -31,6 +32,7 @@ Experiments for the host provider in `plugins/herdr`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-25 | Latency | Measure idle Herdr session registration for real agents | On hold | Idle Claude registered by 34 ms after detection, idle Codex had no Herdr ID, and stock first input emitted an ID-bearing notice in both revisions. | [Record](../herdr/idle-agent-session-registration.md) |
+| 2026-12-25 | Latency | Compare Picker confirmation for one and five windows | On hold | The isolated comparison measures confirmation through the success frame. Results are descriptive pending a quiet-host comparison. | [Record](../herdr/picker-confirmation.md) |
 | 2026-12-21 | Latency | Measure missing Herdr pane observation signals | On hold | Herdr reports pane creation promptly and publishes no event for the tested session identity updates. | [Record](../herdr/pane-creation-notice-gap.md#results) |
 | 2026-12-21 | Latency | Time a real Claude launch through Message delivery | On hold | One end-to-end sample delivered in 727.109 ms. A matched control is needed to attribute latency to the startup hint. | [Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery) |
 | 2026-12-16 | Latency | Measure the Codex clear-to-Herdr session observation window | On hold | The stock hook waited for a turn. A verified explicit report updated Herdr before a turn and exercised the Worker fence. A pre-turn producer is pending. | [Record](../herdr/codex-clear-observation-window.md) |
@@ -43,6 +45,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 - **Compare real Claude startup adoption with early Herdr reconciliation** — Repeat the comparison when a real Claude ID is observed missing after detection and verify Worker adoption on both revisions. ([Record](../herdr/claude-initial-adoption.md))
 - **Measure idle Herdr session registration for real agents** — Measure verified Worker adoption and first Task delivery under the same idle-then-input schedule before changing the budget. ([Record](../herdr/idle-agent-session-registration.md))
+- **Compare Picker confirmation for one and five windows** — Repeat the one- and five-window fixture on a quiet host. Collect A/A first and measure the Herdr snapshot count and confirmation wall time before attributing a latency change. ([Record](../herdr/picker-confirmation.md))
 - **Measure missing Herdr pane observation signals** — Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change. ([Record](../herdr/pane-creation-notice-gap.md#results))
 - **Time a real Claude launch through Message delivery** — Repeat the same startup-to-delivery fixture with and without the hint, with at least five paired samples and five A/A controls. ([Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery))
 - **Measure the Codex clear-to-Herdr session observation window** — Repeat the paired fixture after an upstream pre-turn identity event is available and test an enqueue after a concurrent switch. ([Record](../herdr/codex-clear-observation-window.md))

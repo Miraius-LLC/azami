@@ -591,7 +591,24 @@ mod real_cases {
             )
             .await?;
             let frame = screen(host, &japanese).await?;
+            let waiting = frame.lines().any(|line| {
+                line.contains('❯')
+                    && line.contains(CANDIDATE)
+                    && line.trim_end_matches(['│', ' ']).ends_with("会話待ち")
+            });
+            if !waiting {
+                return Err(
+                    io::Error::other(format!("Awaiting window has a Role: {frame}")).into(),
+                );
+            }
             println!("Picker awaiting conversation (ja):\n{frame}");
+            for seated in [&source, &windows.members[0].pane] {
+                let view = host.invoke(&["pane", "get", seated]).await?;
+                println!(
+                    "Picker activity from Herdr for {seated}: {}",
+                    view["result"]["pane"]["agent_status"],
+                );
+            }
             host.invoke(&["pane", "close", &japanese]).await?;
 
             let picker = open_picker(world, host, &source).await?;

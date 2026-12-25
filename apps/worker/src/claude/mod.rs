@@ -132,12 +132,20 @@ type OwnedMessageInput = dyn for<'a> Fn(
     + Send
     + Sync;
 
+type ReadSelection = dyn Fn(
+        Vec<String>,
+        Box<dyn azami_plugin::worker::PaneQualifier>,
+    ) -> HostFuture<'static, Result<Vec<azami_plugin::PaneObservation>, HostUnavailable>>
+    + Send
+    + Sync;
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,
     terminal: Option<Arc<dyn WorkerHost>>,
     windows: mixed::Windows,
     qualified: Option<Arc<qualified::QualifiedHost>>,
+    read_selection: Option<Box<ReadSelection>>,
     owned_messages: std::sync::OnceLock<Arc<OwnedMessageInput>>,
 }
 
@@ -163,6 +171,7 @@ impl ClaudeHost {
             terminal,
             windows: mixed::Windows::default(),
             qualified: None,
+            read_selection: None,
             owned_messages: std::sync::OnceLock::new(),
         }
     }
@@ -177,6 +186,23 @@ impl ClaudeHost {
             qualified: Some(Arc::clone(&qualified)),
             ..Self::new(Some(qualified))
         }
+    }
+
+    /// Bind the executable's terminal adapter to the local target resolution socket.
+    pub fn with_selection_reader(
+        mut self,
+        read: impl Fn(
+            Vec<String>,
+            Box<dyn azami_plugin::worker::PaneQualifier>,
+        ) -> HostFuture<
+            'static,
+            Result<Vec<azami_plugin::PaneObservation>, HostUnavailable>,
+        > + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.read_selection = Some(Box::new(read));
+        self
     }
 
     pub(crate) fn claude_reconnect(
@@ -229,25 +255,33 @@ impl ClaudeHost {
         request: &crate::target_resolution::Request,
     ) -> Result<Vec<crate::target_resolution::Target>, HostUnavailable> {
         let targets = self.windows.resolve(request);
-        let Some(terminal) = &self.terminal else {
-            return Ok(Vec::new());
-        };
         if request.sources.is_empty() {
             // A Picker snapshot is paired with its own verified adapter view.
             return Ok(targets);
         }
-        let mut verified = Vec::with_capacity(targets.len());
-        for target in targets {
-            let Some(session) = target.source_session.as_ref() else {
-                continue;
-            };
-            let source = TargetId(target.source.clone());
-            let expected = SessionId(session.clone());
-            if terminal.member_binding_at(&source, Some(&expected)).await? == Some(expected) {
-                verified.push(target);
-            }
+        let (Some(read), Some(qualified)) = (&self.read_selection, &self.qualified) else {
+            return Ok(Vec::new());
+        };
+        if targets.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(verified)
+        let panes = read(
+            targets.iter().map(|target| target.source.clone()).collect(),
+            qualified.selection_qualifier(),
+        )
+        .await?;
+        Ok(targets
+            .into_iter()
+            .filter(|target| {
+                panes.iter().any(|pane| {
+                    pane.target.0 == target.source
+                        && pane.window_id == target.source_window
+                        && pane.session.as_ref().is_some_and(|session| {
+                            target.source_session.as_ref() == Some(&session.id.0)
+                        })
+                })
+            })
+            .collect())
     }
 
     /// Resolve a CLI caller using its own verified process ancestry.

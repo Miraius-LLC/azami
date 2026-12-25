@@ -227,7 +227,7 @@ impl<B: Backend> Popup<B> {
             && self
                 .panes
                 .iter()
-                .any(|pane| pane.state == PaneState::Pending)
+                .any(|pane| matches!(pane.state, PaneState::Pending | PaneState::SessionChanged))
             && Instant::now() >= self.refresh_at
         {
             self.read_panes(true);
@@ -251,6 +251,9 @@ impl<B: Backend> Popup<B> {
                     && self.addition_result.is_none()
                     && message.is_none()
                 {
+                    if self.message == Some("herdr-picker-first-message-help") {
+                        self.message = None;
+                    }
                     for update in updates {
                         self.apply_panes(update);
                     }

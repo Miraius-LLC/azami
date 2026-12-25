@@ -973,6 +973,8 @@ fn picker(
                 && let Some(seat) = team
             {
                 role_label(seat.role, popup.can_close)
+            } else if pane.state == PaneState::Pending {
+                (String::new(), Ink::Muted)
             } else {
                 (
                     t(if popup.loading {

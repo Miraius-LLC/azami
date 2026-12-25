@@ -49,6 +49,13 @@ impl QualifiedHost {
         }
     }
 
+    pub(super) fn selection_qualifier(&self) -> Box<dyn azami_plugin::worker::PaneQualifier> {
+        Box::new(observation::Qualification::new(
+            Arc::clone(&self.terminal),
+            None,
+        ))
+    }
+
     pub(super) async fn refresh_session_start(&self, target: &TargetId, session: &str) {
         if !self.launches.observes(target, session)
             && self
@@ -66,7 +73,7 @@ impl WorkerHost for QualifiedHost {
         self.terminal
             .observe_qualified(Some(Box::new(observation::Qualification::new(
                 Arc::clone(&self.terminal),
-                Arc::clone(&self.launches),
+                Some(Arc::clone(&self.launches)),
             ))))
     }
 
