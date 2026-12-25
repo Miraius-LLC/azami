@@ -76,7 +76,8 @@ pub async fn while_coordinator_closed(
     crate::team::await_task_delivery(&mut lead, &reviewer, &team.id, &task, SUMMARY).await?;
     let session = lead.control_session_id()?;
 
-    lead.close_terminal().await?;
+    terminal.request_agent_exit()?;
+    lead.await_terminal_exit().await?;
     wait_for_departure(&mut reviewer, world.deadline, &old_target).await?;
     println!(
         "COORDINATOR CLOSED {old_target} {session} {:?}",
@@ -229,7 +230,8 @@ async fn reopen_member(
     let shown = reviewer.invoke(&["member", "show"], None).await?;
     let session = reviewer.control_session_id()?;
     println!("MEMBER BEFORE {shown}");
-    reviewer.close_terminal().await?;
+    terminal.request_agent_exit()?;
+    reviewer.await_terminal_exit().await?;
     wait_for_departure(&mut lead, world.deadline, &old_target).await?;
     println!("MEMBER CLOSED {old_target} {session} {:?}", terminal.tty()?);
     let message = send(&mut lead, &team.id, &team.reviewer, BODY).await?;

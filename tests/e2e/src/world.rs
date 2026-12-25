@@ -75,6 +75,11 @@ impl Terminal {
         })
     }
 
+    pub(crate) fn request_agent_exit(&self) -> io::Result<()> {
+        use std::io::Write as _;
+        (&self.master).write_all(b"/exit\r")
+    }
+
     pub(crate) fn tty(&self) -> io::Result<std::ffi::CString> {
         Ok(rustix::termios::ttyname(&self.slave, Vec::new())?)
     }
@@ -1518,6 +1523,13 @@ impl Member {
             _ => self.provider_socket()?.1,
         };
         PausedDelivery::park(endpoint)
+    }
+
+    pub(crate) async fn await_terminal_exit(self) -> Result<()> {
+        let MemberWindow::Real(window) = self.window else {
+            return Err(io::Error::other("expected an ordinary real-agent terminal").into());
+        };
+        window.await_exit(self.deadline).await
     }
 
     pub async fn close_terminal(self) -> Result<()> {

@@ -112,6 +112,16 @@ impl TerminalConversation {
         self.provider_pid.or_else(|| self.child.id())
     }
 
+    pub(crate) async fn await_exit(mut self, deadline: Instant) -> Result<()> {
+        let status = tokio::time::timeout_at(deadline, self.child.wait()).await??;
+        drop(self.stop_output.take());
+        (&mut self.output).await??;
+        if !status.success() {
+            return Err(io::Error::other(format!("agent did not exit cleanly: {status}")).into());
+        }
+        Ok(())
+    }
+
     pub async fn stop(mut self) -> Result<()> {
         self.child.kill().await?;
         drop(self.stop_output.take());
