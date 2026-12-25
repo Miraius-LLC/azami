@@ -238,6 +238,8 @@ to an installed Worker, a configured Server or an existing Ledger. Verify
 that before the first process starts. Stop the processes a run started, and
 keep its logs when it fails.
 
+After an interrupted run, list `aze-*` directories in `/tmp` on macOS or `$HOME` on Linux, and check process arguments and working directories for each exact path before cleanup.
+
 ## Treat a failure as evidence
 
 1. Compare the result with the command line's documented behavior.
