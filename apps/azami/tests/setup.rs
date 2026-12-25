@@ -228,7 +228,7 @@ fn setup_rejects_closed_stdin_and_pipes_without_installing() {
         .spawn()
         .unwrap();
     drop(writer);
-    let pipe = pairing_terminal::finish(pipe);
+    let pipe = pairing_terminal::finish_pipe(pipe);
     let mut no_stdin = setup_env(Command::new("/bin/sh"), root.path(), &["claude"]);
     let closed_fd = no_stdin
         .args([
@@ -525,7 +525,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "\x1b[?1049l");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     let result = String::from_utf8(output.stdout).unwrap();
@@ -566,7 +566,7 @@ fn interactive_setup_cancels_without_writing() {
     terminal.send(b"\t");
     terminal.wait_output(&mut child, "Language  [ English ]");
     terminal.send(b"\x1b");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
@@ -606,8 +606,7 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
             wait_review(&mut output, &mut child, "en");
         }
         drop(input);
-        let result = pairing_terminal::finish(child);
-        let diagnostic = output.output();
+        let (result, diagnostic) = output.finish_capturing(child);
         assert_eq!(result.status.code(), Some(2), "{diagnostic}");
         assert!(diagnostic.contains("setup_input_closed"), "{diagnostic}");
         assert!(
@@ -659,21 +658,14 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
         output.wait_output(&mut child, "Current Team");
         drop(input);
         // The first frame can still be in flight. Drain output during shutdown.
-        let mut bytes = Vec::new();
-        let result = pairing_terminal::finish_with(child, |until| {
-            output.read_output(&mut bytes, until);
-        });
-        let screen = String::from_utf8_lossy(&bytes);
+        let (result, screen) = output.finish_capturing(child);
         assert!(result.status.success(), "{screen}");
         assert!(screen.contains("\x1b[?1049l"), "{screen}");
     }
     #[cfg(not(feature = "bundled-herdr"))]
     {
-        let mut bytes = Vec::new();
-        let result = pairing_terminal::finish_with(child, |until| {
-            output.read_output(&mut bytes, until);
-        });
-        assert!(!String::from_utf8_lossy(&bytes).contains("\x1b[?1049h"));
+        let (result, screen) = output.finish_capturing(child);
+        assert!(!screen.contains("\x1b[?1049h"));
         assert_eq!(result.status.code(), Some(2), "{result:?}");
     }
     assert!(!root.path().join("config").exists());
@@ -687,17 +679,19 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
 ))]
 fn picker_rejects_an_uninstalled_adapter_before_connecting() {
     let root = setup_root();
-    let terminal = pairing_terminal::Terminal::new();
+    let mut terminal = pairing_terminal::Terminal::new();
     let socket = root.path().join("terminal.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let output = env(root.path(), &[])
+    let child = env(root.path(), &[])
         .env("HERDR_SOCKET_PATH", socket)
         .args(["--lang", "en", "herdr-picker-popup"])
         .stdin(terminal.slave.try_clone().unwrap())
         .stdout(terminal.slave.try_clone().unwrap())
-        .output()
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    let output = terminal.finish(child);
     assert_eq!(output.status.code(), Some(5), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("plugin_unavailable"));
     assert_eq!(
@@ -719,9 +713,8 @@ fn setup_stops_on_eof_at_each_input_prompt() {
             review(&mut terminal, &mut child, "en");
         }
         terminal.send(b"\x04");
-        let result = pairing_terminal::finish(child);
+        let (result, diagnostic) = terminal.finish_capturing(child);
         terminal.assert_modes_restored();
-        let diagnostic = terminal.output();
         assert_eq!(result.status.code(), Some(2), "{stage}: {diagnostic}");
         assert!(
             diagnostic.contains("setup_input_closed"),
@@ -771,7 +764,7 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
     assert_unmodified();
     review(&mut terminal, &mut child, "en");
     terminal.send(&[3]);
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
@@ -870,7 +863,7 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         fs::read_to_string(root.path().join("home/enabled")).unwrap(),
@@ -917,7 +910,7 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     let output = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -985,7 +978,7 @@ fn bundled_herdr_manifest_invokes_supported_azami_entries() {
                 .spawn()
                 .unwrap();
             terminal.wait_output(&mut child, "plugin_unavailable");
-            assert!(!child.wait().unwrap().success());
+            assert!(!terminal.finish(child).status.success());
         } else {
             let output = command.arg("--help").output().unwrap();
             assert!(output.status.success(), "{argv:?}: {output:?}");
@@ -1514,7 +1507,7 @@ fn interactive_language_change_preserves_user_settings() {
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(
         String::from_utf8(output.stdout)
@@ -1534,7 +1527,7 @@ fn interactive_language_change_preserves_user_settings() {
     let plan = review(&mut terminal, &mut child, "en");
     assert!(!plan.contains("Language:"), "{plan}");
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fs::read_to_string(&config).unwrap(), expected);
 }
@@ -1553,7 +1546,7 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
     assert!(!first.contains("Language  ["), "{first}");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
 
     let output = env(root.path(), &["claude"])
@@ -1575,7 +1568,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
     terminal.wait_output(&mut child, "Language  [ English ]");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    assert!(pairing_terminal::finish(child).status.success());
+    assert!(terminal.finish(child).status.success());
     assert_eq!(
         fs::read_to_string(root.path().join("home/.config/azami/config.toml")).unwrap(),
         "lang = \"en\"\nversion = 1\n"
@@ -1679,7 +1672,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
         assert!(!plan.contains(hooks), "{plan}");
         terminal.send(b"\r");
         terminal.wait_output(&mut child, "\x1b[?1049l");
-        let output = pairing_terminal::finish(child);
+        let output = terminal.finish(child);
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let result = String::from_utf8(output.stdout).unwrap();
         for expected in [
@@ -1721,7 +1714,7 @@ fn herdr_commands_wait_for_confirmation() {
     let started = root.path().join("home/started-herdr");
     assert!(!started.exists());
     terminal.send(&[3]);
-    assert!(pairing_terminal::finish(child).status.success());
+    assert!(terminal.finish(child).status.success());
     assert!(!started.exists());
     let mut command = env(root.path(), &["claude"]);
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
@@ -1736,7 +1729,7 @@ fn herdr_commands_wait_for_confirmation() {
     let plugins = review(&mut terminal, &mut child, "en");
     assert!(!plugins.contains("Herdr"), "{plugins}");
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(!started.exists());
     assert!(!root.path().join("home/.claude/skills/azami-herdr").exists());
@@ -1861,7 +1854,7 @@ fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
         terminal.wait_output(&mut child, settings);
         terminal.send(b"\x1b");
         terminal.wait_output(&mut child, "\x1b[?1049l");
-        assert!(pairing_terminal::finish(child).status.success());
+        assert!(terminal.finish(child).status.success());
         terminal.assert_modes_restored();
         assert!(!root.path().join("home/.claude").exists());
         assert!(!root.path().join("home/.codex").exists());
@@ -2184,7 +2177,7 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
     fs::create_dir_all(&config).unwrap();
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "\x1b[?1049l");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     assert_eq!(output.status.code(), Some(78), "{output:?}");
     let result = String::from_utf8(output.stdout).unwrap();
     for expected in [
@@ -2215,7 +2208,7 @@ fn setup_prints_one_registration_command_without_contacting_the_server() {
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
+    let output = terminal.finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
     let guidance = String::from_utf8(output.stdout).unwrap();
@@ -2284,7 +2277,7 @@ fn review_blocks_enter_after_resize_until_the_contents_and_keys_fit() {
         wait_review(&mut terminal, &mut child, language);
         assert!(!root.path().join("home/.claude").exists());
         terminal.send(b"\r");
-        assert!(pairing_terminal::finish(child).status.success());
+        assert!(terminal.finish(child).status.success());
         assert!(root.path().join("home/.claude/settings.json").is_file());
     }
 }
@@ -2489,7 +2482,7 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
         "{diagnostic}"
     );
     assert!(diagnostic.contains("HTTPS"), "{diagnostic}");
-    assert!(pairing_terminal::finish(child).status.success());
+    assert!(terminal.finish(child).status.success());
     assert!(root.path().join("home/.claude/settings.json").is_file());
 }
 
@@ -2528,7 +2521,7 @@ fn interactive_setup_guides_loopback_http_to_https_enrollment() {
         ] {
             assert!(!diagnostic.contains(unavailable), "{diagnostic}");
         }
-        let output = pairing_terminal::finish(child);
+        let output = terminal.finish(child);
         assert!(output.status.success(), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&origin));
         assert!(root.path().join("home/.claude/settings.json").is_file());
@@ -2604,7 +2597,7 @@ fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("press Enter to skip."), "{diagnostic}");
-    let result = pairing_terminal::finish(child);
+    let result = terminal.finish(child);
     assert!(result.status.success(), "{result:?}");
     assert_eq!(
         azami_config::load_worker_origin(&saved).unwrap(),
@@ -2676,7 +2669,7 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "\x1b[2J");
     terminal.send(b"\x1b");
-    assert!(pairing_terminal::finish(child).status.success());
+    assert!(terminal.finish(child).status.success());
     assert!(!root.path().join("home/.claude").exists());
 }
 

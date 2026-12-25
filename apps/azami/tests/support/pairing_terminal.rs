@@ -1,28 +1,23 @@
 //! Disposable PTYs for Worker enrollment checks; no controlling terminal access.
 
-#[cfg(unix)]
 use std::{
     fs::File,
-    io::{Read as _, Write as _},
-};
-use std::{
+    io::Write as _,
+    os::fd::AsFd,
     process::{Child, Output},
     thread,
     time::{Duration, Instant},
 };
 
-#[cfg(unix)]
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     termios::{LocalModes, Termios, tcgetattr},
 };
 
-#[cfg(unix)]
 #[path = "../../../../tests/support/pty.rs"]
 mod pty;
 
-#[cfg(unix)]
 pub struct Terminal {
     pub master: File,
     pub slave: File,
@@ -30,7 +25,6 @@ pub struct Terminal {
     flags: OFlags,
 }
 
-#[cfg(unix)]
 impl Terminal {
     pub fn new() -> Self {
         let (master, slave) = pty::open_pty().unwrap();
@@ -68,30 +62,22 @@ impl Terminal {
         self.master.write_all(bytes).unwrap();
     }
 
-    pub fn output(&mut self) -> String {
-        let mut bytes = Vec::new();
-        let until = Instant::now() + Duration::from_secs(10);
-        assert!(
-            self.read_output(&mut bytes, until),
-            "PTY output did not drain before the deadline"
-        );
-        String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
+    pub(super) fn read_output(&mut self, bytes: &mut Vec<u8>, until: Instant) -> bool {
+        read_available(&mut self.master, bytes, until) != Drain::Deadline
     }
 
-    pub(super) fn read_output(&mut self, bytes: &mut Vec<u8>, until: Instant) -> bool {
-        let mut chunk = [0u8; 4096];
-        loop {
-            match self.master.read(&mut chunk) {
-                Ok(0) => return true,
-                Ok(size) => bytes.extend_from_slice(&chunk[..size]),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return true,
-                Err(error) => panic!("PTY read failed: {error}"),
-            }
-            if Instant::now() >= until {
-                return false;
-            }
-        }
+    pub fn finish(&mut self, child: Child) -> Output {
+        let mut bytes = Vec::new();
+        finish_with(child, |until| self.read_output(&mut bytes, until))
+    }
+
+    pub fn finish_capturing(&mut self, child: Child) -> (Output, String) {
+        let mut bytes = Vec::new();
+        let output = finish_with(child, |until| self.read_output(&mut bytes, until));
+        (
+            output,
+            String::from_utf8_lossy(&bytes).replace("\r\n", "\n"),
+        )
     }
 
     pub fn wait_output(&mut self, child: &mut Child, expected: &str) -> String {
@@ -133,7 +119,7 @@ impl Terminal {
             }
             if Instant::now() >= until {
                 let _ = child.kill();
-                let _ = child.wait();
+                let _ = child.try_wait();
                 panic!("join did not print {expected:?}: {output}");
             }
             thread::sleep(Duration::from_millis(10));
@@ -158,24 +144,82 @@ impl Terminal {
     }
 }
 
-pub fn finish(child: Child) -> Output {
-    finish_with(child, |_| {})
+#[allow(dead_code)] // Only the setup suite waits for a pipe-only child here.
+pub fn finish_pipe(child: Child) -> Output {
+    finish_with(child, |_| true)
 }
 
-pub(super) fn finish_with(mut child: Child, mut drain: impl FnMut(Instant)) -> Output {
+fn finish_with(mut child: Child, mut drain: impl FnMut(Instant) -> bool) -> Output {
     let until = Instant::now() + Duration::from_secs(10);
+    drop(child.stdin.take());
+    let mut stdout = child.stdout.take().map(nonblocking);
+    let mut stderr = child.stderr.take().map(nonblocking);
+    let mut output = Vec::new();
+    let mut errors = Vec::new();
     loop {
-        drain(until);
-        if child.try_wait().unwrap().is_some() {
-            break;
+        if !drain(until)
+            || !read_pipe(&mut stdout, &mut output, until)
+            || !read_pipe(&mut stderr, &mut errors, until)
+            || Instant::now() >= until
+        {
+            finish_timeout(&mut child);
         }
-        if Instant::now() >= until {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("CLI did not finish after first-line input or cancellation");
+        if let Some(status) = child.try_wait().unwrap()
+            && stdout.is_none()
+            && stderr.is_none()
+        {
+            if !drain(until) {
+                finish_timeout(&mut child);
+            }
+            return Output {
+                status,
+                stdout: output,
+                stderr: errors,
+            };
         }
         thread::sleep(Duration::from_millis(10));
     }
-    drain(until);
-    child.wait_with_output().unwrap()
+}
+
+fn finish_timeout(child: &mut Child) -> ! {
+    let _ = child.kill();
+    // A killed process may still be closing its terminal. Do not wait here.
+    let _ = child.try_wait();
+    panic!("CLI did not finish after first-line input or cancellation");
+}
+
+fn nonblocking<T: AsFd>(pipe: T) -> T {
+    let flags = fcntl_getfl(&pipe).unwrap();
+    fcntl_setfl(&pipe, flags | OFlags::NONBLOCK).unwrap();
+    pipe
+}
+
+fn read_pipe<T: std::io::Read>(pipe: &mut Option<T>, bytes: &mut Vec<u8>, until: Instant) -> bool {
+    match pipe.as_mut().map(|pipe| read_available(pipe, bytes, until)) {
+        Some(Drain::Eof) => *pipe = None,
+        Some(Drain::Deadline) => return false,
+        _ => {}
+    }
+    true
+}
+
+#[derive(PartialEq, Eq)]
+enum Drain {
+    Eof,
+    Pending,
+    Deadline,
+}
+
+fn read_available(mut reader: impl std::io::Read, bytes: &mut Vec<u8>, until: Instant) -> Drain {
+    let mut chunk = [0u8; 4096];
+    while Instant::now() < until {
+        match reader.read(&mut chunk) {
+            Ok(0) => return Drain::Eof,
+            Ok(size) => bytes.extend_from_slice(&chunk[..size]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Drain::Pending,
+            Err(error) => panic!("fixture output read failed: {error}"),
+        }
+    }
+    Drain::Deadline
 }

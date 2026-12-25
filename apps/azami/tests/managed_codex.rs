@@ -26,6 +26,20 @@ mod pairing_terminal;
 
 const FIXTURE_SECRET: &str = "fixture-only credential = pretend-app-server-secret";
 
+#[test]
+fn terminal_finish_drains_output_larger_than_the_pty_buffer() {
+    let mut terminal = pairing_terminal::Terminal::new();
+    let child = Command::new("/bin/dd")
+        .args(["if=/dev/zero", "bs=16384", "count=8"])
+        .stdout(terminal.slave.try_clone().unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (output, screen) = terminal.finish_capturing(child);
+    assert!(output.status.success());
+    assert_eq!(screen.len(), 128 * 1024);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_codex_uses_the_path_wrapper_beside_a_capable_owned_relay() {
     use tokio::{
@@ -68,7 +82,7 @@ async fn default_codex_uses_the_path_wrapper_beside_a_capable_owned_relay() {
 
     terminal.send(b"x");
     terminal.wait_output(&mut supervisor, "Fixture launcher exited");
-    assert!(finish_fixture(supervisor, &mut terminal).status.success());
+    assert!(terminal.finish(supervisor).status.success());
 }
 
 const CODEX_INPUT: &[u8] = b"draft\x03\x1b[200~first line\nsecond line\x1b[201~\x04\r";
@@ -87,7 +101,7 @@ fn default_codex_passes_terminal_input_to_the_tui_and_restores_termios() {
     terminal.wait_output(&mut supervisor, "Fixture Codex TUI ready");
     terminal.send(CODEX_INPUT);
     terminal.wait_output(&mut supervisor, "Fixture launcher exited");
-    assert!(finish_fixture(supervisor, &mut terminal).status.success());
+    assert!(terminal.finish(supervisor).status.success());
 }
 
 #[test]
@@ -101,7 +115,7 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
         let listener = fs::read_to_string(directory.path().join("listener")).unwrap();
         assert!(!Path::new(listener.trim()).parent().unwrap().exists());
-        assert!(finish_fixture(supervisor, &mut terminal).status.success());
+        assert!(terminal.finish(supervisor).status.success());
     }
 }
 
@@ -174,7 +188,7 @@ fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic
             fs::read_to_string(diagnostic).unwrap(),
             format!("{FIXTURE_SECRET} ({failure})\n")
         );
-        assert!(finish_fixture(supervisor, &mut terminal).status.success());
+        assert!(terminal.finish(supervisor).status.success());
     }
 }
 
@@ -217,7 +231,7 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     fs::write(directory.path().join("fail"), []).unwrap();
     let output = terminal.wait_output(&mut first, "Fixture launcher failed and restored");
     fs::set_permissions(scope.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(pairing_terminal::finish(first).status.success());
+    assert!(terminal.finish(first).status.success());
     let leftover_diagnostic = launch.join("app-server-running.stderr.log").exists();
     fs::remove_file(directory.path().join("ready")).unwrap();
 
@@ -226,22 +240,13 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     terminal.wait_output(&mut next, "Fixture launcher resumed");
     terminal.send(b"x");
     terminal.wait_output(&mut next, "Fixture launcher exited");
-    assert!(finish_fixture(next, &mut terminal).status.success());
+    assert!(terminal.finish(next).status.success());
     assert!(!launch.exists());
     assert!(!leftover_diagnostic);
     assert!(output.contains("while Codex was running"), "{output}");
     assert!(output.contains("exit status: 43"), "{output}");
     assert!(output.contains("Check the Codex configuration"), "{output}");
     assert!(!output.contains("Diagnostic:"), "{output}");
-}
-
-fn finish_fixture(
-    supervisor: Child,
-    terminal: &mut pairing_terminal::Terminal,
-) -> std::process::Output {
-    pairing_terminal::finish_with(supervisor, |until| {
-        terminal.read_output(&mut Vec::new(), until);
-    })
 }
 
 fn start_fixture(
@@ -585,7 +590,7 @@ impl Drop for FixtureJob {
                 thread::sleep(Duration::from_millis(10));
             }
             let _ = self.child.kill();
-            let _ = self.child.wait();
+            let _ = self.child.try_wait();
         }
     }
 }

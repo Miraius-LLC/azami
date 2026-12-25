@@ -41,7 +41,7 @@ use tokio::time::timeout;
 
 use super::{FixtureCa, Server, azami, import, success};
 
-use crate::pairing_terminal::{Terminal, finish};
+use crate::pairing_terminal::Terminal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
@@ -139,9 +139,9 @@ fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
         child.env("SSL_CERT_FILE", home.join("trusted.pem"));
     }
     let child = child.spawn().unwrap();
-    let output = finish(child);
+    let (output, diagnostic) = diagnostics.finish_capturing(child);
     terminal.assert_restored();
-    (output.status.code().unwrap(), diagnostics.output())
+    (output.status.code().unwrap(), diagnostic)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -443,7 +443,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            (finish(child), terminal.output())
+            terminal.finish_capturing(child)
         })
         .await
         .unwrap();
@@ -699,7 +699,8 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     let (status, diagnostic) = tokio::task::spawn_blocking(move || {
         let mut terminal = Terminal::new();
         let child = spawn_join(&retry_home, &retry_origin, &terminal);
-        (finish(child).status, terminal.output())
+        let (output, diagnostic) = terminal.finish_capturing(child);
+        (output.status, diagnostic)
     })
     .await
     .unwrap();
@@ -817,7 +818,8 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let (status, diagnostic) = tokio::task::spawn_blocking(move || {
         let mut terminal = Terminal::new();
         let child = spawn_join(&replace_home, &replace_origin, &terminal, true);
-        (finish(child).status, terminal.output())
+        let (output, diagnostic) = terminal.finish_capturing(child);
+        (output.status, diagnostic)
     })
     .await
     .unwrap();
@@ -848,7 +850,8 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
         let mut child = spawn_join(&declined_home, &declined_origin, &terminal, false);
         let prompt = terminal.wait_output(&mut child, "Type yes to request a new registration.");
         terminal.send(b"no\n");
-        (finish(child).status, prompt + &terminal.output())
+        let (output, diagnostic) = terminal.finish_capturing(child);
+        (output.status, prompt + &diagnostic)
     })
     .await
     .unwrap();
@@ -932,7 +935,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             assert!(matches!(approved, Response::Attempt(attempt)
                 if attempt.state == azami_storage::code_enrollment::State::Approved));
         });
-        finish(child)
+        terminal.finish(child)
     })
     .await
     .unwrap();

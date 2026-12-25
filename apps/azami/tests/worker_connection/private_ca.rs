@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::{process::Command, task::JoinHandle, time::timeout};
 
 use crate::{
-    pairing_terminal::{Terminal, finish},
+    pairing_terminal::Terminal,
     support::{ServerListeners, migrate_fixture_ledger},
 };
 
@@ -538,7 +538,7 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
         let command = format!("azami node add '{origin}'");
         let review = requester.wait_output(&mut setup, &command);
         assert!(review.contains("Hooks (claude): ready"), "{review}");
-        assert!(finish(setup).status.success());
+        assert!(requester.finish(setup).status.success());
         assert!(fixture_home.join(".claude/settings.json").is_file());
         assert!(!fixture_home.join("data/azami/credentials").exists());
 
@@ -591,14 +591,14 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
             &mut approve,
             "Approved. The requester can finish registration.",
         );
-        assert!(finish(approve).status.success());
+        assert!(approval.finish(approve).status.success());
         // A resumed attempt can have a longer polling delay after a SlowDown.
         let registered =
             requester.wait_output_for(&mut setup, "Register Worker Node ", Duration::from_secs(25));
         // The fixture cannot install a login service for the real account.
         // An unavailable executable leaves the completed enrollment available
         // to the isolated foreground Worker exercised below.
-        assert!(!finish(setup).status.success());
+        assert!(!requester.finish(setup).status.success());
         assert!(
             !fixture_home
                 .join("Library/LaunchAgents/org.azami.worker.plist")

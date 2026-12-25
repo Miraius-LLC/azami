@@ -3568,7 +3568,7 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
                 .await
                 .expect("the reader-gate fixture did not start")
                 .unwrap();
-            let terminal = if json {
+            let mut terminal = if json {
                 command
                     .arg("--json")
                     .stdout(Stdio::piped())
@@ -3587,12 +3587,26 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
                 .await
                 .expect("the reader-gate fixture did not write its first 503")
                 .unwrap();
-            let output = timeout_at(deadline, child.wait_with_output())
-                .await
-                .expect("the CLI did not finish after the first reader-gate 503")
-                .unwrap();
+            let mut screen = Vec::new();
+            let output = timeout_at(deadline, async {
+                let Some(terminal) = &mut terminal else {
+                    return child.wait_with_output().await;
+                };
+                let mut wait = std::pin::pin!(child.wait_with_output());
+                loop {
+                    terminal.read_output(&mut screen, deadline.into_std());
+                    tokio::select! {
+                        result = &mut wait => return result,
+                        () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                    }
+                }
+            })
+            .await
+            .expect("the CLI did not finish after the first reader-gate 503")
+            .unwrap();
             if let Some(mut terminal) = terminal {
-                let text = terminal.output();
+                terminal.read_output(&mut screen, deadline.into_std());
+                let text = String::from_utf8_lossy(&screen);
                 assert_eq!(output.status.code(), Some(7), "{text}");
                 assert_eq!(text.matches(notice).count(), expected_notices, "{text}");
                 assert!(
