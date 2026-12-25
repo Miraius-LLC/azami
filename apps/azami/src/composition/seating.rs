@@ -286,7 +286,7 @@ impl Backend for PopupBackend {
             _ => team_read_error(&error),
         })?;
         let detail = match detail {
-            TeamStatusRead::Member(Some(prepared)) => {
+            TeamStatusRead::Member(prepared) => {
                 let ContextViews::Status(statuses) = prepared.views else {
                     return Err("herdr-picker-incompatible");
                 };
@@ -295,7 +295,6 @@ impl Backend for PopupBackend {
                 };
                 return Ok(status(current));
             }
-            TeamStatusRead::Member(None) => return Err("herdr-picker-incompatible"),
             TeamStatusRead::Enrolled(summary) => summary,
         };
         let mut members = Vec::new();

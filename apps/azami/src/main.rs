@@ -1686,6 +1686,7 @@ fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettings
     }
 }
 
+#[cfg(any(unix, windows))]
 async fn run_scoped_read(
     inbox: Option<azami_cli::InboxArgs>,
     team: Option<String>,
@@ -1698,7 +1699,6 @@ async fn run_scoped_read(
         .filter(|id| !id.is_empty())
         .or(team.as_deref());
     let mut binding = None;
-    #[cfg(any(unix, windows))]
     let prepared = if let Some(args) = &inbox {
         formation_entry::contexts(
             team,
@@ -1718,6 +1718,7 @@ async fn run_scoped_read(
             }
             error => error,
         })?
+        .ok_or_else(formation_entry::incompatible)?
     } else {
         match read_team_status(team, &mut binding, None).await? {
             TeamStatusRead::Member(prepared) => prepared,
@@ -1726,79 +1727,17 @@ async fn run_scoped_read(
             }
         }
     };
-    #[cfg(any(unix, windows))]
-    if let Some(prepared) = prepared {
-        return formation_entry::write_prepared_scoped_read(
-            prepared,
-            inbox.as_ref(),
-            json,
-            language,
-        );
-    }
-    let mut seats = configured_member_seats_with_binding(&mut binding)
-        .await
-        .map_err(|error| {
-            if inbox.is_none() {
-                error.for_window_read(WindowRead::TeamShow)
-            } else {
-                error
-            }
-        })?;
-    if seats.is_empty() && inbox.is_none() {
-        return Err(no_read_seat(WindowRead::TeamShow));
-    }
-    select_team_seats(&mut seats, team)?;
-    if team.is_none() && inbox.is_none() && seats.len() > 1 {
-        let mut candidates: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
-        candidates.sort();
-        candidates.dedup();
-        return Err(Failure::PositionalTeamAmbiguous {
-            candidates: format_candidates(&candidates),
-            help: "azami team show --help",
-        });
-    }
-    seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
-    if seats.is_empty() {
-        return Err(Failure::MemberSelection(
-            azami_cli::member_selection::SelectionError::NoMatch,
-        ));
-    }
-    let mut values = Vec::new();
-    let mut terminal = Vec::new();
-    for seat in seats {
-        let actor = MemberArgs {
-            run: seat.run_id,
-            as_member: seat.member_id,
-        };
-        let client = configured_member_client(&actor, &mut binding)
-            .await
-            .map_err(|error| error.for_member(&actor))?;
-        let mut bytes = Vec::new();
-        if let Some(args) = &inbox {
-            let mut args = args.clone();
-            args.actor = actor.clone();
-            args.execute(&client, &mut bytes, json, language)
-                .await
-                .map_err(|error| error.for_member(&actor))?;
-        } else {
-            write_member_status(&client, actor.clone(), &mut bytes, json, language)
-                .await
-                .map_err(|error| error.for_member(&actor))?;
-        }
-        append_scoped_context(&actor, bytes, json, &mut values, &mut terminal)?;
-    }
-    if json {
-        serde_json::to_writer(
-            io::stdout().lock(),
-            &serde_json::json!({"result":{"contexts":values}}),
-        )
-        .map_err(|error| Failure::OutputFailed(io::Error::other(error)))
-    } else {
-        io::stdout()
-            .lock()
-            .write_all(&terminal)
-            .map_err(Failure::OutputFailed)
-    }
+    formation_entry::write_prepared_scoped_read(prepared, inbox.as_ref(), json, language)
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn run_scoped_read(
+    _: Option<azami_cli::InboxArgs>,
+    _: Option<String>,
+    _: bool,
+    _: Language,
+) -> Result<(), Failure> {
+    Err(unsupported_seated_list())
 }
 
 fn append_scoped_context(
@@ -2650,7 +2589,7 @@ async fn read_enrolled_view(
 
 #[cfg(any(unix, windows))]
 enum TeamStatusRead {
-    Member(Option<formation_entry::PreparedContexts>),
+    Member(formation_entry::PreparedContexts),
     Enrolled(azami_client::EnrolledTeamSummary),
 }
 
@@ -2668,7 +2607,9 @@ async fn read_team_status(
     )
     .await
     {
-        Ok(prepared) => Ok(TeamStatusRead::Member(prepared)),
+        Ok(prepared) => prepared
+            .map(TeamStatusRead::Member)
+            .ok_or_else(formation_entry::incompatible),
         Err(Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
             let team = team.ok_or_else(|| no_read_seat(WindowRead::TeamShow))?;
             read_enrolled_team_summary(team, binding, observed)
