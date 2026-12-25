@@ -1,16 +1,24 @@
 use super::*;
 
 impl WorkerTransport {
-    pub(in crate::workers) fn formation_observation(
+    fn with_formation_caller<T>(
         &self,
         binding: &SeatBinding,
-    ) -> Result<Option<(String, String)>, ConnectError> {
+        project: impl FnOnce(&str, &crate::observations::ProjectedPane) -> T,
+    ) -> Result<Option<T>, ConnectError> {
         use crate::observations::PaneView;
 
+        let owned = ExternalSession::classify(&binding.session_id).is_owned_codex();
         self.connections
             .with_active_projection(&binding.node_id, |generation, projection| match projection
                 .pane(&binding.pane_id)
             {
+                PaneView::Current(pane) if owned => pane
+                    .observation
+                    .owned_codex()
+                    .filter(|launch| launch.session() == binding.session_id)
+                    .map(|_| Some(project(generation, pane)))
+                    .ok_or_else(crate::workers::member_binding_rejected),
                 PaneView::Current(pane) => {
                     let Some(session) = &pane.observation.session else {
                         return Ok(None);
@@ -18,7 +26,7 @@ impl WorkerTransport {
                     if session.session_id != binding.session_id {
                         return Err(crate::workers::member_binding_rejected());
                     }
-                    Ok(Some((generation.to_owned(), pane.revision.opaque_token())))
+                    Ok(Some(project(generation, pane)))
                 }
                 PaneView::Stale(pane)
                     if pane
@@ -32,24 +40,43 @@ impl WorkerTransport {
                 PaneView::Unavailable if projection.is_current() => {
                     Err(crate::workers::member_binding_rejected())
                 }
+                _ if owned => Err(crate::workers::member_binding_rejected()),
                 _ => Ok(None),
             })
-            .unwrap_or(Ok(None))
+            .unwrap_or_else(|| {
+                if owned {
+                    Err(crate::workers::member_binding_rejected())
+                } else {
+                    Ok(None)
+                }
+            })
+    }
+
+    pub(in crate::workers) fn formation_observation(
+        &self,
+        binding: &SeatBinding,
+    ) -> Result<Option<(CallerObservation, String)>, ConnectError> {
+        self.with_formation_caller(binding, |generation, pane| {
+            (
+                CallerObservation::new(generation, pane),
+                pane.revision.opaque_token(),
+            )
+        })
+    }
+
+    pub(super) fn caller_observation(
+        &self,
+        binding: &SeatBinding,
+    ) -> Result<Option<CallerObservation>, ConnectError> {
+        self.with_formation_caller(binding, CallerObservation::new)
     }
 
     pub(super) fn entry_observation(
         &self,
         route: Route,
         binding: &SeatBinding,
-    ) -> Result<Option<(String, String)>, ConnectError> {
-        if ExternalSession::classify(&binding.session_id).is_owned_codex() {
-            return self
-                .connections
-                .owned_revision(binding)
-                .map(Some)
-                .ok_or_else(crate::workers::member_binding_rejected);
-        }
-        let observation = self.formation_observation(binding)?;
+    ) -> Result<Option<CallerObservation>, ConnectError> {
+        let observation = self.caller_observation(binding)?;
         if observation.is_none()
             && permits_observation_gap(route)
             && self.connections.last_observation_conflicts(binding)
@@ -104,9 +131,10 @@ impl WorkerTransport {
         let observe = |route| {
             if let Some(expected) = expected_generation {
                 return self
-                    .connections
-                    .owned_revision(&binding)
-                    .filter(|(generation, _)| generation == expected)
+                    .caller_observation(&binding)
+                    .ok()
+                    .flatten()
+                    .filter(|current| current.generation == expected)
                     .map(Some)
                     .ok_or_else(|| EntryError::Rejected.rpc_error());
             }
@@ -729,9 +757,10 @@ impl WorkerTransport {
                         return Err(LedgerError::SeatBindingChanged);
                     }
                     let observation = self
-                        .connections
-                        .owned_revision(&binding)
-                        .filter(|(generation, _)| generation == &request.owned_generation)
+                        .caller_observation(&binding)
+                        .ok()
+                        .flatten()
+                        .filter(|current| current.generation == request.owned_generation)
                         .ok_or(LedgerError::SeatBindingChanged)?;
                     if placement_only {
                         return Ok(Ok(Response::new(PrepareFormationEntryResponse {
@@ -766,7 +795,7 @@ impl WorkerTransport {
         origin: &str,
         digest: [u8; 32],
         binding: &SeatBinding,
-        observation: Option<(String, String)>,
+        observation: Option<CallerObservation>,
     ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
         let actors = placements
             .iter()

@@ -163,12 +163,8 @@ async fn check_member_add_after_owned_observation(scenario: &str) {
                     .binding_revision,
                 target_row.binding_revision,
             );
-            let current = transport.connections.owned_revision(&binding).unwrap();
-            let prepared_revision = pending.observation.as_ref().unwrap();
-            assert_eq!(current.0, prepared_revision.0, "{scenario}");
-            if scenario == "activity" {
-                assert_eq!(current.1, prepared_revision.1, "{scenario}");
-            }
+            let current = transport.caller_observation(&binding).unwrap();
+            assert_eq!(current, pending.observation, "{scenario}");
         }
         let before = storage.read_run_events(&team).await.unwrap();
         let outcome = transport

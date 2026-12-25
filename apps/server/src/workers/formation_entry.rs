@@ -197,13 +197,30 @@ fn permits_observation_gap(route: Route) -> bool {
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CallerObservation {
+    pub(super) generation: String,
+    window: Option<String>,
+    foreground_launch: Option<String>,
+}
+
+impl CallerObservation {
+    fn new(generation: &str, pane: &crate::observations::ProjectedPane) -> Self {
+        Self {
+            generation: generation.to_owned(),
+            window: pane.observation.window_id.clone(),
+            foreground_launch: pane.observation.foreground_launch().map(str::to_owned),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PreparedEntry {
     pub(super) request: RequestedEntry,
     pub(super) origin: String,
     pub(super) worker_digest: [u8; 32],
     pub(super) binding: SeatBinding,
-    pub(super) observation: Option<(String, String)>,
+    pub(super) observation: Option<CallerObservation>,
     pub(super) placements: Vec<MemberPlacement>,
 }
 
@@ -441,7 +458,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
 use connectrpc::{ConnectError, RequestContext, Response};
 use secrecy::ExposeSecret as _;
 
-use super::{WorkerTransport, discovery_revision, request_credential};
+use super::{WorkerTransport, request_credential};
 
 impl EntryError {
     fn rpc_error(self) -> ConnectError {
@@ -906,15 +923,11 @@ fn read_scope<'a>(
 
 impl WorkerTransport {
     pub(super) fn confirm_entry_live(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
-        let revision = if pending.is_owned() {
-            self.connections.owned_revision(&pending.binding)
-        } else {
-            if permits_observation_gap(pending.request.route) {
-                return self.confirm_recoverable_observation(pending);
-            }
-            discovery_revision(&self.connections, &pending.binding)
-        };
-        if revision.is_some() && revision == pending.observation {
+        if !pending.is_owned() && permits_observation_gap(pending.request.route) {
+            return self.confirm_recoverable_observation(pending);
+        }
+        let observation = self.caller_observation(&pending.binding).ok().flatten();
+        if observation.is_some() && observation == pending.observation {
             Ok(())
         } else {
             Err(LedgerError::SeatBindingChanged)
@@ -2294,7 +2307,7 @@ mod tests {
                 },
                 origin: NAMED_ORIGIN.into(),
                 worker_digest: NAMED_CREDENTIAL,
-                observation: discovery_revision(&transport.connections, &binding),
+                observation: transport.caller_observation(&binding).unwrap(),
                 binding: binding.clone(),
                 placements,
             };
@@ -2611,7 +2624,7 @@ mod tests {
         );
         assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
         assert_eq!(
-            discovery_revision(&transport.connections, &binding),
+            transport.caller_observation(&binding).unwrap(),
             pending_list.observation.clone()
         );
         for (command, pending, proof) in [
@@ -2655,7 +2668,11 @@ mod tests {
                 pane_id: "pane".into(),
                 session_id: "fixture-session".into(),
             },
-            observation: Some(("generation".into(), "revision".into())),
+            observation: Some(CallerObservation {
+                generation: "generation".into(),
+                window: Some("window".into()),
+                foreground_launch: None,
+            }),
             placements: vec![],
         }
     }
@@ -2705,7 +2722,7 @@ mod tests {
             .issue(scope.clone(), now, Duration::from_secs(30))
             .unwrap();
         let mut changed = scope.clone();
-        changed.observation.as_mut().unwrap().0 = "new-generation".into();
+        changed.observation.as_mut().unwrap().generation = "new-generation".into();
         assert!(
             issuer
                 .consume(token.expose_secret(), &changed, now)
@@ -2739,7 +2756,11 @@ mod tests {
             .issue(original.clone(), now, Duration::from_secs(30))
             .unwrap();
         let renewed = PreparedEntry {
-            observation: Some(("new-generation".into(), "new-revision".into())),
+            observation: Some(CallerObservation {
+                generation: "new-generation".into(),
+                window: Some("window".into()),
+                foreground_launch: None,
+            }),
             ..original
         };
         for binding in [
