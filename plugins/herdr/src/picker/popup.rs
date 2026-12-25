@@ -1275,6 +1275,84 @@ use screen::Session;
 mod tests {
     use super::*;
 
+    #[test]
+    fn partial_window_evidence_does_not_erase_reviewed_marks() {
+        let pane = |name: &str| Pane {
+            node: "node".into(),
+            id: name.into(),
+            label: name.into(),
+            state: PaneState::Ready,
+            binding: Some(Binding {
+                node: "node".into(),
+                pane: name.into(),
+                session: "conversation".into(),
+                revision: "observed".into(),
+                local: None,
+            }),
+            activity: Activity::Unknown,
+            agent: None,
+            group: None,
+            place: Place::Nearby,
+            source: false,
+        };
+        let mut occupied = pane("occupied");
+        let mut vacant = pane("vacant");
+        let member = Member {
+            member_id: "member".into(),
+            role_id: "review".into(),
+            seat: Some(MemberPlace {
+                node_id: occupied.node.clone(),
+                pane_id: occupied.id.clone(),
+                node_display_name: None,
+                evidence: Some(SeatEvidence {
+                    session: "conversation".into(),
+                    revision: Some("observed".into()),
+                    window: Some("window".into()),
+                }),
+            }),
+            ..Member::default()
+        };
+        let mut team = TeamView {
+            value: Team {
+                status: Status {
+                    members: Some(vec![member]),
+                    ..Status::default()
+                },
+                is_coordinator: true,
+                can_add: true,
+                token: (),
+            },
+            draft: SeatDraft::default(),
+        };
+        assert_eq!(team.toggle(&occupied, None), None);
+        assert_eq!(team.toggle(&vacant, None), None);
+
+        fn evidence(team: &mut TeamView<()>) -> &mut SeatEvidence {
+            team.value.status.members.as_mut().unwrap()[0]
+                .seat
+                .as_mut()
+                .unwrap()
+                .evidence
+                .as_mut()
+                .unwrap()
+        }
+        evidence(&mut team).revision = None;
+        occupied.binding = None;
+        vacant.binding = None;
+        vacant.state = PaneState::RepoUnverified;
+        assert!(
+            !team.reconcile(&[occupied.clone(), vacant.clone()]),
+            "an incomplete read was projected as a seat change"
+        );
+        assert_eq!(team.mark(&occupied), Some("herdr-picker-mark-remove"));
+        assert_eq!(team.mark(&vacant), Some("herdr-picker-mark-member"));
+
+        evidence(&mut team).session = "replacement".into();
+        assert!(team.reconcile(&[occupied.clone(), vacant.clone()]));
+        assert_eq!(team.mark(&occupied), Some("herdr-picker-seat-changed"));
+        assert_eq!(team.mark(&vacant), Some("herdr-picker-mark-member"));
+    }
+
     #[tokio::test]
     async fn pending_window_read_does_not_swallow_role_keys() {
         let (_release, held) = tokio::sync::oneshot::channel::<()>();

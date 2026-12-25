@@ -4447,7 +4447,12 @@ mod worker_connection {
         let test_pending_seats = popup.is_none();
         let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
-        if test_pending_seats || matches!(popup, Some(picker::Scenario::CustomRole)) {
+        if test_pending_seats
+            || matches!(
+                popup,
+                Some(picker::Scenario::CustomRole | picker::Scenario::MixedExchangeLost)
+            )
+        {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
         if localized_pending || disband || matches!(popup, Some(picker::Scenario::Create("en"))) {
@@ -4571,6 +4576,7 @@ mod worker_connection {
             Some(
                 picker::Scenario::Create(_)
                     | picker::Scenario::ExchangeLost
+                    | picker::Scenario::MixedExchangeLost
                     | picker::Scenario::ClosureLost
                     | picker::Scenario::RemovalLost
             )
@@ -4725,6 +4731,14 @@ mod worker_connection {
                 picker::Scenario::ExchangeLost => {
                     picker::exercise_exchange_lost(&fixture, &socket, proxy.as_ref().unwrap())
                         .await;
+                }
+                picker::Scenario::MixedExchangeLost => {
+                    picker::exercise_mixed_exchange_lost(
+                        &fixture,
+                        &socket,
+                        proxy.as_ref().unwrap(),
+                    )
+                    .await;
                 }
                 picker::Scenario::ClosureLost => {
                     picker::exercise_closure_lost(&fixture, &socket, proxy.as_ref().unwrap()).await;

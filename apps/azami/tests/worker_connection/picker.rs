@@ -24,6 +24,7 @@ use crate::herdr_registration;
 pub(super) enum Scenario {
     Create(&'static str),
     ExchangeLost,
+    MixedExchangeLost,
     ClosureLost,
     RemovalLost,
     StaleRemoval { split_additions: bool },
@@ -316,6 +317,15 @@ async fn picker_confirms_coordinator_exchange_after_losing_its_reply() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_reports_only_observed_rows_when_a_mixed_exchange_loses_its_reply() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("popup-mixed-exchange-lost"),
+        Some(Scenario::MixedExchangeLost),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_checks_the_original_closure_after_losing_its_reply() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-closure-lost"),
@@ -547,6 +557,88 @@ pub(super) async fn exercise_exchange_lost(
     );
     drop(discard);
     tokio::task::block_in_place(|| popup.frame("Seat changes applied."));
+}
+
+pub(super) async fn exercise_mixed_exchange_lost(
+    fixture: &ServerFixture,
+    socket: &Path,
+    proxy: &super::response_loss::Proxy,
+) {
+    let mut popup = Popup::open(fixture, socket, "en");
+    wait_for_selectable_window(&mut popup);
+    popup.press(b"nmixed-exchange\r");
+    focus_next(&mut popup, "verify desk");
+    popup.press(b" ");
+    focus_next(&mut popup, "docs desk");
+    popup.press(b"  \t\r");
+    let preview = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
+    assert!(preview.contains("docs desk → observe"), "{preview}");
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Team created"));
+    drop(popup);
+
+    let mut popup = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| popup.frame("space role"));
+    focus_next(&mut popup, "verify desk");
+    popup.press(b"  ");
+    focus_next(&mut popup, "docs desk");
+    popup.press(b" ");
+    focus_next(&mut popup, "test desk");
+    popup.press(b" \t\r");
+    let preview = tokio::task::block_in_place(|| popup.frame("Review seat changes"));
+    assert!(
+        preview.contains("docs desk（observe）→ Remove"),
+        "{preview}"
+    );
+    assert!(preview.contains("test desk → observe"), "{preview}");
+
+    let lost = proxy.hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+    popup.press(b"\r");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    tokio::time::timeout_at(deadline, lost.arrived)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Another command exchanges only the two Roles while Picker's request is held.
+    let mut command = fixture.directory.azami();
+    command
+        .env_remove("AZAMI_SERVER_URL")
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env("HERDR_PANE_ID", "lead-pane")
+        .env("HERDR_SOCKET_PATH", socket)
+        .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
+        .args([
+            "--json",
+            "member",
+            "move",
+            "member-1",
+            "member-2",
+            "--team",
+            "mixed-exchange",
+            "--role",
+            "verify",
+            "--role",
+            "lead",
+        ]);
+    let competing =
+        tokio::time::timeout_at(deadline, tokio::process::Command::from(command).output())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(competing.status.success(), "{competing:?}");
+    let [run]: [_; 1] = active_teams(fixture).await.try_into().unwrap();
+    for (role, pane) in [("lead", "verify-pane"), ("observe", "docs-pane")] {
+        let member = run.occupant(&azami_formation::RoleId(role.into())).unwrap();
+        assert_eq!(run.seat_binding(member).unwrap().pane_id, pane);
+    }
+    // Close the client's connection without forwarding the mixed request.
+    drop(lost.forward);
+    let result = tokio::task::block_in_place(|| popup.frame("[Applied] lead desk"));
+    assert!(result.contains("[Applied] verify desk"), "{result}");
+    assert!(result.contains("[Unknown] docs desk"), "{result}");
+    assert!(result.contains("[Unknown] test desk"), "{result}");
+    assert!(!result.contains("Seat changes applied."), "{result}");
 }
 
 pub(super) async fn exercise_closure_lost(
