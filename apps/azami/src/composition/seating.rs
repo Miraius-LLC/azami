@@ -704,7 +704,7 @@ async fn load_server(
                 });
                 let vacant_source = panes
                     .iter()
-                    .filter_map(|pane| pane.binding.as_ref())
+                    .filter_map(Pane::vacancy)
                     .any(|binding| enrolled.is_source(binding));
                 let _ = send.send(Update::Enrolled(enrolled));
                 let _ = send.send(Update::Panes(panes));

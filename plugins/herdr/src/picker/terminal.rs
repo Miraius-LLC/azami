@@ -1054,8 +1054,9 @@ fn picker(
             ),
             (Button::Close, "herdr-picker-exit", true),
         ] {
-            let label = format!("[{}]", t(key));
-            let ink = if popup.button == Some(button) {
+            let focused = popup.button == Some(button);
+            let label = format!("{}[{}]", if focused { "❯" } else { " " }, t(key));
+            let ink = if focused {
                 Ink::Accent
             } else if enabled {
                 Ink::Text

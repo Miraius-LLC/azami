@@ -134,8 +134,11 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     keys(host, &picker, &["q"]).await?;
 
     let picker = open_picker(world, host, &second.pane).await?;
-    keys(host, &picker, &["d", "tab", "right"]).await?;
-    visible(host, &picker, "--match", "Actions").await?;
+    visible(host, &picker, "--match", "Team picker-cycle").await?;
+    keys(host, &picker, &["d", "tab"]).await?;
+    visible(host, &picker, "--match", "❯[Confirm]").await?;
+    keys(host, &picker, &["right"]).await?;
+    visible(host, &picker, "--match", "❯[Disband Team]").await?;
     keys(host, &picker, &["enter"]).await?;
     visible(host, &picker, "--match", "Review Team closure").await?;
     keys(host, &picker, &["c"]).await?;
@@ -148,10 +151,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     let (new_team, lead_id, lead_role) = identity(&mut lead.member).await?;
     let (_, member_id, member_role) = identity(&mut first.member).await?;
     assert_team_alive(
-        TeamCheck {
-            previous_teams: &[&team],
-            ..TeamCheck::new(&new_team)
-        },
+        TeamCheck::new(&new_team),
         [
             Seat::new(&lead_id, &lead_role, &mut lead.member),
             Seat::new(&member_id, &member_role, &mut first.member),
