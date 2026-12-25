@@ -178,7 +178,7 @@ impl Controls {
                 KeyCode::Char('l' | 'L') => SwitchPlace,
                 KeyCode::Up | KeyCode::Down => MovePane(key == KeyCode::Down),
                 KeyCode::Char('t' | 'T') if self.multiple_seats && !self.loading => NextSeat,
-                KeyCode::Char(' ') if !self.loading => SelectRole,
+                KeyCode::Char(' ') => SelectRole,
                 _ => None,
             },
             (Tab::Teams, _) => match key {

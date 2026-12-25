@@ -170,7 +170,10 @@ impl<T> TeamView<T> {
             };
             self.draft.exchange = source.and_then(|source| Some([pair(source)?, pair(pane)?]));
             if self.draft.exchange.is_none() {
-                return pane.state.selection_help();
+                return pane
+                    .state
+                    .selection_help()
+                    .or(Some("herdr-picker-exchange-unavailable"));
             }
         } else if self
             .draft
@@ -1158,7 +1161,9 @@ impl<B: Backend> Popup<B> {
                 self.read_panes(false);
             }
             Action::SelectRole => {
-                if let Some(pane) = self.panes.get(self.draft.focus) {
+                if self.loading() {
+                    self.message = Some("herdr-picker-role-reading");
+                } else if let Some(pane) = self.panes.get(self.draft.focus) {
                     if let Some(team) = &mut self.team {
                         self.message =
                             team.toggle(pane, self.panes.iter().find(|pane| pane.source));
@@ -1351,7 +1356,7 @@ mod tests {
         assert_eq!(team.toggle(&occupied, None), None);
         assert_eq!(
             team.toggle(&occupied, None),
-            Some("herdr-picker-seat-changed-help"),
+            Some("herdr-picker-exchange-unavailable"),
             "a promotion without the coordinator's window proof needs an explanation"
         );
         assert_eq!(team.mark(&occupied), None);

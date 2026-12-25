@@ -203,6 +203,12 @@ layout. Settings SHALL remain read-only.
 - **THEN** the Picker displays the windows immediately and updates their roles as the Team becomes available
 - **AND** the roles that still need a Team read are shown as loading
 - **AND** the early window list does not authorize a seating change
+- **AND** pressing Space while the read blocks selection explains that the windows are still being read
+
+#### Scenario: A Role exchange lacks seat evidence
+
+- **WHEN** the Picker cannot verify both seats for a requested Role exchange
+- **THEN** it explains the missing evidence and does not stage the exchange
 
 #### Scenario: Give spare window rows to the current Team
 
