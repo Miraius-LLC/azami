@@ -22,6 +22,7 @@ enum ClosureHandoff {
     Unconfirmed,
     Disconnect,
     Reconnect,
+    HeldBeforeInput,
 }
 
 #[tokio::test]
@@ -62,6 +63,7 @@ async fn exercise_closure_handoffs(url: &str) {
                 ClosureHandoff::Unconfirmed,
                 ClosureHandoff::Disconnect,
                 ClosureHandoff::Reconnect,
+                ClosureHandoff::HeldBeforeInput,
             ] {
                 close_with_handoff(fixture, handoff).await;
             }
@@ -70,7 +72,7 @@ async fn exercise_closure_handoffs(url: &str) {
 }
 
 async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
-    use azami_protocol::azami::v1::EndRunRequest;
+    use azami_protocol::azami::v1::{EndRunRequest, codex_delivery_check::State};
     let suffix = format!("{handoff:?}").to_ascii_lowercase();
     let team = format!("run:close-{suffix}");
     let run = RunId(team.clone());
@@ -102,6 +104,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                 WORKER_DELIVERY_OFFERS_CAPABILITY,
                 WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                 WORKER_DIRECT_DELIVERY_CAPABILITY,
+                azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY,
             ]
             .into_iter()
             .map(str::to_owned)
@@ -116,7 +119,10 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .connections
             .request_disconnect("node", &generation);
     }
-    let ordinary_placement = if matches!(handoff, ClosureHandoff::Receipt) {
+    let ordinary_placement = if matches!(
+        handoff,
+        ClosureHandoff::Receipt | ClosureHandoff::HeldBeforeInput
+    ) {
         use azami_formation::message::MessageRoute;
         use azami_storage::messages::MessageScope;
         use sha2::Digest as _;
@@ -160,6 +166,19 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             format!("delivery:{}", recorded.receipt.id)
         );
         assert_eq!(offer.message.body.as_bytes(), body);
+        if matches!(handoff, ClosureHandoff::HeldBeforeInput) {
+            report_closure_check(fixture, &generation, &offer, State::HeldBeforeInput, "").await;
+            assert_eq!(
+                azami_storage::test_fixtures::direct_input_evidence(
+                    &transport.storage,
+                    &offer.delivery_id
+                )
+                .await
+                .unwrap()
+                .0,
+                2,
+            );
+        }
         let placement = transport
             .connections
             .direct_offer_placement(
@@ -240,8 +259,15 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         assert_eq!(offer.pane_id, run.0);
         assert_eq!(offer.expected_session_id, run.0);
         assert_eq!(offer.window_id.as_deref(), Some("closure-window"));
+        let offer = if matches!(handoff, ClosureHandoff::HeldBeforeInput) {
+            recover_held_closure(fixture, &generation, &mut deliveries, offer).await
+        } else {
+            offer
+        };
         match handoff {
-            ClosureHandoff::Receipt | ClosureHandoff::Reconnect => {
+            ClosureHandoff::Receipt
+            | ClosureHandoff::Reconnect
+            | ClosureHandoff::HeldBeforeInput => {
                 if let Some((_, placement)) = ordinary_placement {
                     assert_eq!(
                         transport
@@ -352,6 +378,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         ClosureHandoff::Receipt
             | ClosureHandoff::LostStartAcknowledgement
             | ClosureHandoff::Reconnect
+            | ClosureHandoff::HeldBeforeInput
     );
     assert_eq!(
         transport
@@ -360,7 +387,10 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .await,
         if received { "received" } else { "pending" },
     );
-    if matches!(handoff, ClosureHandoff::Receipt | ClosureHandoff::Reconnect) {
+    if matches!(
+        handoff,
+        ClosureHandoff::Receipt | ClosureHandoff::Reconnect | ClosureHandoff::HeldBeforeInput
+    ) {
         transport.push_direct_node("node", None).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(50), deliveries.next())
@@ -377,6 +407,101 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .count(),
         1,
     );
+}
+
+async fn report_closure_check(
+    fixture: &Fixture,
+    generation: &str,
+    offer: &Delivery,
+    state: azami_protocol::azami::v1::codex_delivery_check::State,
+    session: &str,
+) {
+    use azami_protocol::azami::v1::{CodexDeliveryCheck, DirectDeliveryRoute};
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: offer.delivery_id.clone(),
+                connection_generation: generation.into(),
+                window_id: offer.window_id.clone(),
+                direct_offer_reference: offer.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                route: DirectDeliveryRoute::SessionQueue.into(),
+                codex_check: CodexDeliveryCheck {
+                    state: state.into(),
+                    session_id: session.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+async fn recover_held_closure(
+    fixture: &Fixture,
+    generation: &str,
+    deliveries: &mut ServiceStream<Delivery>,
+    offer: Delivery,
+) -> Delivery {
+    use azami_protocol::azami::v1::codex_delivery_check::State;
+    report_closure_check(fixture, generation, &offer, State::HeldBeforeInput, "").await;
+    let transport = &fixture.transport;
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(&transport.storage, &offer.delivery_id)
+            .await
+            .unwrap()
+            .0,
+        2
+    );
+
+    // The observation still names the old conversation. A heartbeat can now check its restored endpoint.
+    transport.maintain_direct_offers("node", generation).await;
+    let check = tokio::time::timeout(Duration::from_secs(1), deliveries.next())
+        .await
+        .expect("the closed Team's held notice must get a recovery check")
+        .unwrap()
+        .unwrap();
+    assert_eq!(check.delivery_id, offer.delivery_id);
+    assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert!(check.message.as_option().is_none());
+    assert_eq!(check.expected_session_id, offer.expected_session_id);
+    report_closure_check(
+        fixture,
+        generation,
+        &offer,
+        State::Loaded,
+        "different-session",
+    )
+    .await;
+    transport.push_direct_node("node", None).await;
+    use futures_util::FutureExt as _;
+    assert!(deliveries.next().now_or_never().is_none());
+
+    report_closure_check(
+        fixture,
+        generation,
+        &offer,
+        State::Loaded,
+        &check.expected_session_id,
+    )
+    .await;
+    let recovered = next(deliveries).await;
+    assert_eq!(recovered.delivery_id, offer.delivery_id);
+    assert_eq!(recovered.message, offer.message);
+    assert_eq!(recovered.window_id, offer.window_id);
+    assert_eq!(recovered.expected_session_id, offer.expected_session_id);
+    assert!(!recovered.retransmission);
+    recovered
 }
 
 async fn observe_closure_window(fixture: &Fixture, team: &str, generation: &str) {
