@@ -46,5 +46,5 @@ nix = { version = "0.32", features = ["resource", "signal", "socket"] }
 rustix = { version = "1", features = ["pty", "termios"] }
 
 [dev-dependencies]
-buffa = "0.9.2"
+buffa = "0.10.0"
 tokio = { workspace = true, features = ["test-util"] }
