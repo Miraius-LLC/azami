@@ -51,6 +51,7 @@ pub struct Status {
     pub run_id: String,
     pub team_name: Option<String>,
     pub seated_roles: u64,
+    pub activity_visible: bool,
     pub members: Option<Vec<Member>>,
     pub vacant_role_ids: Vec<String>,
     pub open_assignments: u64,

@@ -96,7 +96,6 @@ pub struct MemberPlace<'a> {
 pub enum MemberActivity {
     Stale,
     Available(Activity),
-    NotReported,
     #[default]
     Unavailable,
 }
@@ -113,6 +112,7 @@ pub struct Team<'a> {
     pub run_id: &'a str,
     pub team_name: Option<&'a str>,
     pub seated_roles: usize,
+    pub activity_visible: bool,
     pub members: Option<Vec<Member<'a>>>,
     pub vacant_roles: &'a [String],
 }
@@ -1183,15 +1183,10 @@ fn teams(
         canvas.panel(d, status.team_name.unwrap_or(status.run_id), &count)?;
         let state_x = d.x + d.w / 2;
         if d.h >= 4 {
-            let state = if status
-                .members
-                .iter()
-                .flatten()
-                .any(|member| matches!(member.activity, MemberActivity::NotReported))
-            {
-                "herdr-picker-team-state-unavailable"
-            } else {
+            let state = if status.activity_visible {
                 "herdr-picker-state"
+            } else {
+                "herdr-picker-team-state-unavailable"
             };
             canvas.line(d, d.y + 1, &t("herdr-picker-roles"), Ink::Muted)?;
             canvas.text(
@@ -1207,14 +1202,11 @@ fn teams(
             .iter()
             .flatten()
             .map(|member| {
-                let state = match member.activity {
-                    MemberActivity::Stale => Some(("?", "herdr-picker-stale", Ink::Yellow)),
-                    MemberActivity::Available(activity) => Some(activity_badge(activity)),
-                    MemberActivity::Unavailable => {
-                        Some(("?", "herdr-picker-unavailable", Ink::Muted))
-                    }
-                    MemberActivity::NotReported => None,
-                };
+                let state = status.activity_visible.then(|| match member.activity {
+                    MemberActivity::Stale => ("?", "herdr-picker-stale", Ink::Yellow),
+                    MemberActivity::Available(activity) => activity_badge(activity),
+                    MemberActivity::Unavailable => ("?", "herdr-picker-unavailable", Ink::Muted),
+                });
                 (role_label(member.role_id, member.is_coordinator), state)
             })
             .chain(status.vacant_roles.iter().map(|role| {
@@ -1692,6 +1684,7 @@ mod tests {
             run_id: "team",
             team_name: None,
             seated_roles: 1,
+            activity_visible: true,
             members: Some(Vec::new()),
             vacant_roles: &[],
         });

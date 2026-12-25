@@ -87,6 +87,15 @@ pub(super) async fn run(
         if !own_first {
             host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
         }
+        let agent = coordinator.terminal_agent();
+        let session = local.member.session_id().ok_or_else(|| io::Error::other("fixture omitted the conversation"))?;
+        host.invoke(&[
+            "pane", "report-agent", &pane, "--source", &format!("herdr:{agent}"),
+            "--agent", agent, "--state", "idle", "--agent-session-id", session,
+        ]).await?;
+        // The rename publishes the updated inventory, including the idle state.
+        host.invoke(&["pane", "rename", &pane, "directory-idle"]).await?;
+        local.member.await_target_labels(&["directory-idle"]).await?;
         let view = local.member.invoke(&["team", "show", &local_team], None).await?;
         let current = view["result"]["contexts"][0]["result"]["member_overview"]["members"]
             .as_array().into_iter().flatten().find(|row| row["role_id"] == "lead")
@@ -96,12 +105,19 @@ pub(super) async fn run(
             .ok_or_else(|| io::Error::other("Team status omitted the coordinator"))?;
         let observation = &current["observation"];
         let activity = match observation["activity"].as_str() {
-            Some(activity @ ("idle" | "working" | "blocked" | "done" | "unknown"))
+            Some(activity @ ("idle" | "working" | "blocked" | "done"))
                 if observation["availability"] == "available" => activity,
             _ => return Err(io::Error::other(format!("CLI has no current coordinator observation: {view}")).into()),
         };
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
-        picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*\b{activity}\b")).await?;
+        let key = match activity {
+            "idle" => "herdr-picker-activity-idle",
+            "working" => "herdr-picker-activity-working",
+            "blocked" => "herdr-picker-blocked-badge",
+            _ => "herdr-picker-activity-done",
+        };
+        let status = picker_add::copy(key)?;
+        picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*\b{status}\b")).await?;
 
         let denied = local.member.invoke_failure(&["team", "show", &remote_team], None).await?;
         if !matches!(denied["code"].as_str(), Some("member_selection_no_match" | "team_not_found" | "team_actor_required")) {
@@ -111,6 +127,24 @@ pub(super) async fn run(
         host.invoke(&["pane", "send-keys", &picker, direction, "enter"]).await?;
         picker_add::visible(&host, &picker, "--match", "This window cannot read the selected Team's status.").await?;
         println!("Seated directory: 2 Teams on 2 Nodes, local coordinator state {activity}, remote status denied in CLI and Picker.");
+        host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
+
+        let japanese_status = match activity {
+            "idle" => "空き",
+            "working" => "作業中",
+            _ => return Err(io::Error::other(format!("expected idle or working, found {activity}")).into()),
+        };
+        let picker = picker_add::open_picker_in(&world, &host, &pane, "ja").await?;
+        picker_add::visible(&host, &picker, "--match", "席の選択").await?;
+        host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
+        picker_add::visible(&host, &picker, "--regex", r"稼働中のチーム[^\n]*2件").await?;
+        let screen = picker_add::screen(&host, &picker).await?;
+        if !screen.lines().any(|line| line.contains('❯') && line.contains(local_name)) {
+            host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
+        }
+        host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
+        picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*{japanese_status}")).await?;
+        println!("Japanese coordinator activity: {japanese_status}.");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
 
         let vacant = host.workspace_pane(world.root()).await?;
@@ -133,6 +167,21 @@ pub(super) async fn run(
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
         picker_add::visible(&host, &picker, "--match", "State unavailable").await?;
         println!("Unseated directory: local Team only, activity unavailable from enrolled Node read.");
+        host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
+        let denied = teammate.member.invoke_failure(&["team", "list"], None).await?;
+        if denied["code"] != "team_actor_required" {
+            return Err(io::Error::other(format!("Member's CLI directory refusal changed: {denied}")).into());
+        }
+        let picker = open_teams(&world, &host, &member_pane).await?;
+        let screen = picker_add::screen(&host, &picker).await?;
+        if !screen.contains(local_name) || screen.contains(remote_name)
+            || !screen.lines().any(|line| line.contains("Active Teams") && line.contains("1 teams"))
+        {
+            return Err(io::Error::other(format!("Member's Picker must show only their Team:\n{screen}")).into());
+        }
+        host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
+        picker_add::visible(&host, &picker, "--regex", r"picker-local[^\n]*2 seats").await?;
+        println!("Member directory: own Team only and its details, CLI directory refused.");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
         assert_team_alive(
             TeamCheck { other_teams: &[&remote_team], ..TeamCheck::new(&local_team) },

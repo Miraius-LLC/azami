@@ -14,6 +14,12 @@ use the same seat and enrolled Node authority as the terminal CLI.
 - **THEN** the directory matches `azami team list` from the same window
 - **AND** a verified unseated window uses the same enrolled Node directory as `azami team list`
 
+#### Scenario: Browse Teams from a Member seat
+
+- **WHEN** the shared directory refuses coordinator access for a verified Member seat
+- **THEN** the Picker shows only the Teams identified by that window's verified seats in the preparation
+- **AND** opening a Team's detail still requires the shared status authorization
+
 #### Scenario: Inspect a selected Team
 
 - **WHEN** a caller selects a Team in an authorized directory page

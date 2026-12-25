@@ -33,7 +33,7 @@ use tokio::{
 };
 
 use crate::{
-    MemberConnectionBinding, TeamStatusRead,
+    MemberCaller, MemberConfiguration, MemberConnectionBinding, TeamStatusRead,
     brand_logo::{Background, Layout, Logo, Style, Surface},
     formation_entry::ContextViews,
     terminal_screen::{Screen, clip, plain, wrap},
@@ -99,20 +99,31 @@ impl PopupBackend {
         source: &str,
         window: &str,
         deadline: Instant,
-    ) -> Result<MemberConnectionBinding, &'static str> {
+    ) -> Result<(MemberConfiguration, Option<MemberConnectionBinding>), &'static str> {
         let target = self.source(source, window, deadline).await?;
-        let configuration = crate::LocalWorkerConfiguration::load()
-            .map_err(|error| picker_connection_error(&error))?;
-        let settings = configuration
+        let pane = azami_plugin::TargetId(target.target.clone());
+        let session =
+            azami_plugin::SessionId(target.session.clone().ok_or(reads::SOURCE_OBSERVATION)?);
+        let configuration = MemberConfiguration::new(
+            pane.clone(),
+            MemberCaller::Observed(Arc::new(super::ResolvedAdapterMember::new(target))),
+            None,
+        )
+        .map_err(|error| picker_connection_error(&error))?;
+        let origin = configuration
             .resolve()
-            .map_err(|error| picker_connection_error(&error))?;
-        let origin = settings.server_url.ok_or("herdr-picker-create-connect")?;
-        Ok(MemberConnectionBinding {
-            origin: origin.value.to_string(),
-            pane: azami_plugin::TargetId(target.target),
-            session: azami_plugin::SessionId(target.session.ok_or(reads::SOURCE_OBSERVATION)?),
+            .map_err(|error| picker_connection_error(&error))?
+            .server_url
+            .ok_or("herdr-picker-create-connect")?
+            .value
+            .to_string();
+        let binding = MemberConnectionBinding {
+            origin,
+            pane,
+            session,
             owned_generation: String::new(),
-        })
+        };
+        Ok((configuration, Some(binding)))
     }
 }
 
@@ -226,7 +237,7 @@ impl Backend for PopupBackend {
         page_token: String,
     ) -> Result<(Vec<TeamRow>, String), &'static str> {
         let deadline = Instant::now() + Duration::from_secs(2);
-        let caller = self.team_binding(source, window, deadline).await?;
+        let (caller, mut binding) = self.team_binding(source, window, deadline).await?;
         let (response, _) = timeout_at(
             deadline,
             crate::read_team_directory(
@@ -234,8 +245,8 @@ impl Backend for PopupBackend {
                     page_token,
                     ..Default::default()
                 },
-                &mut Some(caller.clone()),
-                Some(&caller.pane),
+                &mut binding,
+                Some(&caller),
             ),
         )
         .await
@@ -256,10 +267,10 @@ impl Backend for PopupBackend {
 
     async fn detail(&self, source: &str, window: &str, team: &str) -> Result<Status, &'static str> {
         let deadline = Instant::now() + Duration::from_secs(2);
-        let caller = self.team_binding(source, window, deadline).await?;
+        let (caller, mut binding) = self.team_binding(source, window, deadline).await?;
         let detail = timeout_at(
             deadline,
-            crate::read_team_status(Some(team), &mut Some(caller.clone()), Some(&caller.pane)),
+            crate::read_team_status(Some(team), &mut binding, Some(&caller)),
         )
         .await
         .map_err(|_| READ_TIMEOUT)?
@@ -295,7 +306,6 @@ impl Backend for PopupBackend {
                     member_id,
                     role_id: role.role_id,
                     is_coordinator: role.coordinator,
-                    activity: MemberActivity::NotReported,
                     ..Member::default()
                 });
             } else {
@@ -518,6 +528,7 @@ fn creation(result: azami_client::StartRunResponse) -> Creation {
 
 fn status(value: &ReadRunStatusResponse) -> Status {
     Status {
+        activity_visible: true,
         run_id: value.run_id.clone(),
         team_name: value.team_name.clone(),
         seated_roles: value.seated_roles,

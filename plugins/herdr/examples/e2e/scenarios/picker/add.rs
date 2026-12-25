@@ -297,7 +297,7 @@ async fn review_second_seat(
     visible(host, pane, "--match", copy("herdr-picker-add-review")?).await
 }
 
-fn copy(key: &str) -> Result<&'static str> {
+pub(super) fn copy(key: &str) -> Result<&'static str> {
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/locales/en.ftl"))
         .lines()
         .filter_map(|line| line.split_once(" = "))
@@ -416,7 +416,7 @@ pub(super) async fn open_picker(world: &World, host: &Session, source: &str) -> 
     open_picker_in(world, host, source, "en").await
 }
 
-async fn open_picker_in(
+pub(super) async fn open_picker_in(
     world: &World,
     host: &Session,
     source: &str,

@@ -382,7 +382,7 @@ async fn message_recipient_candidates(
     let team = match team {
         Some(team) => team.to_owned(),
         None => {
-            let own = contexts(None, Intent::MemberShow, &mut binding)
+            let own = contexts(None, Intent::MemberShow, &mut binding, None)
                 .await
                 .ok()??;
             let [actor] = own.actors.as_slice() else {
@@ -391,7 +391,7 @@ async fn message_recipient_candidates(
             actor.run.clone()
         }
     };
-    let prepared = contexts(Some(&team), Intent::MemberList, &mut binding)
+    let prepared = contexts(Some(&team), Intent::MemberList, &mut binding, None)
         .await
         .ok()??;
     let ContextViews::Status(rows) = prepared.views else {

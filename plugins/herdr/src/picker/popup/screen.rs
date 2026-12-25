@@ -248,6 +248,7 @@ fn team_view(status: &Status) -> view::Team<'_> {
         run_id: &status.run_id,
         team_name: status.team_name.as_deref(),
         seated_roles: status.seated_roles.try_into().unwrap_or(usize::MAX),
+        activity_visible: status.activity_visible,
         members: status.members.as_ref().map(|members| {
             members
                 .iter()

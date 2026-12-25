@@ -1707,6 +1707,7 @@ async fn run_scoped_read(
                 open_only: !args.all,
             },
             &mut binding,
+            None,
         )
         .await
         .map_err(|error| match error {
@@ -1862,6 +1863,7 @@ async fn write_member_contexts(
             azami_client::formation_entry::Intent::MemberShow
         },
         &mut binding,
+        None,
     )
     .await;
     #[cfg(any(unix, windows))]
@@ -2318,6 +2320,7 @@ async fn write_pane_contexts(
             None,
             azami_client::formation_entry::Intent::PaneList,
             &mut binding,
+            None,
         )
         .await;
         if matches!(
@@ -2414,7 +2417,7 @@ async fn write_seated_team_list(
 async fn read_team_directory(
     request: azami_client::ListActiveTeamsRequest,
     binding: &mut Option<MemberConnectionBinding>,
-    pane: Option<&TargetId>,
+    observed: Option<&MemberConfiguration>,
 ) -> Result<
     (
         azami_client::ListActiveTeamsResponse,
@@ -2422,11 +2425,11 @@ async fn read_team_directory(
     ),
     Failure,
 > {
-    let prepared = formation_entry::contexts_from(
+    let prepared = formation_entry::contexts(
         None,
         azami_client::formation_entry::Intent::TeamList(&request),
         binding,
-        pane,
+        observed,
     )
     .await;
     if matches!(
@@ -2439,7 +2442,7 @@ async fn read_team_directory(
                 ..Default::default()
             },
             binding,
-            pane,
+            observed,
         )
         .await?;
         let directory = view
@@ -2581,14 +2584,17 @@ async fn move_enrolled_coordinator(
 async fn read_enrolled_view(
     mut request: azami_client::ReadPickerViewRequest,
     binding: &mut Option<MemberConnectionBinding>,
-    pane: Option<&TargetId>,
+    observed: Option<&MemberConfiguration>,
 ) -> Result<azami_client::ReadPickerViewResponse, Failure> {
-    let configuration = match pane {
-        Some(pane) => MemberConfiguration::for_pane(pane.clone())?,
-        None => MemberConfiguration::capture().await?,
+    let captured;
+    let configuration = if let Some(observed) = observed {
+        observed
+    } else {
+        captured = MemberConfiguration::capture().await?;
+        &captured
     };
     let settings = configuration.resolve()?;
-    let (_, caller) = configured_member_binding(&configuration, &settings, binding).await?;
+    let (_, caller) = configured_member_binding(configuration, &settings, binding).await?;
     let client = enrolled_worker_client(&caller.origin, settings.unary_deadline_ms.value.get())?;
     request.worker_create = Some(azami_cli::enrolled_create_source(
         (&caller.pane.0, &caller.session.0),
@@ -2599,7 +2605,7 @@ async fn read_enrolled_view(
         .read_picker_view(request)
         .await
         .map_err(Failure::MemberConnection)?;
-    let (_, observed) = observe_member_connection(&configuration, &settings).await?;
+    let (_, observed) = observe_member_connection(configuration, &settings).await?;
     verify_selected_binding(Some(&caller), &observed)?;
     Ok(view)
 }
@@ -2608,7 +2614,7 @@ async fn read_enrolled_view(
 async fn read_enrolled_view(
     mut request: azami_client::ReadPickerViewRequest,
     _: &mut Option<MemberConnectionBinding>,
-    _: Option<&TargetId>,
+    _: Option<&MemberConfiguration>,
 ) -> Result<azami_client::ReadPickerViewResponse, Failure> {
     let caller = owned_mcp::native_caller()
         .await
@@ -2652,20 +2658,20 @@ enum TeamStatusRead {
 async fn read_team_status(
     team: Option<&str>,
     binding: &mut Option<MemberConnectionBinding>,
-    pane: Option<&TargetId>,
+    observed: Option<&MemberConfiguration>,
 ) -> Result<TeamStatusRead, Failure> {
-    match formation_entry::contexts_from(
+    match formation_entry::contexts(
         team,
         azami_client::formation_entry::Intent::TeamShow,
         binding,
-        pane,
+        observed,
     )
     .await
     {
         Ok(prepared) => Ok(TeamStatusRead::Member(prepared)),
         Err(Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
             let team = team.ok_or_else(|| no_read_seat(WindowRead::TeamShow))?;
-            read_enrolled_team_summary(team, binding, pane)
+            read_enrolled_team_summary(team, binding, observed)
                 .await
                 .map(TeamStatusRead::Enrolled)
         }
@@ -2680,7 +2686,7 @@ async fn read_team_status(
 async fn read_enrolled_team_summary(
     team: &str,
     binding: &mut Option<MemberConnectionBinding>,
-    pane: Option<&TargetId>,
+    observed: Option<&MemberConfiguration>,
 ) -> Result<azami_client::EnrolledTeamSummary, Failure> {
     let status = if team.starts_with("run:") {
         azami_client::ReadRunStatusRequest {
@@ -2699,7 +2705,7 @@ async fn read_enrolled_team_summary(
             ..Default::default()
         },
         binding,
-        pane,
+        observed,
     )
     .await?;
     view.enrolled_team_status
@@ -2977,6 +2983,11 @@ struct MemberConfiguration {
 enum MemberCaller {
     #[cfg(unix)]
     Adapter { adopted: bool },
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    Observed(std::sync::Arc<dyn WorkerHost>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Native,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -3242,6 +3253,17 @@ async fn observe_member_connection(
     let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
         tokio::time::timeout_at(deadline, async {
             match &configuration.caller {
+                #[cfg(all(
+                    feature = "bundled-herdr",
+                    any(target_os = "linux", target_os = "macos")
+                ))]
+                MemberCaller::Observed(host) => {
+                    let session = host
+                        .member_binding_at(pane, None)
+                        .await
+                        .map_err(observation_failed)?;
+                    Ok((Arc::clone(host), session, String::new()))
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 MemberCaller::Owned(generation) => {
                     let host = owned_mcp::OwnedMemberCaller(generation.clone());
