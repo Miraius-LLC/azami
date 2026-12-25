@@ -551,6 +551,7 @@ version = "0.0.3-dev"
 dependencies = [
  "axum",
  "futures-util",
+ "process-wrap",
  "rcgen",
  "rustix",
  "serde_json",

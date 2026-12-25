@@ -19,6 +19,7 @@ test = false
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 axum.workspace = true
 futures-util = { version = "0.3", features = ["sink"] }
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-session"] }
 rcgen = "0.14"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
 serde_json = "1"

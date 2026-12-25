@@ -16,6 +16,7 @@ use std::{
 };
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use process_wrap::tokio::{CommandWrap, ProcessSession};
 use serde_json::{Value, json};
 use tokio::{
     io::AsyncWriteExt as _,
@@ -344,15 +345,16 @@ async fn start_queued_input(
 ) -> io::Result<()> {
     let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
     run_first_input_hook(first_input, session).await?;
-    let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
-    configure_child_process(&mut command);
-    let mut hook = command
-        .arg("hook-receipt")
+    // Codex starts a shell in a new session before running the prompt hook.
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", r#""$1" hook-receipt; exit $?"#, "codex-receipt"])
+        .arg(variable("AZAMI_E2E_BINARY")?)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    hook.stdin
+        .kill_on_drop(true);
+    let mut hook = CommandWrap::from(command).wrap(ProcessSession).spawn()?;
+    hook.stdin()
         .take()
         .ok_or_else(invalid)?
         .write_all(
