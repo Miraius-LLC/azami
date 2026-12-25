@@ -73,8 +73,13 @@ impl Enrolled {
         origin: &crate::MemberConnectionBinding,
         deadline: tokio::time::Instant,
     ) -> Result<Vec<(azami_cli::MemberArgs, azami_client::ReadRunStatusResponse)>, Failure> {
-        crate::formation_entry::picker_statuses(self.client.clone(), &*self.host, origin, deadline)
-            .await
+        super::super::picker_entry::picker_statuses(
+            self.client.clone(),
+            &*self.host,
+            origin,
+            deadline,
+        )
+        .await
     }
 
     pub(super) async fn panes(&self) -> Result<ReadPickerViewResponse, ClientError> {

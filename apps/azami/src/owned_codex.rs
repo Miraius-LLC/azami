@@ -644,13 +644,11 @@ pub(super) async fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
-    // This launch is local until the Worker can verify ownership. In
-    // particular, do not let installed provider hooks report its thread as a
-    // stock session in the caller's Herdr pane.
+    // Inherited provider hooks must not publish this launch before verification.
     for (key, _) in std::env::vars_os() {
         let uppercase = key.to_string_lossy().to_ascii_uppercase();
         if uppercase.starts_with("AZAMI_")
-            || uppercase.starts_with("HERDR_")
+            || crate::composition::is_host_environment_variable(&uppercase)
             || uppercase == "CODEX_THREAD_ID"
             || uppercase == "CODEX_SESSION_ID"
         {

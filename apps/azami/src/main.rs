@@ -1610,15 +1610,15 @@ async fn run_command(
         } => {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !json && team.is_none() {
-                #[cfg(feature = "bundled-herdr")]
-                let terminal = composition::codex_launch_pane().await;
-                #[cfg(not(feature = "bundled-herdr"))]
-                let terminal = None;
-                return managed_codex::run(arguments, language, terminal)
-                    .await
-                    .map_err(|error| Failure::AgentLaunch {
-                        diagnostic: error.to_string(),
-                    });
+                return managed_codex::run(
+                    arguments,
+                    language,
+                    composition::managed_codex_directory(),
+                )
+                .await
+                .map_err(|error| Failure::AgentLaunch {
+                    diagnostic: error.to_string(),
+                });
             }
             if !arguments.is_empty() {
                 return Err(Failure::InvalidArguments);
@@ -1631,28 +1631,10 @@ async fn run_command(
             if json && !selection.team_id.is_empty() {
                 return Err(Failure::InvalidArguments);
             }
-            #[cfg(all(
-                feature = "bundled-herdr",
-                any(target_os = "macos", target_os = "linux")
-            ))]
-            let target = if json {
-                None
-            } else {
-                composition::terminal_pane().await.map(|(_, target)| target)
-            };
-            #[cfg(all(
-                not(feature = "bundled-herdr"),
-                any(target_os = "macos", target_os = "linux")
-            ))]
-            let target = None;
-            #[cfg(all(windows, feature = "bundled-herdr"))]
-            let target = composition::registered_terminal()
-                .map_err(worker_config_failure)?
-                .and_then(|_| std::env::var("HERDR_PANE_ID").ok())
-                .filter(|id| !id.is_empty())
-                .map(azami_plugin::TargetId);
-            #[cfg(all(windows, not(feature = "bundled-herdr")))]
-            let target = None;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let target = composition::owned_codex_target(json).await;
+            #[cfg(windows)]
+            let target = composition::windows_codex_launch_target()?;
             owned_codex::run(json, language, selection, target)
                 .await
                 .map_err(|error| Failure::AgentLaunch {

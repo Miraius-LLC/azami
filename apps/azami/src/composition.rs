@@ -1,6 +1,12 @@
 //! Composition of the executable's optional host adapter.
 
 #[cfg(all(
+    any(feature = "bundled-herdr", test),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod picker_entry;
+
+#[cfg(all(
     feature = "bundled-herdr",
     any(target_os = "linux", target_os = "macos")
 ))]
@@ -142,11 +148,60 @@ pub(super) async fn terminal_pane() -> Option<(std::path::PathBuf, azami_plugin:
     azami_plugin_herdr::current_unix_pane(active_terminal_endpoint()?).await
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) async fn owned_codex_target(json: bool) -> Option<azami_plugin::TargetId> {
+    #[cfg(feature = "bundled-herdr")]
+    if !json {
+        return terminal_pane().await.map(|(_, target)| target);
+    }
+    #[cfg(not(feature = "bundled-herdr"))]
+    let _ = json;
+    None
+}
+
+#[cfg(windows)]
+pub(super) fn windows_codex_launch_target()
+-> Result<Option<azami_plugin::TargetId>, azami_cli::Failure> {
+    #[cfg(feature = "bundled-herdr")]
+    {
+        Ok(registered_terminal()
+            .map_err(super::worker_config_failure)?
+            .and_then(|_| std::env::var("HERDR_PANE_ID").ok())
+            .filter(|id| !id.is_empty())
+            .map(azami_plugin::TargetId))
+    }
+    #[cfg(not(feature = "bundled-herdr"))]
+    Ok(None)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) async fn managed_codex_directory()
+-> Result<Option<std::path::PathBuf>, super::managed_claude::LaunchError> {
+    #[cfg(feature = "bundled-herdr")]
+    if let Some((socket, pane)) = codex_launch_pane().await {
+        return Ok(Some(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                azami_plugin_herdr::codex_launch_directory_at(&socket, &pane.0),
+            )
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?,
+        ));
+    }
+    Ok(None)
+}
+
+pub(super) fn is_host_environment_variable(uppercase: &str) -> bool {
+    // A standalone child must not publish itself through inherited provider hooks.
+    uppercase.starts_with("HERDR_")
+}
+
 #[cfg(all(
     feature = "bundled-herdr",
     any(target_os = "linux", target_os = "macos")
 ))]
-pub(super) async fn codex_launch_pane() -> Option<(std::path::PathBuf, azami_plugin::TargetId)> {
+async fn codex_launch_pane() -> Option<(std::path::PathBuf, azami_plugin::TargetId)> {
     use std::{env, path::Path};
 
     let adapter = super::worker_service_adapter()?;

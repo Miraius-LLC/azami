@@ -44,10 +44,7 @@ const RUNNING_LOG: &str = "app-server-running.stderr.log";
 pub(crate) async fn run(
     arguments: Vec<OsString>,
     language: azami_cli::Language,
-    #[cfg_attr(not(feature = "bundled-herdr"), allow(unused_variables))] pane: Option<(
-        PathBuf,
-        azami_plugin::TargetId,
-    )>,
+    directory: impl Future<Output = Result<Option<PathBuf>, LaunchError>>,
 ) -> Result<(), LaunchError> {
     if arguments.iter().any(|argument| {
         let argument = argument.to_string_lossy();
@@ -59,19 +56,10 @@ pub(crate) async fn run(
         )
         .into());
     }
-    #[cfg(feature = "bundled-herdr")]
-    let directory = match pane {
-        Some((socket, pane)) => tokio::time::timeout(
-            Duration::from_secs(1),
-            azami_plugin_herdr::codex_launch_directory_at(&socket, &pane.0),
-        )
-        .await
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other)?,
+    let directory = match directory.await? {
+        Some(directory) => directory,
         None => local_directory(&arguments)?,
     };
-    #[cfg(not(feature = "bundled-herdr"))]
-    let directory = local_directory(&arguments)?;
     // Replace the foreground launcher before waiting so the CLI runtime
     // and heap can go away without changing the shell's job PID.
     Err(std::process::Command::new(std::env::current_exe()?)

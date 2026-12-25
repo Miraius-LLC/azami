@@ -167,7 +167,7 @@ impl Team {
         review: &ClosureReview,
         language: azami_cli::Language,
     ) -> Result<azami_client::EndRunResponse, Failure> {
-        crate::formation_entry::close_from_picker(
+        super::super::picker_entry::close_from_picker(
             &self.actor,
             &self.origin,
             &review.command,
