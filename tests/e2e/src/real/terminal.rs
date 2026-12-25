@@ -73,7 +73,12 @@ impl TerminalConversation {
         let mut child = command.spawn()?;
         tokio::select! {
             ready = console.until(ready, deadline) => ready?,
-            status = child.wait() => return Err(io::Error::other(format!("agent exited before its terminal was ready: {}", status?)).into()),
+            status = child.wait() => {
+                let mut startup = String::new();
+                let _ = terminal.try_clone()?.read_to_string(&mut startup);
+                eprintln!("TERMINAL STARTUP OUTPUT {startup:?}");
+                return Err(io::Error::other(format!("agent exited before its terminal was ready: {}", status?)).into());
+            },
         }
         let reader = terminal.try_clone()?;
         let log = fs::File::create(directory.join("terminal.log"))?;
