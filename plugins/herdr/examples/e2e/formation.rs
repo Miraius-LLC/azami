@@ -11,7 +11,7 @@ use azami_e2e::{
     providers::Provider,
     team::{Seat, TeamCheck, assert_team_alive},
     trace::Signal,
-    world::formation::starts_team,
+    world::{AgentMode, formation::starts_team},
 };
 use serde_json::Value;
 
@@ -131,6 +131,9 @@ impl TeamPanes {
         let team = starts_team(&mut self.lead.member, name).await?;
         let mut members = [String::new(), String::new()];
         for ((window, role), member_id) in self.members.iter().zip(roles).zip(&mut members) {
+            if self.lead.member.agent_mode() == AgentMode::Substitute {
+                self.lead.member.await_seating_target(&window.pane).await?;
+            }
             let selection = format!("{role}@{}", window.label);
             let seating = Signal::begin(format!("Herdr Member seating in {name}: {selection}"));
             let added = self

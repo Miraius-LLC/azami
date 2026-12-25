@@ -69,13 +69,12 @@ async fn init_repository(world: &World) -> Result<()> {
 }
 
 async fn seat_first(windows: &mut TeamPanes) -> Result<(String, String)> {
-    let labels = [windows.lead.label.clone(), windows.members[0].label.clone()];
+    let team = starts_team(&mut windows.lead.member, TEAM).await?;
     windows
         .lead
         .member
-        .await_target_labels(&[&labels[0], &labels[1]])
+        .await_seating_target(&windows.members[0].pane)
         .await?;
-    let team = starts_team(&mut windows.lead.member, TEAM).await?;
     let first_selection = format!("first@{}", windows.members[0].pane);
     let added = windows
         .lead

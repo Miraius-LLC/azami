@@ -167,7 +167,28 @@ impl Session {
         let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
             Box::pin(self.launch_substitute(pane, command))
         };
-        provider.start_in(world, name, &launch).await
+        let member = provider.start_in(world, name, &launch).await?;
+        if provider.terminal_agent() == "codex" {
+            // This substitute resumes an existing conversation without sending a prompt.
+            let session = member
+                .session_id()
+                .ok_or_else(|| io::Error::other("missing resumed substitute conversation"))?;
+            self.invoke(&[
+                "pane",
+                "report-agent-session",
+                pane,
+                "--source",
+                "herdr:codex",
+                "--agent",
+                "codex",
+                "--agent-session-id",
+                session,
+                "--session-start-source",
+                "startup",
+            ])
+            .await?;
+        }
+        Ok(member)
     }
 
     pub(super) async fn resume_member(

@@ -1199,7 +1199,7 @@ impl Member {
         window.conversation.control_session_id()
     }
 
-    pub(crate) fn agent_mode(&self) -> AgentMode {
+    pub fn agent_mode(&self) -> AgentMode {
         match self.window {
             MemberWindow::Substitute(_) => AgentMode::Substitute,
             MemberWindow::Real(_) | MemberWindow::ExternalReal(..) => AgentMode::Real,
@@ -1418,6 +1418,26 @@ impl Member {
                 .then_some(())
         })
         .await
+    }
+
+    /// Wait for a particular target to become eligible for seating.
+    pub async fn await_seating_target(&mut self, id: &str) -> Result<()> {
+        let signal = Signal::begin("target readiness for seating");
+        self.await_inventory(self.deadline, None, |targets| {
+            targets
+                .iter()
+                .any(|target| {
+                    target["target_id"] == id
+                        && target["freshness"] == "current"
+                        && target["eligible"] == true
+                        && target["seating"]["status"] == "ready"
+                })
+                .then_some(())
+        })
+        .await
+        .inspect_err(|_| signal.missing())?;
+        signal.seen("the requested targets are eligible and ready");
+        Ok(())
     }
 
     /// Wait until one public inventory for the selected Team satisfies the scene.
@@ -1987,6 +2007,38 @@ mod seat_recovery_tests {
         };
         let (publication, served) = tokio::join!(member.await_target_labels(&["expected"]), serve);
         publication.and(served)
+    }
+
+    #[tokio::test]
+    async fn seating_wait_requires_the_requested_window_to_be_ready() -> Result<()> {
+        let (_directory, mut member, mut peer) = fixture(Duration::from_secs(2))?;
+        let inventory = |target: Value| {
+            json!({"status": 0,
+                "stdout": json!({"result": {"targets": [target]}}).to_string()})
+        };
+        let pending = inventory(json!({"target_id": "pane", "freshness": "current",
+            "eligible": false, "seating": {"status": "identity_pending"}}));
+        let other = inventory(json!({"target_id": "other", "freshness": "current",
+            "eligible": true, "seating": {"status": "ready"}}));
+        let ready = inventory(json!({"target_id": "pane", "freshness": "current",
+            "eligible": true, "seating": {"status": "ready"}}));
+        let serve = async {
+            for response in [&pending, &other, &ready] {
+                answer_inventory(&mut peer, response).await?;
+            }
+            Result::Ok(())
+        };
+        let seating = member.await_seating_target("pane");
+        tokio::pin!(seating);
+        tokio::select! {
+            biased;
+            result = serve => result?,
+            result = &mut seating => {
+                result?;
+                panic!("seating became ready before the matching reply");
+            }
+        }
+        seating.await
     }
 
     #[tokio::test]
