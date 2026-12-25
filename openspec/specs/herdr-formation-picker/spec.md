@@ -143,6 +143,12 @@ windows from the shared read and keep their exact binding revisions for submissi
 - **AND** a local mismatch prevents submission before the Server call
 - **AND** refreshing retains unchanged choices and requires another review before writing
 
+#### Scenario: Another window changes while a seating review is confirmed
+
+- **WHEN** Picker is verifying the reviewed local windows for creation or addition
+- **THEN** events for windows outside that selection SHALL leave the confirmation eligible to proceed
+- **AND** a lifecycle change to a selected window, a subscription gap, or a disconnect SHALL invalidate that verification
+
 ### Requirement: Use the recorded Team language in Formation notices
 
 Team creation SHALL record `language.communication`, or the caller's display
