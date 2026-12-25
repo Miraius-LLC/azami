@@ -15,6 +15,8 @@ changing a registration or controlling a running instance.
 - **THEN** Azami registers and starts its limited user task
 - **AND** after a fresh interactive sign-in the task starts the Worker and
   it can connect using the saved enrollment and trust
+- **AND** the login Worker and its background discovery commands do not
+  open a terminal window
 - **AND** repeated installation with the same settings leaves one task and
   at most one managed instance
 
