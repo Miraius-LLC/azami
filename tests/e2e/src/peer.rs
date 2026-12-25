@@ -237,51 +237,6 @@ async fn invoke_cli(
     }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn provider_events_reuse_the_peer_connection() -> crate::Result<()> {
-        let (peer, control) = UnixStream::pair()?;
-        let mut count = 0;
-        let server = serve_control_stream(
-            peer,
-            |_| {},
-            async |event| {
-                if event != "clear-session" {
-                    return Err(invalid());
-                }
-                count += 1;
-                Ok(json!({"session": format!("fixture-session-{count}")}))
-            },
-        );
-        let client = async {
-            let mut control = BufReader::new(control);
-            for expected in ["fixture-session-1", "fixture-session-2"] {
-                control
-                    .get_mut()
-                    .write_all(b"{\"provider_event\":\"clear-session\"}\n")
-                    .await?;
-                let mut line = String::new();
-                control.read_line(&mut line).await?;
-                let result: Value = serde_json::from_str(&line)?;
-                assert_eq!(result["session"], expected);
-            }
-            control.get_mut().write_all(b"{\"exit\":true}\n").await?;
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
-        };
-        let (server, client) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::join!(server, client)
-        })
-        .await?;
-        server?;
-        client?;
-        assert_eq!(count, 2);
-        Ok(())
-    }
-}
-
 async fn retained_terminal(endpoint: &std::ffi::OsStr) -> io::Result<()> {
     let listener = tokio::net::UnixListener::bind(std::path::Path::new(endpoint))?;
     println!("retained terminal ready");
@@ -338,5 +293,50 @@ async fn retained_terminal_client(
     match result.trim() {
         "0" => Ok(()),
         code => Err(io::Error::other(format!("terminal agent exited {code}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_events_reuse_the_peer_connection() -> crate::Result<()> {
+        let (peer, control) = UnixStream::pair()?;
+        let mut count = 0;
+        let server = serve_control_stream(
+            peer,
+            |_| {},
+            async |event| {
+                if event != "clear-session" {
+                    return Err(invalid());
+                }
+                count += 1;
+                Ok(json!({"session": format!("fixture-session-{count}")}))
+            },
+        );
+        let client = async {
+            let mut control = BufReader::new(control);
+            for expected in ["fixture-session-1", "fixture-session-2"] {
+                control
+                    .get_mut()
+                    .write_all(b"{\"provider_event\":\"clear-session\"}\n")
+                    .await?;
+                let mut line = String::new();
+                control.read_line(&mut line).await?;
+                let result: Value = serde_json::from_str(&line)?;
+                assert_eq!(result["session"], expected);
+            }
+            control.get_mut().write_all(b"{\"exit\":true}\n").await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let (server, client) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(server, client)
+        })
+        .await?;
+        server?;
+        client?;
+        assert_eq!(count, 2);
+        Ok(())
     }
 }
