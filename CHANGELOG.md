@@ -12,7 +12,7 @@
 
 ### Progress
 
-- **Open Codex in its standard interface on macOS and Linux.** `azami agent create codex` starts a dedicated App Server. An enrolled Worker can verify and seat a fresh conversation before a human prompt, and the first Task uses that listener. Use the seated CLI to list Tasks and submit Results. This launch no longer adds the `task_list` and `task_result` MCP tools. The Windows owned launcher retains those tools until its migration. See [dedicated Codex launches](docs/architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
+- **Open Codex in its standard interface on macOS and Linux.** `azami agent create codex` starts a dedicated App Server. An enrolled Worker can verify and seat a fresh conversation before a human prompt, and the first Task uses that listener. In a registered terminal adapter, the dedicated window can open before the Worker starts. Use the seated CLI to list Tasks and submit Results. This launch no longer adds the `task_list` and `task_result` MCP tools. The Windows owned launcher retains those tools until its migration. See [dedicated Codex launches](docs/architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
 - **Close or rename a Team by name or eight-character reference.** Use `azami team close TEAM` or `azami team rename TEAM --name NAME` from its coordinator seat. Closure notices reach the seats that were current when the Team closed, without delaying the command for a receipt.
 
@@ -81,6 +81,7 @@
 - **Read and write with fewer Server and database exchanges.** Seated Team, Task, and Message commands share connection setup. On long Teams, supported reads and writes reuse committed history and read only the new Events. Seat discovery reads only candidate histories, and waits can return the matching Report body in the same response. See the [PostgreSQL measurements](docs/experiments/storage/shared-command-entry-counts.md#results).
 - **Keep unsent Codex Messages waiting during a brief listener outage.** When the same conversation returns, Azami can offer the Message again after verifying its seat.
 - **Receive a Team closure notice after a brief outage.** If a Codex conversation's connection drops while its Team closes, the notice can reach the same conversation when the connection returns, even though the Team's seats are gone.
+- **Let Codex pick up queued Reports before notifying the sender.** A Report waiting in the Codex queue gets the same pickup confirmation as a Message. The sender sees a failure notice if pickup cannot be confirmed.
 - **Verify native delivery before reporting it.** Codex checks available receipt history before retrying an uncertain delivery. Pending failure notices are withdrawn when their original Message is delivered.
 - **Reduce wait and network overhead.** Waiting Message scans skip an unnecessary Team start lookup, and RPC sockets send small writes without waiting for TCP batching. The Picker and terminal notice writes retry interrupted system calls.
 - **Keep terminal integration in the plugin.** The Herdr plugin owns picker presentation and plugin setup. Azami retains seat authorization and Delivery decisions. See [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
@@ -88,7 +89,7 @@
 
 ### Verification
 
-- **Run independent end-to-end scenarios with `cargo xtask e2e`.** The local suite exercises Team workflows through real Azami commands and isolated agent conversations.
+- **Run independent end-to-end scenarios with `cargo xtask e2e`.** The local suite exercises Team workflows through real Azami commands and isolated agent conversations. It checks a report written while the coordinator is away, agent replacement in retained and new terminals, and real-agent startup and restart scenarios.
 - Contributor and release checks run with Rust and the [pinned external OpenSpec CLI](docs/development.md#set-up-and-check-a-checkout). Bun is no longer required for a checkout or CI.
 - Read the [rollback rehearsal](docs/reviews/postgres-retained-ledger-rollback.md), [Task page handover audit](docs/reviews/task-list-pagination-audit.md), and the recorded limits of [Receipt lookup](docs/experiments/storage/sent-message-receipt-lookup.md#indexed-notice-lookup-probe) and [Antigravity invocation delivery](docs/research/antigravity-invocation-delivery-trial.md).
 - Run shared workspace checks on [native Windows with MSVC](docs/development.md#verify-on-native-windows). Release packages remain available for Linux and macOS.
