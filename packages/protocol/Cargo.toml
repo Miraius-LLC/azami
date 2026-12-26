@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 buffa = "0.10.0"
-buffa-types = "0.9"
+buffa-types = "0.10"
 connectrpc = { version = "0.10", default-features = false, features = ["axum", "client", "server"] }
 sha2.workspace = true
 

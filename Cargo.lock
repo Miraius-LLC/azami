@@ -884,11 +884,11 @@ dependencies = [
 
 [[package]]
 name = "buffa-types"
-version = "0.9.2"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b15b05c8418f1e200e406e5b19df97400dffa833e2450e4392c506896cbc97ac"
+checksum = "423d5c9513566bb4354b63cc95a369fa6823bc961392921c4dcc8c78e3565553"
 dependencies = [
- "buffa 0.9.2",
+ "buffa 0.10.0",
  "bytes",
  "jiff",
  "serde",
