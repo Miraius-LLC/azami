@@ -185,8 +185,9 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
     let busy = env::var_os("AZAMI_E2E_ACTIVE_TURN").is_some();
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
-    let listener = UnixListener::bind(path)?;
+    // The launcher starts the TUI as soon as the socket path exists.
     record_provider_socket(std::path::Path::new(path))?;
+    let listener = UnixListener::bind(path)?;
     let inventory = variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("loaded-threads.json");
     if let Ok(count) = env::var(STARTUP_THREADS) {
         let threads = match count.as_str() {

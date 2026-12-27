@@ -1335,11 +1335,8 @@ impl Member {
         Ok(())
     }
 
-    pub(crate) async fn cli_response(
-        &mut self,
-        args: &[&str],
-        stdin: Option<&str>,
-    ) -> Result<Value> {
+    /// Capture one CLI process outcome from the current window.
+    pub async fn cli_response(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.wait_for_cli_turn().await?;
         self.cli_response_after_turn(args, stdin).await
     }

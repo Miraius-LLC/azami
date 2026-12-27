@@ -406,6 +406,14 @@ pub(super) async fn resume_coordinator(
         if gate_missing {
             worker.conversation_shows_once(body).await?;
             println!("Sender received the missing-window notice after {} ms; successor not yet launched", recorded.elapsed().as_millis());
+            if let Some(delay) = std::env::var_os("AZAMI_E2E_GATE_RECOVERY_MS") {
+                let wait = std::time::Duration::from_millis(delay.to_string_lossy().parse()?);
+                let mut reads = 0;
+                while reads < 3 || recorded.elapsed() < wait {
+                    wait_for_departure(worker, world.deadline.at(), old_target).await?;
+                    reads += 1;
+                }
+            }
         }
 
         host.invoke(&["pane", "rename", &new_pane, "recovered"])
@@ -423,7 +431,7 @@ pub(super) async fn resume_coordinator(
             let process = ["pane", "process-info", "--pane", &new_pane];
             match timeout_at(world.deadline.at(), async {
                 tokio::join!(
-                    lead.invoke_failure(&seat, None),
+                    lead.cli_response(&seat, None),
                     worker.invoke(&panes, None),
                     host.invoke(&process),
                 )
@@ -454,7 +462,7 @@ pub(super) async fn resume_coordinator(
             ))
             .into());
         }
-        println!("Original coordinator and Result recovered in {new_pane}");
+        println!("Original coordinator and Result recovered in {new_pane}: {shown}");
         windows.lead = Window {
             pane: new_pane.clone(),
             label: "recovered".into(),
