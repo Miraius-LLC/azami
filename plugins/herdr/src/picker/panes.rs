@@ -156,24 +156,34 @@ impl PaneData {
             node,
             source,
         );
-        for seat in fallback {
+        let seats: Vec<_> = fallback.into_iter().collect();
+        // Hide a window that may belong to a seat before adding the seat rows,
+        // so one seat's row never stands in for another seat's window.
+        panes.retain(|pane| {
+            let mut unconfirmed = false;
+            for seat in &seats {
+                match pane.window_match(seat.node, seat.id, seat.window_id, seat.session) {
+                    WindowMatch::Same => return true,
+                    WindowMatch::Unconfirmed => unconfirmed = true,
+                    WindowMatch::Different => {}
+                }
+            }
+            !unconfirmed
+        });
+        for seat in seats {
             if panes
                 .iter()
                 .any(|pane| pane.matches_window(seat.node, seat.id, seat.window_id, seat.session))
             {
                 continue;
             }
-            let unconfirmed = panes.iter().position(|pane| {
-                pane.window_match(seat.node, seat.id, seat.window_id, seat.session)
-                    == WindowMatch::Unconfirmed
-            });
             let place = if node == Some(seat.node) {
                 Place::Elsewhere
             } else {
                 Place::Remote
             };
             let (label, activity) = (seat.details)();
-            let mut row = Pane {
+            panes.push(Pane {
                 node: seat.node.into(),
                 id: seat.id.into(),
                 window_id: seat.window_id.map(str::to_owned),
@@ -186,14 +196,7 @@ impl PaneData {
                 group: None,
                 place,
                 source: false,
-            };
-            if let Some(index) = unconfirmed {
-                row.state = panes[index].state;
-                row.place = panes[index].place;
-                panes[index] = row;
-            } else {
-                panes.push(row);
-            }
+            });
         }
         panes
     }

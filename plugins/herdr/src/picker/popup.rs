@@ -1639,6 +1639,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_seat_on_a_reused_window_keeps_the_earlier_seat_visible() {
+        let mut earlier = picker_pane("original", "earlier-conversation");
+        earlier.window_id = None;
+        let later = picker_pane("visible", "");
+        let mut unidentified = later.clone();
+        unidentified.window_id = None;
+        for visible in [later.clone(), unidentified] {
+            for seats in [[&earlier, &later], [&later, &earlier]] {
+                let rows = seat_rows(&seats, visible.clone(), None, false);
+                assert_eq!(rows.len(), 2, "one seat replaced the other");
+                for seat in seats {
+                    assert!(rows.iter().any(|row| {
+                        row.session == seat.session
+                            && (row.window_id == seat.window_id || row.label == "Visible terminal")
+                    }));
+                }
+            }
+        }
+    }
+
     fn assert_unconfirmed_window_displays_only_the_seat(window: &str) {
         let mut original = picker_pane("original", "original-conversation");
         original.window_id = None;
