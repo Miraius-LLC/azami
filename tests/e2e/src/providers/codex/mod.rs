@@ -55,6 +55,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real_unprompted: ordinary::launch,
     reset_substitute: None,
     reset_real: None,
+    reset_real_while_held: |member| Box::pin(ordinary::reset_conversation(member)),
+    queue_hold_prompt: Some(("/compact", real::COMPACT_PROMPT)),
     peer,
     task_prompt: Some(crate::codex_task_prompt),
     held_launch: Some(|world, name, prefix, reply, launcher| {

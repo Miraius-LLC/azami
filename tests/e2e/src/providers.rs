@@ -86,6 +86,8 @@ pub struct Provider {
     real_unprompted: Launch,
     reset_substitute: Option<ResetConversation>,
     reset_real: Option<ResetConversation>,
+    reset_real_while_held: ResetConversation,
+    pub queue_hold_prompt: Option<(&'static str, &'static str)>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
@@ -117,6 +119,14 @@ impl Provider {
         let session = reset(member).await?;
         member.record_conversation_reset(session.clone())?;
         Ok(session)
+    }
+
+    pub(crate) async fn reset_with_input_held(&self, member: &mut Member) -> Result<()> {
+        if member.agent_mode() == AgentMode::Substitute {
+            return self.reset_conversation(member).await.map(drop);
+        }
+        let session = (self.reset_real_while_held)(member).await?;
+        member.record_conversation_reset(session)
     }
 
     fn conversation_reset(&self, mode: AgentMode) -> Option<ResetConversation> {

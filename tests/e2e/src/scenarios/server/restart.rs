@@ -458,3 +458,102 @@ fn expect_held_inputs(member: &Member, inputs: &[String], message: &str, task: &
     }
     Ok(())
 }
+
+/// Keep the original Task input and start Receipt through one independent service restart.
+pub async fn pending_receipt(
+    world: &mut World,
+    providers: &[&Provider],
+    replace_server: bool,
+    candidate: Option<&Path>,
+) -> Result<()> {
+    use crate::{
+        providers::has_task_input,
+        team::task_delivery_status,
+        world::rpc_fault::{Boundary, RECEIPT},
+    };
+
+    let [sender, recipient] = providers else {
+        return Err(io::Error::other("Runner did not assign replacement seats").into());
+    };
+    world.start_worker().await?;
+    let mut windows = [
+        sender.start(world, "coordinator").await?,
+        recipient.start(world, "reviewer").await?,
+        sender.start(world, "verifier").await?,
+    ];
+    let team = SeatedTeam::create(world, &mut windows, "restart-receipt").await?;
+    let [lead, reviewer, _] = &mut windows;
+    let summary = "Deliver this Task once through a service restart.";
+    let mut held = world.rpc_relay()?.arm(RECEIPT, Boundary::BeforeWriter)?;
+    let reply = lead
+        .invoke(
+            &[
+                "task",
+                "create",
+                &format!("id={}", team.reviewer_id),
+                "--team",
+                &team.id,
+                "--summary",
+                summary,
+            ],
+            None,
+        )
+        .await?;
+    let task = task_id(&reply)?;
+    let delivery = task.replacen("task:", "delivery:", 1);
+    let request = held.arrived(world.deadline.at()).await?;
+    assert!(
+        request
+            .windows(delivery.len())
+            .any(|field| field == delivery.as_bytes()),
+        "the held Receipt belongs to a different input"
+    );
+    let boundary = Signal::begin("original input Receipt held before the Server");
+    boundary.seen(&delivery);
+    // Make the first attempt unavailable before the replacement can acknowledge it.
+    if replace_server {
+        world.stop_server().await?;
+    } else {
+        world.stop_worker_for_restart().await?;
+    }
+    held.release(false)?;
+    if let Some(candidate) = candidate {
+        world.replace_staged_binary(candidate)?;
+    }
+    if replace_server {
+        world.start_server().await?;
+    } else {
+        world.start_worker().await?;
+    }
+    ready_target(world, lead).await?;
+    ready_target(world, reviewer).await?;
+    wait_for_task_receipt(
+        lead,
+        &team.id,
+        &task,
+        &mut world.deadline.at(),
+        TaskReceipt::STARTED,
+    )
+    .await?;
+    team.check_alive(&mut windows, &[], &[], &[], &[]).await?;
+    let [lead, reviewer, verifier] = &mut windows;
+    let row = task_delivery_status(lead, &team.id, &task).await?;
+    let receipts = row["delivery_receipts"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("Task has no Receipt list"))?;
+    let starts = receipts
+        .iter()
+        .filter(|receipt| receipt["stage_code"] == "turn_started")
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(starts.as_slice(), [start] if start["delivery_id"] == delivery),
+        "the original input must have exactly one start Receipt: {row}"
+    );
+    assert!(
+        has_task_input(reviewer, &task, summary)?
+            && !has_task_input(lead, &task, summary)?
+            && !has_task_input(verifier, &task, summary)?,
+        "the original Task must enter only the intended conversation"
+    );
+    Ok(())
+}

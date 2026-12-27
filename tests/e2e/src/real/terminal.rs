@@ -25,6 +25,7 @@ pub struct TerminalConversation {
     pub conversation: RealConversation<'static>,
     pub model: Arc<ModelState>,
     child: Child,
+    terminal_input: File,
     pub(crate) provider_pid: Option<u32>,
     pub(crate) delivery_socket: Option<PathBuf>,
     stop_output: Option<UnixStream>,
@@ -85,6 +86,7 @@ impl TerminalConversation {
         let (stop_output, stop_signal) = UnixStream::pair()?;
         let output = tokio::task::spawn_blocking(move || drain(reader, log, stop_signal, deadline));
         let state = model.state.clone();
+        let terminal_input = terminal.try_clone()?;
         let submit = submit.unwrap_or_else(|| {
             let terminal = Arc::new(terminal);
             Box::new(move |marker| {
@@ -101,11 +103,16 @@ impl TerminalConversation {
             conversation,
             model: state,
             child,
+            terminal_input,
             provider_pid: None,
             delivery_socket: None,
             stop_output: Some(stop_output),
             output,
         })
+    }
+
+    pub(crate) fn send_terminal_line(&self, line: &str) -> io::Result<()> {
+        write!(&self.terminal_input, "{line}\r")
     }
 
     pub(crate) fn pid(&self) -> Option<u32> {

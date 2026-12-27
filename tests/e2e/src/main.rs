@@ -18,6 +18,11 @@ const SCENARIOS: &[&str] = &[
     "message/list",
     "message/read",
     "message/write",
+    "message/write-reconnect-before-commit",
+    "message/write-reconnect-after-commit",
+    "task/create-conversation-changed",
+    "server/restart-receipt",
+    "worker/restart-receipt",
     "team/close",
     "worker/start",
     "worker/restart",
@@ -38,7 +43,7 @@ fn main() -> ExitCode {
             if *scenario != "team/create" {
                 print!("\t@skip=Windows needs a verified seat before this scene is connected");
             }
-            if scenario.starts_with("task/") {
+            if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
                 print!("\t@members");
             }
             if matches!(*scenario, "member/move" | "member/show" | "worker/start") {
@@ -93,6 +98,32 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
+                if matches!(
+                    selection,
+                    "message/write-reconnect-before-commit" | "message/write-reconnect-after-commit"
+                    | "task/create-conversation-changed" | "server/restart-receipt" | "worker/restart-receipt"
+                ) {
+                    use message::write::reconnect::Boundary;
+                    if selection.starts_with("message/write-reconnect-")
+                        && available.get(1).is_none_or(|recipient| recipient.queue_hold_prompt.is_none())
+                    {
+                        println!("SKIP {selection}: the recipient has no queue observation signal");
+                        return Ok(ExitCode::from(77));
+                    }
+                    let replacement = matches!(selection, "server/restart-receipt" | "worker/restart-receipt");
+                    let previous = if replacement { env::var_os("AZAMI_E2E_PREVIOUS_AZAMI") } else { None };
+                    let original = previous.as_deref().map_or(binary, std::path::Path::new);
+                    let mut world = World::start_with_rpc_faults(original, &peer, mode).await?;
+                    let outcome = match selection {
+                        "message/write-reconnect-before-commit" => message::write::reconnect::run(&mut world, Boundary::BeforeWriter).await,
+                        "message/write-reconnect-after-commit" => message::write::reconnect::run(&mut world, Boundary::AfterCommit).await,
+                        "task/create-conversation-changed" => task::create::clear_before_input::run(&mut world).await,
+                        _ => server::restart::pending_receipt(&mut world, &available, selection == "server/restart-receipt", previous.as_ref().map(|_| binary)).await,
+                    };
+                    let cleanup = world.finish().await;
+                    outcome.and(cleanup)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if selection == "task/write-while-closed" {
                     if mode != AgentMode::Real {
                         println!("SKIP {selection}: requires real agents that can resume their conversation");

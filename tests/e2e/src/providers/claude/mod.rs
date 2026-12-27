@@ -37,6 +37,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real_unprompted: ordinary::launch_unprompted,
     reset_substitute: Some(|member| Box::pin(reset_conversation(member))),
     reset_real: None,
+    reset_real_while_held: |member| Box::pin(ordinary::reset_conversation(member)),
+    queue_hold_prompt: None,
     peer,
     task_prompt: None,
     held_launch: None,
