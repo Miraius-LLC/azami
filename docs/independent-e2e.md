@@ -52,8 +52,8 @@ check ran and passed, and the reason for every skip. Read the receiving
 conversation to confirm delivery of the complete body.
 
 Classify failures as product failures, harness failures, or inconclusive
-runs. Start the [foundation rebuild](../TODO.md#rebuild-from-the-end-to-end-baseline)
-with confirmed product failures. Fix the harness or collect missing evidence
+runs. Follow the [foundation criteria](adr/0019-build-on-a-proven-foundation.md)
+for confirmed product failures. Fix the harness or collect missing evidence
 before treating other failures as product defects.
 
 ## Write a scenario
