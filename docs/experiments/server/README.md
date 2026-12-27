@@ -46,8 +46,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-27 | Latency | Return only placements needing heartbeat recovery | Declined | At 200 seats PostgreSQL gained at most 0.070 ms while SQLite slowed. At 10 seats both backends slowed, and the baseline median stayed below 2.4 ms. | [Record](../server/heartbeat-recovery-rows.md) |
 | 2026-12-27 | I/O | Measure the heartbeat recovery cutoff and concurrent Message input | Declined | The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes. | [Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff) |
+| 2026-12-27 | Latency | Return only placements needing heartbeat recovery | Declined | At 200 seats PostgreSQL gained at most 0.070 ms while SQLite slowed. At 10 seats both backends slowed, and the baseline median stayed below 2.4 ms. | [Record](../server/heartbeat-recovery-rows.md) |
 | 2026-12-24 | Latency | Separate reoffer discovery from other recovery offers | Declined | The cold read exceeded 20 ms, but the lead declined scheduling separation. Ordinary delivery uses another path, and the measured delay does not yet justify roughly 50 added lines of concurrency in recovery. | [Record](../server/current-recovery-contention.md#scheduling) |
 | 2026-12-24 | Latency | Index the current cancellation discovery query | Declined | At 65,000 Events PostgreSQL 19 discovery p95 improved from 4.700 to 0.226 ms, below the threshold that justifies adding migration policy and write overhead. | [Record](../server/current-recovery-contention.md#index) |
 | 2026-12-24 | Latency | Measure unpaused reoffer history on PostgreSQL 19 | Declined | The cold read exceeded 20 ms but the lead declined scheduling separation after the query-plan correction. Ordinary delivery uses another path. | [Record](../server/current-recovery-contention.md#unpaused-reoffer) |
@@ -124,8 +124,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
-- **Return only placements needing heartbeat recovery** — Repeat the matched recovery-decision measurement at an order of magnitude more seats or if measured heartbeat recovery exceeds 100 ms. ([Record](../server/heartbeat-recovery-rows.md))
 - **Measure the heartbeat recovery cutoff and concurrent Message input** — Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes. ([Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff))
+- **Return only placements needing heartbeat recovery** — Repeat the matched recovery-decision measurement at an order of magnitude more seats or if measured heartbeat recovery exceeds 100 ms. ([Record](../server/heartbeat-recovery-rows.md))
 - **Separate reoffer discovery from other recovery offers** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#scheduling))
 - **Index the current cancellation discovery query** — Reopen if the same cancellation discovery query exceeds 20 ms p95 on a representative Ledger. Recheck write overhead and rehearse an additive migration. ([Record](../server/current-recovery-contention.md#index))
 - **Start a local PostgreSQL cancellation-index cohort** — Use a complete local PostgreSQL 19 distribution and repeat the exact fixture if a macOS PostgreSQL result is needed. ([Record](../server/current-recovery-contention.md#stopped))

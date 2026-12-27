@@ -165,7 +165,7 @@ leave the foreground Worker off and check the service journal.
 
 In the command below, replace the example values with the saved ones.
 Quote each replacement as one shell argument, for example
-`'HOME=/home/O'\''Brien'` for `HOME=/home/O'Brien`.
+`'HOME=/saved/O'\''Brien'` for `HOME=/saved/O'Brien`.
 Include each entry from `plan.environment`. Omit the socket assignment or
 the `--config` option if the corresponding saved value is null.
 

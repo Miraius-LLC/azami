@@ -11919,10 +11919,10 @@ impl ::buffa::Message for ObservedPane {
                     ::buffa::encoding::WireType::Varint,
                 )?;
                 self.window_seatable = ::buffa::types::decode_bool(buf)?;
-                }
-                8u32 => {
-                    ::buffa::encoding::check_wire_type(
-                        tag,
+            }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
                     ::buffa::encoding::WireType::LengthDelimited,
                 )?;
                 ::buffa::types::merge_string(
@@ -53938,10 +53938,10 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::Varint,
                         )?;
                         view.window_seatable = ::buffa::types::decode_bool(&mut cur)?;
-                        }
-                        8u32 => {
-                            ::buffa::encoding::check_wire_type(
-                                tag,
+                    }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
                             ::buffa::encoding::WireType::LengthDelimited,
                         )?;
                         view.alternate_target_id = Some(

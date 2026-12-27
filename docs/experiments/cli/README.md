@@ -110,7 +110,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
-- **Keep eager clap command construction** — Reopen if a release probe of azami --json member show measures median eager construction at or above 1 ms. Require byte-for-byte English and Japanese help, diagnostics, and the command inventory before adopting defer. ([Record](../decisions/clap-command-construction.md))
+- **Keep eager clap command construction** — Reopen if a release probe of azami --json member show measures median eager construction at or above 1 ms. Require byte-for-byte English and Japanese help, diagnostics, and command inventory before adopting defer. ([Record](../decisions/clap-command-construction.md))
 - **Survey Message and Member latency after the command cutover** — Repeat the seated reads, restored PostgreSQL writes and owned delivery under the same or a recorded busier workload if any successful p95 reaches 100 ms. ([Record](../cli/message/message-and-member-latency-survey.md))
 - **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
 - **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))

@@ -1377,7 +1377,7 @@ impl Member {
             return Err(io::Error::other("text capture requires a substitute terminal").into());
         };
         let request = json!({"args": args, "json": false, "stdin": stdin, "language": language});
-        let output = exchange_with_peer(&mut window.cli, self.deadline, request, args).await?;
+        let output = exchange_with_peer(&mut window.cli, self.deadline.at(), request, args).await?;
         if output["status"] != 0 {
             return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
         }
