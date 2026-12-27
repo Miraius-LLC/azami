@@ -145,6 +145,20 @@ pub async fn first_task(
         }
         None => SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?,
     };
+    if explicit.is_some() && std::env::var_os("AZAMI_E2E_PLACEMENT_PROOF_TRAFFIC").is_some() {
+        let recipient = format!("id={}", seated.reviewer_id);
+        for index in 0..100 {
+            let body = format!("Placement proof delivery {index:03}.");
+            lead.sends_to(&recipient, &body).await?;
+            reviewer.conversation_shows_once(&body).await?;
+        }
+        reviewer.invoke(&["task", "list"], None).await?;
+        println!("Placement proof traffic: 100 delivered once to {target}");
+        reviewer.stop().await?;
+        verifier.stop().await?;
+        lead.stop().await?;
+        return Ok(());
+    }
     let without_listener = recipient.first_task_route.is_some()
         && std::env::var_os("AZAMI_E2E_FIRST_TASK_WITHOUT_LISTENER").is_some();
     let parked = without_listener

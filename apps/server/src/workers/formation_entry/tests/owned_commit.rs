@@ -54,7 +54,7 @@ async fn native_placement_read_does_not_reserve_proofs() {
     )
     .await;
     let version = azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
-    let read = |team: &str| {
+    let read = |version, team: &str| {
         transport.prepare_formation_scope(
             &ctx,
             PrepareFormationEntryRequest {
@@ -74,10 +74,12 @@ async fn native_placement_read_does_not_reserve_proofs() {
         )
     };
     let team = "run:native-placement-lead";
-    let reply = read(team).await.unwrap();
-    assert_eq!(reply.body.version, version);
-    assert_eq!(reply.body.actors[0].member_id, "actor");
-    assert!(!reply.headers.contains_key(FORMATION_PREPARATION_HEADER));
+    for _ in 0..100 {
+        let reply = read(version, team).await.unwrap();
+        assert_eq!(reply.body.version, version);
+        assert_eq!(reply.body.actors[0].member_id, "actor");
+        assert!(!reply.headers.contains_key(FORMATION_PREPARATION_HEADER));
+    }
     assert!(
         transport
             .formation_preparations
@@ -86,7 +88,27 @@ async fn native_placement_read_does_not_reserve_proofs() {
             .proofs
             .is_empty()
     );
-    assert!(read("run:other-team").await.unwrap().body.actors.is_empty());
+    for _ in 0..100 {
+        let reply = read(1, team).await.unwrap();
+        assert!(reply.headers.contains_key(FORMATION_PREPARATION_HEADER));
+    }
+    assert_eq!(
+        transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .proofs
+            .len(),
+        100
+    );
+    assert!(
+        read(version, "run:other-team")
+            .await
+            .unwrap()
+            .body
+            .actors
+            .is_empty()
+    );
     observe(
         &transport,
         &ctx,
@@ -101,11 +123,11 @@ async fn native_placement_read_does_not_reserve_proofs() {
     )
     .await;
     assert_eq!(
-        read(team).await.unwrap_err().code,
+        read(version, team).await.unwrap_err().code,
         connectrpc::ErrorCode::Unavailable
     );
     observe(&transport, &ctx, snapshot(GENERATION, 3, vec![])).await;
-    assert!(read(team).await.unwrap().body.actors.is_empty());
+    assert!(read(version, team).await.unwrap().body.actors.is_empty());
 }
 
 #[tokio::test]

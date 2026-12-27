@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    io::{self, Read as _},
+    io::{self, BufRead as _, Read as _},
     os::unix::{fs::PermissionsExt as _, net::UnixListener, process::CommandExt as _},
     path::Path,
     process::{Child, Command, Stdio},
@@ -30,7 +30,7 @@ const FIXTURE_ORIGIN: &str = "https://localhost:1/";
 
 struct FixtureDirectory {
     directory: tempfile::TempDir,
-    _native_root: tempfile::TempDir,
+    native_root: tempfile::TempDir,
 }
 
 impl FixtureDirectory {
@@ -48,7 +48,7 @@ impl FixtureDirectory {
             .unwrap();
         Self {
             directory,
-            _native_root: native_root,
+            native_root,
         }
     }
 
@@ -318,6 +318,40 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     assert!(!output.contains("Diagnostic:"), "{output}");
 }
 
+#[test]
+fn interrupted_placement_pin_does_not_block_relaunch() {
+    let fixture = FixtureDirectory::new();
+    let launch = fixture
+        .native_root
+        .path()
+        .join(format!("azami-codex-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir(&launch).unwrap();
+    fs::set_permissions(&launch, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(fixture.path().join("same-launch"), launch.to_str().unwrap()).unwrap();
+    let mut writer = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "codex_fixture_process", "--nocapture"])
+        .env_clear()
+        .env("FIXTURE_MODE", "placement-writer")
+        .current_dir(&launch)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = io::BufReader::new(writer.stdout.take().unwrap()).lines();
+    assert!(output.any(|line| line.unwrap() == "Fixture placement staged"));
+    writer.kill().unwrap();
+    assert!(!writer.wait().unwrap().success());
+    assert!(launch.join("placement.tmp-interrupted").exists());
+    assert!(!launch.join("placement.json").exists());
+
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut launcher = start_fixture(fixture.path(), &terminal, "FIXTURE_STOP", "group", "en");
+    terminal.wait_output(&mut launcher, "Fixture launcher resumed");
+    terminal.send(b"x");
+    terminal.wait_output(&mut launcher, "Fixture launcher exited");
+    assert!(terminal.finish(launcher).status.success());
+    assert!(!launch.exists());
+}
+
 fn start_fixture(
     directory: &Path,
     terminal: &pairing_terminal::Terminal,
@@ -347,7 +381,11 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
         .args(["--exact", "codex_fixture_supervisor", "--nocapture"])
         .env_clear()
         .env("FIXTURE_TEST", &executable)
-        .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
+        .env(
+            "FIXTURE_AZAMI",
+            std::env::var_os("AZAMI_MANAGED_CODEX_FIXTURE_BINARY")
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_azami").into()),
+        )
         .env(mode, value)
         .env("FIXTURE_LANG", language)
         .env("HOME", directory)
@@ -481,6 +519,13 @@ async fn codex_fixture_supervisor() {
 #[test]
 fn codex_fixture_process() {
     match std::env::var("FIXTURE_MODE").as_deref() {
+        Ok("placement-writer") => {
+            fs::write("placement.tmp-interrupted", b"[\"member\",").unwrap();
+            println!("Fixture placement staged");
+            loop {
+                thread::park();
+            }
+        }
         Ok("app-server") => {
             let failure = std::env::var("FIXTURE_FAILURE").ok();
             let address = std::env::var("FIXTURE_ADDRESS").unwrap();
