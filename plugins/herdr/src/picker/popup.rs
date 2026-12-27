@@ -954,10 +954,7 @@ impl<B: Backend> Popup<B> {
                 .vacancy()
                 .filter(|binding| binding.local.is_some() && !binding.session.is_empty())
             {
-                self.draft
-                    .placements
-                    .retain(|(target, _)| target != binding);
-                self.draft.coordinator = Some(binding.clone());
+                self.draft.select_coordinator(binding);
             } else {
                 self.message = pane
                     .state
@@ -1508,6 +1505,45 @@ fn sort_teams(rows: &mut [TeamRow], own: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn picker_pane(window: &str, session: &str) -> Pane {
+        Pane {
+            node: "node".into(),
+            id: "pane".into(),
+            label: "Editor".into(),
+            state: PaneState::Ready,
+            binding: Some(Binding {
+                node: "node".into(),
+                pane: "pane".into(),
+                session: session.into(),
+                revision: session.to_owned() + "-review",
+                local: Some(panes::LocalWindow {
+                    source: "pane".into(),
+                    window: window.into(),
+                }),
+            }),
+            activity: Activity::Unknown,
+            agent: None,
+            group: None,
+            place: Place::Nearby,
+            source: false,
+        }
+    }
+
+    #[test]
+    fn promoting_a_conversation_started_on_a_selected_window_clears_the_member_choice() {
+        let mut draft = Draft::default();
+        draft.cycle(&[picker_pane("original", "")], 1);
+        let current = picker_pane("original", "conversation");
+        assert!(!draft.reconcile(std::slice::from_ref(&current)));
+        let binding = current.vacancy().unwrap();
+        assert_eq!(draft.choice(binding), Some(0));
+
+        draft.select_coordinator(binding);
+
+        assert_eq!(draft.coordinator.as_ref(), Some(binding));
+        assert!(draft.placements.is_empty(), "one window held two Roles");
+    }
 
     #[test]
     fn team_directory_keeps_first_page_and_pins_own_team() {

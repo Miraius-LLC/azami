@@ -50,6 +50,12 @@ impl<F: PartialEq> Draft<F> {
             .map(|(_, role)| *role)
     }
 
+    pub(super) fn select_coordinator(&mut self, binding: &Binding) {
+        self.placements
+            .retain(|(target, _)| !target.matches_selection(binding));
+        self.coordinator = Some(binding.clone());
+    }
+
     pub fn cycle(&mut self, panes: &[Pane], count: usize) {
         let Some(binding) = panes.get(self.focus).and_then(Pane::vacancy) else {
             return;
