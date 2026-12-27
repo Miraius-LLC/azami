@@ -29,11 +29,11 @@ impl WorkerTransport {
     ) -> Result<Option<T>, ConnectError> {
         let proof = |pane: &ProjectedPane| {
             let observed = &pane.observation;
-            let session = observed
-                .session
-                .as_ref()
-                .map(|session| session.session_id.as_str());
-            caller_seating_proof(&binding.session_id, session, observed.can_seat_or_deliver())
+            caller_seating_proof(
+                &binding.session_id,
+                observed.session_id(),
+                observed.can_seat_or_deliver(),
+            )
         };
         let unavailable =
             || crate::run_commands::ledger_error(LedgerError::MemberObservationUnavailable);
@@ -56,13 +56,10 @@ impl WorkerTransport {
                     _ => Err(unavailable()),
                 },
                 PaneView::Stale(pane) if proof(pane).is_err() => Err(member_binding_rejected()),
-                PaneView::Unavailable if projection.is_current() => {
-                    Err(if seating || route.is_some_and(reads_unseated_directory) {
-                        unavailable()
-                    } else {
-                        member_binding_rejected()
-                    })
+                PaneView::Unavailable if projection.is_current() && !owned && route.is_some() => {
+                    Err(unavailable())
                 }
+                PaneView::Unavailable if projection.is_current() => Err(member_binding_rejected()),
                 _ => Ok(None),
             })
             .transpose()?
@@ -99,11 +96,8 @@ impl WorkerTransport {
     ) -> Result<Option<CallerObservation>, ConnectError> {
         let observation =
             self.with_formation_caller(binding, Some(route), CallerObservation::new)?;
-        if observation.is_none()
-            && permits_observation_gap(route)
-            && self.connections.last_observation_conflicts(binding)
-        {
-            return Err(crate::workers::member_binding_rejected());
+        if observation.is_none() && permits_observation_gap(route) {
+            self.connections.check_last_caller_observation(binding)?;
         }
         Ok(observation)
     }
@@ -220,6 +214,9 @@ impl WorkerTransport {
                 .sent_message_seats(&binding, (origin, &digest), selected_team.as_ref())
                 .await
                 .map_err(crate::workers::team_messages::message_error)?;
+            if placements.is_empty() {
+                return Err(crate::workers::team_messages::source_required());
+            }
             let mut scope = scope;
             if let Some(name) = &team_name {
                 scope.team = Some(select_named_team(name, &mut placements, false)?);
@@ -330,7 +327,9 @@ impl WorkerTransport {
             infer_task: scope.infers_task(),
         };
         if let Some(message) = request.message_write.into_option() {
-            use crate::workers::team_messages::{message_destination, message_error};
+            use crate::workers::team_messages::{
+                message_destination, message_error, source_required,
+            };
             use azami_storage::messages::MessageEntryIntent;
 
             let body = message
@@ -349,18 +348,21 @@ impl WorkerTransport {
             return self
                 .storage
                 .prepare_entry_message(
-                    query,
+                    MemberEntryQuery {
+                        team_name: None,
+                        ..query
+                    },
                     (origin, &digest),
                     intent,
                     body,
                     |mut placements| {
-                        if let Some(name) = &team_name {
+                        if let Some(name) = &team_name
+                            && !placements.is_empty()
+                        {
                             select_named_team(name, &mut placements, false)?;
                         }
                         let [placement] = placements.as_slice() else {
-                            return Err(ConnectError::permission_denied(
-                                "message_source_seat_required",
-                            ));
+                            return Err(source_required());
                         };
                         observe(scope.route)?;
                         Ok((placement.clone(), ()))
@@ -579,7 +581,8 @@ impl WorkerTransport {
         let mut result = match replay {
             Some(command) => reconcile(scope, &command).await,
             None => {
-                let distinguish_unseated = native_placement || reads_unseated_directory(scope.route);
+                let distinguish_unseated =
+                    native_placement || reads_unseated_directory(scope.route) || team_name.is_some();
                 let has_directory_owner = AtomicBool::new(false);
                 let fresh = self.storage
                     .with_member_entry_task_targets(

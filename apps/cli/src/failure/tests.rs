@@ -1638,3 +1638,18 @@ fn seating_window_occupied_guides_moving_or_freeing_the_seat() {
         );
     }
 }
+
+#[test]
+fn write_refused_before_admission_preserves_the_observation_retry() {
+    let failure = Failure::RunWrite {
+        error: ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(Some(
+            azami_client::MemberObservationStage::ServerExecute,
+        ))),
+        subcommand: "member-rebind",
+        command_id: Some("original-command".into()),
+        inspect_command: None,
+    };
+    let report = failure.report();
+    assert_eq!(report.exit_code, 8);
+    assert!(report.retry_safe);
+}

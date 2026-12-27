@@ -87,7 +87,7 @@ impl PaneObservation {
         self.window_id.is_none() && !self.is_independent_launch()
     }
 
-    fn session_id(&self) -> Option<&str> {
+    pub(crate) fn session_id(&self) -> Option<&str> {
         self.session
             .as_ref()
             .map(|session| session.session_id.as_str())

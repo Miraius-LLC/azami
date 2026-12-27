@@ -496,7 +496,12 @@ impl Failure {
                 ..
             } => (
                 error.code(),
-                false,
+                matches!(
+                    stage,
+                    MemberBindingFailure::ObservationUnavailable(Some(
+                        azami_client::MemberObservationStage::ServerExecute,
+                    ))
+                ),
                 member_binding_guidance(*stage).2,
                 error.exit_code(),
             ),

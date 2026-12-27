@@ -957,9 +957,9 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
     };
 
     Fixture::sqlite(async |fixture| {
-        fixture.seed("a", "owner").await;
+        fixture.seed_node_team("a").await;
         fixture.observe(1, "a").await;
-        let prepare = async |route: Route, named: bool| {
+        let prepare = async |route: Route, name: Option<&str>, session: &str| {
             let message = [1; 32];
             fixture
                 .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
@@ -967,10 +967,10 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
                     encode_proto(&PrepareFormationEntryRequest {
                         version: 1,
                         route: i32::from(route as u8).into(),
-                        team_id: if named { String::new() } else { "a".into() },
-                        team_name: named.then(|| "team".into()),
+                        team_id: if name.is_some() { String::new() } else { "a".into() },
+                        team_name: name.map(str::to_owned),
                         pane_id: "a".into(),
-                        session_id: "a".into(),
+                        session_id: session.into(),
                         target_ids: if route == Route::TaskCreate {
                             vec!["leader".into()]
                         } else {
@@ -1014,7 +1014,7 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
         ];
         let mut proofs = Vec::new();
         for route in routes {
-            let response = prepare(route, false).await;
+            let response = prepare(route, None, "a").await;
                     if let Some(command) = match route {
                 Route::MemberShow => Some(Command::Show(Box::new(ReadRunStatusRequest { run_id: "a".into(), ..Default::default() }))),
                 Route::TaskList => Some(Command::ListTasks(Box::new(ReadInboxRequest { run_id: "a".into(), ..Default::default() }))),
@@ -1037,14 +1037,14 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
                 ReportObservationsRequest {
                     connection_generation: "generation".into(),
                     sequence: 2,
-                    report: Some(ObservationSnapshot::default().into()),
+                    report: Some(report_observations_request::Report::PaneRemovedId("a".into())),
                     ..Default::default()
                 },
             )
             .unwrap();
         let mut refusals = Vec::new();
         for route in routes {
-            let response = prepare(route, false).await;
+            let response = prepare(route, None, "a").await;
             assert!(
                 !response
                     .headers()
@@ -1058,6 +1058,10 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
                     .unwrap()
                     .to_owned(),
             ));
+        }
+        for route in [Route::MessageWrite, Route::MessageSent] {
+            let response = prepare(route, Some("a"), "a").await;
+            assert_eq!(response.status().as_u16(), 503, "{route:?}");
         }
         let mut execute_refusals = Vec::new();
         for (route, proof, command) in proofs {
@@ -1079,20 +1083,27 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
         fixture.observe(3, "a").await;
         for route in routes {
             assert_eq!(
-                prepare(route, false).await.status().as_u16(),
+                prepare(route, None, "a").await.status().as_u16(),
                 200,
                 "{route:?}"
             );
         }
-        let response = prepare(Route::MemberShow, true).await;
+        let response = prepare(Route::MemberShow, Some("missing"), "a").await;
         assert_eq!(response.status().as_u16(), 400);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&response.text().await.unwrap()).unwrap()["message"],
             "team_name_not_found"
         );
+        for route in [Route::MessageWrite, Route::MessageSent] {
+            assert_eq!(prepare(route, Some("a"), "a").await.status().as_u16(), 200);
+            let response = prepare(route, Some("missing"), "a").await;
+            assert_eq!(response.status().as_u16(), 400);
+            let body: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(body["message"], "team_name_not_found", "{route:?}");
+        }
         fixture.observe(4, "other").await;
         for route in routes {
-            let response = prepare(route, false).await;
+            let response = prepare(route, None, "a").await;
             assert_eq!(response.status().as_u16(), 403, "{route:?}");
             assert!(
                 !response
@@ -1100,6 +1111,23 @@ async fn seated_formation_entries_distinguish_unpublished_and_conflicting_caller
                     .contains_key(FORMATION_PREPARATION_HEADER)
             );
         }
+        for route in [Route::TaskList, Route::TaskCreate] {
+            let response = prepare(route, Some("a"), "other").await;
+            assert_eq!(response.status().as_u16(), 400, "{route:?}");
+            let body: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(body["message"], "member_pane_unseated", "{route:?}");
+        }
+        let mut unseated = Vec::new();
+        for route in [Route::MessageWrite, Route::MessageSent] {
+            let response = prepare(route, Some("a"), "other").await;
+            let status = response.status().as_u16();
+            let body: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            unseated.push((route, status, body["message"].as_str().unwrap().to_owned()));
+        }
+        assert_eq!(
+            unseated,
+            [Route::MessageWrite, Route::MessageSent].map(|route| (route, 403, "message_source_seat_required".to_owned()))
+        );
     })
     .await;
 }
@@ -1222,7 +1250,7 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
         (
             "absent pane",
             |c| snapshot(c, "generation", 2, None, None),
-            403,
+            503,
         ),
     ];
     for (label, update, status) in cases {
@@ -1261,7 +1289,7 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 .unwrap() = Some(update);
             let ready = prepare("a").await;
             assert_eq!(ready.status().as_u16(), status, "{label}");
-            if status == 403 {
+            if status != 200 {
                 assert!(
                     !ready.headers().contains_key(FORMATION_PREPARATION_HEADER),
                     "{label}"
@@ -1269,7 +1297,12 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 let refusal: serde_json::Value =
                     serde_json::from_str(&ready.text().await.unwrap()).unwrap();
                 assert_eq!(
-                    refusal["message"], "Member binding is no longer current",
+                    refusal["message"],
+                    if status == 503 {
+                        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE
+                    } else {
+                        "Member binding is no longer current"
+                    },
                     "{label}"
                 );
                 assert_eq!(

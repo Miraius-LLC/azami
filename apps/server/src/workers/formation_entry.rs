@@ -924,7 +924,7 @@ fn read_scope<'a>(
 
 impl WorkerTransport {
     pub(super) fn confirm_entry_live(&self, pending: &PreparedEntry) -> Result<(), LedgerError> {
-        if !pending.is_owned() && permits_observation_gap(pending.request.route) {
+        if !pending.is_owned() {
             return self.confirm_recoverable_observation(pending);
         }
         let observation = self.caller_observation(&pending.binding).ok().flatten();
@@ -949,6 +949,9 @@ impl WorkerTransport {
             Ok(_) if permits_observation_gap(route) => Ok(()),
             Ok(Some(observation)) if pending.observation.as_ref() == Some(&observation) => Ok(()),
             Ok(_) => Err(LedgerError::MemberObservationUnavailable),
+            Err(error) if error.code == connectrpc::ErrorCode::Unavailable => {
+                Err(LedgerError::MemberObservationUnavailable)
+            }
             Err(_) => Err(LedgerError::SeatBindingChanged),
         }
     }
@@ -1142,6 +1145,7 @@ pub(super) fn entry_storage_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::CommitUnknown => unknown_command_outcome(),
         LedgerError::SeatBindingChanged => super::member_binding_rejected(),
+        LedgerError::MemberObservationUnavailable => prepared_observation_error(error),
         LedgerError::WorkerCredentialRejected => {
             ConnectError::unauthenticated("Worker credential rejected")
         }

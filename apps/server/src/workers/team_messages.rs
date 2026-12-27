@@ -461,7 +461,7 @@ fn invalid_input() -> ConnectError {
     ConnectError::invalid_argument("message_invalid_input")
 }
 
-fn source_required() -> ConnectError {
+pub(super) fn source_required() -> ConnectError {
     ConnectError::permission_denied("message_source_seat_required")
 }
 

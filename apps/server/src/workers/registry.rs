@@ -1333,15 +1333,22 @@ impl WorkerConnections {
             })
     }
 
-    pub(super) fn last_observation_conflicts(&self, binding: &SeatBinding) -> bool {
-        self.nodes().get(&binding.node_id).is_some_and(|node| {
+    pub(super) fn check_last_caller_observation(
+        &self,
+        binding: &SeatBinding,
+    ) -> Result<(), ConnectError> {
+        self.nodes().get(&binding.node_id).map_or(Ok(()), |node| {
             match node.projection.pane(&binding.pane_id) {
-                PaneView::Current(pane) | PaneView::Stale(pane) => pane
-                    .observation
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.session_id != binding.session_id),
-                PaneView::Unavailable => node.projection.is_current(),
+                PaneView::Current(pane) | PaneView::Stale(pane) => super::caller_seating_proof(
+                    &binding.session_id,
+                    pane.observation.session_id(),
+                    false,
+                )
+                .map(|_| ()),
+                PaneView::Unavailable if node.projection.is_current() => Err(
+                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE),
+                ),
+                PaneView::Unavailable => Ok(()),
             }
         })
     }
