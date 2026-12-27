@@ -11929,6 +11929,13 @@ pub struct ObservedSession {
     ///
     /// Field 7: `window_rebind_verified`
     pub window_rebind_verified: bool,
+    /// The exact predecessor whose process the Worker confirmed had ended.
+    ///
+    /// Field 8: `ended_predecessor`
+    pub ended_predecessor: ::buffa::MessageField<
+        ContinuationBinding,
+        ::buffa::Inline<ContinuationBinding>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11942,6 +11949,7 @@ impl ::core::fmt::Debug for ObservedSession {
             .field("foreground_launch", &self.foreground_launch)
             .field("owned_launch", &self.owned_launch)
             .field("window_rebind_verified", &self.window_rebind_verified)
+            .field("ended_predecessor", &self.ended_predecessor)
             .finish()
     }
 }
@@ -12030,6 +12038,14 @@ impl ::buffa::Message for ObservedSession {
         if self.window_rebind_verified {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if self.ended_predecessor.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.ended_predecessor.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12065,6 +12081,14 @@ impl ::buffa::Message for ObservedSession {
         }
         if self.window_rebind_verified {
             ::buffa::types::put_bool_field(7u32, self.window_rebind_verified, buf);
+        }
+        if self.ended_predecessor.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                8u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.ended_predecessor.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12147,6 +12171,17 @@ impl ::buffa::Message for ObservedSession {
                 )?;
                 self.window_rebind_verified = ::buffa::types::decode_bool(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.ended_predecessor.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12162,6 +12197,7 @@ impl ::buffa::Message for ObservedSession {
         self.foreground_launch = ::core::option::Option::None;
         self.owned_launch = ::buffa::MessageField::none();
         self.window_rebind_verified = false;
+        self.ended_predecessor = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -54289,6 +54325,12 @@ pub mod __buffa {
             ///
             /// Field 7: `window_rebind_verified`
             pub window_rebind_verified: bool,
+            /// The exact predecessor whose process the Worker confirmed had ended.
+            ///
+            /// Field 8: `ended_predecessor`
+            pub ended_predecessor: ::buffa::MessageFieldView<
+                super::super::__buffa::view::ContinuationBindingView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedSessionView<'a> {
@@ -54400,6 +54442,31 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.ended_predecessor.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.ended_predecessor = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::ContinuationBindingView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -54444,6 +54511,15 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     window_rebind_verified: self.window_rebind_verified,
+                    ended_predecessor: match self.ended_predecessor.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::ContinuationBinding,
+                                ::buffa::Inline<super::super::ContinuationBinding>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -54487,6 +54563,14 @@ pub mod __buffa {
                 if self.window_rebind_verified {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if self.ended_predecessor.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.ended_predecessor.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -54527,6 +54611,14 @@ pub mod __buffa {
                         self.window_rebind_verified,
                         buf,
                     );
+                }
+                if self.ended_predecessor.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        8u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.ended_predecessor.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -54676,6 +54768,17 @@ pub mod __buffa {
             #[must_use]
             pub fn window_rebind_verified(&self) -> bool {
                 self.0.reborrow().window_rebind_verified
+            }
+            /// The exact predecessor whose process the Worker confirmed had ended.
+            ///
+            /// Field 8: `ended_predecessor`
+            #[must_use]
+            pub fn ended_predecessor(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::ContinuationBindingView<'_>,
+            > {
+                &self.0.reborrow().ended_predecessor
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedSessionView<'static>>>

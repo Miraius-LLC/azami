@@ -2373,6 +2373,10 @@ fn projectable_pane(
             return Err(invalid());
         }
         projection.session = Some(SessionObservation {
+            ended_predecessor: session
+                .ended_predecessor
+                .into_option()
+                .map(|old| Box::new((old.pane_id, old.session_id))),
             window_rebind_verified: session.window_rebind_verified,
             session_id: session.session_id,
             agent_runtime_id: session.agent_runtime_id,
@@ -2962,6 +2966,7 @@ mod tests {
         };
         let session = |continuity_only| {
             Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 session_id: binding.session_id.clone(),
                 agent_runtime_id: None,
@@ -3079,6 +3084,7 @@ mod tests {
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 continuity_only: false,
                 session_id: binding.session_id.clone(),
@@ -3146,6 +3152,7 @@ mod tests {
                         workspace_id: None,
                         label: None,
                         session: Some(SessionObservation {
+                            ended_predecessor: None,
                             window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -3247,6 +3254,7 @@ mod tests {
                         label: None,
                         owned_launch: None,
                         session: Some(SessionObservation {
+                            ended_predecessor: None,
                             window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -3414,6 +3422,7 @@ mod tests {
                     label: None,
                     owned_launch: None,
                     session: Some(SessionObservation {
+                        ended_predecessor: None,
                         window_rebind_verified: false,
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
@@ -3499,6 +3508,7 @@ mod tests {
                     workspace_id: None,
                     label: None,
                     session: Some(SessionObservation {
+                        ended_predecessor: None,
                         window_rebind_verified: false,
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
@@ -4166,6 +4176,7 @@ mod member_status_tests {
                     label: Some("Review".into()),
                     owned_launch: None,
                     session: Some(SessionObservation {
+                        ended_predecessor: None,
                         window_rebind_verified: false,
                         continuity_only: false,
                         session_id: "session".into(),

@@ -19,6 +19,9 @@ another Member discards continuity the coordinator needs.
   whose input was not resent.
 - Reuse an existing verified Worker route for Claude Code or Codex. This
   proposal covers seating after an agent has already started.
+- Let an ordinary-terminal Claude Code conversation keep its seat when it
+  reopens in a different window and the same Worker verifies the old process
+  ended.
 
 ## Capabilities
 

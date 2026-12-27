@@ -158,6 +158,8 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     window_seating_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
+    window_follow_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
@@ -208,6 +210,8 @@ impl WorkerTransport {
             codex_heartbeat_reads: Default::default(),
             #[cfg(test)]
             window_seating_reads: Default::default(),
+            #[cfg(test)]
+            window_follow_reads: Default::default(),
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),
@@ -1364,7 +1368,9 @@ impl WorkerService for WorkerTransport {
                     .await;
                     if let Some(session) = &window.session
                         && previous.is_none_or(|prior| {
-                            prior.session != window.session || prior.window_id != window.window_id
+                            prior.session != window.session
+                                || prior.window_id != window.window_id
+                                || prior.follow != window.follow
                         })
                     {
                         self.rebind_observed_window(

@@ -555,6 +555,7 @@ impl Windows {
                                     chosen.observation.session.filter(|_| saved.matches(owner));
                                 if let Some(session) = &mut chosen.observation.session {
                                     session.id = SessionId(saved.binding.clone());
+                                    session.ended_predecessor = None;
                                 }
                                 chosen.alias = Some(saved);
                             }
@@ -715,6 +716,7 @@ impl Windows {
                     (&mut local.observation.session, fallback_binding)
                 {
                     session.id = SessionId(binding);
+                    session.ended_predecessor = None;
                     choices
                         .fallback
                         .insert(canonical.target.clone(), target.clone());
@@ -933,6 +935,7 @@ mod tests {
             workspace_id: None,
             label: None,
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 id: SessionId(format!("session-{pid}")),
                 agent_label: Some("claude-code".into()),

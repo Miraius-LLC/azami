@@ -744,6 +744,15 @@ fn observed_pane(
             activity: session.activity.clone(),
             continuity_only,
             foreground_launch: launch.and_then(foreground_launch),
+            ended_predecessor: session
+                .ended_predecessor
+                .as_deref()
+                .map(|(pane_id, session_id)| azami_client::ContinuationBinding {
+                    pane_id: pane_id.clone(),
+                    session_id: session_id.clone(),
+                    ..Default::default()
+                })
+                .into(),
             ..ObservedSession::default()
         })
         .into();
@@ -791,6 +800,7 @@ mod tests {
             workspace_id: None,
             label: Some("window".into()),
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 id: SessionId(format!("session-{id}")),
                 agent_label: Some(agent.into()),

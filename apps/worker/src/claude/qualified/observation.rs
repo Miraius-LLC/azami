@@ -308,6 +308,7 @@ impl PendingClaudeProbe {
             return None;
         }
         pane.session = Some(SessionObservation {
+            ended_predecessor: None,
             window_rebind_verified: false,
             id: binding,
             agent_label: session.agent_label.clone(),
@@ -550,6 +551,7 @@ pub(super) async fn resolve_claude_pane(
                 continuity_only: observed.continuity_only,
             });
             Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 id: observed.identity.binding,
                 agent_label: Some(observed.identity.agent_label),
@@ -643,6 +645,7 @@ mod tests {
             workspace_id: None,
             window_id: None,
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 id: claude_identity(super::super::TEST_BINDING, &target, session.into()).binding,
                 agent_label: Some("claude-code".into()),
                 activity: None,
@@ -733,6 +736,7 @@ mod tests {
             target: target.clone(),
             label: None,
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 id: identity.binding,
                 agent_label: Some("claude-code".into()),
@@ -811,6 +815,7 @@ mod tests {
                         target: TargetId(name),
                         label: None,
                         session: Some(SessionObservation {
+                            ended_predecessor: None,
                             window_rebind_verified: false,
                             id: SessionId("A".into()),
                             agent_label: Some("claude-code".into()),
@@ -1089,6 +1094,7 @@ mod tests {
             let mut refreshed = raw.clone();
             refreshed.get_mut("pane-8").unwrap().session =
                 replacement.map(|id| SessionObservation {
+                    ended_predecessor: None,
                     window_rebind_verified: false,
                     id,
                     agent_label: Some("claude-code".into()),

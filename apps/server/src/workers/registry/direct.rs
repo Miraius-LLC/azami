@@ -77,6 +77,7 @@ impl DirectOffer {
 
 #[derive(Eq, PartialEq)]
 pub(in crate::workers) struct DirectWindow {
+    pub(in crate::workers) follow: (bool, Option<(String, String)>),
     pub(in crate::workers) target_kind: azami_protocol::azami::v1::ObservedTargetKind,
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,
@@ -248,6 +249,14 @@ impl WorkerConnections {
                     (
                         observation.pane_id.clone(),
                         DirectWindow {
+                            follow: session
+                                .map(|seen| {
+                                    (
+                                        seen.window_rebind_verified,
+                                        seen.ended_predecessor.as_deref().cloned(),
+                                    )
+                                })
+                                .unwrap_or_default(),
                             target_kind: observation.target_kind,
                             window_id: observation.window_id.clone(),
                             session: session_id,

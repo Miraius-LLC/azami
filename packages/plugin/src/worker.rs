@@ -850,6 +850,7 @@ pub enum TargetKind {
 /// Host-reported session facts with canonical runtime IDs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
+    pub ended_predecessor: Option<Box<(String, String)>>,
     /// The foreground terminal had no stopped job that could still own its former seat.
     pub window_rebind_verified: bool,
     pub id: SessionId,

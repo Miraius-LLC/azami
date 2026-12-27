@@ -1660,6 +1660,7 @@ mod tests {
                         ),
                         label: None,
                         session: Some(SessionObservation {
+                            ended_predecessor: None,
                             id: SessionId(id.into()),
                             agent_label: Some("claude-code".into()),
                             activity: None,

@@ -7128,6 +7128,7 @@ mod worker_connection {
                     window_id: None,
                     workspace_id: None,
                     session: Some(azami_plugin::SessionObservation {
+                        ended_predecessor: None,
                         window_rebind_verified: false,
                         id: Self::session(name),
                         agent_label: Some("claude-code".into()),

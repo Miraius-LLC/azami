@@ -215,6 +215,7 @@ mod discovery_tests {
             workspace_id: None,
             label: None,
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 id: SessionId(session.into()),
                 agent_label: None,

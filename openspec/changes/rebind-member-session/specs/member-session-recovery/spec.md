@@ -38,6 +38,24 @@ through commit and preserve the placement and Delivery history.
 - **WHEN** the conversation differs, the old window is still present, or the observation is no longer current
 - **THEN** the Server does not refresh the window
 
+### Requirement: Follow an ended Claude conversation to another ordinary terminal
+
+An enrolled Worker SHALL identify a replacement by the same verified Claude
+Code conversation and report the exact predecessor pane and binding only
+after confirming the old process generation ended. The Server SHALL verify
+that the destination still carries that evidence and the predecessor still
+holds the seat before moving the existing Member on the same Node.
+
+#### Scenario: The sole verified conversation returns in a different window
+
+- **WHEN** the same Worker verifies that the prior process ended and observes one verified replacement for the same conversation
+- **THEN** the seat follows the replacement and pending delivery is reconciled through the existing rebind
+
+#### Scenario: The Worker cannot select a proved successor
+
+- **WHEN** the Worker sees two windows for the conversation, has lost the predecessor because the Worker process was replaced, or observes a third binding after the intermediate binding ended without taking the seat
+- **THEN** the seat stays at its recorded binding until an eligible recovery is performed
+
 ### Requirement: Explicitly confirm one replacement placement
 
 An authenticated coordinator of an active Team SHALL confirm an exact

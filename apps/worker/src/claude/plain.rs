@@ -41,6 +41,7 @@ pub(super) struct PlainClaude {
     home: Option<PathBuf>,
     pub(super) codex_root: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
+    history: Arc<Mutex<HashMap<String, Follow>>>,
     changed: Arc<Notify>,
 }
 
@@ -68,6 +69,7 @@ impl Route {
                 format!("Claude Code ({})", self.pid)
             }),
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: self.claude.is_some(),
                 id: self.identity.binding.clone(),
                 agent_label: Some(self.identity.agent_label.clone()),
@@ -346,8 +348,15 @@ impl PlainClaude {
     async fn verified_routes(
         &self,
         previous: &HashMap<TargetId, Route>,
-    ) -> Result<HashMap<TargetId, Route>, HostUnavailable> {
+    ) -> Result<(HashMap<TargetId, Route>, HashSet<String>), HostUnavailable> {
         let candidates = self.routes().await?;
+        let mut seen = HashSet::new();
+        let duplicates = candidates
+            .values()
+            .filter(|route| route.claude.is_some())
+            .filter(|route| !seen.insert(&route.identity.id))
+            .map(|route| route.identity.id.clone())
+            .collect();
         let mut verified = HashMap::with_capacity(candidates.len());
         for (target, mut route) in candidates {
             if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
@@ -360,7 +369,7 @@ impl PlainClaude {
             .lock()
             .expect("Claude routes")
             .clone_from(&verified);
-        Ok(verified)
+        Ok((verified, duplicates))
     }
 
     fn owned_panes(&self) -> HashMap<TargetId, azami_plugin::worker::OwnedLaunch> {
@@ -382,9 +391,10 @@ impl PlainClaude {
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         Box::pin(async move {
             self.recover_configs().await?;
-            let routes = self.verified_routes(&HashMap::new()).await?;
+            let (routes, duplicates) = self.verified_routes(&HashMap::new()).await?;
             let owned = self.owned_panes();
-            let panes = observed_panes(&routes, &owned).into_values().collect();
+            let mut panes = observed_panes(&routes, &owned);
+            follow(&mut self.history.lock().unwrap(), &duplicates, &mut panes);
             #[cfg(target_os = "linux")]
             let hangups = routes
                 .iter()
@@ -393,12 +403,15 @@ impl PlainClaude {
                 })
                 .collect();
             Ok(ObservationSubscription {
-                initial: ObservationSnapshot { panes },
+                initial: ObservationSnapshot {
+                    panes: panes.values().cloned().collect(),
+                },
                 updates: Box::new(Updates {
                     host: self.clone(),
                     #[cfg(target_os = "linux")]
                     hangups,
                     routes,
+                    panes,
                     owned,
                     changed: self.owned.get().cloned(),
                     pending: VecDeque::new(),
@@ -522,6 +535,7 @@ fn observed_panes(
                 workspace_id: None,
                 label: Some(format!("Codex ({})", &reference[..8])),
                 session: Some(SessionObservation {
+                    ended_predecessor: None,
                     id: SessionId(azami_client::OwnedSessionProvider::Codex.session_id(&reference)),
                     agent_label: Some("codex".into()),
                     activity: None,
@@ -533,11 +547,63 @@ fn observed_panes(
     panes
 }
 
+struct Follow {
+    binding: (String, String),
+    ended: Option<Box<(String, String)>>,
+}
+
+fn follow(
+    history: &mut HashMap<String, Follow>,
+    duplicates: &HashSet<String>,
+    panes: &mut HashMap<TargetId, PaneObservation>,
+) {
+    use super::qualified::{LaunchState, launch_state};
+    let Some(uid) = worker_effective_uid() else {
+        return;
+    };
+    for (target, pane) in panes {
+        let Some(session) = pane
+            .session
+            .as_mut()
+            .filter(|seen| seen.window_rebind_verified)
+        else {
+            continue;
+        };
+        let Some(current) = PlainClaudeSession::parse(&session.id.0) else {
+            continue;
+        };
+        if duplicates.contains(current.conversation) {
+            continue;
+        }
+        if history.len() == 512 && !history.contains_key(current.conversation) {
+            history.clear();
+        }
+        let entry = history
+            .entry(current.conversation.to_owned())
+            .or_insert_with(|| Follow {
+                binding: (target.0.clone(), session.id.0.clone()),
+                ended: None,
+            });
+        if entry.binding.1 != session.id.0 {
+            let old =
+                PlainClaudeSession::parse(&entry.binding.1).expect("stored plain Claude binding");
+            if launch_state((old.pid.get(), old.start), uid) != LaunchState::Ended {
+                continue;
+            }
+            let old_binding =
+                std::mem::replace(&mut entry.binding, (target.0.clone(), session.id.0.clone()));
+            entry.ended = (old_binding.0 != target.0).then(|| Box::new(old_binding));
+        }
+        session.ended_predecessor.clone_from(&entry.ended);
+    }
+}
+
 struct Updates {
     host: PlainClaude,
     #[cfg(target_os = "linux")]
     hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
+    panes: HashMap<TargetId, PaneObservation>,
     owned: HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
     changed: Option<
         tokio::sync::watch::Receiver<
@@ -583,7 +649,7 @@ impl ObservationUpdates for Updates {
                     } => if change.is_err() { self.changed = None; },
                     () = tokio::time::sleep(Duration::from_millis(500)) => {}
                 }
-                let next = self
+                let (next, duplicates) = self
                     .host
                     .verified_routes(&self.routes)
                     .await
@@ -609,22 +675,28 @@ impl ObservationUpdates for Updates {
                     }
                 }
                 let owned = self.host.owned_panes();
-                let previous = observed_panes(&self.routes, &self.owned);
-                let current = observed_panes(&next, &owned);
+                let mut current = observed_panes(&next, &owned);
+                follow(
+                    &mut self.host.history.lock().unwrap(),
+                    &duplicates,
+                    &mut current,
+                );
+                let previous = std::mem::replace(&mut self.panes, current);
                 self.pending.extend(
                     previous
                         .keys()
-                        .filter(|id| !current.contains_key(*id))
+                        .filter(|id| !self.panes.contains_key(*id))
                         .cloned()
                         .map(ObservationChange::PaneRemoved),
                 );
                 self.pending.extend(
-                    current
-                        .into_iter()
+                    self.panes
+                        .iter()
                         .filter(|(id, pane)| {
-                            previous.get(id) != Some(pane) || self.owned.get(id) != owned.get(id)
+                            previous.get(*id) != Some(*pane)
+                                || self.owned.get(*id) != owned.get(*id)
                         })
-                        .map(|(_, pane)| ObservationChange::PaneUpdated(pane)),
+                        .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone())),
                 );
                 self.routes = next;
                 self.owned = owned;
@@ -733,7 +805,7 @@ mod tests {
             configs: Arc::new(Mutex::new(HashSet::from([directory.path().to_owned()]))),
             ..PlainClaude::default()
         };
-        let warm = host.verified_routes(&HashMap::new()).await.unwrap();
+        let (warm, _) = host.verified_routes(&HashMap::new()).await.unwrap();
         let target = warm
             .values()
             .find(|route| route.identity.id == "fixture-0")
@@ -747,7 +819,7 @@ mod tests {
             let started = Instant::now();
             let before = cpu();
             for _ in 0..PASSES {
-                assert_eq!(host.verified_routes(&warm).await.unwrap().len(), WINDOWS);
+                assert_eq!(host.verified_routes(&warm).await.unwrap().0.len(), WINDOWS);
             }
             scans.push((cpu() - before, started.elapsed().as_micros()));
         }
