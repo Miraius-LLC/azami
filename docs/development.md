@@ -87,6 +87,9 @@ command path.
 For remote runs, redirect stdout and stderr to a regular file on the machine
 running the check.
 
+Give each verification run a separate `CARGO_TARGET_DIR` because the standalone build can overwrite `target/debug/azami` while another run uses it.
+Put each target directory under your home directory because the enrollment test rejects configuration paths with world-writable ancestors.
+
 To opt in to compiler caching, run `mise run check:cached`. mise makes sccache
 available for this task, and the task calls `mise run check:shared` with the cache
 enabled. The standard setup and pre-push hook work without sccache.
