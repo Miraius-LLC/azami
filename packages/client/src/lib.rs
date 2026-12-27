@@ -2878,17 +2878,6 @@ impl Client {
     }
 
     fn classify_run_rpc_error(&self, error: ConnectError) -> ClientError {
-        if error.code == ErrorCode::PermissionDenied {
-            match error.message.as_deref() {
-                Some("Member binding is no longer current") => {
-                    return ClientError::MemberBinding(MemberBindingFailure::BindingChanged);
-                }
-                Some("formation_preparation_rejected") => {
-                    return ClientError::MemberCredentialRejected;
-                }
-                _ => {}
-            }
-        }
         if let Some(failure) = RunRejection::LEDGER_READ_FAILURES
             .iter()
             .find_map(|&(status, code, exit)| RunRejection::exact(&error, status, code, exit))

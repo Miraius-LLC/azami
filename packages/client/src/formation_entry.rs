@@ -1252,35 +1252,28 @@ mod tests {
     }
 
     #[test]
-    fn formation_seat_reasons_distinguish_binding_and_authority() {
+    fn ambiguous_formation_permission_denials_keep_exit_six() {
         let worker = Client::new(
             "http://127.0.0.1:1",
             500,
             Credential::Worker("fixture-worker".into()),
         )
         .unwrap();
-        for (reason, expected) in [
-            (
-                "Member binding is no longer current",
-                ClientError::MemberBinding(MemberBindingFailure::BindingChanged),
-            ),
-            (
-                "formation_preparation_rejected",
-                ClientError::MemberCredentialRejected,
-            ),
+        for reason in [
+            "Member binding is no longer current",
+            "formation_preparation_rejected",
         ] {
-            assert_eq!(
-                worker.classify_formation_read_error(
-                    ConnectError::permission_denied(reason),
-                    Some(MemberObservationStage::ServerPrepare)
-                ),
-                expected
+            let read = worker.classify_formation_read_error(
+                ConnectError::permission_denied(reason),
+                Some(MemberObservationStage::ServerPrepare),
             );
-            assert_eq!(
-                worker
-                    .classify_ledger_write_rpc_error(ConnectError::permission_denied(reason), true),
-                expected
-            );
+            let write = worker
+                .classify_ledger_write_rpc_error(ConnectError::permission_denied(reason), true);
+            for denied in [read, write] {
+                assert_eq!(denied.exit_code(), 6);
+                assert!(!denied.retry_safe());
+                assert!(!denied.explicitly_requires_team_actor());
+            }
         }
         let denied = worker.classify_formation_read_error(
             ConnectError::permission_denied("Formation read is not authorized"),
