@@ -859,6 +859,49 @@ pub struct EndedWindow {
     pub window_id: String,
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Previously verified window of a conversation on this Worker.
+pub struct WindowFollow(
+    EndedWindow,
+    (u32, std::num::NonZeroU64),
+    Option<Box<EndedWindow>>,
+);
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Advance one conversation only after the old foreground generation is known ended.
+pub fn follow_window<K: Eq + std::hash::Hash>(
+    history: &mut std::collections::HashMap<K, WindowFollow>,
+    key: K,
+    process: (u32, std::num::NonZeroU64),
+    binding: impl FnOnce() -> EndedWindow,
+    can_follow: bool,
+    uid: u32,
+) -> Option<Box<EndedWindow>> {
+    use crate::unix_process::{LaunchState, launch_state};
+    use std::collections::hash_map::Entry;
+    if history.len() >= 512 && !history.contains_key(&key) {
+        history.clear();
+    }
+    let WindowFollow(previous, previous_process, ended) = match history.entry(key) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            entry.insert(WindowFollow(binding(), process, None));
+            return None;
+        }
+    };
+    if *previous_process != process {
+        if !can_follow || launch_state(*previous_process, uid) != LaunchState::Ended {
+            return None;
+        }
+        let next = binding();
+        let different_pane = previous.pane_id != next.pane_id;
+        let old = std::mem::replace(previous, next);
+        *previous_process = process;
+        *ended = different_pane.then(|| Box::new(old));
+    }
+    ended.clone()
+}
+
 /// Host-reported session facts with canonical runtime IDs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {

@@ -11,6 +11,7 @@ use std::{
 use azami_plugin::{
     SessionId, TargetId,
     claude_process::{parent_process, process_arguments, process_stamp},
+    unix_process::ManagedForeground,
     worker::{NativeSessionIdentity, NativeSocket},
 };
 
@@ -114,16 +115,10 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
     file.write_all(&serde_json::to_vec(&launch)?)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Foreground {
-    pub process: (u32, NonZeroU64),
-    pub resume: Option<String>,
-}
-
 pub(super) struct Route {
     pub identity: NativeSessionIdentity,
     pub socket: NativeSocket,
-    pub foreground: Foreground,
+    pub foreground: ManagedForeground,
 }
 
 fn read(directory: &Path) -> Option<Route> {
@@ -171,18 +166,8 @@ fn read(directory: &Path) -> Option<Route> {
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        foreground: Foreground {
-            process: (launch.tui, launch.tui_start),
-            resume: resume_argument(&tui_args),
-        },
+        foreground: ManagedForeground::codex((launch.tui, launch.tui_start), &tui_args),
     })
-}
-
-pub(super) fn resume_argument(args: &[std::ffi::OsString]) -> Option<String> {
-    match args.get(3..)? {
-        [command, session, ..] if command == "resume" => Some(session.to_str()?.into()),
-        _ => None,
-    }
 }
 
 pub(super) async fn current_conversation(

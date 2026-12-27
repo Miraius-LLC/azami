@@ -9,9 +9,8 @@ use super::ConversationBinding;
 use crate::continuation::{ClaudeHookCaller, ClaudeTranscriptId, ForegroundClaudePrompt};
 #[cfg(target_os = "macos")]
 use azami_plugin::unix_process::macos_process_generation;
-use azami_plugin::unix_process::{
-    process_info, process_is_zombie, process_stamp, worker_effective_uid,
-};
+pub(crate) use azami_plugin::unix_process::{LaunchState, launch_state};
+use azami_plugin::unix_process::{process_info, process_stamp, worker_effective_uid};
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
     TargetId, WorkerHost,
@@ -981,32 +980,6 @@ fn transcript_records(
         }
     }
     Some(false)
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LaunchState {
-    Alive,
-    Ended,
-    Unknown,
-}
-
-pub(crate) fn launch_state((pid, start): (u32, std::num::NonZeroU64), uid: u32) -> LaunchState {
-    if let Some(process) = process_info(pid).filter(|process| process.uid == uid) {
-        return if process.generation == start && !process.exited {
-            LaunchState::Alive
-        } else {
-            LaunchState::Ended
-        };
-    }
-    let Some(signal_pid) = rustix::process::Pid::from_raw(i32::try_from(pid).ok().unwrap_or(0))
-    else {
-        return LaunchState::Unknown;
-    };
-    match rustix::process::test_kill_process(signal_pid) {
-        Err(rustix::io::Errno::SRCH) => LaunchState::Ended,
-        Ok(()) if process_is_zombie(pid, uid) => LaunchState::Ended,
-        _ => LaunchState::Unknown,
-    }
 }
 
 fn claude_config_from_environment<'a>(

@@ -13,9 +13,10 @@ use azami_formation::PlainClaudeSession;
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, SessionObservation, TargetId,
+    unix_process::ManagedForeground,
     worker::{
         ContinuityLost, EndedWindow, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
-        ObservationUpdates,
+        ObservationUpdates, WindowFollow, follow_window,
     },
 };
 use tokio::sync::Notify;
@@ -41,14 +42,14 @@ pub(super) struct PlainClaude {
     home: Option<PathBuf>,
     pub(super) codex_root: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
-    history: Arc<Mutex<HashMap<(&'static str, String), Follow>>>,
+    history: Arc<Mutex<HashMap<(&'static str, String), WindowFollow>>>,
     changed: Arc<Notify>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Route {
     claude: Option<(TerminalWindow, ProcessConversation)>,
-    managed: Option<super::native_codex::Foreground>,
+    managed: Option<ManagedForeground>,
     identity: NativeSessionIdentity,
     config: PathBuf,
     path: PathBuf,
@@ -572,19 +573,12 @@ fn observed_panes(
     panes
 }
 
-struct Follow {
-    binding: EndedWindow,
-    process: (u32, NonZeroU64),
-    ended: Option<Box<EndedWindow>>,
-}
-
 fn follow(
-    history: &mut HashMap<(&'static str, String), Follow>,
+    history: &mut HashMap<(&'static str, String), WindowFollow>,
     routes: &HashMap<TargetId, Route>,
     duplicates: &HashSet<String>,
     panes: &mut HashMap<TargetId, PaneObservation>,
 ) {
-    use super::qualified::{LaunchState, launch_state};
     let Some(uid) = worker_effective_uid() else {
         return;
     };
@@ -615,32 +609,21 @@ fn follow(
         if duplicates.contains(conversation) {
             continue;
         }
-        let key = (provider, conversation.to_owned());
-        if history.len() == 512 && !history.contains_key(&key) {
-            history.clear();
-        }
         let Some(window_id) = &pane.window_id else {
             continue;
         };
-        let binding = || EndedWindow {
-            pane_id: target.0.clone(),
-            session_id: session.id.0.clone(),
-            window_id: window_id.clone(),
-        };
-        let entry = history.entry(key).or_insert_with(|| Follow {
-            binding: binding(),
+        session.ended_predecessor = follow_window(
+            history,
+            (provider, conversation.to_owned()),
             process,
-            ended: None,
-        });
-        if entry.process != process || entry.binding.session_id != session.id.0 {
-            if !can_follow || launch_state(entry.process, uid) != LaunchState::Ended {
-                continue;
-            }
-            let old_binding = std::mem::replace(&mut entry.binding, binding());
-            entry.process = process;
-            entry.ended = (old_binding.pane_id != target.0).then(|| Box::new(old_binding));
-        }
-        session.ended_predecessor.clone_from(&entry.ended);
+            || EndedWindow {
+                pane_id: target.0.clone(),
+                session_id: session.id.0.clone(),
+                window_id: window_id.clone(),
+            },
+            can_follow,
+            uid,
+        );
         session.window_rebind_verified |= session.ended_predecessor.is_some();
     }
 }
