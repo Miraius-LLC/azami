@@ -175,7 +175,7 @@ pub(super) async fn current_conversation(
 ) -> Option<String> {
     let thread = tokio::time::timeout(
         std::time::Duration::from_millis(150),
-        crate::native_input::codex_loaded_conversation(socket),
+        crate::native_input::codex_loaded_conversation(socket, None, None),
     )
     .await
     .ok()??;

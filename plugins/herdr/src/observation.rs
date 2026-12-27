@@ -220,7 +220,7 @@ async fn subscribe(
         claude
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut dedicated_codex = BTreeMap::new();
+    let mut dedicated_codex = DedicatedSessions::default();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let continuity_only = verify_window_rebinds(
         WindowRead::live(&socket),
@@ -348,7 +348,7 @@ pub(crate) async fn observe_selection(
             deadline,
             codex_thread,
             foreground_session,
-            &mut BTreeMap::new(),
+            &mut DedicatedSessions::default(),
         )
         .await;
         panes.retain(|id, _| !continuity_only.contains(id));
@@ -380,7 +380,11 @@ async fn verify_window_rebinds(
     dedicated_codex: &mut DedicatedSessions,
 ) -> BTreeSet<String> {
     let mut continuity_only = claude.continuity_only();
-    dedicated_codex.retain(|id, _| current.contains_key(id));
+    let sessions = &mut dedicated_codex.sessions;
+    sessions.retain(|id, _| current.contains_key(id));
+    dedicated_codex.waits.retain(|id, (window, _, _)| {
+        current.get(id).and_then(|pane| pane.window_id.as_ref()) == Some(window)
+    });
     // Explicit selections are already fenced by a lifecycle subscription.
     let single_selection = !read.recheck && current.len() == 1;
     for (id, pane) in current {
@@ -398,7 +402,8 @@ async fn verify_window_rebinds(
         )
         .await
         {
-            dedicated_codex.remove(id);
+            dedicated_codex.waits.remove(id);
+            dedicated_codex.sessions.remove(id);
             if let Err(WindowProofFailure::Changed) = reconcile_window_session(
                 read,
                 pane,
@@ -443,7 +448,43 @@ struct DedicatedCodexSession {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-type DedicatedSessions = BTreeMap<String, DedicatedCodexSession>;
+#[derive(Default)]
+struct DedicatedSessions {
+    sessions: BTreeMap<String, DedicatedCodexSession>,
+    waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl DedicatedSessions {
+    fn needs_watch(&mut self, target: &str, process: SocketProcess) -> bool {
+        if self
+            .waits
+            .get(target)
+            .is_some_and(|(_, previous, _)| *previous == process)
+        {
+            return false;
+        }
+        self.waits.remove(target);
+        true
+    }
+
+    async fn ready(&mut self) {
+        use std::task::Poll;
+        std::future::poll_fn(|cx| {
+            let mut ready = false;
+            self.waits
+                .retain(|_, (_, _, wait)| match wait.as_mut().poll(cx) {
+                    Poll::Pending => true,
+                    Poll::Ready(verified) => {
+                        ready |= verified.is_some();
+                        false
+                    }
+                });
+            ready.then_some(()).map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
+    }
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn qualify_observed_dedicated_codex(
@@ -451,7 +492,7 @@ async fn qualify_observed_dedicated_codex(
     pane: &mut PaneObservation,
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
-    observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
+    mut observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
 ) -> bool {
     let (Some(probe), Some(window)) = (probe, pane.window_id.as_deref()) else {
         return false;
@@ -470,6 +511,8 @@ async fn qualify_observed_dedicated_codex(
     }
 
     let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
+    let mut readiness = None;
+    let mut watched_process = None;
     let mut awaiting_reply = None;
     let mut verified = None;
     if Instant::now() < deadline {
@@ -477,7 +520,11 @@ async fn qualify_observed_dedicated_codex(
             let endpoint = discover().await.ok()??;
             let process = (endpoint.process_id, endpoint.process_generation);
             awaiting_reply = Some(process);
-            let id = probe(&endpoint).await;
+            let watch = observations
+                .as_mut()
+                .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
+            watched_process = Some(process);
+            let id = probe(&endpoint, watch.then_some(&mut readiness)).await;
             awaiting_reply = None;
             let id = id?;
             (read.require_current(&pane.target, window).await.is_ok()
@@ -491,14 +538,21 @@ async fn qualify_observed_dedicated_codex(
 
     let reported = pane.session.take();
     let id = if let Some((sessions, continuity_only)) = observations {
-        update_dedicated_session(
-            sessions.entry(pane.target.0.clone()),
+        let id = update_dedicated_session(
+            sessions.sessions.entry(pane.target.0.clone()),
             window,
             reported.as_ref().map(|session| &session.id),
             verified,
             awaiting_reply,
             continuity_only,
-        )
+        );
+        if id.is_some() {
+            sessions.waits.remove(&pane.target.0);
+        } else if let (Some(process), Some(readiness)) = (watched_process, readiness) {
+            let wait = (window.to_owned(), process, readiness);
+            sessions.waits.insert(pane.target.0.clone(), wait);
+        }
+        id
     } else {
         verified.map(|(_, id)| id)
     };
@@ -891,9 +945,14 @@ impl ObservationUpdates for Updates {
                         }
                         self.refresh.notified().await;
                     };
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    let conversation_ready = self.dedicated_codex.ready();
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    let conversation_ready = std::future::pending::<()>();
                     let result = tokio::select! {
                         event = self.stream.event() => event,
                         () = native_changed => Ok(()),
+                        () = conversation_ready => Ok(()),
                         () = tokio::time::sleep_until(self.reconcile_at) => Ok(()),
                         () = owned_changed => continue,
                     };
@@ -3038,7 +3097,7 @@ mod tests {
         let qualified = qualify_dedicated_codex(
             &fixture.path().join("herdr.sock"),
             &mut pane,
-            Some(|_| Box::pin(std::future::pending())),
+            Some(|_, _| Box::pin(std::future::pending())),
             Instant::now(),
         )
         .await;
@@ -3341,7 +3400,7 @@ mod tests {
                     Instant::now() + Duration::from_secs(2),
                     None,
                     Some(probe),
-                    &mut BTreeMap::new(),
+                    &mut DedicatedSessions::default(),
                 )
                 .await;
                 let observed = panes.remove(&target.0).unwrap().session.unwrap();
@@ -3542,6 +3601,180 @@ mod tests {
             _ = listener.accept() => panic!("duplicate observation snapshot"),
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn codex_conversation_publication_waits_for_event_or_quiet_refresh() {
+        for with_event in [false, true] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (mut observation, mut host) =
+                observe_fixture(path, &listener, "new conversation").await;
+            let pane = &observation.initial.panes[0];
+            assert!(pane.session.is_none());
+            let target = pane.target.clone();
+            let start = Instant::now();
+            let (ready, published) = tokio::sync::oneshot::channel();
+            let provider = async {
+                ready.send(()).unwrap();
+                if with_event {
+                    send(
+                        &mut host,
+                        json!({"event":"pane_agent_detected","data":{"pane_id":"w1:p1"}}),
+                    )
+                    .await;
+                }
+                let (mut wire, request) = accept_snapshot(&listener).await;
+                let elapsed = start.elapsed();
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({
+                        "pane_id": "w1:p1",
+                        "label": "new conversation",
+                        "agent_session": {
+                            "kind": "id", "source": "herdr:codex",
+                            "agent": "codex", "value": "session"
+                        }
+                    })],
+                )
+                .await;
+                elapsed
+            };
+            let worker = async {
+                published.await.unwrap();
+                observation.updates.next().await.unwrap()
+            };
+            let (change, elapsed) = tokio::join!(worker, provider);
+            let ObservationChange::PaneUpdated(pane) = change else {
+                panic!("expected the first conversation on the same target");
+            };
+            assert_eq!(pane.target, target);
+            assert_eq!(
+                pane.session.unwrap().id,
+                session_binding("herdr:codex", "codex", "session")
+            );
+            println!(
+                "lifecycle_event={with_event} virtual_ms={}",
+                elapsed.as_millis()
+            );
+            if with_event {
+                assert!(elapsed < QUIET_RECONCILIATION_INTERVAL);
+            } else {
+                assert_eq!(elapsed, QUIET_RECONCILIATION_INTERVAL);
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn codex_wait_releases_the_previous_app_server_in_the_same_window() {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut sessions = DedicatedSessions::default();
+        let old = (1, NonZeroU64::MIN);
+        let new = (1, NonZeroU64::new(2).unwrap());
+        let (connection, mut old_peer) = tokio::net::UnixStream::pair().unwrap();
+        sessions.waits.insert(
+            "pane".into(),
+            (
+                "window".into(),
+                old,
+                Box::pin(async move {
+                    let mut connection = connection;
+                    let _ = connection.read_u8().await;
+                    None
+                }),
+            ),
+        );
+        assert!(!sessions.needs_watch("pane", old));
+        assert!(
+            sessions.needs_watch("pane", new),
+            "the old connection blocked the new watch"
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(1), old_peer.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        let (started, ready) = tokio::sync::oneshot::channel();
+        sessions.waits.insert(
+            "pane".into(),
+            ("window".into(), new, Box::pin(async { ready.await.ok() })),
+        );
+        started.send(()).unwrap();
+        timeout(Duration::from_secs(1), sessions.ready())
+            .await
+            .unwrap();
+        assert!(sessions.waits.is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn codex_readiness_uses_the_existing_observation_refresh() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let path = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(path.as_ref()).unwrap();
+        let (updates, _host) = timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                super::subscribe(path, Arc::default(), (None, None, None, None, None), None),
+                async {
+                    let host = accept_subscription(&listener).await;
+                    let (mut wire, request) = accept_snapshot(&listener).await;
+                    reply_snapshot(
+                        &mut wire,
+                        &request,
+                        vec![json!({"pane_id":"w1:p1", "label":"Codex"})],
+                    )
+                    .await;
+                    host
+                }
+            )
+        })
+        .await
+        .expect("initial observation");
+        let mut updates = updates.unwrap();
+        assert!(updates.current["w1:p1"].session.is_none());
+        let (started, ready) = tokio::sync::oneshot::channel();
+        updates.dedicated_codex.waits.insert(
+            "w1:p1".into(),
+            (
+                "window".into(),
+                (1, NonZeroU64::MIN),
+                Box::pin(async { ready.await.ok() }),
+            ),
+        );
+        let start = Instant::now();
+        let (change, requested) = timeout(Duration::from_secs(6), async {
+            tokio::join!(updates.next(), async {
+                started.send(()).unwrap();
+                let (mut wire, request) = accept_snapshot(&listener).await;
+                let requested = Instant::now();
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({"pane_id":"w1:p1", "label":"Codex", "agent_session":{
+                        "kind":"id", "source":"herdr:codex", "agent":"codex", "value":"session"
+                    }})],
+                )
+                .await;
+                requested
+            })
+        })
+        .await
+        .expect("observation refresh");
+        assert_eq!(requested, start);
+        let ObservationChange::PaneUpdated(pane) = change.unwrap() else {
+            panic!("expected the original pane");
+        };
+        assert_eq!(
+            pane.session.unwrap().id,
+            session_binding("herdr:codex", "codex", "session")
+        );
+        assert!(updates.dedicated_codex.waits.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

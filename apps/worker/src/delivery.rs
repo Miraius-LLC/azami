@@ -3213,7 +3213,7 @@ pub mod native_input {
     pub(crate) async fn codex_only_loaded(socket: &NativeSocket, thread: &str) -> bool {
         until(
             Instant::now() + Duration::from_millis(150),
-            loaded_codex_conversation(socket, Some(thread)),
+            codex_loaded_conversation(socket, Some(thread), None),
         )
         .await
         .flatten()
@@ -3221,33 +3221,70 @@ pub mod native_input {
             == Some(thread)
     }
 
-    /// Resolve the unique selectable conversation on an authenticated native listener.
+    /// A separate connection readiness hint for an observed dedicated Codex window.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn codex_loaded_conversation(socket: &NativeSocket) -> HostFuture<'_, Option<String>> {
-        Box::pin(loaded_codex_conversation(socket, None))
-    }
+    pub type CodexReadiness = Option<HostFuture<'static, Option<()>>>;
 
+    /// Verify the current conversation and retain an empty App Server connection on request.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn loaded_codex_conversation(
+    pub async fn codex_loaded_conversation(
         socket: &NativeSocket,
         expected: Option<&str>,
+        readiness: Option<&mut CodexReadiness>,
     ) -> Option<String> {
         let mut connection =
             CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
                 .await
                 .ok()?;
         connection.initialize().await?;
-        selectable_codex_conversation(&mut connection, expected).await
+        let mut signals = (false, false);
+        let conversation = selectable_codex_conversation(
+            &mut connection,
+            expected,
+            readiness.is_some().then_some(&mut signals),
+        )
+        .await;
+        if let Some(readiness) = readiness.filter(|_| signals.0) {
+            *readiness = Some(Box::pin(async move {
+                loop {
+                    if !std::mem::take(&mut signals.1) {
+                        connection
+                            .read_matching(usize::MAX, |frame| frame["method"] == "thread/started")
+                            .await
+                            .ok()?;
+                    }
+                    if selectable_codex_conversation(&mut connection, None, Some(&mut signals))
+                        .await
+                        .is_some()
+                    {
+                        return Some(());
+                    }
+                }
+            }));
+        }
+        conversation
     }
 
     async fn selectable_codex_conversation(
         connection: &mut CodexConnection,
         expected: Option<&str>,
+        mut signals: Option<&mut (bool, bool)>,
     ) -> Option<String> {
+        let mut reply = async |connection: &mut CodexConnection, id| {
+            connection
+                .read_matching(32, |frame| {
+                    if let Some((_, started)) = signals.as_deref_mut() {
+                        *started |= frame["method"] == "thread/started";
+                    }
+                    frame["id"].as_u64() == Some(id)
+                })
+                .await
+                .ok()
+        };
         connection
             .send(r#"{"id":20,"method":"thread/loaded/list","params":{"limit":4}}"#)
             .await?;
-        let response = connection.reply(20).await?;
+        let response = reply(connection, 20).await?;
         let result = response.get("result")?;
         if !result
             .get("nextCursor")
@@ -3256,6 +3293,12 @@ pub mod native_input {
             return None;
         }
         let ids = result.get("data")?.as_array()?;
+        if ids.is_empty() {
+            if let Some((empty, _)) = signals {
+                *empty = true;
+            }
+            return None;
+        }
         let mut conversation = None;
         for (offset, id) in ids.iter().enumerate() {
             let id = id.as_str().filter(|id| codex_thread_id(id))?;
@@ -3270,7 +3313,7 @@ pub mod native_input {
                         .to_string(),
                     )
                     .await?;
-                let reply = connection.reply(request_id).await?;
+                let reply = reply(connection, request_id).await?;
                 let thread = &reply["result"]["thread"];
                 if thread["id"].as_str() != Some(id) {
                     return None;
@@ -3459,12 +3502,21 @@ pub mod native_input {
         }
 
         async fn read_reply(&mut self, id: u64) -> std::io::Result<serde_json::Value> {
+            self.read_matching(32, |value| value["id"].as_u64() == Some(id))
+                .await
+        }
+
+        async fn read_matching(
+            &mut self,
+            limit: usize,
+            mut matches: impl FnMut(&serde_json::Value) -> bool,
+        ) -> std::io::Result<serde_json::Value> {
             use futures_util::StreamExt as _;
             use std::io::{Error, ErrorKind};
             use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
             use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 
-            for _ in 0..32 {
+            for _ in 0..limit {
                 let value: serde_json::Value = match self {
                     Self::Stdio(stdio) => {
                         let mut line = Vec::new();
@@ -3496,7 +3548,7 @@ pub mod native_input {
                         }
                     }
                 };
-                if value.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
+                if matches(&value) {
                     return Ok(value);
                 }
             }
@@ -3609,7 +3661,7 @@ pub mod native_input {
             endpoint.window.is_none()
                 || until(
                     request.deadline,
-                    selectable_codex_conversation(connection, None),
+                    selectable_codex_conversation(connection, None, None),
                 )
                 .await
                 .flatten()
@@ -7991,6 +8043,148 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             })
             .await
             .unwrap();
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn empty_codex_observation_waits_for_started_and_rechecks_the_thread() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::json;
+            use std::os::unix::fs::PermissionsExt as _;
+            use tokio_tungstenite::tungstenite::Message;
+
+            for (notification_first, loaded, during) in [
+                (true, true, None),
+                (false, true, None),
+                (false, false, None),
+                (false, true, Some("thread/loaded/list")),
+                (false, true, Some("thread/read")),
+            ] {
+                let directory = tempfile::tempdir_in("/tmp").unwrap();
+                std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let listener =
+                    tokio::net::UnixListener::bind(directory.path().join("app.sock")).unwrap();
+                let process_id = std::process::id();
+                let uid = nix::unistd::geteuid().as_raw();
+                let endpoint = NativeSocket {
+                    path: listener.local_addr().unwrap().as_pathname().unwrap().into(),
+                    process_id,
+                    process_generation: azami_plugin::claude_process::process_stamp(
+                        process_id, uid,
+                    )
+                    .unwrap()
+                    .0,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: TargetId("pane".into()),
+                        binding: SessionId(SESSION.into()),
+                        id: SESSION.into(),
+                        agent_label: "codex".into(),
+                    },
+                };
+                let (waits_for_start, pending) = tokio::sync::oneshot::channel();
+                let serve = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    for (method, response) in [
+                        ("initialize", Some(json!({"id":1,"result":{}}))),
+                        ("initialized", None),
+                        (
+                            "thread/loaded/list",
+                            Some(json!({"id":20,"result":{"data":[]}})),
+                        ),
+                    ] {
+                        let request: serde_json::Value = serde_json::from_str(
+                            &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                        )
+                        .unwrap();
+                        assert_eq!(request["method"], method);
+                        if notification_first && method == "thread/loaded/list" {
+                            wire.send(Message::Text(r#"{"method":"thread/started"}"#.into()))
+                                .await
+                                .unwrap();
+                        }
+                        if let Some(response) = response {
+                            wire.send(Message::Text(response.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    pending.await.unwrap();
+                    if !notification_first {
+                        wire.send(Message::Text(r#"{"method":"thread/started"}"#.into()))
+                            .await
+                            .unwrap();
+                    }
+                    if let Some(during) = during {
+                        let title = "b0000000-0000-0000-0000-000000000000";
+                        let mut stale = vec![(
+                            "thread/loaded/list",
+                            if during == "thread/read" {
+                                json!({"id":20,"result":{"data":[title]}})
+                            } else {
+                                json!({"id":20,"result":{"data":[]}})
+                            },
+                        )];
+                        if during == "thread/read" {
+                            stale.push(("thread/read", json!({"id":21,"result":{"thread":{"id":title,"threadSource":"thread_title"}}})));
+                        }
+                        for (method, response) in stale {
+                            let request: serde_json::Value = serde_json::from_str(
+                                &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], method);
+                            if method == during {
+                                wire.send(Message::Text(r#"{"method":"thread/started"}"#.into()))
+                                    .await
+                                    .unwrap();
+                            }
+                            wire.send(Message::Text(response.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    let ids = if loaded { json!([SESSION]) } else { json!([]) };
+                    let mut replies =
+                        vec![("thread/loaded/list", json!({"id":20,"result":{"data":ids}}))];
+                    if loaded {
+                        replies.push((
+                            "thread/read",
+                            json!({"id":21,"result":{"thread":{"id":SESSION}}}),
+                        ));
+                    }
+                    for (method, response) in replies {
+                        let request: serde_json::Value = serde_json::from_str(
+                            &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                        )
+                        .unwrap();
+                        assert_eq!(request["method"], method);
+                        wire.send(Message::Text(response.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                };
+                let observe = async {
+                    let mut readiness = None;
+                    assert_eq!(
+                        codex_loaded_conversation(&endpoint, None, Some(&mut readiness)).await,
+                        None
+                    );
+                    let readiness =
+                        readiness.expect("the empty App Server connection must stay open");
+                    waits_for_start.send(()).unwrap();
+                    assert_eq!(readiness.await, loaded.then_some(()));
+                };
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(serve, observe);
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("readiness stalled with notification during {during:?}")
+                });
+            }
         }
 
         #[tokio::test]

@@ -130,11 +130,68 @@ stopped the Server, Worker and provider tasks, removed their temporary
 Ledgers, and left no survey process. The test appendix was removed from
 the source tree after the run.
 
+### Follow-up on an isolated real Codex restart run
+
+On December 25, the observer waited 5,097 ms for the list to include a
+newly opened Herdr window in one of ten real Codex restart scenes on
+`94188e1b44537dea3d7f4e1ee02d4b3c6d34f953`. The arm used a clean build,
+macOS arm64, SQLite, and a dedicated Codex App Server. Before the first
+Worker replacement, 55 `pane list` invocations returned exit 15 in
+4–6 ms each (median 5 ms). The next returned exit 0 with the expected
+window. The archived scene transcript's SHA-256 is
+`02b7f8c2b4ea106c7dbbd369662deb51cd21ce56d882a67ee011bc0586de74ce`.
+This is one observation. A/A variation and a real product candidate
+comparison for window publication were not measured.
+
+The existing notification and quiet cohorts above reproduce the time
+scale without relying on the Worker heartbeat. A paused-clock provider
+test on `90d3bec23bcf83ced51e0e1ed3220c05c8e74b65` compares the
+same window gaining a Codex session in a snapshot, with and without
+a lifecycle notification. The test starts from a published window
+without a session and checks the request time and the first adopted
+session. One run per condition requested the snapshot at 5,000 ms
+without the event and at 0 ms with the event in virtual time. Both
+returned the same session. The test exited 0. This probe isolates the
+observation stream. The real run did not record the lifecycle event, the first valid Codex thread response,
+or the applied Server observation. It is consistent with the quiet
+refresh fallback, but cannot identify which signal was absent or late.
+The separate [idle registration survey](../herdr/idle-agent-session-registration.md)
+observed that Herdr exposed no idle Codex ID through roughly 20 seconds.
+A dedicated App Server returned a loaded thread with no user input in
+that survey. These are separate signals. A launch or first-input notice
+does not establish when an idle thread first becomes readable.
+
+### App Server notification control
+
+A real Codex 0.180.0 App Server sent `thread/started` to an independently
+initialized observer when a separate real TUI started a new conversation.
+The observer had first read an empty `thread/loaded/list`. Once the event
+arrived, both the observer and a third connection read the same loaded
+thread ID. The TUI received no input. A separate RPC client that called
+`thread/start` produced the same notification. Both trials used a fresh
+Codex profile, a private Unix socket, and denied outbound IP connections.
+There was one run per case, both exit 0. The observer read the event at
+450 ms in the TUI run and 201 ms in the RPC control, measured from the
+fixture start. These are observed read times, without an A/A comparison.
+The transcript SHA-256 values are
+`42814eeb1342697c4ad1f6a9819a4f35e9cda626c325c4f4454520ec55c94610`
+and `b5358e9e41b35171d9d23cec0eba6e4e8fa3330157825e782e27d8913a4d1b91`,
+respectively.
+
+The notification can wake the existing refresh after checking for one
+selectable thread on the same authenticated connection. This applies
+when the Worker already reached the dedicated App Server and found it
+empty. It does not infer readiness from a listener socket alone.
+
 ## Decision
 
 On hold. Test a post-commit Message wake first, preserving periodic
 discovery for missed signals. Consider an earlier Herdr snapshot only on
-routes with independent readiness evidence. Product behavior is unchanged.
+routes with independent readiness evidence. The original timing trial
+did not change product behavior. The follow-up adds a readiness wake
+for a verified dedicated App Server connection that reported no threads.
+Quiet reconciliation still covers windows for which no such connection
+was identified. No product timing comparison for this wake has run yet.
 
 ## Revisit conditions
 

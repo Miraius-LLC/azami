@@ -3330,7 +3330,11 @@ fn configure_herdr_host(
     host: azami_plugin_herdr::HerdrWorkerHost,
 ) -> azami_plugin_herdr::HerdrWorkerHost {
     host.with_session_probes(
-        azami_worker::native_input::codex_loaded_conversation,
+        |socket, readiness| {
+            Box::pin(azami_worker::native_input::codex_loaded_conversation(
+                socket, None, readiness,
+            ))
+        },
         azami_worker::foreground_conversation,
         azami_worker::claude::qualify_adapter_foreground,
     )
