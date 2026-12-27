@@ -15,6 +15,12 @@ the caller and placement.
 - **THEN** only its current launch is marked as the caller's target, with `is_self: true` in JSON
 - **AND** the returned target ID is usable as a selector and grants no authority
 
+#### Scenario: The first pane list precedes publication of the caller's window
+
+- **WHEN** the current Worker inventory has not yet published the caller's window
+- **THEN** the CLI reports that the window observation is unavailable and suggests running `azami pane list` again
+- **AND** a different observed conversation still causes the request to be refused without returning any pane inventory
+
 #### Scenario: Create a Team and complete a Task through the CLI
 
 - **GIVEN** two verified vacant CLI-owned targets and an enrolled Worker in an environment without a terminal plugin or Operator credential
