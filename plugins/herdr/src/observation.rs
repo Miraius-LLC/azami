@@ -468,6 +468,31 @@ impl DedicatedSessions {
         true
     }
 
+    fn observe_probe(
+        &mut self,
+        target: &str,
+        window: &str,
+        reported: Option<&SessionId>,
+        probe: Result<Option<(SocketProcess, SessionId)>, ()>,
+        readiness: Option<(SocketProcess, HostFuture<'static, Option<()>>)>,
+        continuity_only: &mut BTreeSet<String>,
+    ) -> Option<SessionId> {
+        let id = update_dedicated_session(
+            self.sessions.entry(target.to_owned()),
+            window,
+            reported,
+            probe,
+            continuity_only,
+        );
+        if id.is_some() {
+            self.waits.remove(target);
+        } else if let Some((process, readiness)) = readiness {
+            self.waits
+                .insert(target.to_owned(), (window.to_owned(), process, readiness));
+        }
+        id
+    }
+
     async fn ready(&mut self) {
         use std::task::Poll;
         std::future::poll_fn(|cx| {
@@ -513,6 +538,7 @@ async fn qualify_observed_dedicated_codex(
     let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
     let mut readiness = None;
     let mut watched_process = None;
+    let mut probe_completed = false;
     let mut verified = None;
     if Instant::now() < deadline {
         verified = tokio::time::timeout_at(deadline, async {
@@ -523,6 +549,7 @@ async fn qualify_observed_dedicated_codex(
                 .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
             watched_process = Some(process);
             let id = probe(&endpoint, watch.then_some(&mut readiness)).await;
+            probe_completed = true;
             let id = id?;
             (read.require_current(&pane.target, window).await.is_ok()
                 && discover().await.ok()?.as_ref() == Some(&endpoint))
@@ -535,20 +562,14 @@ async fn qualify_observed_dedicated_codex(
 
     let reported = pane.session.take();
     let id = if let Some((sessions, continuity_only)) = observations {
-        let id = update_dedicated_session(
-            sessions.sessions.entry(pane.target.0.clone()),
+        sessions.observe_probe(
+            &pane.target.0,
             window,
             reported.as_ref().map(|session| &session.id),
-            verified,
+            probe_completed.then_some(verified).ok_or(()),
+            watched_process.zip(readiness),
             continuity_only,
-        );
-        if id.is_some() {
-            sessions.waits.remove(&pane.target.0);
-        } else if let (Some(process), Some(readiness)) = (watched_process, readiness) {
-            let wait = (window.to_owned(), process, readiness);
-            sessions.waits.insert(pane.target.0.clone(), wait);
-        }
-        id
+        )
     } else {
         verified.map(|(_, id)| id)
     };
@@ -567,10 +588,10 @@ fn update_dedicated_session(
     entry: Entry<'_, String, DedicatedCodexSession>,
     window: &str,
     reported: Option<&SessionId>,
-    verified: Option<(SocketProcess, SessionId)>,
+    probe: Result<Option<(SocketProcess, SessionId)>, ()>,
     continuity_only: &mut BTreeSet<String>,
 ) -> Option<SessionId> {
-    if let Some((process, id)) = verified {
+    if let Ok(Some((process, id))) = probe {
         entry.insert_entry(DedicatedCodexSession {
             window: window.to_owned(),
             id: id.clone(),
@@ -584,7 +605,8 @@ fn update_dedicated_session(
     let proof = old.get();
     // The same live App Server preserves continuity without authorizing delivery.
     let (pid, generation) = proof.process;
-    if proof.window == window
+    if probe.is_err()
+        && proof.window == window
         && reported.is_none_or(|id| id == &proof.id)
         && worker_effective_uid()
             .zip(process_info(pid))
@@ -2757,7 +2779,7 @@ mod tests {
                 sessions.entry("pane".into()),
                 "window",
                 None,
-                Some((known_process, previous.clone())),
+                Ok(Some((known_process, previous.clone()))),
                 &mut continuity,
             );
             assert!(!continuity.contains("pane"));
@@ -2768,7 +2790,7 @@ mod tests {
                 sessions.entry("pane".into()),
                 window,
                 reported,
-                None,
+                Err(()),
                 &mut continuity,
             );
             assert_eq!(observed.as_ref(), keep.then_some(&previous));
@@ -2825,7 +2847,7 @@ mod tests {
                         sessions.entry(target.into()),
                         "window",
                         None,
-                        Some((observed_process, previous.clone())),
+                        Ok(Some((observed_process, previous.clone()))),
                         &mut continuity,
                     ),
                     Some(previous.clone())
@@ -2836,7 +2858,7 @@ mod tests {
                 sessions.entry(target.into()),
                 window,
                 Some(reported),
-                None,
+                Err(()),
                 &mut continuity,
             );
             assert_eq!(observed.as_ref(), kept.then_some(&previous));
@@ -2849,7 +2871,7 @@ mod tests {
                 sessions.entry(target.into()),
                 "window",
                 Some(&previous),
-                Some((process, replacement.clone())),
+                Ok(Some((process, replacement.clone()))),
                 &mut continuity,
             ),
             Some(replacement)
@@ -2858,9 +2880,9 @@ mod tests {
         assert_eq!(
             update_dedicated_session(
                 sessions.entry(target.into()),
-                "other-window",
+                "window",
                 None,
-                None,
+                Ok(None),
                 &mut continuity,
             ),
             None
@@ -3333,6 +3355,64 @@ mod tests {
                 assert_eq!(elapsed, QUIET_RECONCILIATION_INTERVAL);
             }
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_empty_reply_clears_the_session_and_watches_for_thread_started() {
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let process = (pid, generation);
+        let previous = session_binding("herdr:codex", "codex", "previous");
+        let next = session_binding("herdr:codex", "codex", "next");
+        let mut sessions = DedicatedSessions::default();
+        let mut continuity = BTreeSet::new();
+        assert_eq!(
+            sessions.observe_probe(
+                "pane",
+                "window",
+                None,
+                Ok(Some((process, previous.clone()))),
+                None,
+                &mut continuity,
+            ),
+            Some(previous),
+        );
+
+        // The initialized App Server returned an empty list and supplied its
+        // thread/started watch. Neither the window nor the process changed.
+        let (thread_started, readiness) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            sessions.observe_probe(
+                "pane",
+                "window",
+                None,
+                Ok(None),
+                Some((process, Box::pin(async { readiness.await.ok() }))),
+                &mut continuity,
+            ),
+            None,
+        );
+        assert!(!sessions.sessions.contains_key("pane"));
+        assert!(!continuity.contains("pane"));
+        assert!(!sessions.needs_watch("pane", process));
+
+        thread_started.send(()).unwrap();
+        timeout(Duration::from_secs(1), sessions.ready())
+            .await
+            .unwrap();
+        assert_eq!(
+            sessions.observe_probe(
+                "pane",
+                "window",
+                None,
+                Ok(Some((process, next.clone()))),
+                None,
+                &mut continuity,
+            ),
+            Some(next),
+        );
+        assert!(sessions.waits.is_empty());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
