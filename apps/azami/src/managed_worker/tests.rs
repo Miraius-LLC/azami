@@ -9,6 +9,8 @@ use std::os::unix::process::CommandExt as _;
 
 const ORIGIN: &str = "http://127.0.0.1:1234";
 const RECEIPT_SENDER_PATH: &str = "AZAMI_TEST_RECEIPT_SENDER_PATH";
+#[cfg(feature = "bundled-herdr")]
+const LOOKUP_RUNTIME: &str = "AZAMI_TEST_LOOKUP_RUNTIME";
 
 #[test]
 fn interrupted_fingerprint_read_keeps_hashing_the_same_image() {
@@ -122,6 +124,161 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
             }).await.unwrap();
         } => {}
     }
+}
+
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test]
+async fn resolve_fixture_target() {
+    if std::env::var_os(LOOKUP_RUNTIME).is_none() {
+        return;
+    }
+    match crate::composition::adapter_targets(vec!["fixture-pane".into()]).await {
+        Ok(targets) => {
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].target, "fixture-target");
+        }
+        Err(failure) => {
+            let report = failure.report();
+            serde_json::to_writer(io::stderr(), &report).unwrap();
+            std::process::exit(i32::from(report.exit_code));
+        }
+    }
+}
+
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test]
+async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
+    let fixture = Fixture::new();
+    let path =
+        azami_worker::hook_receipts::socket_path_for_runtime(Some(&fixture.plan.state)).unwrap();
+    let listener = Listener::bind(&path).unwrap();
+    let (_installs, mut installs) = mpsc::channel(1);
+    let (_hints, mut hints) = mpsc::channel(1);
+    let (calls, mut incoming) = mpsc::channel(1);
+    let (accepted, mut intake_events) = mpsc::unbounded_channel();
+    let (initial, mut peer) = fixture.child();
+    let mut child = Some(initial);
+    let activation = fixture.activation();
+    let intake = fixture.receipts.receive_with_use(
+        &listener,
+        None,
+        Duration::from_secs(2),
+        |report, peer, current| {
+            let LocalHookReport::ResolveTargets(request) = report else {
+                panic!("expected a target lookup");
+            };
+            assert!(
+                calls
+                    .try_send(LocalSeatRequest::ResolveTargets(
+                        current.generation,
+                        request,
+                        peer,
+                    ))
+                    .is_ok(),
+                "the intake channel must not be full"
+            );
+            accepted.send(()).unwrap();
+        },
+    );
+    let lookup = || {
+        let path = path.clone();
+        tokio::spawn(async move {
+            target_resolution::call(
+                &path,
+                &target_resolution::Request {
+                    sources: vec!["fixture-pane".into()],
+                },
+            )
+            .await
+        })
+    };
+    let target = target_resolution::Target {
+        source: "fixture-pane".into(),
+        source_session: Some("fixture-session".into()),
+        source_window: Some("fixture-window".into()),
+        target: "fixture-target".into(),
+        session: Some("fixture-session".into()),
+        window: Some("fixture-window".into()),
+    };
+    let reply = |frame| {
+        let ToChild::ResolveTargets {
+            attempt,
+            generation,
+            request,
+        } = frame
+        else {
+            panic!("expected the current child to receive the target lookup");
+        };
+        assert_eq!(request.sources, ["fixture-pane"]);
+        assert_eq!(generation, "old-generation");
+        FromChild::ResolvedTargets {
+            attempt,
+            generation,
+            targets: Some(vec![target.clone()]),
+        }
+    };
+    let caller = async {
+        let mut pending = Vec::new();
+        for _ in 0..8 {
+            let result = lookup();
+            intake_events.recv().await.unwrap();
+            pending.push((result, reply(recv(&mut peer).await.unwrap())));
+        }
+        // Eight requests reached the live child, and no reply has been released.
+        let runtime = fixture.plan.state.clone();
+        let mut ninth = tokio::spawn(async move {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "managed_worker::tests::resolve_fixture_target"])
+                .env_clear()
+                .env(LOOKUP_RUNTIME, "1")
+                .env("XDG_RUNTIME_DIR", runtime)
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap()
+        });
+        intake_events.recv().await.unwrap();
+        drop(calls.reserve().await.unwrap());
+        for (_, response) in &pending {
+            send(&mut peer, response).await.unwrap();
+        }
+        for (result, _) in pending {
+            assert_eq!(result.await.unwrap().unwrap(), [target.clone()]);
+        }
+        let overflow = tokio::select! {
+            biased;
+            result = &mut ninth => result.unwrap(),
+            frame = recv(&mut peer) => {
+                send(&mut peer, &reply(frame.unwrap())).await.unwrap();
+                ninth.await.unwrap()
+            }
+        };
+        let control = lookup();
+        intake_events.recv().await.unwrap();
+        let response = reply(recv(&mut peer).await.unwrap());
+        send(&mut peer, &response).await.unwrap();
+        assert_eq!(control.await.unwrap().unwrap(), [target.clone()]);
+        fixture.stop.send_replace(true);
+        assert!(
+            overflow.status.success(),
+            "eight admitted lookups and the next lookup after draining all succeeded, but the ninth returned {}: {}",
+            overflow.status,
+            String::from_utf8_lossy(&overflow.stderr),
+        );
+    };
+    timeout(Duration::from_secs(4), async {
+        tokio::select! {
+            result = intake => panic!("lookup intake exited: {result:?}"),
+            (result, ()) = async {
+                tokio::join!(
+                    serve_host(&mut installs, &mut incoming, &mut hints, &mut child, &activation),
+                    caller,
+                )
+            } => result.unwrap(),
+        }
+    })
+    .await
+    .expect("the held lookups must settle after their replies are released");
 }
 
 #[tokio::test]
