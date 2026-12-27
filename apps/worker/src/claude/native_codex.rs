@@ -325,6 +325,11 @@ fn unselected_inner_guardian_does_not_inherit_the_outer_selection() {
         "--azami-codex-guardian".into(),
         "/tmp/azami-codex-outer".into(),
         "tty".into(),
+        format!(
+            "{}12345678-1234-4234-8234-123456789abc",
+            azami_plugin::unix_process::MANAGED_RESUME_ARGUMENT
+        )
+        .into(),
         super::codex_placement::launch_selection("run:outer".into(), None),
     ];
     let parent = |pid| match pid {

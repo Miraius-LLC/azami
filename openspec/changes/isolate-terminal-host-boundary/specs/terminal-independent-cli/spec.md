@@ -278,6 +278,12 @@ launch, including launches with an explicit Team or Member. An explicit
 selection SHALL retain the existing placement restrictions for that launch.
 Agents in that conversation SHALL use the seated CLI for Task work and Results.
 
+#### Scenario: Resume with an explicit placement
+
+- **WHEN** a macOS or Linux caller supplies an explicit Team and a Codex `resume SESSION-ID` command to the interactive launcher
+- **THEN** Azami keeps the Team and any explicit Member restriction on the launch
+- **AND** the Worker can verify the resume intent for seat continuation before the first prompt
+
 #### Scenario: Qualify Codex through JSON
 
 - **WHEN** a caller launches Codex with JSON output

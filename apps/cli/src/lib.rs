@@ -217,7 +217,8 @@ pub enum AgentCommand {
         #[arg(long, value_name = "MEMBER-ID", requires = "team", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         member: Option<String>,
         /// Arguments passed to Codex after `--`.
-        #[arg(last = true, allow_hyphen_values = true, conflicts_with = "team")]
+        #[arg(last = true, allow_hyphen_values = true)]
+        #[cfg_attr(windows, arg(conflicts_with = "team"))]
         arguments: Vec<std::ffi::OsString>,
     },
 }

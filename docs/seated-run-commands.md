@@ -122,8 +122,21 @@ window. A Worker replacement can lose the observation of that process. In
 that case, delivery waits on the recorded seat until the coordinator can
 [restore the seat](#restore-a-members-seat). An uncertain previous offer
 still needs its own delivery evidence before it can be submitted again.
-This automatic move applies only to ordinary Claude Code terminals. Herdr
-and Codex are outside this path.
+This Claude Code path applies to ordinary terminals.
+
+## Resume managed Codex in another window
+
+On macOS and Linux, close the original managed Codex window and run
+`azami agent create codex -- resume SESSION-ID` in another window on the
+same registered machine. Use `--team TEAM-ID` and, if needed,
+`--member MEMBER-ID` before `--` to keep the launch scoped to that seat.
+This works in ordinary terminals and Herdr. Check the new window with
+`azami member show` after the Worker verifies the continuation and that the
+original window has ended.
+
+The resumed conversation keeps its Member, open Tasks, and pending work
+that Azami knows was not submitted. An earlier delivery with an unknown
+outcome still needs evidence from its original attempt.
 
 ## Restore delivery after a machine restarts
 

@@ -57,9 +57,12 @@ for installation and removal.
 [First-run setup](#first-run-setup) installs agent skills and hooks. See the
 [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
-On macOS and Linux, `azami agent create codex --team TEAM-ID --member MEMBER-ID` opens the standard Codex TUI.
-After seating the window, use the seated CLI in the conversation to list Tasks and submit Results.
-The first verified placement stays fixed until you exit.
+On macOS and Linux, `azami agent create codex --team TEAM-ID --member MEMBER-ID`
+opens the standard Codex TUI. Use the seated CLI in the conversation to list
+Tasks and submit Results. The first verified placement stays fixed until you
+exit. To reopen a saved conversation with the same Team restriction, append
+`-- resume SESSION-ID`. Azami can move the existing seat after it verifies
+the continuation and confirms that the old window has ended.
 
 ### Manual Tasks in an owned Codex conversation
 

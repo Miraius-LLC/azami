@@ -9,7 +9,7 @@ use std::{
 };
 
 use azami_client::formation_entry::FormationEntryActor;
-use azami_plugin::worker::NativeSocket;
+use azami_plugin::{unix_process::MANAGED_RESUME_ARGUMENT, worker::NativeSocket};
 
 use crate::delivery::DirectWindowError as Refusal;
 
@@ -38,10 +38,14 @@ pub struct LaunchSelection {
 
 impl LaunchSelection {
     pub(super) fn from_guardian(args: &[OsString]) -> io::Result<Option<Self>> {
-        let [_, marker, directory, _, selection, ..] = args else {
+        let [_, marker, directory, _, resume, selection, ..] = args else {
             return Ok(None);
         };
-        if marker != "--azami-codex-guardian" {
+        if marker != "--azami-codex-guardian"
+            || !resume
+                .as_encoded_bytes()
+                .starts_with(MANAGED_RESUME_ARGUMENT.as_bytes())
+        {
             return Ok(None);
         }
         Self::from_record(Path::new(directory), Some(selection))

@@ -142,7 +142,7 @@ pub struct ManagedForeground {
     pub resume: Option<String>,
 }
 
-/// The launcher's internal resume field, after the launch directory and terminal.
+/// The guardian's resume field, before placement selection and Codex arguments.
 pub const MANAGED_RESUME_ARGUMENT: &str = "--azami-resume-intent=";
 
 impl ManagedForeground {

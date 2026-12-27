@@ -319,6 +319,50 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
 }
 
 #[test]
+fn explicit_placement_keeps_the_resume_intent() {
+    use azami_plugin::{
+        claude_process::{parent_process, process_arguments},
+        unix_process::ManagedForeground,
+    };
+
+    let fixture = FixtureDirectory::new();
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut launcher = start_fixture(
+        fixture.path(),
+        &terminal,
+        "FIXTURE_SELECTED_RESUME",
+        "1",
+        "en",
+    );
+    terminal.wait_output(&mut launcher, "Fixture Codex TUI ready");
+    let tui = fs::read_to_string(fixture.path().join("ready"))
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    let args = process_arguments(parent_process(tui).unwrap()).unwrap();
+    let record = Path::new(&args[2]).join("launch.json");
+    let selection = wait_for("the verified launch record", || {
+        let launch: serde_json::Value = serde_json::from_slice(&fs::read(&record).ok()?).ok()?;
+        serde_json::from_value::<Option<std::ffi::OsString>>(launch["selection"].clone()).ok()
+    });
+    terminal.send(b"x");
+    terminal.wait_output(&mut launcher, "Fixture launcher exited");
+    assert!(terminal.finish(launcher).status.success());
+
+    let foreground = ManagedForeground::from_launcher((tui, std::num::NonZeroU64::MIN), &args);
+    assert_eq!(
+        foreground.resume.as_deref(),
+        Some("12345678-1234-4234-8234-123456789abc")
+    );
+    let expected = azami_worker::claude::codex_placement::launch_selection(
+        "run:fixture".into(),
+        Some("reviewer".into()),
+    );
+    assert_eq!(args.get(5), Some(&expected));
+    assert_eq!(selection, Some(expected));
+}
+
+#[test]
 fn interrupted_placement_pin_does_not_block_relaunch() {
     let fixture = FixtureDirectory::new();
     let launch = fixture
@@ -409,7 +453,11 @@ async fn codex_fixture_supervisor() {
     let failure = std::env::var("FIXTURE_FAILURE").ok();
     let same_launch = fs::read_to_string("same-launch").ok();
     let default_launch = std::env::var_os("FIXTURE_DEFAULT").is_some();
+    let selected_resume = std::env::var_os("FIXTURE_SELECTED_RESUME").is_some();
     let invocation = match (same_launch.is_some(), default_launch, failure.as_deref()) {
+        _ if selected_resume => {
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex --team run:fixture --member reviewer -- resume 12345678-1234-4234-8234-123456789abc"#
+        }
         (true, _, _) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" "$FIXTURE_LANG" fixture"#
         }
@@ -476,7 +524,7 @@ async fn codex_fixture_supervisor() {
     job.codex = Some(codex);
     let raw = modes();
     assert!(!raw.0.contains(LocalModes::ICANON));
-    if default_launch {
+    if default_launch || selected_resume {
         println!("Fixture Codex TUI ready");
         job.wait_exit();
         assert_eq!(tcgetpgrp(&tty).unwrap(), job.launcher);

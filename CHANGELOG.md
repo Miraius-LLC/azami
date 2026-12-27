@@ -17,7 +17,7 @@
 - **Find Teams, seats, and current work.** Team list shows active Teams for the same owner across registered Nodes. Team status puts seats, open Tasks, and unresolved delivery first. Picker also shows Node status, build, login startup, and integrations.
 - **Keep seats through supported conversation changes.** The seat can follow a verified Claude Code `/clear` or a resumed conversation after the previous process exits. Recover a lost coordinator from another registered Node after the old Node is revoked. Use [seat recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Open Codex before the first Task.** On macOS and Linux, the standard interface uses a dedicated App Server and can receive the first Task before a human prompt. On Windows, use the [Herdr seating workflow](docs/getting-started.md#open-codex-for-seating) for Messages and manual Task pickup. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
-- **Use standard Codex for explicit placements on macOS and Linux.** Launch with `--team` and, if needed, `--member`. After seating the window, use the seated CLI for Tasks and Results.
+- **Use standard Codex for explicit placements on macOS and Linux.** Launch with `--team` and, if needed, `--member`. The selection also applies when you reopen a saved conversation with `-- resume SESSION-ID`. A verified continuation can keep its seat, Tasks, and pending Messages in the new window. Use the seated CLI for Tasks and Results.
 
 ### Tasks and Messages
 
@@ -30,7 +30,7 @@
 ### Setup and operations
 
 - **Review setup and keep local edits.** Choose a display language, machine name, agent integrations, and the optional Herdr plugin. Installed role skill entry points read instructions from the current executable. Hook and skill updates preserve unrelated files and user edits.
-- **Manage local services.** Use `azami worker restart` after replacing a managed Worker. On Linux and macOS use [Server stop or restart](docs/operations/server.md#stop-or-restart-a-local-server) with the running deployment configuration. A managed Worker can resume Herdr observation when its approved socket appears.
+- **Manage local services.** Use `azami worker restart` after replacing a managed Worker. Stop and restart requests can proceed during a window lookup. On Linux and macOS use [Server stop or restart](docs/operations/server.md#stop-or-restart-a-local-server) with the running deployment configuration. A managed Worker can resume Herdr observation when its approved socket appears.
 - **Identify the installed and running builds.** Development version output and startup logs record the commit and source state. Numbered candidates stay out of the latest and Homebrew channels.
 - **Know which installation to check when a connection fails.** A version mismatch identifies the older side when the Server provides enough information. A missing feature points to the Server's build or settings. Enrollment errors use the current approval-code workflow.
 

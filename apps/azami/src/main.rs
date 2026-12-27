@@ -1657,7 +1657,10 @@ async fn run_command(
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             {
-                if team.is_some() && !arguments.is_empty() {
+                if team.is_some()
+                    && !arguments.is_empty()
+                    && managed_codex::resume_session(&arguments).is_none()
+                {
                     return Err(Failure::InvalidArguments);
                 }
                 let selection = team.map(|team| {

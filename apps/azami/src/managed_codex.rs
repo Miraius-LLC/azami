@@ -90,7 +90,7 @@ fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
     Ok(directory.join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())))
 }
 
-fn resume_session(mut arguments: &[OsString]) -> Option<&str> {
+pub(crate) fn resume_session(mut arguments: &[OsString]) -> Option<&str> {
     while let Some((argument, rest)) = arguments.split_first() {
         let argument = argument.to_str()?;
         let (flag, value) = argument
@@ -133,16 +133,18 @@ fn launch(
     let terminal = Terminal::foreground()?;
     let input = rustix::termios::ttyname(io::stdin(), Vec::new())?;
     let (mut owner, guardian_control) = UnixStream::pair()?;
+    let codex_arguments = match arguments.split_first() {
+        Some((selection, rest)) if codex_placement::is_launch_selection(selection) => rest,
+        _ => &arguments,
+    };
+    let resume = resume_session(codex_arguments).unwrap_or_default();
     let mut guardian = std::process::Command::new(std::env::current_exe()?)
         .process_group(0)
         .stdin(Stdio::from(OwnedFd::from(guardian_control)))
         .arg(GUARDIAN)
         .arg(directory)
         .arg(OsStr::from_bytes(input.to_bytes()))
-        .arg(format!(
-            "{MANAGED_RESUME_ARGUMENT}{}",
-            resume_session(&arguments).unwrap_or_default()
-        ))
+        .arg(format!("{MANAGED_RESUME_ARGUMENT}{resume}"))
         .args(arguments)
         .spawn()?;
     let group = Pid::from_raw(i32::try_from(guardian.id()).map_err(io::Error::other)?)
