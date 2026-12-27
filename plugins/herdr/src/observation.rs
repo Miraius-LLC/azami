@@ -452,25 +452,17 @@ async fn verify_window_rebinds(
         .iter()
         .filter(|(_, probe)| probe.verified)
         .map(|(id, probe)| {
-            let foreground = &probe.foreground;
-            let resume = foreground
+            let resume = probe
+                .foreground
                 .resume
                 .as_deref()
                 .map(|id| session_binding("herdr:codex", "codex", id));
-            (id, foreground.process, resume, false)
+            (id, probe.foreground.process, resume, false)
         });
-    let claude_foregrounds = claude
-        .evidence
-        .iter()
-        .filter(|(_, evidence)| !evidence.continuity_only)
-        .map(|(id, evidence)| {
-            (
-                id,
-                evidence.process(),
-                Some(claude_binding(&evidence.owner.session_id)),
-                true,
-            )
-        });
+    let claude_foregrounds = claude.evidence.iter().filter_map(|(id, evidence)| {
+        let binding = claude_binding(&evidence.owner.session_id);
+        (!evidence.continuity_only).then_some((id, evidence.process(), Some(binding), true))
+    });
     if let Some(uid) = worker_effective_uid() {
         for (target, process, resume, requires_verified_window) in codex.chain(claude_foregrounds) {
             let pane = &current[target];
@@ -480,10 +472,12 @@ async fn verify_window_rebinds(
             if duplicates.contains(&session.id.0) {
                 continue;
             }
-            let can_follow = resume.as_ref() == Some(&session.id);
-            if requires_verified_window && !(can_follow && session.window_rebind_verified) {
+            let matches = resume.as_ref() == Some(&session.id);
+            if requires_verified_window && !matches {
                 continue;
             }
+            let can_follow =
+                matches && (!requires_verified_window || session.window_rebind_verified);
             if can_follow
                 && let Some(old) = dedicated_codex
                     .history
@@ -516,7 +510,7 @@ async fn verify_window_rebinds(
                 uid,
             );
             let session = current.get_mut(target).unwrap().session.as_mut().unwrap();
-            session.ended_predecessor = ended;
+            session.ended_predecessor = ended.filter(|_| !requires_verified_window || can_follow);
             session.window_rebind_verified |= session.ended_predecessor.is_some();
         }
     }
