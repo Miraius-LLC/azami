@@ -510,12 +510,14 @@ async fn apply(
                     command_id: &command,
                     occurred_at,
                 };
+                let old =
+                    rebind::current_rebind_source(&run, &rows, &member, &placement.event)?.clone();
                 let entry = worker_rebind_event(&request, &run, &rows);
                 let event = entry.event_id.clone();
                 outcome.continued = append_rebind(
                     tx,
                     &request,
-                    entry,
+                    (&old, entry),
                     &SeatingActor::EnrolledWorker {
                         node_id: destination.node_id.clone(),
                     },

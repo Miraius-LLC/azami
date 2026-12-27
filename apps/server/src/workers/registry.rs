@@ -18,7 +18,7 @@ use std::{
 };
 
 use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
-use azami_formation::{DeliveryDeferralReason, DeliveryId, RunId, SeatBinding};
+use azami_formation::{DeliveryDeferralReason, DeliveryId, PlainClaudeSession, RunId, SeatBinding};
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
@@ -386,6 +386,20 @@ fn unique_seating_window(projection: &ObservationProjection, pane_id: &str) -> O
         .count()
         == 1)
         .then(|| window.clone())
+}
+
+pub(super) fn same_window_continuation(old: &str, new: &str) -> bool {
+    if let Some((old, new)) = PlainClaudeSession::parse(old).zip(PlainClaudeSession::parse(new)) {
+        return new.continues(old);
+    }
+
+    let agent = |session: &str| {
+        serde_json::from_str::<[String; 3]>(session)
+            .ok()
+            .map(|[_, agent, _]| agent)
+    };
+    let old = agent(old);
+    old.as_ref().is_some_and(|agent| !agent.is_empty()) && old == agent(new)
 }
 
 impl WorkerConnections {
@@ -1881,6 +1895,31 @@ impl WorkerConnections {
         })
         .flatten()
         .ok_or(LedgerError::TargetSessionIneligible)
+    }
+
+    pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
+        let current = PlainClaudeSession::parse(&destination.session_id)?;
+        self.with_active_projection(&destination.node_id, |_, view| {
+            let crate::observations::PaneView::Current(pane) = view.pane(&destination.pane_id)
+            else {
+                return None;
+            };
+            let session = pane.observation.session.as_ref()?;
+            let (pane_id, session_id) = session.ended_predecessor.as_deref()?;
+            let old = PlainClaudeSession::parse(session_id)?;
+            (session.window_rebind_verified
+                && pane.observation.target_kind
+                    == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+                && pane_id != &destination.pane_id
+                && old.conversation == current.conversation
+                && old != current)
+                .then(|| SeatBinding {
+                    node_id: destination.node_id.clone(),
+                    pane_id: pane_id.clone(),
+                    session_id: session_id.clone(),
+                    window_id: None,
+                })
+        })?
     }
 
     pub(super) fn check_rebind(
