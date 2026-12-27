@@ -1630,6 +1630,11 @@ pub mod native_input {
         }
         let matches = |text: &str| {
             text.strip_prefix("Another Claude session sent a message:\n")
+                .or_else(|| {
+                    text.strip_prefix(
+                        "Another Claude session sent a message while you were working:\n",
+                    )
+                })
                 .unwrap_or(text)
                 .strip_prefix(CLAUDE_MESSAGE_PREFIX)
                 .and_then(|frame| frame.rsplit_once(CLAUDE_MESSAGE_SUFFIX))
@@ -1643,12 +1648,27 @@ pub mod native_input {
                 let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) else {
                     return false;
                 };
-                let content = &record["message"]["content"];
-                record["type"] == "user"
-                    && (content.as_str().is_some_and(matches)
-                        || content.as_array().into_iter().flatten().any(|block| {
-                            block["type"] == "text" && block["text"].as_str().is_some_and(matches)
-                        }))
+                let attachment = &record["attachment"];
+                let content = match record["type"].as_str() {
+                    Some("user") if record["isMeta"] == true => &record["message"]["content"],
+                    Some("queue-operation")
+                        if matches!(record["operation"].as_str(), Some("enqueue" | "remove")) =>
+                    {
+                        &record["content"]
+                    }
+                    Some("attachment")
+                        if attachment["type"] == "queued_command"
+                            && attachment["commandMode"] == "prompt"
+                            && attachment["origin"]["kind"] == "peer" =>
+                    {
+                        &attachment["prompt"]
+                    }
+                    _ => return false,
+                };
+                content.as_str().is_some_and(matches)
+                    || content.as_array().into_iter().flatten().any(|block| {
+                        block["type"] == "text" && block["text"].as_str().is_some_and(matches)
+                    })
             })
     }
 
@@ -6198,20 +6218,20 @@ done
             writeln!(
                 file,
                 "{}",
-                serde_json::json!({"type":"user","message":{"content":frame}})
+                serde_json::json!({"type":"user","isMeta":true,"message":{"content":frame}})
             )
             .unwrap();
             writeln!(
                 file,
                 "{}",
-                serde_json::json!({"type":"user","message":{"content":format!("Quoted native message:\n{input}")}})
+                serde_json::json!({"type":"user","isMeta":true,"message":{"content":format!("Quoted native message:\n{input}")}})
             )
             .unwrap();
             assert!(!claude_delivery_recorded(file.reopen().unwrap(), reference));
             writeln!(
                 file,
                 "{}",
-                serde_json::json!({"type":"user","message":{"content":[{"type":"text","text":input}]}})
+                serde_json::json!({"type":"user","isMeta":true,"message":{"content":[{"type":"text","text":input}]}})
             )
             .unwrap();
             assert!(claude_delivery_recorded(file.reopen().unwrap(), reference));
@@ -6232,6 +6252,24 @@ done
             let notice = format!(
                 "Another Claude session sent a message while you were working:\n{frame}\n\nThis came from another Claude session."
             );
+            let excluded = [
+                serde_json::json!({"type":"user","message":{"content":notice}}),
+                serde_json::json!({"type":"assistant","message":{"content":notice}}),
+                serde_json::json!({"type":"queue-operation","operation":"peek","content":frame}),
+                serde_json::json!({"type":"queue-operation","operation":"enqueue","content":format!("Quoted:\n{frame}")}),
+                serde_json::json!({"type":"attachment","attachment":{
+                    "type":"queued_command","commandMode":"prompt","origin":{"kind":"user"},"prompt":frame
+                }}),
+                serde_json::json!({"type":"attachment","attachment":{
+                    "type":"queued_command","commandMode":"bash","origin":{"kind":"peer"},"prompt":frame
+                }}),
+            ];
+            for record in excluded {
+                let mut file = tempfile::NamedTempFile::new().unwrap();
+                writeln!(file, "{record}").unwrap();
+                assert!(!claude_delivery_recorded(file.reopen().unwrap(), reference));
+            }
+
             let records = [
                 serde_json::json!({"type":"user","isMeta":true,"message":{"content":notice}}),
                 serde_json::json!({"type":"queue-operation","operation":"enqueue","content":frame}),

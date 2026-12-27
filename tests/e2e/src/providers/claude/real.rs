@@ -345,6 +345,16 @@ mod tests {
         let recorded = inputs(profile.path())?;
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].text, body);
+
+        let busy = transcript.replacen(
+            "Another Claude session sent a message:",
+            "Another Claude session sent a message while you were working:",
+            1,
+        );
+        fs::write(directory.join("conversation.jsonl"), format!("{busy}\n"))?;
+        let recorded = inputs(profile.path())?;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].text, body);
         Ok(())
     }
 }
