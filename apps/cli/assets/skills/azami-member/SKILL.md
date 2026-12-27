@@ -1,10 +1,3 @@
----
-name: azami-member
-description: >-
-  Use explicitly for an assigned Task on an active Azami Team. Check scope and report from your verified seat.
-disable-model-invocation: true
----
-
 # Work on an Azami Task
 
 Ask your coordinator for a seat if needed. Leave Team coordination to the coordinator.

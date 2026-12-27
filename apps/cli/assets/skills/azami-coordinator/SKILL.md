@@ -1,10 +1,3 @@
----
-name: azami-coordinator
-description: >-
-  Start or coordinate an Azami Team when explicitly asked. Assign bounded Tasks, review evidence, and manage authorized membership.
-disable-model-invocation: true
----
-
 # Coordinate an Azami Team
 
 From a verified unseated window, run `azami team create TEAM` to become `lead`. Names use 1–63 lowercase letters or digits with single hyphens between groups. Find ready windows with `azami --json pane list` and seat one with `azami member add --new-role 'ROLE@WINDOW'`. A ready window can join before its conversation starts. Windows Codex needs Herdr. Use `--new-role ROLE` for a sole eligible window, or `azami member add` with one vacancy and one eligible window. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.

@@ -388,8 +388,7 @@ fn canonical_metadata_and_budgets() {
             policy["policy"]["allow_implicit_invocation"].as_bool(),
             Some(false)
         );
-        let (_, guide_body) = guide.split_once("\n---\n").unwrap();
-        let words = front.1.split_whitespace().count() + guide_body.split_whitespace().count();
+        let words = front.1.split_whitespace().count() + guide.split_whitespace().count();
         assert!((350..=550).contains(&words), "{} {words}", b.name);
         assert!(b.markdown.lines().count() + guide.lines().count() <= 90);
     }
@@ -903,8 +902,12 @@ fn replaced_parent_before_retention_is_rejected() {
 
 fn bundled_commands() -> Vec<Vec<String>> {
     let mut commands = Vec::new();
-    for bundle in &BUNDLES {
-        for line in bundle.markdown.lines() {
+    for text in BUNDLES
+        .iter()
+        .map(|bundle| bundle.markdown)
+        .chain(ROLE_GUIDES)
+    {
+        for line in text.lines() {
             let examples: Vec<&str> = if line.starts_with("azami ") {
                 vec![line.split(" <<").next().unwrap()]
             } else {
