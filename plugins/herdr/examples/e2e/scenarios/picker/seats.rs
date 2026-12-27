@@ -259,10 +259,13 @@ async fn exercise_cli(world: &World, host: &Session, windows: &mut TeamPanes) ->
     }
     host.invoke(&["pane", "close", &lead.pane]).await?;
     wait_for_departure(&mut first.member, world.deadline, &lead.pane).await?;
-    first.member.await_seating_target(&next.pane).await?;
+    let target = first
+        .member
+        .await_adapter_seating_target(&next.pane)
+        .await?;
     first
         .member
-        .invoke(&["member", "move", &lead_id, &next.pane], None)
+        .invoke(&["member", "move", &lead_id, &target], None)
         .await?;
     assert_eq!(
         identity(&mut next.member).await?,
@@ -389,9 +392,15 @@ pub(crate) async fn create_from_shell(
         .await?;
     let mut coordinator =
         Window::start(&world, &host, lead, "formation-coordinator", &ready).await?;
-    coordinator.member.await_seating_target(&ready).await?;
+    coordinator
+        .member
+        .await_adapter_seating_target(&ready)
+        .await?;
     let mut earlier = Window::start(&world, &host, member, "formation-member", &earlier).await?;
-    earlier.member.await_seating_target(&earlier.pane).await?;
+    earlier
+        .member
+        .await_adapter_seating_target(&earlier.pane)
+        .await?;
 
     let result = async {
         let picker = open_picker(&world, &host, &shell).await?;
@@ -430,7 +439,7 @@ pub(crate) async fn create_from_shell(
 
         // Publish the agent only after Picker has displayed the window as a shell.
         let mut late = Window::start(&world, &host, member, "formation-late", &late).await?;
-        late.member.await_seating_target(&late.pane).await?;
+        late.member.await_adapter_seating_target(&late.pane).await?;
         visible(
             &host,
             &picker,
@@ -514,8 +523,7 @@ pub(crate) async fn create_from_shell(
             .invoke(&["team", "close", &team], None)
             .await?;
         assert!(screen(&host, &picker).await?.contains("created-from-shell"));
-        let mut origin = Window::start(&world, &host, lead, "formation-shell", &shell).await?;
-        origin.member.await_seating_target(&shell).await?;
+        let _origin = Window::start(&world, &host, lead, "formation-shell", &shell).await?;
 
         // Teams was opened as a shell. Keep this tab open and wait for the
         // same popup to load the first page under the new conversation.

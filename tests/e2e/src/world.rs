@@ -14,7 +14,7 @@ use std::{
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
     process::{Child, Command},
     time::{Instant, timeout_at},
@@ -1438,8 +1438,46 @@ impl Member {
 
     /// Wait for a particular target to become eligible for seating.
     pub async fn await_seating_target(&mut self, id: &str) -> Result<()> {
+        self.await_seating_target_at(id, self.deadline).await
+    }
+
+    /// Return the public seating ID for a window identified by its host.
+    pub async fn await_adapter_seating_target(&mut self, source: &str) -> Result<String> {
+        let directory = &self.substitute()?.directory;
+        let root = directory
+            .parent()
+            .ok_or_else(|| io::Error::other("missing fixture root"))?;
+        let socket = root.join("runtime/azami-hooks/receipt.sock");
+        let request = json!({"resolve_targets": {"sources": [source]}}).to_string();
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let target = timeout_at(deadline, async {
+            let mut poll = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                let mut worker = UnixStream::connect(&socket).await?;
+                worker.write_all(request.as_bytes()).await?;
+                worker.shutdown().await?;
+                let mut response = Vec::new();
+                worker.read_to_end(&mut response).await?;
+                let rows: Vec<Value> = serde_json::from_slice(&response)?;
+                if let Some(target) = rows.iter().find_map(|row| {
+                    (row["source"] == source && row["session"].as_str().is_some())
+                        .then(|| row["target"].as_str())
+                        .flatten()
+                }) {
+                    return Ok::<_, io::Error>(target.to_owned());
+                }
+                poll.tick().await;
+            }
+        })
+        .await
+        .map_err(|_| io::Error::other(format!("Worker did not resolve host window {source}")))??;
+        self.await_seating_target_at(&target, deadline).await?;
+        Ok(target)
+    }
+
+    async fn await_seating_target_at(&mut self, id: &str, deadline: Instant) -> Result<()> {
         let signal = Signal::begin("target readiness for seating");
-        self.await_inventory(self.deadline, None, |targets| {
+        self.await_inventory(deadline, None, |targets| {
             targets
                 .iter()
                 .any(|target| {
