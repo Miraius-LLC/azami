@@ -6420,7 +6420,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
     use futures_util::FutureExt as _;
     use sha2::Digest as _;
 
-    for recovery_before_refusal in [false, true] {
+    for recovery in ["unchanged", "before-refusal", "after-refusal"] {
         Fixture::sqlite(async |fixture| {
             let team = RunId("a".into());
             let target = RunId("run:receiver".into());
@@ -6534,7 +6534,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                     .error_for_status()
                     .unwrap();
             };
-            if recovery_before_refusal {
+            if recovery == "before-refusal" {
                 observe(2, false).await;
                 observe(3, true).await;
                 while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
@@ -6550,7 +6550,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
             )
             .await;
-            if !recovery_before_refusal {
+            if recovery != "before-refusal" {
                 assert_eq!(
                     azami_storage::test_fixtures::fixture_direct_message_notice_count(
                         storage,
@@ -6560,9 +6560,12 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                     .unwrap(),
                     0
                 );
-                assert!(stream.next().now_or_never().is_none());
-                observe(2, false).await;
-                observe(3, true).await;
+                if recovery == "unchanged" {
+                    observe(2, true).await;
+                } else {
+                    observe(2, false).await;
+                    observe(3, true).await;
+                }
             }
             let replacement = next_for(&mut stream, &delivery_id).await;
             assert!(!replacement.retransmission);
@@ -6852,6 +6855,26 @@ async fn verify_committed_seating_cleanup(url: &str) {
         assert!(matches!(recorded.notice, MessageNotice::Direct { stage: "not_delivered", .. }));
         assert!(claim(&old, &replacement).await.is_none(), "the retired Message cannot be offered again");
 
+        let lead_placement = remember_window(&lead).await;
+        let held_at_close = send(&lead).await;
+        assert!(storage.claim_direct_offer(
+            &held_at_close, "node", "same-window", "lead", &lead, "held-before-close",
+        ).await.unwrap().is_some());
+        assert!(storage.record_direct_message_outcome(
+            &held_at_close,
+            "node",
+            ("same-window", Some(&lead_placement)),
+            (&fixture.origin, &credential),
+            azami_storage::messages::DirectMessageOutcome::BeforeInput(Some(
+                azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+            )),
+        ).await.unwrap().0);
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &held_at_close).await.unwrap().0,
+            2,
+            "the same-Team Message was offered and definitively unsubmitted before close",
+        );
+
         fixture.seed("run:cleanup-sender", "operator").await;
         let other_team = RunId("run:cleanup-sender".into());
         let other_sender = SeatBinding { pane_id: other_team.0.clone(), session_id: other_team.0.clone(), ..sender_binding.clone() };
@@ -6880,6 +6903,17 @@ async fn verify_committed_seating_cleanup(url: &str) {
             azami_storage::test_fixtures::direct_input_evidence(storage, &closed_delivery).await.unwrap(),
             (2, true, Some("retired".into())),
             "team close retires a Message that never had an offer",
+        );
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &held_at_close).await.unwrap(),
+            (2, true, Some("retired".into())),
+            "team close retires a definitively unsubmitted same-Team Message",
+        );
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, &held_at_close)
+                .await.unwrap(),
+            0,
+            "the closed Team has no sender to notify",
         );
         assert!(claim(&pending_at_restart, &replacement).await.is_none());
         drop(stream);
