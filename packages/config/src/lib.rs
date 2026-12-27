@@ -650,12 +650,12 @@ pub fn create_private_directories(path: &Path) -> io::Result<()> {
 /// Check that a Linux directory has group-only extra writes and no access ACL.
 #[cfg(unix)]
 pub fn private_group_dir(fd: impl std::os::fd::AsFd, uid: u32) -> Option<()> {
-    use rustix::{fs as unix, io::Errno::NODATA};
+    use rustix::{fs as unix, io::Errno};
     let stat = unix::fstat(&fd).ok()?;
     let local_owner = cfg!(target_os = "linux") && uid != 0 && stat.st_uid == uid;
     let group_write = stat.st_mode & 0o022 == 0o020;
-    let no_acl = || unix::fgetxattr_query(fd, "system.posix_acl_access") == Err(NODATA);
-    (local_owner && group_write && no_acl()).then_some(())?;
+    let acl = || unix::fgetxattr_query(fd, "system.posix_acl_access");
+    (local_owner && group_write && acl() == Err(Errno::NODATA)).then_some(())?;
     // Administrators must keep local GIDs unique across account sources.
     let passwd = fs::read_to_string("/etc/passwd").ok()?;
     let group = fs::read_to_string("/etc/group").ok()?;
