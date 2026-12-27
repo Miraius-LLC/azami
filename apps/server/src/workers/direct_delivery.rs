@@ -1768,7 +1768,7 @@ impl DirectDeliveryService for WorkerTransport {
                 ),
             ) {
                 let dispatcher = self.direct_dispatcher();
-                if agent_unavailable {
+                if agent_unavailable && !azami_storage::messages::is_closing_notice(delivery) {
                     dispatcher.retry_node_after(
                         &node,
                         generation,

@@ -2627,7 +2627,8 @@ fn waiting_statement(postgres: bool) -> String {
                             AS original_delivered,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
-                        CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
+                        CASE WHEN s.pinned_delivery IS NULL
+                                  AND d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN d.kind = 'non_delivery' AND original.kind = 'report'
                                  THEN e.occurred_at + (2 * {retention_ms})
