@@ -28,6 +28,8 @@ use crate::{
 use crate::delivery::DirectWindowError;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
+const CLOSURE_AGENT_UNAVAILABLE: &str =
+    "The Worker could not identify the agent at the closure notice's original window.";
 const REPLY_LOST_RETRY: Duration = Duration::from_secs(3);
 const SAVED_RECEIPT_READ_BUDGET: Duration = Duration::from_secs(5);
 #[cfg(unix)]
@@ -439,7 +441,14 @@ async fn report_attempt(
                 let mut report = report.lock().unwrap();
                 report.outcome = DirectDeliveryOutcome::NotHandedOff.into();
                 report.route = route.into();
-                report.reason = reason.to_string();
+                report.reason =
+                    if closure_notice && matches!(reason, DirectFailure::AgentUnavailable) {
+                        // A local retry abandoned on window loss must not start
+                        // another retry cycle for the same Server observation.
+                        CLOSURE_AGENT_UNAVAILABLE.into()
+                    } else {
+                        reason.to_string()
+                    };
             }
             return Ok(disposition);
         }
@@ -472,8 +481,7 @@ async fn report_attempt(
         Err(DirectFailure::AgentUnavailable) if closure_notice && retrying => (
             // The existing local retry already used the attempt for this observation.
             DirectDeliveryOutcome::NotHandedOff,
-            "The Worker still could not identify the agent in the recipient's window after retrying."
-                .into(),
+            CLOSURE_AGENT_UNAVAILABLE.into(),
         ),
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
     };
@@ -2395,17 +2403,22 @@ mod tests {
         assert_eq!(attempts.get(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn closure_notice_reaches_the_original_conversation_after_the_endpoint_returns() {
-        assert_closure_notice_endpoint(true).await;
+        assert_closure_notice_endpoint(true, false).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn closure_notice_reports_a_final_refusal_when_the_endpoint_stays_unavailable() {
-        assert_closure_notice_endpoint(false).await;
+        assert_closure_notice_endpoint(false, false).await;
     }
 
-    async fn assert_closure_notice_endpoint(restore: bool) {
+    #[tokio::test]
+    async fn closure_notice_reports_a_final_refusal_if_its_local_retry_is_withdrawn() {
+        assert_closure_notice_endpoint(false, true).await;
+    }
+
+    async fn assert_closure_notice_endpoint(restore: bool, window_removed: bool) {
         use crate::delivery::tests::{
             FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
         };
@@ -2468,6 +2481,11 @@ mod tests {
         deliveries.push(offer.clone(), &submit);
         deliveries.advance(&submit).await.unwrap();
         assert!(inputs.try_recv().is_err());
+        if window_removed {
+            deliveries
+                .windows()
+                .observe(&ObservationPayload::PaneRemoved(offer.pane_id.clone()));
+        }
         // Only the socket returns. The window and its reported conversation
         // do not change, so the Server sends no new offer.
         restored.store(restore, Ordering::Relaxed);
@@ -2475,7 +2493,10 @@ mod tests {
             deliveries.advance(&submit).await.unwrap();
         }
 
-        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            if window_removed { 1 } else { 2 }
+        );
         if restore {
             assert_eq!(
                 inputs
@@ -2500,10 +2521,7 @@ mod tests {
                 report.outcome.as_known(),
                 Some(DirectDeliveryOutcome::NotHandedOff)
             );
-            assert_ne!(
-                report.reason,
-                azami_formation::message::DIRECT_AGENT_UNAVAILABLE
-            );
+            assert_eq!(report.reason, CLOSURE_AGENT_UNAVAILABLE);
         }
     }
 

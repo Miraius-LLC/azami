@@ -433,7 +433,7 @@ told once with the reason.
 
 - **WHEN** a fresh closure notice cannot identify the agent at its frozen destination
 - **THEN** the Worker SHALL use the existing local retry for the same offer and verify the original window and conversation again before input
-- **AND** if the agent is still unavailable on that retry, the Worker SHALL report definitive non-submission without triggering another retry for the unchanged observation
+- **AND** if the agent is still unavailable on that retry or the retry is abandoned before input, the Worker SHALL report definitive non-submission without triggering another retry for the unchanged observation
 
 ### Requirement: Show how far each item got
 
