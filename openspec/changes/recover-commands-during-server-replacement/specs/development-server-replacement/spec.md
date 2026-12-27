@@ -32,6 +32,13 @@ remain read-only.
 - **AND** no retry changes the Command ID or bypasses the caller and placement checks
 - **AND** if the Server stays unreachable, the final diagnostic identifies the Server connection
 
+#### Scenario: Wait for the invoking agent window to be observed
+
+- **WHEN** the local Worker returns no observation for the invoking agent window
+- **THEN** the client may wait for that source within the existing preparation deadline
+- **AND** an ordinary shell with no agent context retains its immediate refusal
+- **AND** a conflicting window or conversation retains its existing refusal
+
 #### Scenario: Reprepare once after a Member credential exchange rejection
 
 - **WHEN** the Member credential exchange rejects the binding without a more specific reason

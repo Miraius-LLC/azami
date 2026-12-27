@@ -3230,13 +3230,10 @@ async fn observe_member_connection(
         .claude_session
         .as_deref()
         .and_then(std::ffi::OsStr::to_str);
-    let observation_failed = |_| {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationUnavailable(Some(
-                azami_client::MemberObservationStage::LocalObservation,
-            )),
-        ))
-    };
+    let unavailable = ClientError::MemberBinding(MemberBindingFailure::ObservationUnavailable(
+        Some(azami_client::MemberObservationStage::LocalObservation),
+    ));
+    let observation_failed = |_| Failure::MemberConnection(unavailable);
     #[cfg(all(
         feature = "bundled-herdr",
         any(target_os = "linux", target_os = "macos")
@@ -3313,16 +3310,19 @@ async fn observe_member_connection(
                         } else {
                             vec![pane.0.clone()]
                         };
+                        let agent = caller.is_some()
+                            || std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty());
                         let targets = azami_client::retry_unavailable(deadline, async |_| {
                             match composition::adapter_targets(candidates.clone()).await {
-                                Err(Failure::MemberPreparationTimedOut { .. }) => {
-                                    Err(ClientError::MemberBinding(
-                                        MemberBindingFailure::ObservationUnavailable(Some(
-                                            azami_client::MemberObservationStage::LocalObservation,
-                                        )),
-                                    ))
-                                }
+                                Err(Failure::MemberPreparationTimedOut { .. }) => Err(unavailable),
                                 Err(Failure::MemberConnection(error)) => Err(error),
+                                Ok(targets) if !*adopted && agent && targets.is_empty() => {
+                                    Err(unavailable)
+                                }
+                                Ok(mut targets) if !*adopted => {
+                                    targets.retain(|candidate| candidate.source == pane.0);
+                                    Ok(Ok(targets))
+                                }
                                 result => Ok(result),
                             }
                         })
@@ -3330,13 +3330,7 @@ async fn observe_member_connection(
                         .map_err(Failure::MemberConnection)??;
                         let mut resolution = targets
                             .into_iter()
-                            .find(|candidate| {
-                                if *adopted {
-                                    candidate.target == pane.0
-                                } else {
-                                    candidate.source == pane.0
-                                }
-                            })
+                            .find(|candidate| !*adopted || candidate.target == pane.0)
                             .ok_or_else(composition::missing_target)?;
                         if *adopted {
                             resolution = composition::verify_adapter_target(&resolution).await?;
