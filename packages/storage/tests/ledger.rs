@@ -3755,9 +3755,18 @@ async fn managed_restart_rejects_an_unsettled_message_for_either_provider() {
     };
     use sha2::{Digest, Sha256};
 
-    for (session, queued) in [
-        (r#"["herdr:codex","codex","old-thread"]"#, true),
-        ("claude:tty:42:123:old-thread", false),
+    #[derive(Clone, Copy, Debug)]
+    enum Arrival {
+        Reservation,
+        Claim,
+        Transfer,
+    }
+    let codex = r#"["herdr:codex","codex","old-thread"]"#;
+    for (session, arrival) in [
+        (codex, Arrival::Reservation),
+        ("claude:tty:42:123:old-thread", Arrival::Reservation),
+        (codex, Arrival::Claim),
+        (codex, Arrival::Transfer),
     ] {
         let db = tempfile::tempdir().unwrap();
         let storage = Storage::connect(&format!(
@@ -3782,6 +3791,39 @@ async fn managed_restart_rejects_an_unsettled_message_for_either_provider() {
         azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, "node", origin, &token)
             .await
             .unwrap();
+        let launch = ExitedLaunch {
+            parent: "parent".into(),
+            session: session.into(),
+        };
+        let reserve = || {
+            f.storage.managed_restart_request(
+                ("restart", &f.worker),
+                (&f.run, &f.lead, &f.lead_binding, (origin, &token)),
+                Some(RestartIntent {
+                    origin,
+                    successor_session: "successor-session",
+                    successor_member: "successor",
+                }),
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+        };
+        let claim = || {
+            f.storage.claim_managed_restart(
+                ("node", &f.worker_binding.pane_id),
+                (origin, &token),
+                &launch,
+                |_, _| async { Some(()) },
+            )
+        };
+        if !matches!(arrival, Arrival::Reservation) {
+            assert_eq!(reserve().await.unwrap().unwrap().phase, "reserved");
+        }
+        if matches!(arrival, Arrival::Transfer) {
+            assert_eq!(claim().await.unwrap().unwrap().phase, "claimed");
+        }
+
         let scope = MessageScope {
             team: &f.run,
             member: &f.lead,
@@ -3805,7 +3847,7 @@ async fn managed_restart_rejects_an_unsettled_message_for_either_provider() {
             .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
             .await
             .unwrap();
-        if queued {
+        if session == codex {
             let window = "worker-window";
             let delivery = format!("delivery:{}", written.receipt.id);
             f.storage
@@ -3834,30 +3876,34 @@ async fn managed_restart_rejects_an_unsettled_message_for_either_provider() {
             );
         }
 
-        let actual = f
-            .storage
-            .managed_restart_request(
-                ("restart", &f.worker),
-                (&f.run, &f.lead, &f.lead_binding, (origin, &token)),
-                Some(RestartIntent {
-                    origin,
-                    successor_session: "successor-session",
-                    successor_member: "successor",
-                }),
-                None,
-                |_| {
-                    Ok(ExitedLaunch {
-                        parent: "parent".into(),
-                        session: session.into(),
-                    })
-                },
-                |_| Ok(()),
-            )
-            .await;
-        assert!(
-            matches!(actual, Err(LedgerError::ManagedRestartWorkUnresolved)),
-            "{session}: {actual:?}"
-        );
+        match arrival {
+            Arrival::Reservation => {
+                let actual = reserve().await;
+                assert!(
+                    matches!(actual, Err(LedgerError::ManagedRestartWorkUnresolved)),
+                    "{session}: {actual:?}"
+                );
+            }
+            Arrival::Claim => assert!(claim().await.unwrap().is_none()),
+            Arrival::Transfer => {
+                let replacement = SeatBinding {
+                    session_id: "replacement-provider-binding".into(),
+                    ..f.worker_binding.clone()
+                };
+                let stopped = f
+                    .storage
+                    .complete_managed_restart(
+                        "node",
+                        (origin, &token),
+                        ("restart", &launch),
+                        (&replacement, "successor-session"),
+                        |_| async { Ok(()) },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(stopped.phase, "unseated");
+            }
+        }
     }
 }
 

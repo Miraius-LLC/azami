@@ -724,9 +724,11 @@ impl ManagedTerminal {
         group: Pid,
     ) -> Option<Uuid> {
         let child_pid = u32::try_from(group.as_raw_pid()).ok()?;
-        timeout(STARTUP_BUDGET, async {
+        let deadline = Instant::now() + STARTUP_BUDGET;
+        // Finish an in-flight exchange before the parent sends its final report.
+        async {
             let mut transferred = claim.is_none();
-            loop {
+            while Instant::now() < deadline {
                 if !transferred {
                     match self
                         .report(uuid, ManagedClaudePhase::Started, claim, child_pid)
@@ -750,10 +752,9 @@ impl ManagedTerminal {
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-        })
+            None
+        }
         .await
-        .ok()
-        .flatten()
     }
 
     pub(crate) async fn await_claim(&self, exited: Uuid) -> Option<Claim> {
@@ -777,8 +778,10 @@ impl ManagedTerminal {
         }
     }
 
-    pub(crate) async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) {
-        self.report(claim.successor, phase, Some(claim), 0).await;
+    pub(crate) async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) -> bool {
+        self.report(claim.successor, phase, Some(claim), 0)
+            .await
+            .is_some_and(|status| status.phase == "seated")
     }
 }
 

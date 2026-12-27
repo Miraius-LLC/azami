@@ -177,7 +177,10 @@ impl Storage {
                 return Err(LedgerError::InvalidCommand);
             }
             let target_binding = run.seat_binding(target).ok_or(LedgerError::SeatBindingChanged)?;
-            if !run.can_restart_member(target, target_binding) {
+            let now = database_time_ms(&mut tx).await?;
+            if !run.can_restart_member(target, target_binding)
+                || messages::direct::has_waiting_message(&mut tx, team, target, now).await?
+            {
                 return Err(LedgerError::ManagedRestartWorkUnresolved);
             }
             let placement = placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
@@ -190,7 +193,6 @@ impl Storage {
                 return Err(LedgerError::ManagedParentUnavailable);
             }
             require_active(&mut tx, READER_CAPABILITY, SCHEMA_VERSION).await?;
-            let now = database_time_ms(&mut tx).await?;
             in_ledger!(tx.connection(), |db| async {
                 sqlx::query("UPDATE azami_managed_restarts SET phase = 'closed'
                     WHERE phase = 'reserved'
@@ -285,7 +287,10 @@ impl Storage {
                 set_phase(&mut tx, &mut candidate, "closed").await?;
                 return Ok(None);
             };
-            if database_time_ms(&mut tx).await? >= candidate.expires_at {
+            let now = database_time_ms(&mut tx).await?;
+            if now >= candidate.expires_at
+                || messages::direct::has_waiting_message(&mut tx, run.id(), &MemberId(candidate.member_id.clone()), now).await?
+            {
                 set_phase(&mut tx, &mut candidate, "closed").await?;
                 return Ok(None);
             }
@@ -346,7 +351,10 @@ impl Storage {
             let valid = saved.matches_coordinator(&run, &rows)
                 && saved.matches_placement(&run, &rows)
                 && run.can_restart_member(&old_member, &saved.old_binding());
-            if !valid {
+            let now = database_time_ms(&mut tx).await?;
+            if !valid
+                || messages::direct::has_waiting_message(&mut tx, &team, &old_member, now).await?
+            {
                 set_phase(&mut tx, &mut saved, "unseated").await?;
                 return Ok((saved, None));
             }
@@ -368,7 +376,6 @@ impl Storage {
                 role: coordinator_role.clone(),
                 session_id: coordinator_binding.session_id.clone(),
             };
-            let now = database_time_ms(&mut tx).await?;
             let change = SeatingChange::Transfer {
                 role: RoleId(saved.role_id.clone()),
                 outgoing: old_member,

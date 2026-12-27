@@ -144,8 +144,10 @@ fn launch(
         .arg(GUARDIAN)
         .arg(directory)
         .arg(OsStr::from_bytes(input.to_bytes()))
+        // The Worker reads the resume intent and optional placement at fixed positions.
         .arg(format!("{MANAGED_RESUME_ARGUMENT}{resume}"))
         .args(arguments)
+        .arg(language.tag())
         .spawn()?;
     let group = Pid::from_raw(i32::try_from(guardian.id()).map_err(io::Error::other)?)
         .ok_or_else(|| io::Error::other("The Codex guardian has no process group"))?;
@@ -281,6 +283,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     let Some(input) = args.next().map(PathBuf::from) else {
         return Some(ExitCode::FAILURE);
     };
+    let language = Language::from_locale(args.next_back()?.to_str()?)?;
     let mut args = args.peekable();
     if args
         .peek()
@@ -292,7 +295,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .and_then(|runtime| runtime.block_on(guard(&directory, &input, args)));
+        .and_then(|runtime| runtime.block_on(guard(&directory, &input, language, args)));
     Some(match result {
         Ok(code) => code,
         Err(_) => ExitCode::FAILURE,
@@ -302,6 +305,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
 async fn guard(
     directory: &Path,
     input: &Path,
+    language: Language,
     arguments: impl Iterator<Item = OsString>,
 ) -> io::Result<ExitCode> {
     let mut arguments = arguments.peekable();
@@ -361,7 +365,7 @@ async fn guard(
             _ = interrupted.recv() => (Ok(ExitCode::SUCCESS), true),
             _ = closed.recv() => (Ok(ExitCode::SUCCESS), true),
             _ = terminated.recv() => (Ok(ExitCode::SUCCESS), true),
-            result = children.launch(directory, (&tty, &terminal), &arguments, &mut child_changed, lease) => (result, false),
+            result = children.launch(directory, (&tty, &terminal), &arguments, &mut child_changed, lease, language) => (result, false),
         };
         stop_children(
             children.tui,
@@ -397,11 +401,26 @@ async fn guard(
             _ = terminated.recv() => None,
             claim = parent.await_claim(exited) => claim,
         };
-        if claim.is_none() {
+        let Some(claim) = claim.as_ref() else {
             return result;
+        };
+        if let Err(error) = DirBuilder::new().mode(0o700).create(directory) {
+            report_unseated(parent, claim, language).await;
+            return Err(error);
         }
-        DirBuilder::new().mode(0o700).create(directory)?;
         arguments = fresh_arguments(arguments);
+    }
+}
+
+async fn report_unseated(parent: &ManagedTerminal, claim: &Claim, language: Language) {
+    let already_seated = parent
+        .unseated(claim, azami_client::ManagedClaudePhase::Unseated)
+        .await;
+    if !already_seated {
+        eprintln!(
+            "{}",
+            azami_cli::service_message(language, "managed-restart-unseated")
+        );
     }
 }
 
@@ -472,6 +491,7 @@ impl CodexChildren {
         arguments: &[OsString],
         child_changed: &mut tokio::signal::unix::Signal,
         lease: Option<(&ManagedTerminal, Option<&Claim>)>,
+        language: Language,
     ) -> io::Result<ExitCode> {
         let Self {
             server,
@@ -541,6 +561,9 @@ impl CodexChildren {
                 result = &mut register, if !registered => {
                     registered = true;
                     *running = result;
+                    if result.is_none() && let Some((parent, Some(claim))) = lease {
+                        report_unseated(parent, claim, language).await;
+                    }
                 }
                 _ = child_changed.recv() => {
                     let status = rustix::io::retry_on_intr(|| {

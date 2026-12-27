@@ -1056,7 +1056,7 @@ cli-service-managed-restart-missing = No matching restart was recorded for this 
 cli-service-managed-restart-no_start = The parent confirmed that Claude Code did not start.
 cli-error-managed-child-running = Claude Code is still running in this Member's terminal. Save or finish your work, exit Claude Code, then request a fresh restart.
 cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami node show.
-cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
+cli-error-managed-restart-work-unresolved = This seat has unfinished work, unconfirmed input, or a pending Message. Check the Team and settle what remains before restarting.
 cli-details-agent = Targets and authority: agent create starts Claude Code in your current terminal without requiring a Team seat.
 
 cli-error-node-credential-invalid = Enter a token without whitespace or control characters.

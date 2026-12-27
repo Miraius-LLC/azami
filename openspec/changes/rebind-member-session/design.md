@@ -25,3 +25,8 @@ children exit. The Worker verifies the private listener and its single
 loaded conversation in the current window. The reservation token identifies
 the launch while the provider supplies the conversation ID. Completion uses
 the same seating writer and unresolved-work checks as the managed Claude path.
+
+A Message still waiting for the outgoing Member blocks a fresh restart at
+reservation, claim, and settlement. A claimed Codex restart reports the
+existing unseated outcome if the launch directory cannot be prepared or
+startup verification ends without a seat.

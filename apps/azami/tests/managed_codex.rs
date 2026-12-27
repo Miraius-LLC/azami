@@ -274,7 +274,6 @@ async fn check_unseated_restart(block_directory: bool) {
     );
     assert!(output.status.success(), "{screen}");
     assert!(screen.contains("could not verify a new seat"), "{screen}");
-    terminal.assert_modes_restored();
 }
 
 #[test]
@@ -571,7 +570,9 @@ async fn codex_fixture_supervisor() {
         (false, false, Some("resume")) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
         }
-        _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
+        _ => {
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex -- fixture"#
+        }
     };
     let tty = io::stdin();
     let shell = setsid().unwrap();

@@ -53,3 +53,13 @@ previous conversation, and a seat without unresolved work.
 
 - **WHEN** exit evidence comes from a different window or previous conversation
 - **THEN** the restart remains unclaimed
+
+#### Scenario: A Message is still waiting for the outgoing Member
+
+- **WHEN** a Message remains pending at reservation, claim, or settlement
+- **THEN** the managed restart SHALL leave the outgoing seat unchanged
+
+#### Scenario: The claimed Codex restart cannot establish the new seat
+
+- **WHEN** the launch directory cannot be prepared or startup verification ends without a new seat
+- **THEN** the guardian SHALL report the restart as unseated and explain the outcome in the terminal
