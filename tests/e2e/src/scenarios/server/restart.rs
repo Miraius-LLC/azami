@@ -145,7 +145,7 @@ async fn keep_real_seats(
         ready_target(world, verifier),
     )?;
 
-    let alive = neighbor.check(&team, &mut windows, &[]).await;
+    let alive = crate::team::check_teams(neighbor.check(&team, &mut windows, &[])).await;
     for window in windows.into_iter().chain(neighbor.windows) {
         window.stop().await?;
     }

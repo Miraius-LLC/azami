@@ -1397,7 +1397,7 @@ mod tests {
         ));
         assert!(!record_events(first, &names, &mut totals));
         assert!(!record_events(
-            &format!("{first}EVENT BEGIN second\nCHECK team_alive BEGIN\n"),
+            &format!("{first}EVENT BEGIN second\nCHECK team_alive BEGIN\nEVENT PASS second\n"),
             &names,
             &mut totals,
         ));

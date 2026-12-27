@@ -117,6 +117,17 @@ impl<'a, C> Seat<'a, C> {
     }
 }
 
+tokio::task_local! { static GROUPED_TEAM_CHECK: (); }
+
+/// Report one shared check after all Teams in the group have been verified.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn check_teams(check: impl Future<Output = Result<()>>) -> Result<()> {
+    println!("CHECK team_alive BEGIN");
+    GROUPED_TEAM_CHECK.scope((), check).await?;
+    println!("CHECK team_alive PASS");
+    Ok(())
+}
+
 /// Verify the Team from its coordinator and each seated Member.
 /// Scenes supply the coordinator first. Each invocation writes fresh probe text.
 pub async fn assert_team_alive<'a, C: Conversation + 'a>(
@@ -127,7 +138,10 @@ pub async fn assert_team_alive<'a, C: Conversation + 'a>(
     if seats.len() < 2 {
         return Err(io::Error::other("the Team check needs a coordinator and a Member").into());
     }
-    println!("CHECK team_alive BEGIN");
+    let standalone = GROUPED_TEAM_CHECK.try_with(|_| ()).is_err();
+    if standalone {
+        println!("CHECK team_alive BEGIN");
+    }
     step("membership", membership(&team, seats).await)?;
 
     let probe = Uuid::new_v4().simple().to_string();
@@ -152,7 +166,9 @@ pub async fn assert_team_alive<'a, C: Conversation + 'a>(
         "separation",
         separation(team, seats, &messages, &work).await,
     )?;
-    println!("CHECK team_alive PASS");
+    if standalone {
+        println!("CHECK team_alive PASS");
+    }
     Ok(())
 }
 
