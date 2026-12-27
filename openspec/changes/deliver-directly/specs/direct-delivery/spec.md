@@ -121,6 +121,7 @@ recovery rules.
 
 - **WHEN** the Worker cannot identify the agent on a fresh offer to a current seat and has made no input
 - **THEN** it ends the offer and reports the refusal to the Server
+- **AND** the Server waits at least 250 ms before offering that Message again and checks the current seat and conversation at the new offer
 - **AND** a later observation allows the Server to offer the Message once to the current eligible seat
 - **AND** a removed seat receives no further offer
 

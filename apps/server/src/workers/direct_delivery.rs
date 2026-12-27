@@ -524,6 +524,7 @@ pub(super) struct DirectDispatchState {
 }
 
 const FIRST_RETRY: Duration = Duration::from_millis(200);
+const AGENT_UNAVAILABLE_RETRY_MS: u32 = 250;
 const MAX_RETRY: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(super) struct DirectRetry {
@@ -636,10 +637,20 @@ impl DirectDispatcher {
     }
 
     fn retry_node(&self, node: &str, generation: &str, admission: Option<crate::AdmittedRequest>) {
+        self.retry_node_after(node, generation, admission, FIRST_RETRY);
+    }
+
+    fn retry_node_after(
+        &self,
+        node: &str,
+        generation: &str,
+        admission: Option<crate::AdmittedRequest>,
+        delay: Duration,
+    ) {
         let Some(retry) = self.connections.direct_retry(node, generation) else {
             return;
         };
-        self.request_retry(node, generation, &retry, |state| {
+        self.request_retry(node, generation, &retry, delay, |state| {
             if state.admission.is_none() {
                 state.admission = admission;
             }
@@ -658,6 +669,7 @@ impl DirectDispatcher {
         node: &str,
         generation: &str,
         retry: &Arc<Mutex<DirectRetry>>,
+        delay: Duration,
         request: impl FnOnce(&mut DirectRetry),
     ) {
         if !self.current_retry(node, generation, retry) {
@@ -677,7 +689,7 @@ impl DirectDispatcher {
         let node = node.to_owned();
         let generation = generation.to_owned();
         tokio::spawn(async move {
-            let mut delay = FIRST_RETRY;
+            let mut delay = delay;
             loop {
                 tokio::time::sleep(delay).await;
                 let Some((current, dispatch)) = dispatcher.connections.direct_gate(&node) else {
@@ -791,7 +803,9 @@ impl DirectDispatcher {
             .address_window_notices(node, generation, retry, pane)
             .await
         {
-            self.request_retry(node, generation, retry, |state| state.window_notices = true);
+            self.request_retry(node, generation, retry, FIRST_RETRY, |state| {
+                state.window_notices = true
+            });
         }
     }
 
@@ -1034,6 +1048,15 @@ impl DirectDispatcher {
                     window,
                     &message.placement_event_id,
                 ) {
+                    continue;
+                }
+                // Other dispatches can run before the delayed retry. Keep the
+                // current refusal until this window has had time to recover.
+                if message.agent_unavailable_ms.is_some_and(|refused_at| {
+                    waiting.as_of_ms
+                        < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
+                }) {
+                    failed = true;
                     continue;
                 }
                 let reference = preferred_reference(&message);
@@ -1744,7 +1767,17 @@ impl DirectDeliveryService for WorkerTransport {
                     agent_unavailable,
                 ),
             ) {
-                self.direct_dispatcher().retry_node(&node, generation, None);
+                let dispatcher = self.direct_dispatcher();
+                if agent_unavailable {
+                    dispatcher.retry_node_after(
+                        &node,
+                        generation,
+                        None,
+                        Duration::from_millis(u64::from(AGENT_UNAVAILABLE_RETRY_MS)),
+                    );
+                } else {
+                    dispatcher.retry_node(&node, generation, None);
+                }
             }
         }
         drop(dispatch);

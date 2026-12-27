@@ -43,6 +43,7 @@ struct WaitingRow {
     original_delivered: Option<bool>,
     require_loaded_codex: bool,
     waiting_for_codex_load: bool,
+    agent_unavailable_ms: Option<i64>,
     expires_ms: Option<i64>,
 }
 
@@ -62,6 +63,7 @@ pub struct DirectMessage {
     pub notice: Option<DirectDeliveryNotice>,
     pub require_loaded_codex: bool,
     pub waiting_for_codex_load: bool,
+    pub agent_unavailable_ms: Option<i64>,
     pub expires_ms: Option<i64>,
 }
 
@@ -207,6 +209,7 @@ impl WaitingRow {
             notice,
             require_loaded_codex: self.require_loaded_codex,
             waiting_for_codex_load: self.waiting_for_codex_load,
+            agent_unavailable_ms: self.agent_unavailable_ms,
             expires_ms: self.expires_ms,
         })
     }
@@ -1647,6 +1650,7 @@ impl Storage {
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(CODEX_THREAD_MISSING)
                 .bind(super::super::input_expiry::REASON)
+                .bind(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -2623,6 +2627,8 @@ fn waiting_statement(postgres: bool) -> String {
                             AS original_delivered,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
+                        CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
+                             THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN d.kind = 'non_delivery' AND original.kind = 'report'
                                  THEN e.occurred_at + (2 * {retention_ms})
                              WHEN d.kind = 'non_delivery' AND original.kind = 'message'

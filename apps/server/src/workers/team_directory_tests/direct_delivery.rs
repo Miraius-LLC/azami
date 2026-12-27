@@ -6556,6 +6556,14 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
             )
             .await;
+            if recovery == "unchanged" {
+                // A separate dispatch must not spend the short retry before
+                // the recipient has had time to restore the same window.
+                transport.push_direct_to(&prepared.recipient).await;
+                while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
+                    assert_ne!(offer.delivery_id, delivery_id);
+                }
+            }
             if recovery != "before-refusal" {
                 assert_eq!(
                     azami_storage::test_fixtures::fixture_direct_message_notice_count(
