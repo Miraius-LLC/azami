@@ -118,6 +118,33 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert!(run(root, &["skills", "uninstall"]).status.success());
     assert!(!p.exists());
 }
+#[cfg(windows)]
+#[test]
+fn skills_install_uses_userprofile_when_home_is_missing() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = isolated_home(temp.path());
+    let installed = Command::new(env!("CARGO_BIN_EXE_azami"))
+        .env_clear()
+        .env("USERPROFILE", &profile)
+        .current_dir(temp.path())
+        .args([
+            "--lang", "en", "--json", "skills", "install", "--agent", "codex",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "exit {:?}: {}",
+        installed.status.code(),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(
+        profile
+            .join(".agents/skills/azami-member/SKILL.md")
+            .is_file()
+    );
+}
+
 #[test]
 fn isolated_both_provider_detection_and_localized_help() {
     let temp = tempfile::tempdir().unwrap();
