@@ -336,12 +336,13 @@ pub(super) async fn find_submission(
     delivery: &str,
     reference: &str,
     history_scans: &AtomicU8,
-    mut active: bool,
+    mut activity: Option<ThreadStatus>,
 ) -> Option<SubmissionEvidence> {
     const MAX_HISTORY_SCANS_PER_OFFER: u8 = 2;
     let mut request_id = 3;
     let mut incomplete = false;
     let mut busy = false;
+    let mut skipped_history = false;
     for read_history in [false, true, false] {
         if read_history {
             // A positive live queue check stays cheap. Bound requests that
@@ -353,6 +354,7 @@ pub(super) async fn find_submission(
                 .is_err()
             {
                 incomplete = true;
+                skipped_history = true;
                 continue;
             }
             match read_history_evidence(connection, &mut request_id, session, delivery, reference)
@@ -361,8 +363,8 @@ pub(super) async fn find_submission(
                 Some(evidence @ (SubmissionEvidence::Queued | SubmissionEvidence::InHistory)) => {
                     return Some(evidence);
                 }
-                Some(SubmissionEvidence::Idle) => active = false,
-                Some(SubmissionEvidence::Busy) => active = true,
+                Some(SubmissionEvidence::Idle) => activity = Some(ThreadStatus::Idle),
+                Some(SubmissionEvidence::Busy) => activity = Some(ThreadStatus::Active),
                 None => incomplete = true,
             }
         } else {
@@ -378,7 +380,10 @@ pub(super) async fn find_submission(
             }
         }
     }
-    if active || (busy && !incomplete) {
+    if skipped_history && activity.is_none() && delivery.starts_with("delivery:message:") {
+        activity = read_thread_status(connection, &mut request_id, session).await;
+    }
+    if activity == Some(ThreadStatus::Active) || (busy && !incomplete) {
         Some(SubmissionEvidence::Busy)
     } else if incomplete {
         None
