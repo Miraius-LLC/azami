@@ -333,6 +333,20 @@ Use `azami pane list --json` to inspect currently eligible targets before
 selecting one. macOS also rechecks process start
 time and socket peer identity before writing input.
 
+Claude Code can queue a peer Message while it is working. For an offer
+returned after an uncertain handoff, the Worker checks the original
+delivery reference in Claude's queue and conversation records. Queue
+evidence establishes that Claude accepted the Message. A start Receipt
+provides evidence that the recipient started processing it. Without
+matching evidence, Azami keeps the outcome unknown and avoids a second
+submission. The sender can check the latest outcome with `azami message list`.
+
+If the Server refuses to bind or begin a specific delivery, the Worker logs
+the delivery ID, kind, and reason and keeps serving other windows. The
+Server retains the outcome and determines what happens to the delivery.
+Authentication failures, Worker generation changes, and disconnects
+still apply to the entire connection.
+
 ## Claude conversation branches and seats
 
 On a supported Claude Code foreground session, Azami can move a seat
@@ -430,10 +444,12 @@ for non-interactive setup.
 
 The [Herdr Formation picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md)
 uses a centered Herdr popup. Picker prepares initial seating from the server's
-Worker observations. Teams shows authorized Team data. Settings shows the
-local Worker, its login policy and build, and the installed agent Hooks and
-skills. It links to the full read-only reports in `azami config show` and
-`azami node show`. The checkout manifest is under
+Worker observations. The window list shows seat names separately from Roles
+when there is room. Teams groups authorized Teams by the coordinator's
+machine. Settings shows the local machine name, Worker state and login
+policy, the running and selected builds when they differ, and the
+installed agent Hooks and skills. It also points to the full read-only
+reports in `azami config show` and `azami node show`. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
@@ -484,7 +500,8 @@ the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
-The committed initial seats are sent to the coordinator as one Message.
+Picker sends the committed initial seats as one Message to the selected
+coordinator, including when the opening window is a shell.
 An existing coordinator can use the same list to add windows, remove seats,
 or exchange Roles with a seated Member. The draft marks each change until you
 confirm it. Seats in other places appear at the end of the list. Seats with

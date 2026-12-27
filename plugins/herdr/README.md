@@ -47,11 +47,9 @@ for member in lead reviewer; do
 done
 ```
 
-Follow any Codex hook trust prompts. Give the lead one short turn, such as
-“Reply ready”, so Herdr can report the conversation that authorizes Team
-creation. Give the reviewer a short turn as well. If Picker shows
-**Waiting for conversation**, send the first message in that window and
-return to the open Picker once the row is selectable.
+Follow any Codex hook trust prompts. If Picker shows **Waiting for
+conversation**, send the first message in that window, such as “Reply ready”.
+Return to the open Picker once the row is selectable.
 
 <a id="start-a-formation-run"></a>
 
@@ -62,7 +60,9 @@ From any pane in the working directory, open the
 Use `formation.toml` and name the Team `first-review`. Focus the `lead`
 window and press C to select the coordinator. Press L to switch to
 **Other locations on this machine** and find the reviewer. Focus the
-reviewer and press Space, then review and confirm.
+reviewer and press Space, then review and confirm. The shell can open
+Picker. The selected agent window takes the coordinator seat and receives
+the seating notice.
 
 Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
 with its empty-input placeholder. If the notice is skipped, send your first
@@ -98,6 +98,13 @@ Coordinator, Member, or Unselected. Narrow windows omit the Seat column.
 
 Choose Disband Team in the action frame and review the closure. If confirmation
 loses its reply, press Enter to check the outcome in Picker.
+
+### Find Teams and check Worker settings
+
+Use Left or Right while the window list has focus to switch views. Teams
+groups visible Teams by the coordinator's machine. Settings shows the local
+machine name, whether the Worker is running and starts at login, the Worker
+build, and agent Hook and skill status.
 
 ## Send one Task and read the Result
 
