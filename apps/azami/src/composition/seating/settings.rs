@@ -1,0 +1,159 @@
+//! Read settings through the same sources as the standalone CLI.
+
+use azami_cli::{Failure, skills::Agent};
+use azami_config::{Environment, Invocation, PublicValue, ResolveInputs, resolve};
+use azami_plugin_herdr::picker::bundled::{
+    AgentSettings, IntegrationState, Settings, SettingsDetails, WorkerSettings, WorkerState,
+};
+
+pub(super) fn public_settings() -> Result<Settings, Failure> {
+    azami_cli::with_public_config(None, |public, _| {
+        let source = |key| {
+            public.settings.get(key).map(|setting| {
+                setting
+                    .source
+                    .identifier
+                    .as_deref()
+                    .unwrap_or(setting.source.kind.as_str())
+                    .to_owned()
+            })
+        };
+        let endpoint = public
+            .settings
+            .get("server_url")
+            .and_then(|setting| match &setting.value {
+                PublicValue::Text(value) => Some(value.to_string()),
+                _ => None,
+            });
+        let defaults = resolve(
+            ResolveInputs::default(),
+            &Environment::capture(|_| None),
+            &Invocation::default(),
+        )
+        .map_err(|error| Failure::InvalidConfiguration {
+            diagnostic: error.to_string(),
+        })?;
+        let defaults = defaults.explain();
+        let delivery_overrides = [
+            "client.unary_deadline_ms",
+            "delivery.deadline_ms",
+            "shipping.automatic",
+        ]
+        .into_iter()
+        .any(|key| {
+            let value = |settings: &azami_config::ConfigExplanation<'_>| {
+                settings
+                    .settings
+                    .get(key)
+                    .and_then(|entry| match entry.value {
+                        PublicValue::Integer(value) => Some(value),
+                        PublicValue::Boolean(value) => Some(u64::from(value)),
+                        _ => None,
+                    })
+            };
+            value(&public) != value(&defaults)
+        });
+        Ok(Settings {
+            endpoint,
+            endpoint_source: source("server_url"),
+            language_source: source("lang"),
+            delivery_overrides,
+        })
+    })
+}
+
+pub(super) async fn details(registration: Result<(), &'static str>) -> SettingsDetails {
+    let runtime = tokio::runtime::Handle::current();
+    let settings = tokio::task::spawn_blocking(|| (public_settings().ok(), agent_settings()));
+    let status = tokio::task::spawn_blocking(move || {
+        runtime.block_on(crate::worker_service::inspect()).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    let node = status
+        .as_ref()
+        .and_then(|status| status.configured_display_name());
+    let worker = status.map(|status| {
+        let running = status.running_version();
+        let selected = status.selected_version();
+        let selected_upgrade = running.as_ref().and_then(|running| {
+            selected
+                .as_ref()
+                .filter(|selected| *selected != running)
+                .cloned()
+        });
+        WorkerSettings {
+            state: if !status.running() {
+                WorkerState::Stopped
+            } else if status.delivery_ready() {
+                WorkerState::Ready
+            } else {
+                WorkerState::Preparing
+            },
+            login_start: status.login_start(),
+            restart_after_failure: status.restart_after_failure(),
+            version: running.or(selected),
+            selected_upgrade,
+        }
+    });
+    let (config, agents) = settings.await.unwrap_or_default();
+    SettingsDetails {
+        config,
+        registration: Some(registration),
+        node,
+        worker,
+        agents,
+    }
+}
+
+fn agent_settings() -> Vec<AgentSettings> {
+    let Ok(definitions) = azami_agent_runtime::bundled_definitions() else {
+        return Vec::new();
+    };
+    let skills = azami_cli::skills::installed_skills().ok();
+    let socket = azami_worker::hook_receipts::socket_path().ok();
+    definitions
+        .into_iter()
+        .filter_map(|definition| {
+            let agent = Agent::for_runtime(definition.id.as_str())?;
+            let hooks = match azami_cli::agent_hook_status(agent, socket.as_deref()).0 {
+                "configured" => IntegrationState::Current,
+                "not_configured" => IntegrationState::Missing,
+                "needs_update" => IntegrationState::NeedsUpdate,
+                _ => IntegrationState::Unavailable,
+            };
+            let skills = match &skills {
+                Some(entries) => {
+                    let entries = entries.iter().filter(|entry| entry.agent == agent);
+                    if entries.clone().all(|entry| entry.state == "absent") {
+                        IntegrationState::Missing
+                    } else if entries
+                        .clone()
+                        .all(|entry| entry.state == "current" && !entry.disabled_by_codex)
+                    {
+                        IntegrationState::Current
+                    } else {
+                        IntegrationState::NeedsUpdate
+                    }
+                }
+                None => IntegrationState::Unavailable,
+            };
+            let repair = |state| {
+                matches!(
+                    state,
+                    IntegrationState::NeedsUpdate | IntegrationState::Missing
+                )
+            };
+            Some(AgentSettings {
+                name: definition.display_name,
+                hooks,
+                skills,
+                repair_hooks: repair(hooks)
+                    .then(|| format!("azami hooks install --agent {}", agent.name())),
+                repair_skills: repair(skills)
+                    .then(|| format!("azami skills install --agent {}", agent.name())),
+            })
+        })
+        .collect()
+}

@@ -36,7 +36,8 @@ pub use azami_i18n::Language;
 pub use catalog::product_catalog;
 use clap::{FromArgMatches, Parser, Subcommand};
 pub use config::{
-    ConfigCommand, LocalConfig, PluginCommand, explain_config, formation_communication_tag,
+    ConfigCommand, LocalConfig, PluginCommand, agent_hook_status, explain_config,
+    formation_communication_tag, with_public_config,
 };
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{

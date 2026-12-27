@@ -25,13 +25,29 @@ impl<B: Backend> view::Session for Session<'_, B> {
     }
 
     fn loading(&self) -> bool {
-        self.popup.pane_load.is_some() || self.popup.team_load.is_some()
+        self.popup.pane_load.is_some()
+            || self.popup.team_load.is_some()
+            || self.popup.settings_load.is_some()
     }
 
     async fn apply_read(&mut self) {
-        match reads::next_ready(&mut self.popup.pane_load, &mut self.popup.team_load).await {
-            ReadUpdate::Pane(update) => self.popup.update_panes(update),
-            ReadUpdate::Page(page) => self.popup.finish_teams(page),
+        let settings = async {
+            match &mut self.popup.settings_load {
+                Some(read) => read.await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            update = reads::next_ready(&mut self.popup.pane_load, &mut self.popup.team_load) => {
+                match update {
+                    ReadUpdate::Pane(update) => self.popup.update_panes(update),
+                    ReadUpdate::Page(page) => self.popup.finish_teams(page),
+                }
+            }
+            details = settings => {
+                self.popup.settings = Some(details);
+                self.popup.settings_load = None;
+            }
         }
     }
 
@@ -87,8 +103,6 @@ pub(super) fn draw(
     let render_review = |height, width| review(popup, copy, height, width);
     let current = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
-    let node = (popup.tab == Tab::Settings).then(|| popup.backend.node_registered());
-    let settings = popup.settings.as_ref();
     let planned_role = |pane: &super::Pane| {
         if let Some(team) = current {
             team.mark(pane)
@@ -181,14 +195,20 @@ pub(super) fn draw(
             loaded: popup.teams.loaded,
             loading: popup.team_load.is_some(),
         },
-        settings: view::Settings {
-            readable: settings.is_some(),
-            endpoint: settings.and_then(|settings| settings.endpoint.as_deref()),
-            endpoint_source: settings.and_then(|settings| settings.endpoint_source.as_deref()),
-            language_source: settings.and_then(|settings| settings.language_source.as_deref()),
-            node_registered: node.as_ref().is_some_and(Result::is_ok),
-            diagnostic: node.and_then(Result::err),
-        },
+        settings: popup.settings.as_ref(),
+        settings_node: (popup.tab == Tab::Settings)
+            .then(|| {
+                let source = popup.enrolled.as_ref()?;
+                current?
+                    .status
+                    .members
+                    .as_ref()?
+                    .iter()
+                    .filter_map(|member| member.seat.as_ref())
+                    .find(|seat| seat.node_id == source.node)
+                    .and_then(|seat| seat.node_display_name.as_deref())
+            })
+            .flatten(),
         draft: view::Draft {
             focus: popup.draft.focus,
             path: &popup.draft.path,

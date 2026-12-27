@@ -132,15 +132,6 @@ pub struct Teams<'a> {
     pub loading: bool,
 }
 
-pub struct Settings<'a> {
-    pub readable: bool,
-    pub endpoint: Option<&'a str>,
-    pub endpoint_source: Option<&'a str>,
-    pub language_source: Option<&'a str>,
-    pub node_registered: bool,
-    pub diagnostic: Option<&'static str>,
-}
-
 pub struct Draft<'a> {
     pub focus: usize,
     pub path: &'a str,
@@ -168,7 +159,8 @@ pub struct View<'a> {
     pub team_index: usize,
     pub team: Option<Team<'a>>,
     pub teams: Teams<'a>,
-    pub settings: Settings<'a>,
+    pub settings: Option<&'a super::bundled::SettingsDetails>,
+    pub settings_node: Option<&'a str>,
     pub draft: Draft<'a>,
     pub review: Review<'a>,
     pub enrolled: bool,
@@ -1304,142 +1296,209 @@ fn settings(
     popup: &View<'_>,
     t: &impl Fn(&str) -> String,
 ) -> io::Result<()> {
-    let first = Panel { h: p.h.min(9), ..p };
-    canvas.panel(
-        first,
-        &t("herdr-picker-settings-connection"),
-        &t("herdr-picker-readonly"),
-    )?;
-    let value_x = first.x + first.w / 3;
-    let source_x = first.x + (first.w / 3) * 2;
-    let headers = [
-        (first.x + 2, "herdr-picker-setting"),
-        (value_x, "herdr-picker-value"),
-        (source_x, "herdr-picker-setting-source"),
+    use super::bundled::{IntegrationState, WorkerState};
+
+    let details = popup.settings;
+    let config = details.and_then(|details| details.config.as_ref());
+    let worker = details.and_then(|details| details.worker.as_ref());
+    let unknown = || {
+        t(if details.is_some() {
+            "herdr-picker-settings-unavailable"
+        } else {
+            "herdr-picker-settings-loading"
+        })
+    };
+    let status = |key| match key {
+        Some(true) => t("herdr-picker-worker-autostart-on"),
+        Some(false) => t("herdr-picker-worker-autostart-off"),
+        None => unknown(),
+    };
+    let row = |label, value: String| format!("{}: {value}", t(label));
+    let state = worker.map(|worker| {
+        t(match worker.state {
+            WorkerState::Ready => "herdr-picker-worker-ready",
+            WorkerState::Preparing => "herdr-picker-worker-preparing",
+            WorkerState::Stopped => "herdr-picker-worker-stopped",
+        })
+    });
+    let mut worker_rows = vec![
+        row("herdr-picker-state", state.unwrap_or_else(unknown)),
+        row(
+            "herdr-picker-worker-autostart",
+            status(worker.and_then(|worker| worker.login_start)),
+        ),
     ];
-    for (x, key) in headers {
-        canvas.text(
-            x,
-            first.y + 1,
-            &shorten(canvas.display, &t(key), first.w / 3 - 2),
-            Ink::Muted,
-            Attribute::Bold,
+    if p.w >= 70 && p.h >= 19 {
+        let version = worker
+            .and_then(|worker| worker.version.clone())
+            .unwrap_or_else(unknown);
+        worker_rows.push(row("herdr-picker-worker-version", version));
+        if let Some(selected) = worker.and_then(|worker| worker.selected_upgrade.as_deref()) {
+            worker_rows.push(row("herdr-picker-worker-restart-build", selected.into()));
+        }
+    }
+    if p.w >= 95 && p.h >= 22 {
+        let restart = match worker.and_then(|worker| worker.restart_after_failure) {
+            Some(true) => t("herdr-picker-worker-restarts"),
+            Some(false) => t("herdr-picker-worker-no-restart"),
+            None => unknown(),
+        };
+        worker_rows.push(row("herdr-picker-worker-failure", restart));
+    }
+    if worker.is_some_and(|worker| worker.login_start == Some(false)) && p.h >= 16 {
+        let endpoint = config
+            .and_then(|config| config.endpoint.as_deref())
+            .unwrap_or("SERVER");
+        worker_rows.push(format!("azami node add {endpoint}"));
+    }
+
+    let with_source = |value: String, source: Option<&str>| match source {
+        Some(source) => format!("{value}  ·  {source}"),
+        None => value,
+    };
+    let mut connection = vec![
+        row(
+            "herdr-picker-endpoint",
+            with_source(
+                config
+                    .and_then(|config| config.endpoint.clone())
+                    .unwrap_or_else(unknown),
+                config.and_then(|config| config.endpoint_source.as_deref()),
+            ),
+        ),
+        row(
+            "herdr-picker-language",
+            with_source(
+                t(canvas.display.language),
+                config.and_then(|config| config.language_source.as_deref()),
+            ),
+        ),
+        row(
+            "herdr-picker-machine",
+            popup
+                .settings_node
+                .map(str::to_owned)
+                .or_else(|| details.and_then(|details| details.node.clone()))
+                .unwrap_or_else(unknown),
+        ),
+    ];
+    if let Some(message) = details
+        .and_then(|details| details.registration)
+        .and_then(Result::err)
+    {
+        connection.push(t(message));
+    }
+    if config.is_some_and(|config| config.delivery_overrides) {
+        connection.push(t("herdr-picker-settings-overrides"));
+    }
+
+    let mut y = p.y;
+    if p.h >= 14 {
+        y += settings_panel(
+            canvas,
+            p,
+            y,
+            "herdr-picker-settings-connection",
+            &t("herdr-picker-readonly"),
+            &connection,
+            t,
         )?;
     }
-    let mut rows = Vec::new();
-    let settings = &popup.settings;
-    if settings.readable {
-        let lang = t(canvas.display.language);
-        rows.push((
-            t("herdr-picker-endpoint"),
-            settings.endpoint.unwrap_or("—").to_owned(),
-            settings.endpoint_source.unwrap_or("azami config show"),
-        ));
-        rows.push((
-            t("herdr-picker-language"),
-            if canvas.colors == 0 {
-                format!("[{lang}]")
-            } else {
-                lang
-            },
-            settings.language_source.unwrap_or("azami config show"),
-        ));
-        if settings.node_registered {
-            rows.push((t("herdr-picker-authority"), t("herdr-picker-node"), ""));
-        }
-    }
-    let diagnostic = settings.diagnostic;
-    let diagnostic_lines: Vec<_> = diagnostic
-        .into_iter()
-        .flat_map(|key| (canvas.display.wrap)(&t(key), first.w - 4))
-        .collect();
-    let row_capacity = usize::from(first.h.saturating_sub(3));
-    let used = rows
-        .len()
-        .min(row_capacity.saturating_sub(diagnostic_lines.len()));
-    for (i, (name, value, source)) in rows.iter().take(used).enumerate() {
-        let y = first.y + 2 + i as u16;
-        for (x, text, ink, attr) in [
-            (first.x + 2, name.as_str(), Ink::Muted, Attribute::Reset),
-            (value_x, value.as_str(), Ink::Accent, Attribute::Bold),
-            (source_x, *source, Ink::Muted, Attribute::Reset),
-        ] {
-            canvas.text(
-                x,
-                y,
-                &shorten(canvas.display, text, first.w / 3 - 2),
-                ink,
-                attr,
-            )?;
-        }
-    }
-    for (i, line) in diagnostic_lines
-        .iter()
-        .take(row_capacity - used)
-        .enumerate()
-    {
-        canvas.line(first, first.y + 2 + (used + i) as u16, line, Ink::Yellow)?;
-    }
-    if p.h >= 13 {
-        let shortcut = Panel {
-            y: first.y + first.h,
-            h: (p.h - first.h).min(6),
-            ..p
-        };
-        canvas.panel(shortcut, &t("herdr-picker-shortcuts"), "")?;
-        match popup.open_shortcuts {
-            Some(keys) if !keys.is_empty() => {
-                canvas.text(
-                    shortcut.x + 2,
-                    shortcut.y + 1,
-                    &shorten(canvas.display, &t("herdr-picker-open"), shortcut.w / 3 - 2),
-                    Ink::Muted,
-                    Attribute::Reset,
-                )?;
-                canvas.text(
-                    value_x,
-                    shortcut.y + 1,
-                    &shorten(
-                        canvas.display,
-                        &format!("{}  {}", t("herdr-picker-shortcut-set"), keys.join(", ")),
-                        shortcut.w - shortcut.w / 3 - 2,
-                    ),
-                    Ink::Accent,
-                    Attribute::Bold,
-                )?;
-            }
-            keys => {
-                let help = if keys.is_some() {
-                    "herdr-picker-binding"
-                } else {
-                    "herdr-picker-shortcut-unknown"
-                };
-                let lines = [t("herdr-picker-keyless"), t(help)];
-                for (i, line) in lines
-                    .iter()
-                    .flat_map(|line| (canvas.display.wrap)(line, shortcut.w - 4))
-                    .take(usize::from(shortcut.h - 2))
-                    .enumerate()
-                {
-                    canvas.line(shortcut, shortcut.y + 1 + i as u16, &line, Ink::Muted)?;
+    y += settings_panel(canvas, p, y, "herdr-picker-worker", "", &worker_rows, t)?;
+
+    let agent_status = |state, current| {
+        t(match state {
+            IntegrationState::Current => current,
+            IntegrationState::NeedsUpdate => "herdr-picker-integration-update",
+            IntegrationState::Missing => "herdr-picker-integration-missing",
+            IntegrationState::Unavailable => "herdr-picker-settings-unavailable",
+        })
+    };
+    if p.y + p.h > y + 3 {
+        let agent_rows = details
+            .map(|details| {
+                let mut statuses = Vec::new();
+                let mut repairs = Vec::new();
+                for agent in &details.agents {
+                    let hooks = agent_status(agent.hooks, "herdr-picker-hook-configured");
+                    let skills = agent_status(agent.skills, "herdr-picker-skill-current");
+                    statuses.push(format!(
+                        "{}  ·  {}: {hooks}  ·  {}: {skills}",
+                        agent.name,
+                        t("herdr-picker-hook"),
+                        t("herdr-picker-skill"),
+                    ));
+                    repairs.extend(
+                        agent
+                            .repair_hooks
+                            .iter()
+                            .chain(agent.repair_skills.iter())
+                            .cloned(),
+                    );
                 }
-            }
-        }
-        let explain_row = shortcut.y + shortcut.h;
-        if explain_row < p.y + p.h {
-            canvas.line(
-                p,
-                explain_row,
-                &format!("{}  azami config show", t("herdr-picker-explain-settings")),
-                Ink::Muted,
-            )?;
-        }
+                statuses.extend(repairs);
+                statuses
+            })
+            .filter(|rows| !rows.is_empty())
+            .unwrap_or_else(|| vec![unknown()]);
+        let remaining = p.y + p.h - y;
+        let agent_space = remaining.saturating_sub(4).max(3).min(remaining);
+        y += settings_panel(
+            canvas,
+            Panel {
+                h: y - p.y + agent_space,
+                ..p
+            },
+            y,
+            "herdr-picker-agents",
+            "",
+            &agent_rows,
+            t,
+        )?;
+    }
+    if p.y + p.h > y + 3 {
+        let shortcut = match popup.open_shortcuts {
+            Some(keys) if !keys.is_empty() => keys.join(", "),
+            Some(_) => t("herdr-picker-binding"),
+            None => t("herdr-picker-shortcut-unknown"),
+        };
+        y += settings_panel(canvas, p, y, "herdr-picker-shortcuts", "", &[shortcut], t)?;
+    }
+    if y < p.y + p.h {
+        canvas.line(p, y, "azami config show  ·  azami node show", Ink::Muted)?;
     }
     Ok(())
 }
 
-/// Operations needed by the terminal loop. The application owns the reviewed
-/// write, its credentials and its Command ID.
+fn settings_panel(
+    canvas: &mut Canvas<'_, impl Write>,
+    parent: Panel,
+    y: u16,
+    title: &str,
+    caption: &str,
+    rows: &[String],
+    t: &impl Fn(&str) -> String,
+) -> io::Result<u16> {
+    let available = (parent.y + parent.h).saturating_sub(y);
+    let height = available.min(rows.len() as u16 + 2);
+    if height < 3 {
+        for (i, row) in rows.iter().take(usize::from(height)).enumerate() {
+            canvas.line(parent, y + i as u16, row, Ink::Muted)?;
+        }
+        return Ok(height);
+    }
+    let panel = Panel {
+        y,
+        h: height,
+        ..parent
+    };
+    canvas.panel(panel, &t(title), caption)?;
+    for (i, row) in rows.iter().take(usize::from(height - 2)).enumerate() {
+        canvas.line(panel, y + 1 + i as u16, row, Ink::Muted)?;
+    }
+    Ok(height)
+}
+
 pub trait Session {
     fn idle(&mut self) {}
     fn draw(&self, output: &mut impl Write, width: u16, height: u16) -> io::Result<()>;
@@ -1548,14 +1607,8 @@ mod tests {
                 loaded: false,
                 loading: false,
             },
-            settings: Settings {
-                readable: false,
-                endpoint: None,
-                endpoint_source: None,
-                language_source: None,
-                node_registered: false,
-                diagnostic: None,
-            },
+            settings: None,
+            settings_node: None,
             draft: Draft {
                 focus: 0,
                 path: "",
@@ -1634,6 +1687,63 @@ mod tests {
             );
             assert!(frame.contains("azami node show"), "{width}: {frame}");
         }
+    }
+
+    #[test]
+    fn settings_shows_worker_states_and_selected_build() {
+        use super::super::bundled::{Settings, SettingsDetails, WorkerSettings, WorkerState};
+
+        let render = |details: &SettingsDetails, width| {
+            let mut view = empty_view();
+            view.settings = Some(details);
+            panel_frame(&|_| String::new(), (width, 30), |canvas, panel| {
+                settings(canvas, panel, &view, &str::to_owned)
+            })
+        };
+        let mut details = SettingsDetails {
+            config: Some(Settings {
+                endpoint: Some("https://example.net".into()),
+                ..Settings::default()
+            }),
+            worker: Some(WorkerSettings {
+                state: WorkerState::Ready,
+                login_start: Some(true),
+                restart_after_failure: Some(false),
+                version: Some("0.0.3-dev (abcd1234)".into()),
+                selected_upgrade: Some("0.0.3-dev (abcd1235)".into()),
+            }),
+            ..SettingsDetails::default()
+        };
+        let full = render(&details, 140);
+        for expected in [
+            "herdr-picker-worker-ready",
+            "herdr-picker-worker-autostart-on",
+            "abcd1234",
+            "abcd1235",
+            "herdr-picker-worker-no-restart",
+        ] {
+            assert!(full.contains(expected), "{full}");
+        }
+        assert!(!full.contains("azami node add"));
+        let compact = render(&details, 80);
+        assert!(compact.contains("abcd1235"));
+        assert!(!compact.contains("herdr-picker-worker-no-restart"));
+
+        let worker = details.worker.as_mut().unwrap();
+        worker.state = WorkerState::Stopped;
+        worker.login_start = Some(false);
+        worker.selected_upgrade = None;
+        let stopped = render(&details, 100);
+        assert!(stopped.contains("herdr-picker-worker-stopped"));
+        assert!(stopped.contains("herdr-picker-worker-autostart-off"));
+        assert!(stopped.contains("azami node add https://example.net"));
+        assert!(!stopped.contains("abcd1235"));
+
+        details.worker = None;
+        let unreadable = render(&details, 80);
+        assert!(unreadable.contains("herdr-picker-settings-unavailable"));
+        assert!(unreadable.contains("herdr-picker-worker-autostart"));
+        assert!(!unreadable.contains("herdr-picker-worker-stopped"));
     }
 
     #[test]

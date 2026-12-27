@@ -2429,6 +2429,75 @@ pub(super) async fn stop_for_plugin_uninstall() -> Result<PausedPluginWorker, Fa
     })
 }
 
+#[cfg(feature = "bundled-herdr")]
+pub(super) async fn inspect() -> Result<Status, Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
+    describe_registration(&paths, &manager, RegistrationView::Status)
+        .await
+        .map_err(Failure::Service)
+}
+
+#[cfg(feature = "bundled-herdr")]
+impl Status {
+    pub(super) fn running(&self) -> bool {
+        self.pid.is_some()
+    }
+
+    pub(super) fn delivery_ready(&self) -> bool {
+        self.managed
+            .as_ref()
+            .is_some_and(|status| status.delivery_ready)
+    }
+
+    pub(super) fn login_start(&self) -> Option<bool> {
+        self.enabled
+    }
+
+    pub(super) fn restart_after_failure(&self) -> Option<bool> {
+        // A validated Azami login job has KeepAlive=false (launchd)
+        // or Restart=no (systemd). A missing job has no login supervisor.
+        self.installed.then_some(false)
+    }
+
+    pub(super) fn running_version(&self) -> Option<String> {
+        self.delivery_build
+            .as_deref()
+            .and_then(short_build)
+            .or_else(|| {
+                let build = self.running_build.as_ref()?;
+                Some(format!("{} ({})", build.version, build.commit.get(..8)?))
+            })
+    }
+
+    pub(super) fn selected_version(&self) -> Option<String> {
+        self.selected_build.as_deref().and_then(short_build)
+    }
+
+    pub(super) fn configured_display_name(&self) -> Option<String> {
+        let plan = self.plan.as_ref()?;
+        let deployment = plan
+            .config
+            .as_deref()
+            .map(load_worker_deployment)
+            .transpose()
+            .ok()?;
+        azami_config::worker_display_name(
+            deployment.as_ref(),
+            plan.environment.get("XDG_CONFIG_HOME").map(Path::new),
+            Some(&service_paths().ok()?.home),
+        )
+        .ok()
+        .flatten()
+    }
+}
+
+#[cfg(feature = "bundled-herdr")]
+fn short_build(version: &str) -> Option<String> {
+    let (version, commit) = version.strip_prefix("azami ")?.split_once(" (commit ")?;
+    Some(format!("{version} ({})", commit.get(..8)?))
+}
+
 pub(super) async fn setup_adapter_pending() -> bool {
     let Ok(paths) = service_paths() else {
         return false;

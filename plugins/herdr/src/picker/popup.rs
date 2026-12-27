@@ -311,7 +311,8 @@ struct Popup<B: Backend> {
     review: Option<Intent>,
     panes: Vec<Pane>,
     teams: Teams,
-    settings: Option<Settings>,
+    settings: Option<SettingsDetails>,
+    settings_load: Option<Pending<SettingsDetails>>,
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
     pane_load: Option<Updates<Update<B::Enrolled, B::Team>>>,
@@ -345,7 +346,6 @@ enum Closure<T> {
 
 impl<B: Backend> Popup<B> {
     fn start(backend: B, host: Option<HerdrWorkerHost>, member_label: fn(&str) -> String) -> Self {
-        let settings = backend.settings();
         Self {
             backend: Arc::new(backend),
             host: host.map(Arc::new),
@@ -358,7 +358,8 @@ impl<B: Backend> Popup<B> {
             review: None,
             panes: Vec::new(),
             teams: Teams::default(),
-            settings,
+            settings: None,
+            settings_load: None,
             message: None,
             pane_message: None,
             pane_load: None,
@@ -1053,6 +1054,11 @@ impl<B: Backend> Popup<B> {
                 }
                 if tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
                     self.read_teams(false);
+                }
+                if tab == Tab::Settings && self.settings.is_none() && self.settings_load.is_none() {
+                    let backend = Arc::clone(&self.backend);
+                    self.settings_load =
+                        Some(Box::pin(async move { backend.settings_details().await }));
                 }
             }
             Action::Apply(edit) => match edit.field {

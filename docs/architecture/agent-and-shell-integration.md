@@ -430,8 +430,10 @@ for non-interactive setup.
 
 The [Herdr Formation picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md)
 uses a centered Herdr popup. Picker prepares initial seating from the server's
-Worker observations. Teams and Settings show authorized Team data and
-effective public configuration. The checkout manifest is under
+Worker observations. Teams shows authorized Team data. Settings shows the
+local Worker, its login policy and build, and the installed agent Hooks and
+skills. It links to the full read-only reports in `azami config show` and
+`azami node show`. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
