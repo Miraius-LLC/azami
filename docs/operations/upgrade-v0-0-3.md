@@ -85,7 +85,9 @@ mkdir azami-cutover-backup &&
 ```
 
 PostgreSQL must already use the deployment's normal authenticated host and
-user configuration. Require the backup command for your backend to succeed.
+user configuration. For an isolated rehearsal, provision a PostgreSQL 19
+server first. Client tools such as `pg_dump` can be installed separately
+from the server. Require the backup command for your backend to succeed.
 Keep the backup and the original deployment configuration private and
 retain them through acceptance.
 
@@ -126,6 +128,25 @@ repair it before installing.
 
 Keep Workers disconnected from the disposable restore. For an actual
 recovery, follow [the restore procedure](server.md#restore-a-ledger-backup).
+
+For a full rehearsal, first create a Team, Task, and Result on a disposable
+source using the [CLI walkthrough](../getting-started.md#create-a-team-and-finish-a-task).
+Keep the Task ID and Result. In a separate Server configuration, set
+`database_url` to the restored SQLite file or the database used by `pg_restore`.
+With the exact source build, run `azami server start --config RESTORE-CONFIG`.
+In another terminal, run `azami server show --config RESTORE-CONFIG` and
+require readiness before connecting any Worker. After the restore
+procedure's wait, reconnect only the isolated rehearsal Worker. From the
+rehearsal coordinator seat, run `azami task read TASK_ID` and compare the
+Task ID and Result with the source. Keep the source deployment stopped
+and separate throughout.
+
+Use a separate disposable Ledger for the incompatible-startup check.
+Require startup to fail and compare that Ledger before and after the
+attempt. If startup reports `ledger_history_invalid`, check the effective
+`database_url` and `AZAMI_DATABASE_URL` before retrying. Select the matching
+build and Ledger or restore a verified backup to a separate destination.
+Leave the refused Ledger intact for inspection.
 
 ## 4. Install matching v0.0.3 builds
 

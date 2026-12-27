@@ -223,8 +223,8 @@ For Windows manual Task pickup, see the
 On Linux or macOS, [open Codex for seating](#open-codex-for-seating) in
 two terminals in the same working directory, one for the lead and one
 for the reviewer. From the lead conversation, ask Codex to run
-`azami --json pane list`. Check that the lead window has `is_self` set to
-true and `seating.status` set to `ready`.
+`azami --json pane list`. Check that both windows have `seating.status` set
+to `ready`. Use the window label to find the reviewer's `target_id`.
 
 From the verified, unseated lead window, run the following. Replace
 `REVIEWER_WINDOW` with the reviewer's eligible `target_id` from the list.
