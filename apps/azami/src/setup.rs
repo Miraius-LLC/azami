@@ -892,7 +892,7 @@ fn input_failure(error: io::Error, next: Option<String>) -> Failure {
 fn name_candidate<'a>(current: Option<&'a str>, os: Option<&'a str>) -> Option<&'a str> {
     current.or_else(|| {
         let name = os?;
-        let name = name.strip_suffix(".local").unwrap_or(name);
+        let name = name.trim_suffix(".local");
         (!name.is_empty() && azami_config::valid_worker_display_name(name)).then_some(name)
     })
 }
@@ -974,8 +974,10 @@ pub(super) async fn run(
     plugins: &[&dyn Plugin],
     language_explicit: bool,
 ) -> Result<(), Failure> {
-    #[allow(unused_mut)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut language = *selected_language;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let language = *selected_language;
     let command = |yes| {
         let mut command = if language_explicit {
             format!("azami --lang {} setup", selected_language.tag())

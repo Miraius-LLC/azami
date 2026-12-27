@@ -156,7 +156,7 @@ pub fn diagnostic_path(path: &Path) -> PathBuf {
         return path.to_owned();
     }
     match path.strip_prefix(home) {
-        Ok(relative) if relative.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(relative) if relative.is_empty() => PathBuf::from("~"),
         Ok(relative) => Path::new("~").join(relative),
         Err(_) => path.to_owned(),
     }

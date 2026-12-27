@@ -89,7 +89,7 @@ impl Storage {
         let mut tx = self.begin_ledger_read().await?;
         let rows = active_team_by_name(tx.connection(), operator, name)
             .await
-            .map(|team| team.map(|(_, rows)| rows).unwrap_or_default());
+            .map(|team| team.map_or_default(|(_, rows)| rows));
         tx.finish(rows).await
     }
 

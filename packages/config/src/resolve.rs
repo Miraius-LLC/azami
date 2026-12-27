@@ -305,7 +305,7 @@ pub fn resolve_worker<'a>(
         .map(|path| (path, Origin::Option(WORKER_PROVIDER_SOCKET)))
         .or_else(|| {
             socket_environment
-                .filter(|path| !path.as_os_str().is_empty())
+                .filter(|path| !path.is_empty())
                 .map(|path| (path, Origin::Environment(WORKER_PROVIDER_SOCKET_ENV)))
         })
         .or_else(|| {
@@ -317,7 +317,7 @@ pub fn resolve_worker<'a>(
         });
 
     if let Some((socket, origin)) = configured {
-        if socket.as_os_str().is_empty() {
+        if socket.is_empty() {
             return Err(ResolveError {
                 origin,
                 message: "Provide a non-empty local provider socket path.",

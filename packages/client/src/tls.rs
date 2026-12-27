@@ -31,7 +31,7 @@ pub(crate) fn client_config(
     if private_roots.is_none()
         && std::env::var_os("SSL_CERT_FILE").is_none()
         && std::env::var_os("SSL_CERT_DIR")
-            .is_none_or(|dirs| std::env::split_paths(&dirs).all(|path| path.as_os_str().is_empty()))
+            .is_none_or(|dirs| std::env::split_paths(&dirs).all(|path| path.is_empty()))
     {
         use rustls_platform_verifier::BuilderVerifierExt as _;
 

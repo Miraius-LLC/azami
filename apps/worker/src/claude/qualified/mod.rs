@@ -555,7 +555,7 @@ fn claude_socket(process_id: u32) -> Option<PathBuf> {
     let inodes: BTreeSet<_> = descriptors
         .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
         .filter_map(|link| {
-            let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            let inode = link.to_str()?.strip_circumfix("socket:[", ']')?;
             inode.parse::<u64>().ok()
         })
         .collect();
@@ -1029,7 +1029,7 @@ fn claude_config_from_environment<'a>(
             return None;
         }
     }
-    if let Some(config) = config.filter(|path| !path.as_os_str().is_empty()) {
+    if let Some(config) = config.filter(|path| !path.is_empty()) {
         return config.is_absolute().then(|| config.to_path_buf());
     }
     home.filter(|path| path.is_absolute())

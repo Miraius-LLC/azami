@@ -1,5 +1,5 @@
 # The builder supplies rustup. rust-toolchain.toml selects the compiler.
-FROM --platform=$BUILDPLATFORM rust:bookworm AS build
+FROM --platform=$BUILDPLATFORM rust:trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY apps/ apps/
@@ -28,7 +28,7 @@ RUN set -eu; \
     fi; \
     cargo build --locked --release --package azami --bin azami "$@" && install "target/${target:+$target/}release/azami" /usr/local/bin/azami
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && apt-get clean
 COPY --from=build /usr/local/bin/azami /usr/local/bin/azami
 COPY THIRD-PARTY-NOTICES.txt /usr/share/doc/azami/THIRD-PARTY-NOTICES.txt

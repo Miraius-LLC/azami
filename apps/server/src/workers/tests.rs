@@ -4136,7 +4136,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         ));
         // The restarted registry is already about 19 hours old when the
         // previous admission is checked for the first time.
-        let first_check = Instant::now() + Duration::from_secs(19 * 60 * 60);
+        let first_check = Instant::now() + Duration::from_hours(19);
         let (_, expiries) = restarted
             .storage
             .scan_delivery_input_expiries(0)

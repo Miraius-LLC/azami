@@ -60,7 +60,7 @@ fn unattended_full_setup_saves_only_a_missing_machine_name() {
     let hostname = sysinfo::System::host_name().unwrap();
     #[cfg(windows)]
     let hostname = std::env::var("COMPUTERNAME").unwrap();
-    let expected = hostname.strip_suffix(".local").unwrap_or(&hostname);
+    let expected = hostname.trim_suffix(".local");
     let run = || {
         env(root.path(), &[])
             .env("COMPUTERNAME", &hostname)
@@ -121,7 +121,7 @@ fn interactive_full_setup_offers_a_name_before_saving() {
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
     let hostname = sysinfo::System::host_name().unwrap();
-    let name = hostname.strip_suffix(".local").unwrap_or(&hostname);
+    let name = hostname.trim_suffix(".local");
     let prompt = format!("Name of this machine [{name}]");
     let screen = terminal.wait_output(&mut child, &prompt);
     assert!(screen.contains("Authorized readers on this Server can see this name."));

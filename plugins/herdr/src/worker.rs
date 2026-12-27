@@ -123,7 +123,7 @@ pub fn herdr_socket_path(
     xdg: Option<&Path>,
     home: Option<&Path>,
 ) -> Result<PathBuf, HerdrSocketError> {
-    if let Some(explicit) = explicit.filter(|path| !path.as_os_str().is_empty()) {
+    if let Some(explicit) = explicit.filter(|path| !path.is_empty()) {
         return Ok(explicit.to_owned());
     }
     let session = session

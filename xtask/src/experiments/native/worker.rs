@@ -580,7 +580,7 @@ fn replacement(trial: &Trial<'_>, worker: &Process, image: &Path, index: usize) 
     })?;
     scoped_pass(
         receipt.metadata()?.ino() == inode
-            && children(worker.id())?.as_slice().len() == 1
+            && children(worker.id())?.len() == 1
             && children(worker.id())?[0] != *old_child,
         "activation changed receipt inode or retained old child",
     )?;

@@ -46,7 +46,7 @@ impl WindowsTerminalHost {
         configured_path: Option<&Path>,
     ) -> io::Result<Option<(PathBuf, Self)>> {
         let socket = override_path
-            .filter(|path| !path.as_os_str().is_empty())
+            .filter(|path| !path.is_empty())
             .or(registered_path)
             .or(configured_path)
             .map(Path::to_owned)

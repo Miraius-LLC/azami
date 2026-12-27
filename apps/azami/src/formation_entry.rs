@@ -1768,7 +1768,7 @@ fn publish_single_member_result(
             selected.as_member.escape_debug(),
             selected.run.escape_debug()
         )
-        .map_err(&output_failure)?;
+        .map_err(output_failure)?;
         stdout.write_all(output).map_err(output_failure)
     }
 }

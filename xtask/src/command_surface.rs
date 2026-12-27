@@ -61,7 +61,7 @@ enum FindingKind {
 }
 
 fn release_version(path: &str) -> Option<Vec<u64>> {
-    let version = path.strip_prefix("docs/release/v")?.strip_suffix(".md")?;
+    let version = path.strip_circumfix("docs/release/v", ".md")?;
     let parts = version
         .split('-')
         .map(str::parse)
