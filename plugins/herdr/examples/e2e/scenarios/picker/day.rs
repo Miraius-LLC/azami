@@ -115,7 +115,7 @@ pub(super) async fn run(
         &format!("❯[^\\n]*{}[^\\n]*Unselected", added.label),
     )
     .await?;
-    review(host, &picker, &copy("herdr-picker-add-review")?).await?;
+    review(host, &picker, copy("herdr-picker-add-review")?).await?;
     println!("DAY 2 Review:\n{}", screen(host, &picker).await?);
     added.member.verify_unprompted()?;
     keys(host, &picker, &["enter"]).await?;
