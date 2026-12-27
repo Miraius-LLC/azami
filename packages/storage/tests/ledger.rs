@@ -4023,6 +4023,24 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
             .unwrap()
             .is_none()
     );
+    let different_conversation = ExitedLaunch {
+        session: "another-conversation".into(),
+        ..launch.clone()
+    };
+    assert!(
+        f.storage
+            .claim_managed_restart(
+                ("node", &f.worker_binding.pane_id),
+                (origin, &token),
+                &different_conversation,
+                |_, _| -> std::future::Ready<Option<()>> {
+                    panic!("an exit for another conversation cannot claim this reservation")
+                }
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     let claimed = f
         .storage
         .claim_managed_restart(

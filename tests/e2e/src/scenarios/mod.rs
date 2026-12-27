@@ -40,6 +40,9 @@ pub async fn departures(
         "member/add" => run!("reject an occupied Role", member::add::run),
         "member/delete" => run!("E18 member delete", member::delete::run),
         "member/move" => {
+            if std::env::var_os("AZAMI_E2E_CODEX_FRESH_MOVE").is_some() {
+                return run!("fresh managed Codex move", member::r#move::fresh_codex);
+            }
             let existing = run!("E19 member move", member::r#move::run);
             let forward =
                 member::r#move::replace_agents(binary, peer, sender, receiver, sender).await;

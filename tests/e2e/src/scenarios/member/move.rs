@@ -6,6 +6,138 @@ use crate::{
     providers::{HeldTurn, Provider},
 };
 
+pub(crate) async fn fresh_codex(
+    binary: &Path,
+    peer: &Path,
+    coordinator: &Provider,
+    codex: &Provider,
+) -> Result<()> {
+    assert_eq!(codex.name, "Codex");
+    let mut world = World::start(binary, peer).await?;
+    world.start_worker().await?;
+    let next_thread_file = world.root().join("reviewer-next-thread");
+    let mut windows = [
+        coordinator.start(&world, "lead").await?,
+        codex
+            .start_with(
+                &world,
+                "reviewer",
+                &[(
+                    "AZAMI_E2E_CODEX_NEXT_THREAD",
+                    next_thread_file
+                        .to_str()
+                        .ok_or("fixture path is not UTF-8")?,
+                )],
+            )
+            .await?,
+        codex.start(&world, "verifier").await?,
+    ];
+    let team = SeatedTeam::create(&world, &mut windows, "fresh-codex").await?;
+    let [mut lead, mut reviewer, mut verifier] = windows;
+    let checked = async {
+        let pane = own_pane(&mut reviewer, &team.id, &team.reviewer_id).await?;
+        let move_reviewer = [
+            "member",
+            "move",
+            &team.reviewer_id,
+            "--fresh",
+            "--team",
+            &team.id,
+        ];
+        let unprivileged = verifier.invoke_failure(&move_reviewer, None).await?;
+        assert!(
+            matches!(
+                unprivileged["code"].as_str(),
+                Some("run_actor_required" | "team_actor_required")
+            ),
+            "{unprivileged}"
+        );
+
+        let task = crate::scenarios::task::create::issue(
+            &mut lead,
+            &format!("id={}", team.verifier_id),
+            "Keep the verifier's Task open.",
+        )
+        .await?;
+        lead.expect_failure(
+            &[
+                "member",
+                "move",
+                &team.verifier_id,
+                "--fresh",
+                "--team",
+                &team.id,
+            ],
+            "managed_restart_work_unresolved",
+        )
+        .await?;
+        lead.invoke(&["task", "cancel", &task, "--team", &team.id], None)
+            .await?;
+
+        reviewer.exit_substitute().await?;
+        wait_for_conversation_departure(&mut lead, world.deadline.at(), &pane).await?;
+        let session = uuid::Uuid::new_v4().to_string();
+        std::fs::write(&next_thread_file, &session)?;
+        let moved = lead.invoke(&move_reviewer, None).await?;
+        let command = moved["result"]["command_id"]
+            .as_str()
+            .ok_or("fresh move command ID missing")?;
+        reviewer.reconnect_substitute(session).await?;
+        let status = tokio::time::timeout_at(world.deadline.at(), async {
+            loop {
+                let status = lead
+                    .invoke(
+                        &[
+                            "member",
+                            "move",
+                            &team.reviewer_id,
+                            "--fresh",
+                            "--command-id",
+                            command,
+                            "--team",
+                            &team.id,
+                        ],
+                        None,
+                    )
+                    .await?;
+                match status["result"]["phase"].as_str() {
+                    Some("reserved" | "claimed") => tokio::task::yield_now().await,
+                    _ => break Ok::<_, Box<dyn std::error::Error + Send + Sync>>(status),
+                }
+            }
+        })
+        .await??;
+        let successor = status["result"]["successor_member_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && *id != team.reviewer_id)
+            .ok_or_else(|| {
+                std::io::Error::other(format!("fresh move did not seat a successor: {status}"))
+            })?;
+        assert_eq!(status["result"]["phase"], "seated", "{status}");
+        assert_eq!(own_pane(&mut reviewer, &team.id, successor).await?, pane);
+        println!("Fresh move seated {successor} after the previous Codex exited");
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(successor.to_owned())
+    }
+    .await;
+    let mut windows = [lead, reviewer, verifier];
+    let checked = match checked {
+        Ok(reviewer_id) => {
+            SeatedTeam {
+                reviewer_id,
+                ..team
+            }
+            .check_alive(&mut windows, &[], &[], &[], &[])
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    for window in windows {
+        window.stop().await?;
+    }
+    let finished = world.finish().await;
+    checked.and(finished)
+}
+
 pub(crate) async fn run(
     binary: &Path,
     peer: &Path,
