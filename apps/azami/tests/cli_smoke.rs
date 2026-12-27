@@ -5373,15 +5373,16 @@ mod worker_connection {
                 [Some(2), Some(2)],
                 "{number_add:?}\n{number_create:?}"
             );
-            for failure in [number_add, number_create] {
+            for (failure, guidance) in [
+                (
+                    number_add,
+                    "Use azami pane list (with --node for another Node).",
+                ),
+                (number_create, "For a window on another Node, use its name."),
+            ] {
                 let report: serde_json::Value = serde_json::from_slice(&failure.stderr).unwrap();
                 assert_eq!(report["code"], "invalid_arguments");
-                assert!(
-                    report["message"]
-                        .as_str()
-                        .unwrap()
-                        .contains("For a window on another Node, use its name.")
-                );
+                assert!(report["message"].as_str().unwrap().contains(guidance));
             }
             assert!(history("by-number").await.is_empty());
             let named_add = add("by-name", "Remote add").await.unwrap();
