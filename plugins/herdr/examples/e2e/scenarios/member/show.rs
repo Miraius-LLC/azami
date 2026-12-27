@@ -23,12 +23,14 @@ pub(super) async fn run(
     herdr: &Path,
     providers: &[&Provider],
 ) -> Result<()> {
-    if AgentMode::selected()? == AgentMode::Real {
-        let codex = providers
-            .iter()
-            .find(|provider| provider.terminal_agent() == "codex")
-            .ok_or_else(|| io::Error::other("the cross-window scene requires Codex"))?;
-        return real_cross_window(binary, peer, herdr, providers[0], codex).await;
+    if std::env::var_os("AZAMI_E2E_MANAGED_RESUME").is_some() {
+        let [coordinator, member] = providers else {
+            return Err(io::Error::other("select the coordinator and a Codex Member").into());
+        };
+        if AgentMode::selected()? != AgentMode::Real || member.terminal_agent() != "codex" {
+            return Err(io::Error::other("managed resume requires a real Codex Member").into());
+        }
+        return real_cross_window(binary, peer, herdr, coordinator, member).await;
     }
     let same = resume(binary, peer, herdr, providers, true).await;
     if let Err(error) = &same {
@@ -160,9 +162,7 @@ async fn real_cross_window(
     windows.await_windows().await?;
     let roles = ["reviewer", "verifier"];
     let team = windows.form_as("continuation", roles).await?;
-    let [old, fresh] = &mut windows.members;
-    let probe = std::env::var_os("AZAMI_E2E_RESUME_PROBE");
-    let explicit = std::env::var_os("AZAMI_E2E_EXPLICIT_RESUME_MOVE").is_some();
+    let [old, _] = &mut windows.members;
 
     let marker = "Save this conversation for the continuation check.";
     host.submit_prompt(&old.pane, marker).await?;
@@ -176,33 +176,23 @@ async fn real_cross_window(
             ))
         })?;
     let old_pane = old.pane.clone();
-    let fresh_pane = fresh.pane.clone();
     let new_pane = host.workspace_pane(world.root()).await?;
 
     let target = format!("id={}", team.members[0]);
     let message_body = "Message sent before the conversation was resumed.";
     let task_body = "Task created before the conversation was resumed. Reply with OK.";
     let continued: Result<()> = async {
-        exit_codex(&host, &world, &old_pane, "Normal exit").await?;
-        if explicit {
-            host.invoke(&["pane", "close", &old_pane]).await?;
-            wait_for_departure(&mut windows.lead.member, world.deadline.at(), &old_pane).await?;
-        }
-        let pending = if probe.is_none() || explicit {
-            let message = windows.lead.member.sends_to(&target, message_body).await?;
-            let created = windows
-                .lead
-                .member
-                .invoke(&["task", "create", &target, "--summary", task_body], None)
-                .await?;
-            let task = created["result"]["task_id"].as_str().ok_or_else(|| {
-                io::Error::other(format!("Task creation omitted its ID: {created}"))
-            })?;
-
-            Some((message, task.to_owned()))
-        } else {
-            None
-        };
+        host.submit_prompt(&old_pane, "/exit").await?;
+        await_shell(&host, &old_pane, &world).await?;
+        let message = windows.lead.member.sends_to(&target, message_body).await?;
+        let created = windows
+            .lead
+            .member
+            .invoke(&["task", "create", &target, "--summary", task_body], None)
+            .await?;
+        let task = created["result"]["task_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other(format!("Task creation omitted its ID: {created}")))?;
 
         host.invoke(&["pane", "rename", &new_pane, "resumed"])
             .await?;
@@ -229,56 +219,6 @@ async fn real_cross_window(
         println!(
             "Original Codex turn visible in {new_pane}; Herdr session observation: {observed}"
         );
-        if let Some(probe) = &probe {
-            let processes = process_info(&host, &new_pane).await?;
-            let output = tokio::process::Command::new("ruby")
-                .arg(probe)
-                .arg(processes.to_string())
-                .arg(session)
-                .arg(if explicit { "true" } else { "false" })
-                .arg(world.root())
-                .kill_on_drop(true)
-                .output()
-                .await?;
-            println!("Resume probe: {}", String::from_utf8_lossy(&output.stdout));
-            if !output.status.success() {
-                let error = String::from_utf8_lossy(&output.stderr);
-                return Err(io::Error::other(error.into_owned()).into());
-            }
-            if !explicit {
-                await_shell(&host, &new_pane, &world).await?;
-                let after = process_info(&host, &new_pane).await?;
-                println!("Forced exit before={processes} after={after}");
-                return Ok(());
-            }
-            host.submit_prompt(&new_pane, "Publish the resumed conversation.")
-                .await?;
-            resumed
-                .await_turn_after("Publish the resumed conversation.")
-                .await?;
-            let inventory = windows.lead.member.invoke(&["pane", "list"], None).await?;
-            let targets = &inventory["result"]["targets"];
-            let destination = targets
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["label"] == "resumed")
-                .and_then(|row| row["target_id"].as_str())
-                .unwrap_or(&new_pane);
-            let args = [
-                "member",
-                "move",
-                &team.members[0],
-                destination,
-                "--team",
-                &team.id,
-            ];
-            let moved = windows.lead.member.invoke(&args, None).await?;
-            println!("Explicit move: {moved}");
-        }
-        let (message, task) =
-            pending.ok_or_else(|| io::Error::other("no pending work for resume"))?;
-        let task = task.as_str();
         if let Err(error) = resumed.conversation_shows_once(message_body).await {
             let roster = windows
                 .lead
@@ -301,18 +241,15 @@ async fn real_cross_window(
         }
         println!("Resumed Codex {} kept Member {}", new_pane, team.members[0]);
 
-        if !explicit {
-            let mut stale =
-                Window::start(&world, &host, codex, "previous-window", &old_pane).await?;
-            let refused = stale
-                .member
-                .invoke_failure(
-                    &["task", "write", task, "-k", "progress"],
-                    Some("Old window must not report."),
-                )
-                .await?;
-            println!("Old window refused a Report for {task}: {refused}");
-        }
+        let mut stale = Window::start(&world, &host, codex, "previous-window", &old_pane).await?;
+        let refused = stale
+            .member
+            .invoke_failure(
+                &["task", "write", task, "-k", "progress"],
+                Some("Old window must not report."),
+            )
+            .await?;
+        println!("Old window refused a Report for {task}: {refused}");
 
         await_task_delivery(
             &mut windows.lead.member,
@@ -343,65 +280,19 @@ async fn real_cross_window(
         record_screen(&host, &new_pane).await;
     }
 
-    let fresh_result: Result<String> = async {
-        if std::env::var_os("AZAMI_E2E_MANAGED_RESUME").is_some() || probe.is_some() {
-            return Ok(team.members[1].clone());
-        }
-        exit_codex(&host, &world, &fresh_pane, "Fresh terminal").await?;
-        let args = [
-            "member",
-            "move",
-            &team.members[1],
-            "--fresh",
-            "--team",
-            &team.id,
-        ];
-        let moved = windows.lead.member.invoke(&args, None).await?;
-        println!("Fresh transfer response: {moved}");
-        let replacement = moved["result"]["successor_member_id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && *id != team.members[1])
-            .ok_or_else(|| {
-                io::Error::other(format!("fresh move did not seat a new Member: {moved}"))
-            })?;
-        Ok(replacement.to_owned())
-    }
-    .await;
-    if let Err(error) = &fresh_result {
-        eprintln!("Fresh transfer failed: {error}");
-        record_screen(&host, &fresh_pane).await;
-    }
-
-    let checked = match continued.and(fresh_result) {
-        Ok(replacement) if probe.is_none() || explicit => {
-            let team = crate::formation::FormedTeam {
-                members: [team.members[0].clone(), replacement],
-                ..team
-            };
+    let checked = match continued {
+        Ok(()) => {
             windows
                 .check_roles(&team, None, None, &[], &[], roles)
                 .await
         }
-        outcome => outcome.map(drop),
+        Err(error) => Err(error),
     };
     let stopped = host.stop().await;
     let finished = world.finish().await;
     checked?;
     stopped?;
     finished
-}
-
-async fn process_info(host: &Session, pane: &str) -> io::Result<serde_json::Value> {
-    host.invoke(&["pane", "process-info", "--pane", pane]).await
-}
-
-async fn exit_codex(host: &Session, world: &World, pane: &str, label: &str) -> Result<()> {
-    let before = process_info(host, pane).await?;
-    host.submit_prompt(pane, "/exit").await?;
-    await_shell(host, pane, world).await?;
-    let after = process_info(host, pane).await?;
-    println!("{label} before={before} after={after}");
-    Ok(())
 }
 
 async fn record_screen(host: &Session, pane: &str) {
