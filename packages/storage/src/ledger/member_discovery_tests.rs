@@ -151,10 +151,10 @@ async fn contract(storage: Storage) {
             .await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+    discovery_integrity_contract(&storage, &binding, origin, &digest).await;
     committed_history_snapshot_contract(&storage, origin, &digest).await;
     named_report_prepare_history_contract(&storage, origin, &digest, &binding).await;
     member_entry_placement_contract(&storage, origin, &digest).await;
-    discovery_integrity_contract(&storage, &binding).await;
     let team = RunId("first".into());
     let placement = storage
         .with_member_entry(
@@ -1368,30 +1368,8 @@ async fn enrolled_occupancy_contract(storage: Storage) {
     }
 }
 
-// This reproduces only the previous history-loading strategy. It reads the
-// actual fixture and runs the same decoding and replay as live discovery.
-async fn prior_discovery_seats(
-    storage: &Storage,
-    binding: &SeatBinding,
-) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
-    let mut tx = storage.begin_ledger_write().await?;
-    count_history_statement();
-    const IDS: &str = "SELECT DISTINCT run_id FROM azami_ledger_events ORDER BY run_id";
-    let ids: Vec<String> = match tx.connection() {
-        LedgerConnection::Sqlite(conn) => sqlx::query_scalar(IDS).fetch_all(conn).await,
-        LedgerConnection::Postgres(conn) => sqlx::query_scalar(IDS).fetch_all(conn).await,
-    }
-    .map_err(|_| LedgerError::Read)?;
-    let mut seats = Vec::new();
-    for id in ids {
-        let mut history = read_run_events_through(tx.connection(), &RunId(id), i64::MAX).await?;
-        collect_discovery_seats(&mut history, binding, &mut seats)?;
-    }
-    tx.finish(Ok(seats)).await
-}
-
 #[tokio::test]
-async fn member_discovery_history_and_command_exchange_budgets_are_constant() {
+async fn member_discovery_reads_one_placement_without_history() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     discovery_exchange_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
@@ -1431,7 +1409,6 @@ async fn discovery_exchange_contract(storage: Storage) {
         false,
     )
     .await;
-    let mut actual = Vec::new();
     for teams in [1, 32] {
         if teams > 1 {
             for index in 1..teams {
@@ -1447,47 +1424,18 @@ async fn discovery_exchange_contract(storage: Storage) {
                 .await;
             }
         }
-        let (old, old_history) = counted(prior_discovery_seats(&storage, &binding)).await;
-        let ((new, new_history), placement_reads) = counted_placements(counted(discover())).await;
-        let old = old.unwrap();
-        assert_eq!(old.len(), 1);
-        assert_eq!(old[0].run.0, "selected");
-        assert_eq!(new.unwrap(), old);
-        assert_eq!(old_history, 1 + teams);
+        let ((seats, histories), placement_reads) = counted_placements(counted(discover())).await;
         assert_eq!(
-            new_history, 0,
-            "seat discovery must not load Team histories"
+            seats.unwrap(),
+            [ActiveMemberSeat {
+                run: RunId("selected".into()),
+                team_name: Some(azami_formation::TeamName::parse("selected").unwrap()),
+                member: MemberId("member".into()),
+                role: RoleId("lead".into()),
+            }]
         );
+        assert_eq!(histories, 0, "seat discovery must not load Team histories");
         assert_eq!(placement_reads, 1);
-        actual.push((old_history, 1 + placement_reads));
-    }
-
-    // Fixed application SQL exchanges (BEGIN + statements + COMMIT),
-    // excluding the discovery queries counted above. Discovery
-    // contributes five fixed exchanges: two external Worker checks, BEGIN,
-    // credential recheck and COMMIT. The current path selects seat rows
-    // once and reads the named placement Event once for the occupied seat.
-    // The remaining legacy command
-    // exchanges follow the unchanged paths in the database round-trip audit.
-    // The CLI applies its explicit Team selector to the same discovery result.
-    for (command, fixed, expected) in [
-        ("seat discovery", 5, [(7, 7), (38, 7)]),
-        ("task create", 49, [(51, 51), (82, 51)]),
-        ("task write", 44, [(46, 46), (77, 46)]),
-        ("task read", 37, [(39, 39), (70, 39)]),
-        ("task list", 34, [(36, 36), (67, 36)]),
-        ("member show", 34, [(36, 36), (67, 36)]),
-        ("team show (seated)", 34, [(36, 36), (67, 36)]),
-    ] {
-        let projected: Vec<_> = actual
-            .iter()
-            .map(|&(before, after)| (fixed + before, fixed + after))
-            .collect();
-        assert_eq!(projected, expected, "{command}");
-        println!(
-            "{command}: 1 Team {:?}, 32 Teams {:?}",
-            projected[0], projected[1]
-        );
     }
     current_seat_discovery_contract(&storage, &binding, (origin, &digest)).await;
 }
@@ -1519,34 +1467,33 @@ async fn current_seat_discovery_contract(
             writer.finish(Ok(())).await.unwrap();
         }
     };
-    let compare = |binding: SeatBinding, expected_points| async move {
+    let discover = |binding: SeatBinding, expected_points| async move {
         let ((current, statements, rows), points) = counted_placements(counted_rows(
             storage.discover_member_seats(&binding, origin, digest, || Ok(())),
         ))
         .await;
         assert_eq!((statements, rows, points), (0, 0, expected_points));
-        let mut reader = storage.begin_ledger_read().await.unwrap();
-        let replayed = read_discovery_seats(reader.connection(), &binding).await;
-        let replayed = reader.finish(replayed).await.unwrap();
-        let current = current.unwrap();
-        assert_eq!(current, replayed);
-        current
+        current.unwrap()
+    };
+    let coordinator = ActiveMemberSeat {
+        run: team.clone(),
+        team_name: Some(azami_formation::TeamName::parse("selected").unwrap()),
+        member: lead.clone(),
+        role: RoleId("lead".into()),
     };
     assert_eq!(
-        compare(binding.clone(), 1).await,
-        [ActiveMemberSeat {
-            run: team.clone(),
-            team_name: Some(azami_formation::TeamName::parse("selected").unwrap()),
-            member: lead.clone(),
-            role: RoleId("lead".into()),
-        }]
+        discover(binding.clone(), 1).await,
+        std::slice::from_ref(&coordinator)
     );
     append(
         "discovery-history",
         vec![RunTransition::RecordMessage { by: lead.clone() }; 256],
     )
     .await;
-    assert_eq!(compare(binding.clone(), 1).await.len(), 1);
+    assert_eq!(
+        discover(binding.clone(), 1).await,
+        std::slice::from_ref(&coordinator)
+    );
 
     let original = read_discovery_payload(storage, "selected-1").await;
     replace_discovery_payload(storage, "selected-1", "{").await;
@@ -1574,7 +1521,7 @@ async fn current_seat_discovery_contract(
     ));
     replace_discovery_payload(storage, "selected-0", &original).await;
 
-    assert!(compare(reviewer_binding.clone(), 0).await.is_empty());
+    assert!(discover(reviewer_binding.clone(), 0).await.is_empty());
     append(
         "discovery-seat",
         vec![
@@ -1587,7 +1534,14 @@ async fn current_seat_discovery_contract(
         ],
     )
     .await;
-    assert_eq!(compare(reviewer_binding.clone(), 1).await[0].role, role);
+    assert_eq!(
+        discover(reviewer_binding.clone(), 1).await,
+        [ActiveMemberSeat {
+            member: reviewer.clone(),
+            role: role.clone(),
+            ..coordinator.clone()
+        }]
+    );
     append(
         "discovery-vacate",
         vec![
@@ -1599,7 +1553,7 @@ async fn current_seat_discovery_contract(
         ],
     )
     .await;
-    assert!(compare(reviewer_binding, 0).await.is_empty());
+    assert!(discover(reviewer_binding, 0).await.is_empty());
     append(
         "discovery-rebind",
         vec![RunTransition::MemberRebound {
@@ -1612,13 +1566,10 @@ async fn current_seat_discovery_contract(
         }],
     )
     .await;
-    assert!(compare(binding.clone(), 0).await.is_empty());
-    assert_eq!(
-        compare(moved.clone(), 2).await[0].role,
-        RoleId("lead".into())
-    );
+    assert!(discover(binding.clone(), 0).await.is_empty());
+    assert_eq!(discover(moved.clone(), 2).await, [coordinator]);
     append("discovery-end", vec![RunTransition::End]).await;
-    assert!(compare(moved, 0).await.is_empty());
+    assert!(discover(moved, 0).await.is_empty());
 }
 
 async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest: &[u8; 32]) {
@@ -1835,15 +1786,31 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     .await;
     transaction.finish(Ok(())).await.unwrap();
     assert!(read().await.unwrap().is_empty());
-    for target in [&binding, &replacement, &added] {
-        let previous = discovery_sample(storage, target, false).await.0;
-        let current = discovery_sample(storage, target, true).await.0;
-        assert_eq!(current, previous);
-    }
-    for (binding, event_id) in [
-        (&replacement, "placement-transfer-1"),
-        (&added, "placement-additive-2"),
+    let discover = |binding| storage.discover_member_seats(binding, origin, digest, || Ok(()));
+    assert!(discover(&binding).await.unwrap().is_empty());
+    for (binding, event_id, member, role) in [
+        (
+            &replacement,
+            "placement-transfer-1",
+            replacement_member.clone(),
+            RoleId("worker".into()),
+        ),
+        (
+            &added,
+            "placement-additive-2",
+            MemberId("added-member".into()),
+            role.clone(),
+        ),
     ] {
+        assert_eq!(
+            discover(binding).await.unwrap(),
+            [ActiveMemberSeat {
+                run: run.clone(),
+                team_name: None,
+                member,
+                role,
+            }]
+        );
         let matches = storage
             .with_member_entry(MemberEntryQuery { binding, ..query }, (origin, digest), Ok)
             .await
@@ -1988,62 +1955,26 @@ async fn append_placement_history(
     }
 }
 
-async fn discovery_sample(
+async fn discovery_integrity_contract(
     storage: &Storage,
     binding: &SeatBinding,
-    scoped: bool,
-) -> (Result<Vec<ActiveMemberSeat>, LedgerError>, usize, u128) {
-    let mut transaction = storage.begin_ledger_read().await.unwrap();
-    let mut seats = Vec::new();
-    let mut rows = 0;
-    let visit = |history: &mut Vec<LedgerEvent>| {
-        rows += history.len();
-        collect_discovery_seats(history, binding, &mut seats)
-    };
-    let started = std::time::Instant::now();
-    let result = if scoped {
-        enrolled_seats::visit_binding_histories(transaction.connection(), binding, false, visit)
-            .await
-    } else {
-        visit_discovery_histories(transaction.connection(), None, None, false, visit).await
-    };
-    let micros = started.elapsed().as_micros();
-    let result = transaction.finish(result.map(|()| seats)).await;
-    (result, rows, micros)
-}
-
-async fn discovery_integrity_contract(storage: &Storage, binding: &SeatBinding) {
-    // The old and new paths agree before a selected Team contains bad data.
-    let before = discovery_sample(storage, binding, false).await.0;
-    let after = discovery_sample(storage, binding, true).await.0;
-    assert_eq!(before, after);
-    assert!(before.is_ok());
+    origin: &str,
+    digest: &[u8; 32],
+) {
+    let discover = || storage.discover_member_seats(binding, origin, digest, || Ok(()));
+    let before = discover().await.unwrap();
+    assert_eq!(before.len(), 2);
 
     let event_id = "first-1";
     let original = read_discovery_payload(storage, event_id).await;
     replace_discovery_payload(storage, event_id, "{").await;
-    for scoped in [false, true] {
-        assert_eq!(
-            discovery_sample(storage, binding, scoped).await.0,
-            Err(LedgerError::InvalidEvent)
-        );
-    }
+    assert_eq!(discover().await, Err(LedgerError::InvalidEvent));
     replace_discovery_payload(storage, event_id, &original).await;
 
-    // The targeted route no longer incidentally validates unrelated Teams.
-    // Explicit history reads still surface their corrupt events.
     let event_id = "other-0";
     let original = read_discovery_payload(storage, event_id).await;
-    let before = discovery_sample(storage, binding, true).await.0.unwrap();
     replace_discovery_payload(storage, event_id, "{").await;
-    assert_eq!(
-        discovery_sample(storage, binding, false).await.0,
-        Err(LedgerError::InvalidEvent)
-    );
-    assert_eq!(
-        discovery_sample(storage, binding, true).await.0.unwrap(),
-        before
-    );
+    assert_eq!(discover().await.unwrap(), before);
     assert_eq!(
         storage.read_run_events(&RunId("other".into())).await,
         Err(LedgerError::InvalidEvent)
@@ -2082,115 +2013,6 @@ async fn replace_discovery_payload(storage: &Storage, id: &str, payload: &str) {
     }
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "performance trial uses a synthetic 70,000-Event Ledger"]
-async fn sqlite_discovery_rows_trial() {
-    let directory = tempfile::tempdir().unwrap();
-    let url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("discovery.sqlite").display()
-    );
-    discovery_rows_trial(Storage::connect(&url).await.unwrap(), "sqlite").await;
-}
-
-#[tokio::test]
-#[ignore = "performance trial requires a fresh disposable PostgreSQL database"]
-async fn postgres_discovery_rows_trial() {
-    let database = crate::PostgresDatabase::create().await.unwrap();
-    let url = database.url().to_owned();
-    discovery_rows_trial(Storage::connect(&url).await.unwrap(), "postgres").await;
-}
-
-async fn discovery_rows_trial(storage: Storage, backend: &str) {
-    storage
-        .migrate(crate::MigrationMode::Explicit)
-        .await
-        .unwrap();
-    let binding = SeatBinding {
-        window_id: None,
-        node_id: "trial-node".into(),
-        pane_id: "trial-pane".into(),
-        session_id: "trial-session".into(),
-    };
-    let other = SeatBinding {
-        window_id: None,
-        pane_id: "trial-other-pane".into(),
-        ..binding.clone()
-    };
-    for selected in ["selected-one", "selected-two"] {
-        seed(&storage, selected, &binding, false).await;
-    }
-    for index in 0..22 {
-        seed(&storage, &format!("active-trial-{index:02}"), &other, false).await;
-    }
-    for index in 0..64 {
-        seed(&storage, &format!("ended-trial-{index:02}"), &other, false).await;
-    }
-    // Repeat a valid stateless Message transition before closing each Team.
-    // The trial measures Event reads and replay, without Message-body IO.
-    const FILL: &str = r#"
-        WITH RECURSIVE ordinal(n) AS (
-            VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 1090
-        )
-        INSERT INTO azami_ledger_events (
-            event_id, run_id, event_type, schema_version, occurred_at, transition
-        )
-        SELECT run_id || '-message-' || n, run_id, 'message_recorded', 1, 2,
-               '{"message_recorded":{"by":"member"}}'
-        FROM azami_ledger_events CROSS JOIN ordinal
-        WHERE run_id LIKE 'ended-trial-%' AND event_id = run_id || '-0'
-    "#;
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    let inserted = match tx.connection() {
-        LedgerConnection::Sqlite(conn) => sqlx::query(FILL)
-            .execute(conn)
-            .await
-            .unwrap()
-            .rows_affected(),
-        LedgerConnection::Postgres(conn) => sqlx::query(FILL)
-            .execute(conn)
-            .await
-            .unwrap()
-            .rows_affected(),
-    };
-    assert_eq!(inserted, 69_760);
-    for index in 0..64 {
-        let team = format!("ended-trial-{index:02}");
-        append_placement_history(
-            &mut tx,
-            &RunId(team.clone()),
-            &format!("{team}-end"),
-            [RunTransition::End],
-        )
-        .await;
-    }
-    tx.finish(Ok(())).await.unwrap();
-
-    let reference = discovery_sample(&storage, &binding, false).await.0.unwrap();
-    assert_eq!(reference.len(), 2);
-    assert_eq!(
-        discovery_sample(&storage, &binding, true).await.0.unwrap(),
-        reference
-    );
-    let sample = async |phase, pair, position, scoped| {
-        let (actual, rows, micros) = discovery_sample(&storage, &binding, scoped).await;
-        assert_eq!(actual.unwrap(), reference);
-        assert_eq!(rows, if scoped { 4 } else { 70_000 });
-        println!(
-            "discovery_sample backend={backend} phase={phase} pair={pair} order={position} scoped={scoped} rows={rows} micros={micros}"
-        );
-    };
-    for pair in 0..5 {
-        sample("AA", pair, 0, false).await;
-        sample("AA", pair, 1, false).await;
-    }
-    for pair in 0..10 {
-        let first = pair % 2 == 1;
-        sample("AB", pair, 0, first).await;
-        sample("AB", pair, 1, !first).await;
-    }
 }
 
 #[tokio::test]
