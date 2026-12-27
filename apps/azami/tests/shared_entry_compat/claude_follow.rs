@@ -217,14 +217,13 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
 
     let mut successor =
         managed_fixture_peer_at(&fixture, MANAGED_REVIEW_SESSION, None, &executable).await;
-    windows
-        .send(vec![("B", Some(successor.observation()))])
-        .unwrap();
+    windows.send(vec![("B", None)]).unwrap();
     let mut observations = std::collections::BTreeMap::from([("A".into(), a)]);
-    let mut updates = async |removed: &str, size| {
+    let mut updates = async |removed: &str, size, successor_verified| {
         timeout(Duration::from_secs(8), async {
             while observations.contains_key(removed)
                 || observations.len() != size
+                || observations["B"].session.window_rebind_verified != successor_verified
                 || (removed == "C" && !observations["B"].session.ended_predecessor.is_set())
             {
                 match subscription.updates.next().await.unwrap() {
@@ -244,10 +243,17 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
         .await
         .unwrap()
     };
-    let first = updates("A", 1).await;
-    assert!(first[0].session.window_rebind_verified);
+    let missing = updates("A", 1, false).await;
+    assert!(!missing[0].session.is_set());
+    publish(2, missing).await;
+    assert_eq!(placement().await, "A", "B's first foreground read is empty");
+
+    windows
+        .send(vec![("B", Some(successor.observation()))])
+        .unwrap();
+    let first = updates("A", 1, true).await;
     assert!(!first[0].session.ended_predecessor.is_set());
-    publish(2, first).await;
+    publish(3, first).await;
     assert_eq!(placement().await, "A", "A's foreground has not ended");
 
     old.process.kill().await.unwrap();
@@ -260,7 +266,7 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
             ("C", Some(duplicate.observation())),
         ])
         .unwrap();
-    let competing = updates("A", 2).await;
+    let competing = updates("A", 2, true).await;
     timeout(Duration::from_secs(1), blocked.notified())
         .await
         .expect("C's foreground query must reach the gate");
@@ -274,7 +280,7 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
             .iter()
             .any(|pane| pane.pane_id == "C" && !pane.session.is_set())
     );
-    publish(3, competing).await;
+    publish(4, competing).await;
     assert_eq!(
         placement().await,
         "A",
@@ -285,9 +291,9 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
     windows
         .send(vec![("B", Some(successor.observation()))])
         .unwrap();
-    let remaining = updates("C", 1).await;
-    publish(4, remaining.clone()).await;
-    publish(5, remaining).await;
+    let remaining = updates("C", 1, true).await;
+    publish(5, remaining.clone()).await;
+    publish(6, remaining).await;
     assert_eq!(placement().await, "B");
     let recorded = storage.read_run_events(&team).await.unwrap();
     assert_eq!(
