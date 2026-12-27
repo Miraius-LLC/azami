@@ -102,11 +102,16 @@ pub(super) async fn prepare_entry(
         observed,
     } = entry;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let unverified_launch = |_| {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationMissing,
+        ))
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let launch_selection =
         if pane.is_none() && !matches!(intent, Intent::PaneList | Intent::TeamList(_)) {
-            azami_worker::claude::codex_placement::LaunchSelection::current_caller().map_err(
-                |_| Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
-            )?
+            azami_worker::claude::codex_placement::LaunchSelection::current_caller()
+                .map_err(unverified_launch)?
         } else {
             None
         };
@@ -317,18 +322,18 @@ pub(super) async fn prepare_entry(
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(selection) = launch_selection {
-            let seat = proof
+            let Some(seat) = proof
                 .scope
                 .actors
                 .iter()
-                .find(|seat| seat.team_id == selection.team);
-            if (proof.scope.actors.len() != 1 && !matches!(intent, Intent::MemberList))
-                || !seat.is_some_and(|seat| selection.confirm(seat).is_ok())
-            {
+                .find(|seat| seat.team_id == selection.team)
+                .filter(|_| proof.scope.actors.len() == 1 || matches!(intent, Intent::MemberList))
+            else {
                 return Err(Failure::MemberSelection(
                     azami_cli::member_selection::SelectionError::NoMatch,
                 ));
-            }
+            };
+            selection.confirm(seat).map_err(unverified_launch)?;
         }
         let _ = super::WAITING_INBOX.try_with(|hint| {
             let actors = &proof.scope.actors;

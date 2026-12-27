@@ -295,13 +295,11 @@ async fn send(
     let sent = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
-            Failure::MemberConnection(cause)
-                if matches!(cause, ClientError::MemberBinding(_)) || cause.retry_safe() =>
-            {
-                error
-            }
-            Failure::MemberConnection(error) => failure(MessageCallError::from_shared(error), None),
-            error => message_seat_failure(error),
+            Failure::MemberConnection(cause) if cause.retry_safe() => error,
+            error => match message_call_error(error) {
+                Ok(error) => failure(error, None),
+                Err(error) => error,
+            },
         });
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure)) => {
@@ -424,33 +422,25 @@ async fn shared_read(
         ..Default::default()
     };
     use azami_client::formation_entry::execute_formation_entry_response::Result as EntryResult;
-    let (actor, response) = formation_entry::read_message(team, &request)
-        .await
-        .map_err(message_seat_failure)?;
+    let (actor, response) = formation_entry::read_message(team, &request).await?;
     let result = match response {
         Ok(EntryResult::Message(response)) => response
             .result
             .ok_or(ClientError::ProtocolIncompatible.into()),
         Ok(_) => Err(ClientError::ProtocolIncompatible.into()),
-        Err(Failure::MemberConnection(error)) => Err(MessageCallError::from_shared(error)),
-        Err(error) => return Err(message_seat_failure(error)),
+        Err(error) => Err(message_call_error(error)?),
     };
     Ok((actor, result))
 }
 
 #[cfg(any(unix, windows))]
-fn message_seat_failure(error: Failure) -> Failure {
+fn message_call_error(error: Failure) -> Result<MessageCallError, Failure> {
     match error {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            azami_client::MemberBindingFailure::ObservationUnavailable(_),
-        )) => error,
         Failure::MemberConnection(
             ClientError::MemberBinding(_) | ClientError::MemberCredentialRejected,
-        )
-        | Failure::MemberSelection(_) => {
-            message_failure(MessageCallError::Source, "azami member show")
-        }
-        other => other,
+        ) => Err(error),
+        Failure::MemberConnection(cause) => Ok(MessageCallError::from_shared(cause)),
+        other => Err(other),
     }
 }
 
@@ -880,6 +870,38 @@ mod tests {
             ),
             "{output}"
         );
+    }
+
+    #[test]
+    fn message_source_diagnostic_keeps_unverified_seat_reasons() {
+        use azami_client::MemberBindingFailure as Binding;
+
+        for error in [
+            ClientError::MemberBinding(Binding::NoPaneContext),
+            ClientError::MemberBinding(Binding::ObservationMissing),
+            ClientError::MemberBinding(Binding::VerificationTimedOut(None)),
+            ClientError::MemberCredentialRejected,
+        ] {
+            let original = Failure::MemberConnection(error);
+            let expected = original.report();
+            let actual = message_call_error(Failure::MemberConnection(error)).unwrap_err();
+            let actual = actual.report();
+            assert_eq!(
+                (
+                    actual.code,
+                    actual.exit_code,
+                    actual.retry_safe,
+                    actual.next_commands
+                ),
+                (
+                    expected.code,
+                    expected.exit_code,
+                    expected.retry_safe,
+                    expected.next_commands
+                ),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

@@ -1251,6 +1251,45 @@ mod tests {
         assert_eq!(Instant::now(), deadline);
     }
 
+    #[test]
+    fn formation_seat_reasons_distinguish_binding_and_authority() {
+        let worker = Client::new(
+            "http://127.0.0.1:1",
+            500,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        for (reason, expected) in [
+            (
+                "Member binding is no longer current",
+                ClientError::MemberBinding(MemberBindingFailure::BindingChanged),
+            ),
+            (
+                "formation_preparation_rejected",
+                ClientError::MemberCredentialRejected,
+            ),
+        ] {
+            assert_eq!(
+                worker.classify_formation_read_error(
+                    ConnectError::permission_denied(reason),
+                    Some(MemberObservationStage::ServerPrepare)
+                ),
+                expected
+            );
+            assert_eq!(
+                worker
+                    .classify_ledger_write_rpc_error(ConnectError::permission_denied(reason), true),
+                expected
+            );
+        }
+        let denied = worker.classify_formation_read_error(
+            ConnectError::permission_denied("Formation read is not authorized"),
+            Some(MemberObservationStage::ServerExecute),
+        );
+        assert!(denied.explicitly_requires_team_actor());
+        assert_eq!(denied.exit_code(), 6);
+    }
+
     #[tokio::test]
     async fn preparation_recovers_unavailability_without_retrying_denied_authority() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
