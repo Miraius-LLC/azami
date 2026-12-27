@@ -750,6 +750,16 @@ impl Failure {
                 "cli-message-prepare-timed-out-unsent",
                 &[],
             ))
+        } else if let Self::UnseatedRead {
+            missing_pane: false,
+            window_read: WindowRead::MemberShow,
+        } = self
+        {
+            Some(crate::diagnostics::render(
+                language,
+                "cli-member-show-unseated",
+                &[],
+            ))
         } else {
             None
         };

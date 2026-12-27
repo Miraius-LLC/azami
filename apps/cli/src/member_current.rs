@@ -154,7 +154,7 @@ pub fn write_current(
         .map_err(Failure::OutputFailed);
     }
     let key = match seats.len() {
-        0 => "cli-member-current-empty",
+        0 => "cli-member-current-empty-terminal",
         1 => "cli-member-current-one",
         _ => "cli-member-current-many",
     };

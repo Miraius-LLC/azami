@@ -59,6 +59,9 @@ fn zero_one_many_and_language_independent_json() {
         };
         assert!(en.contains(english), "{en}");
         assert!(ja.contains(japanese), "{ja}");
+        assert_eq!(en.contains("azami member move"), seats.is_empty());
+        assert_eq!(ja.contains("azami member move"), seats.is_empty());
+        assert!(!render(seats.clone(), true, Language::English).contains("azami member move"));
         assert_eq!(en.matches("next:").count(), seats.len().max(1));
         if seats.is_empty() {
             assert!(en.contains("next: azami member show --help"), "{en}");
@@ -193,4 +196,34 @@ fn member_targets_never_expand_authorized_rows_or_guess_coordinator_roles() {
             ClientError::ProtocolIncompatible
         ))
     ));
+}
+
+#[test]
+fn only_a_member_show_seat_mismatch_gets_the_recovery_hint() {
+    use crate::failure::WindowRead;
+
+    for (read, missing_pane, hint) in [
+        (WindowRead::MemberShow, false, true),
+        (WindowRead::MemberShow, true, false),
+        (WindowRead::MemberList, false, false),
+    ] {
+        let failure = Failure::UnseatedRead {
+            missing_pane,
+            window_read: read,
+        };
+        for language in [Language::English, Language::Japanese] {
+            assert_eq!(
+                failure
+                    .terminal_report(language)
+                    .to_string()
+                    .contains("azami member move"),
+                hint
+            );
+        }
+        assert!(
+            !serde_json::to_string(&failure.report())
+                .unwrap()
+                .contains("azami member move")
+        );
+    }
 }

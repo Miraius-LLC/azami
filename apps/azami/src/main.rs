@@ -1814,16 +1814,17 @@ async fn write_member_contexts(
         Some(_) => Some(WindowRead::MemberShow),
         None => Some(WindowRead::MemberList),
     };
+    let self_read = (!json && target == Some("self")).then_some(WindowRead::MemberShow);
     let classify_read = |error: Failure| match (window_read, error) {
         (read, Failure::MemberConnection(error)) if error.code() == "member_pane_unseated" => {
             let no_match =
                 Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch);
-            read.map_or(no_match, no_read_seat)
+            read.or(self_read).map_or(no_match, no_read_seat)
         }
         (
             _,
             error @ Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
-        ) if team.is_some() => error,
+        ) if team.is_some() || self_read.is_some() => self_read.map_or(error, no_read_seat),
         (Some(read), error) => error.for_window_read(read),
         (None, error) => error,
     };
