@@ -788,7 +788,7 @@ pub(in crate::ledger) async fn state(
         )| {
             let compatibility = match (state.as_str(), expired) {
                 ("handed_off", _) => "received",
-                ("not_delivered", _) => "deferred",
+                ("not_delivered", _) => "suppressed",
                 (_, true) => "expired",
                 ("awaiting_first_turn", _) => "awaiting_first_turn",
                 _ => "pending",
