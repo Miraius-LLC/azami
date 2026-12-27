@@ -267,7 +267,7 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
         fixture.stop.send_replace(true);
         assert_eq!(
             overflow.expect("the ninth lookup must receive the child's reply"),
-            [target],
+            [target.clone()],
         );
     };
     timeout(Duration::from_secs(4), async {
