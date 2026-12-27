@@ -1886,6 +1886,26 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
             false,
             Some("ledger_probe_failed"),
         ),
+        (
+            (
+                "Azami-Readiness-Reason: ledger_reader_lease_expired\r\n",
+                "readiness_check_failed",
+                4,
+                starting.3,
+            ),
+            false,
+            Some("ledger_reader_lease_expired"),
+        ),
+        (
+            (
+                "Azami-Readiness-Reason: draining\r\n",
+                "readiness_check_failed",
+                4,
+                starting.3,
+            ),
+            false,
+            Some("draining"),
+        ),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         fixture.write(
@@ -5040,8 +5060,9 @@ mod worker_connection {
                 picker::Scenario::ShortReview => {
                     picker::exercise_short(&fixture, &socket).await;
                 }
-                picker::Scenario::LegacyLanguage => {
-                    picker::exercise_legacy_language(&fixture, &socket, &worker).await;
+                picker::Scenario::LegacyLanguage(recorded_language) => {
+                    picker::exercise_legacy_language(&fixture, &socket, &worker, recorded_language)
+                        .await;
                 }
                 picker::Scenario::PendingConversation => {
                     picker::exercise_pending_conversation(&fixture, &socket, &worker).await;

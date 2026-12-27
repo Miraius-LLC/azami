@@ -1947,6 +1947,29 @@ async fn exercise_observed_rebind(url: &str) {
     snapshot(1, old_panes.clone()).await;
     let native_team = RunId("plain".into());
     let native_member = MemberId("leader".into());
+    for pane in ["unverified", "ambiguous"] {
+        let run = RunId(pane.into());
+        transport.lifecycle.create_task_with_fenced_delivery(
+            &RunCommand { run: &run, command_id: &format!("task-before-clear-{pane}"), occurred_at: 2 },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: run.clone(),
+                role: RoleId("lead".into()),
+                member: native_member.clone(),
+                binding: SeatBinding {
+                    node_id: "node".into(), pane_id: pane.into(), session_id: plain.into(), window_id: None,
+                },
+            },
+            Task {
+                id: TaskId(format!("task:before-clear-{pane}")),
+                member: native_member.clone(),
+                summary: "Finish after the conversation is verified".into(),
+                touching: vec![],
+                acceptance: vec!["Return a result".into()],
+            },
+            |_, _| Ok(("generation".into(), true)),
+        ).await.unwrap();
+    }
     let native_message = write_window_message(
         fixture, &native_team, &native_member, ("plain", plain), "A late native receipt",
     ).await;
@@ -2194,6 +2217,14 @@ async fn exercise_observed_rebind(url: &str) {
             .unwrap();
     }
     snapshot(3, next_panes).await;
+    for pane in ["unverified", "ambiguous"] {
+        let projection = transport.lifecycle.load_run(&RunId(pane.into())).await.unwrap().unwrap();
+        let predecessor = DeliveryId(format!("delivery:task-before-clear-{pane}"));
+        assert!(
+            projection.delivery_successor(&predecessor).is_none(),
+            "{pane}: only a verified clear may transfer the open Task",
+        );
+    }
     for (pane, ..) in native_cases {
         let history = store.read_run_events(&RunId(pane.into())).await.unwrap();
         let rebound = history.iter().filter(|row| matches!(

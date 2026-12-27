@@ -434,6 +434,26 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                 NORMAL_WAIT,
             )
             .unwrap();
+        let before_publication = transport.storage.read_run_events(run).await.unwrap();
+        let credential = digest("directory-worker");
+        assert!(
+            connections
+                .complete_recovery_check(
+                    &transport.storage,
+                    "node",
+                    (command, &format!("{command}:1"), &delivery.0),
+                    azami_formation::DeliveryRecoveryOutcome::Ready,
+                    (&fixture.origin, &credential),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "an unpolled subscription must not authorize input",
+        );
+        assert_eq!(
+            transport.storage.read_run_events(run).await.unwrap(),
+            before_publication
+        );
         let due = async {
             while connections.recovery_next_retry(&delivery.0).is_none() {
                 sleep(Duration::from_millis(10)).await;
@@ -453,6 +473,35 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
         assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
         assert_eq!(check.delivery_id, delivery.0);
         assert!(!check.recovery_check_id.is_empty());
+        let before_expiry = transport.storage.read_run_events(run).await.unwrap();
+        *connections.recovery_clock.lock().unwrap() = Some(clock + NORMAL_WAIT * 2);
+        let retry = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(retry.delivery_id, check.delivery_id);
+        assert_ne!(retry.recovery_check_id, check.recovery_check_id);
+        assert!(
+            connections
+                .complete_recovery_check(
+                    &transport.storage,
+                    "node",
+                    (command, &check.recovery_check_id, &check.delivery_id),
+                    azami_formation::DeliveryRecoveryOutcome::Ready,
+                    (&fixture.origin, &credential),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "an expired check must not authorize input or generate a notice",
+        );
+        assert_eq!(
+            transport.storage.read_run_events(run).await.unwrap(),
+            before_expiry
+        );
+        let check = retry;
         let report = |outcome: DeliveryRecoveryOutcome| {
             fixture
                 .rpc("WorkerService/ReportDeliveryRecovery", "directory-worker")
@@ -469,9 +518,35 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                 .send()
         };
         let before = transport.storage.read_run_events(run).await.unwrap();
-        let response = report(DeliveryRecoveryOutcome::PayloadTooLarge)
+        let response = if size_supported {
+            let processed = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&processed), Arc::clone(&resume)));
+            let across_expiry = async {
+                processed.notified().await;
+                *connections.recovery_clock.lock().unwrap() = Some(clock + NORMAL_WAIT * 4);
+                tokio::select! {
+                    biased;
+                    () = connections.recovery_scan_idle.notified() => {},
+                    offer = stream.next() => panic!("an in-progress response lost its slot: {offer:?}"),
+                }
+                resume.notify_one();
+            };
+            let (response, ()) = timeout(NORMAL_WAIT, async {
+                tokio::join!(
+                    report(DeliveryRecoveryOutcome::PayloadTooLarge),
+                    across_expiry
+                )
+            })
             .await
             .unwrap();
+            response.unwrap()
+        } else {
+            report(DeliveryRecoveryOutcome::PayloadTooLarge)
+                .await
+                .unwrap()
+        };
         if !size_supported {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert!(

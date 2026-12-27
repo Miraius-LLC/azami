@@ -32,7 +32,7 @@ pub(super) enum Scenario {
     NameOnly(&'static str),
     ShortReview,
     ReadGuards,
-    LegacyLanguage,
+    LegacyLanguage(Option<&'static str>),
     PendingConversation,
     Disband(Disband),
 }
@@ -1666,9 +1666,16 @@ pub(super) async fn exercise_read_guards(
 async fn picker_formation_messages_use_the_actor_language_for_an_untagged_team() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-legacy-language"),
-        Some(Scenario::LegacyLanguage),
+        Some(Scenario::LegacyLanguage(None)),
     )
     .await;
+    for language in ["ja", "fr-CA"] {
+        enrolled_team_create_fixture(
+            ServerFixture::new("picker-recorded-language"),
+            Some(Scenario::LegacyLanguage(Some(language))),
+        )
+        .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2167,6 +2174,7 @@ pub(super) async fn exercise_legacy_language(
     fixture: &ServerFixture,
     socket: &Path,
     worker: &ConnectedWorker,
+    recorded_language: Option<&str>,
 ) {
     use azami_client::{SeatAdd, SeatTarget, StartRunRequest};
     let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
@@ -2192,6 +2200,7 @@ pub(super) async fn exercise_legacy_language(
         .start_run(StartRunRequest {
             command_id: "legacy-language-fixture".into(),
             team_name: "demo".into(),
+            formation_notice_language: recorded_language.map(str::to_owned),
             formation_toml: formation,
             worker_create: source.into(),
             initial_seats: vec![SeatAdd {
@@ -2219,11 +2228,11 @@ pub(super) async fn exercise_legacy_language(
         .await
         .unwrap();
     let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-    assert!(
+    assert_eq!(
         azami_formation::Run::replay(&events)
             .unwrap()
-            .communication_tag()
-            .is_none()
+            .communication_tag(),
+        recorded_language,
     );
 
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
@@ -2240,27 +2249,37 @@ pub(super) async fn exercise_legacy_language(
     tokio::task::block_in_place(|| picker.frame("Seat changes applied."));
     let mut notices = collect_notices(&mut deliveries, &["lead-pane"]).await;
     let lead = notices.remove("lead-pane").unwrap();
+    assert_eq!(lead.member_id, "member-1");
+    assert_eq!(lead.run_id, team.run_id);
+    assert_eq!(
+        lead.expected_session_id,
+        r#"["fixture","codex","lead-session"]"#
+    );
+    assert_eq!(
+        lead.action.as_known(),
+        Some(azami_protocol::azami::v1::DeliveryAction::DirectHandOff)
+    );
     let mut command = fixture.directory.azami();
     command
         .env("HERDR_PANE_ID", "lead-pane")
         .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
-        .args([
-            "--lang",
-            "en",
-            "message",
-            "read",
-            &lead.message.message_id,
-            "--team",
-            &team.run_id,
-        ]);
+        .args(["--lang", "en", "message", "list", "--team", &team.run_id]);
+    command.arg("--json");
     let output = tokio::process::Command::from(command)
         .output()
         .await
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let messages = result["result"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{result}");
+    let guidance = if recorded_language == Some("ja") {
+        "チーム「demo」"
+    } else {
+        "Seats added to Team \"demo\"."
+    };
     assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("Seats added to Team \"demo\".")
+        messages[0]["body"].as_str().unwrap().contains(guidance),
+        "{result}"
     );
 }

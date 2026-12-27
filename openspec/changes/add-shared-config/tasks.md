@@ -7,4 +7,4 @@
 
 ## Formation localization
 
-- [ ] Verify English and Japanese CLI and Picker presentation against the same recorded communication policy. Preserve user text, identifiers, current selectors, canonical JSON and stable typed failures. Check replay under changed local preferences and ensure unsupported recorded guidance cannot authorize input.
+- [ ] Verify English and Japanese CLI and Picker presentation against the same recorded communication policy. Preserve user text, identifiers, current selectors, canonical JSON and stable typed failures. Check replay under changed local preferences. Unsupported recorded languages fall back to English while preserving the same input authority.
