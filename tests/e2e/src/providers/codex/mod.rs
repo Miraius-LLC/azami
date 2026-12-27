@@ -25,7 +25,10 @@ use tokio::{
     sync::{Mutex, OnceCell, watch},
     task::JoinSet,
 };
-use tokio_tungstenite::{accept_async, client_async, tungstenite::Message};
+use tokio_tungstenite::{
+    accept_async, client_async,
+    tungstenite::{Error as WebSocketError, Message},
+};
 
 use crate::peer::{discards_input, invalid, record_input, record_provider_socket, variable};
 
@@ -210,10 +213,53 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 });
             },
             Some(result) = clients.join_next() => {
-                result.map_err(io::Error::other)??;
+                client_result(result.map_err(io::Error::other)?)?;
             },
         }
     }
+}
+
+fn client_result(result: io::Result<()>) -> io::Result<()> {
+    result.or_else(|error| {
+        match error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<WebSocketError>())
+        {
+            Some(WebSocketError::ConnectionClosed) => Ok(()),
+            Some(WebSocketError::Io(cause))
+                if matches!(
+                    cause.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                Ok(())
+            }
+            _ => Err(error),
+        }
+    })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_closed_observer_does_not_fail_the_app_server() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let (client, server) =
+        tokio::join!(client_async("ws://localhost", client), accept_async(server));
+    let (client, _) = client.unwrap();
+    let mut server = server.unwrap();
+    drop(client);
+
+    let result = server
+        .send(Message::Text(
+            json!({"id":1,"result":{}}).to_string().into(),
+        ))
+        .await
+        .map_err(io::Error::other);
+    assert!(result.is_err(), "the observer closed before its response");
+    client_result(result).expect("an observer disconnect must leave other connections open");
+    assert!(client_result(Err(io::Error::other("unexpected method"))).is_err());
 }
 
 async fn respond(
