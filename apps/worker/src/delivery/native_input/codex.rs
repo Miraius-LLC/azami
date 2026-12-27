@@ -928,6 +928,7 @@ mod tests {
                         CodexReconciliation::None,
                         false,
                         &AtomicU8::default(),
+                        None,
                     ),
                     (
                         async |_: &str, _: Instant| panic!("must not select the shared route"),

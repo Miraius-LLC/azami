@@ -24,6 +24,7 @@ use azami_plugin::{
     claude_process::{process_arguments, process_ids},
     unix_process::{MANAGED_RESUME_ARGUMENT, process_info},
 };
+use azami_worker::claude::codex_placement;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
     io::AsyncReadExt as _,
@@ -34,6 +35,8 @@ use tokio::{
 
 use crate::managed_claude::{LaunchError, Terminal};
 
+pub(crate) mod qualification;
+
 const OWNER: &str = "--azami-codex-owner";
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
@@ -43,13 +46,18 @@ const RUNNING_LOG: &str = "app-server-running.stderr.log";
 
 pub(crate) async fn run(
     arguments: Vec<OsString>,
+    selection: Option<OsString>,
     language: azami_cli::Language,
     directory: impl Future<Output = Result<Option<PathBuf>, LaunchError>>,
 ) -> Result<(), LaunchError> {
-    if arguments.iter().any(|argument| {
-        let argument = argument.to_string_lossy();
-        argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
-    }) {
+    if arguments
+        .first()
+        .is_some_and(|argument| codex_placement::is_launch_selection(argument))
+        || arguments.iter().any(|argument| {
+            let argument = argument.to_string_lossy();
+            argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
+        })
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Azami sets the Codex socket for this launch",
@@ -66,6 +74,7 @@ pub(crate) async fn run(
         .arg(OWNER)
         .arg(directory)
         .arg(language.tag())
+        .args(selection)
         .args(arguments)
         .exec()
         .into())
@@ -293,6 +302,15 @@ async fn guard(
     input: &Path,
     arguments: impl Iterator<Item = OsString>,
 ) -> io::Result<ExitCode> {
+    let mut arguments = arguments.peekable();
+    let selection = if arguments
+        .peek()
+        .is_some_and(|arg| codex_placement::is_launch_selection(arg))
+    {
+        arguments.next()
+    } else {
+        None
+    };
     let mut closed = signal(SignalKind::hangup())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut child_changed = signal(SignalKind::child())?;
@@ -358,11 +376,9 @@ async fn guard(
                 .kill_on_drop(true)
                 .spawn()?,
         );
-        if azami_worker::claude::is_native_codex_launch(directory)
-            && let (Some(server), Some(tui)) = (child.id(), display.id())
-        {
+        if let (Some(server), Some(tui)) = (child.id(), display.id()) {
             // A missing launch record prevents seating but does not end the TUI.
-            let _ = azami_worker::claude::publish_native_codex(directory, server, tui);
+            let _ = azami_worker::claude::publish_native_codex(directory, server, tui, selection);
         }
         let display_pid = display
             .id()
@@ -527,6 +543,7 @@ fn remove_listener(directory: &Path) {
         }
     }
     azami_worker::claude::withdraw_native_codex(directory);
+    codex_placement::remove_pin(directory);
     let _ = std::fs::remove_file(alias);
     let _ = std::fs::remove_file(directory.join(SERVER_LOG));
     let _ = std::fs::remove_dir(directory);

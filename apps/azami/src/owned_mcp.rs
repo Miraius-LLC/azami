@@ -434,6 +434,7 @@ mod local {
     pub(crate) const ENDPOINT: &str = "AZAMI_OWNED_MCP_ENDPOINT";
     pub(crate) const REFERENCE: &str = "AZAMI_OWNED_MCP_REFERENCE";
 
+    #[cfg(windows)]
     fn disabled(value: &bool) -> bool {
         !*value
     }
@@ -441,8 +442,10 @@ mod local {
     #[derive(Serialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub(crate) enum Hello<'a> {
+        #[cfg(windows)]
         Probe,
         Caller,
+        #[cfg(windows)]
         Owner {
             key: &'a [u8; 32],
             id: &'a [u8; 16],
@@ -619,9 +622,9 @@ mod local {
     }
 }
 
-pub(crate) use local::{
-    ENDPOINT, Hello, REFERENCE, Stream, TOOL, acknowledged, connect, invocation,
-};
+#[cfg(windows)]
+pub(crate) use local::{ENDPOINT, REFERENCE, TOOL, acknowledged};
+pub(crate) use local::{Hello, Stream, connect, invocation};
 
 const MAX_LOCAL_FRAME: usize = 1024 * 1024;
 
@@ -723,6 +726,7 @@ pub(super) async fn serve_seat(
         result = session => result,
     }
 }
+#[cfg(windows)]
 struct WorkerEpoch {
     generation: String,
     tasks: bool,
@@ -731,6 +735,7 @@ struct WorkerEpoch {
     reattach: bool,
 }
 
+#[cfg(windows)]
 async fn supported_epoch(endpoint: &std::path::Path) -> Option<WorkerEpoch> {
     use std::{io, time::Duration};
     use tokio::io::AsyncReadExt as _;
@@ -768,6 +773,7 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<WorkerEpoch> {
     .and_then(Result::ok)
 }
 
+#[cfg(windows)]
 pub(crate) struct Launch {
     endpoint: std::path::PathBuf,
     reference: zeroize::Zeroizing<[u8; 32]>,
@@ -780,6 +786,7 @@ pub(crate) struct Launch {
     selection: FormationEntryActor,
 }
 
+#[cfg(windows)]
 impl Launch {
     pub(crate) async fn from_environment(
         selection: FormationEntryActor,
@@ -1021,34 +1028,6 @@ pub(super) async fn native_caller() -> Option<(String, String, String)> {
     .ok()?
 }
 
-#[cfg(unix)]
-fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
-    use std::{io::Read as _, os::unix::fs::MetadataExt as _};
-
-    let executable = path.canonicalize().ok()?;
-    let mut file = std::fs::File::open(&executable).ok()?;
-    let metadata = file.metadata().ok()?;
-    let mut magic = [0; 4];
-    file.read_exact(&mut magic).ok()?;
-    // Script interpreters and wrappers can select their own program at exec.
-    // Only offer a native candidate; the Worker verifies the launched image.
-    #[cfg(target_os = "linux")]
-    let native = &magic == b"\x7fELF";
-    #[cfg(target_os = "macos")]
-    let native = matches!(
-        u32::from_be_bytes(magic),
-        0xfeed_face
-            | 0xcefa_edfe
-            | 0xfeed_facf
-            | 0xcffa_edfe
-            | 0xcafe_babe
-            | 0xbeba_feca
-            | 0xcafe_babf
-            | 0xbfba_feca
-    );
-    (native && metadata.is_file()).then_some((executable, (metadata.dev(), metadata.ino())))
-}
-
 #[cfg(windows)]
 fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64))> {
     let executable = path.canonicalize().ok()?;
@@ -1056,9 +1035,7 @@ fn native_image(path: &std::path::Path) -> Option<(std::path::PathBuf, (u64, u64
     Some((executable, image))
 }
 
-#[cfg(unix)]
-pub(crate) const CODEX_IMAGE: &str = "AZAMI_OWNED_CODEX_IMAGE";
-
+#[cfg(windows)]
 pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io::Result<()> {
     let application = std::env::current_exe()?;
     let application = application
@@ -1112,69 +1089,7 @@ mod tests {
         assert_eq!(generation, "fresh-generation");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn direct_native_binary_has_the_identity_of_its_canonical_image() {
-        use std::os::unix::fs::{MetadataExt as _, symlink};
-
-        let root = tempfile::tempdir().unwrap();
-        let link = root.path().join("codex");
-        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
-        symlink(&executable, &link).unwrap();
-        let metadata = executable.metadata().unwrap();
-        assert_eq!(
-            native_image(&link),
-            Some((executable, (metadata.dev(), metadata.ino())))
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_existing_socket_must_confirm_a_negotiated_generation() {
-        use tokio::{
-            io::{AsyncReadExt as _, AsyncWriteExt as _},
-            net::UnixListener,
-        };
-
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let endpoint = root.path().join("owned.sock");
-        let listener = UnixListener::bind(&endpoint).unwrap();
-        let worker = tokio::spawn(async move {
-            for flags in [
-                None,
-                Some(&[][..]),
-                Some(&[1][..]),
-                Some(&[1, 0, 1][..]),
-                Some(&[1, 0, 2][..]),
-            ] {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let len = stream.read_u16().await.unwrap();
-                let mut hello = vec![0; usize::from(len)];
-                stream.read_exact(&mut hello).await.unwrap();
-                assert_eq!(hello, br#"{"kind":"probe"}"#);
-                if let Some(flags) = flags {
-                    let epoch = b"negotiated-epoch";
-                    stream.write_u8(1).await.unwrap();
-                    stream
-                        .write_u16(u16::try_from(epoch.len()).unwrap())
-                        .await
-                        .unwrap();
-                    stream.write_all(epoch).await.unwrap();
-                    stream.write_all(flags).await.unwrap();
-                }
-            }
-        });
-        assert!(supported_epoch(&endpoint).await.is_none());
-        for (tasks, reattach) in [(false, false), (true, false), (true, false), (true, true)] {
-            let epoch = supported_epoch(&endpoint).await.unwrap();
-            assert_eq!(epoch.generation, "negotiated-epoch");
-            assert_eq!(epoch.tasks, tasks);
-            assert!(!epoch.messages);
-            assert_eq!(epoch.reattach, reattach);
-        }
-        worker.await.unwrap();
-    }
-
+    #[cfg(windows)]
     #[test]
     fn codex_mcp_configuration_carries_only_environment_variable_names() {
         let mut command = tokio::process::Command::new("codex");

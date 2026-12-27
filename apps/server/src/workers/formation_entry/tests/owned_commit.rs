@@ -14,6 +14,123 @@ enum Loss {
 }
 
 #[tokio::test]
+async fn native_placement_read_does_not_reserve_proofs() {
+    const TOKEN: &str = "native-placement-read";
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let (_, binding, _) = named_team_fixture_with_session(
+        &storage,
+        false,
+        "opaque-native-session",
+        "native-placement",
+        super::super::super::digest(TOKEN),
+    )
+    .await;
+    let transport = WorkerTransport::new(
+        storage,
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        crate::config::TokenHashes::default(),
+    );
+    let ctx = fixture_context(TOKEN);
+    connect(&transport, &binding.node_id, GENERATION);
+    let pane = ObservedPane {
+        pane_id: binding.pane_id.clone(),
+        session: ObservedSession {
+            session_id: binding.session_id.clone(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    observe(
+        &transport,
+        &ctx,
+        snapshot(GENERATION, 1, vec![pane.clone()]),
+    )
+    .await;
+    let version = azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
+    let read = |version, team: &str| {
+        transport.prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version,
+                route: i32::from(Route::TaskList as u8).into(),
+                team_id: team.into(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: Intent::TaskList {
+                    cursor: None,
+                    open_only: true,
+                }
+                .payload_digest()
+                .to_vec(),
+                ..Default::default()
+            },
+        )
+    };
+    let team = "run:native-placement-lead";
+    for _ in 0..100 {
+        let reply = read(version, team).await.unwrap();
+        assert_eq!(reply.body.version, version);
+        assert_eq!(reply.body.actors[0].member_id, "actor");
+        assert!(!reply.headers.contains_key(FORMATION_PREPARATION_HEADER));
+    }
+    assert!(
+        transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .proofs
+            .is_empty()
+    );
+    for _ in 0..100 {
+        let reply = read(1, team).await.unwrap();
+        assert!(reply.headers.contains_key(FORMATION_PREPARATION_HEADER));
+    }
+    assert_eq!(
+        transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .proofs
+            .len(),
+        100
+    );
+    assert!(
+        read(version, "run:other-team")
+            .await
+            .unwrap()
+            .body
+            .actors
+            .is_empty()
+    );
+    observe(
+        &transport,
+        &ctx,
+        snapshot(
+            GENERATION,
+            2,
+            vec![ObservedPane {
+                session: Default::default(),
+                ..pane
+            }],
+        ),
+    )
+    .await;
+    assert_eq!(
+        read(version, team).await.unwrap_err().code,
+        connectrpc::ErrorCode::Unavailable
+    );
+    observe(&transport, &ctx, snapshot(GENERATION, 3, vec![])).await;
+    assert!(read(version, team).await.unwrap().body.actors.is_empty());
+}
+
+#[tokio::test]
 async fn member_add_accepts_owned_caller_after_delivery_capability_changes() {
     let scenario = "capability";
     use azami_protocol::{

@@ -508,12 +508,38 @@ pub(super) async fn start(
     terminal: Option<LaunchTerminal<'_>>,
     requested_session: Option<&str>,
 ) -> Result<Member> {
+    start_with_selection(world, name, environment, terminal, requested_session, None).await
+}
+
+pub(super) async fn start_selected(
+    world: &World,
+    name: &str,
+    team: &str,
+    member: Option<&str>,
+) -> Result<Member> {
+    start_with_selection(world, name, &[], None, None, Some((team, member))).await
+}
+
+async fn start_with_selection(
+    world: &World,
+    name: &str,
+    environment: &[(&str, &str)],
+    terminal: Option<LaunchTerminal<'_>>,
+    requested_session: Option<&str>,
+    selection: Option<(&str, Option<&str>)>,
+) -> Result<Member> {
     let session = requested_session
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
-    let managed = ["agent", "create", "codex"];
+    let mut managed = vec!["agent", "create", "codex"];
+    if let Some((team, member)) = selection {
+        managed.extend(["--team", team]);
+        if let Some(member) = member {
+            managed.extend(["--member", member]);
+        }
+    }
     let resume = ["agent", "create", "codex", "--", "resume", &session];
     let hosted = matches!(terminal, Some(LaunchTerminal::External(_)));
     let new_conversation = environment.contains(&(FRESH, "1"));

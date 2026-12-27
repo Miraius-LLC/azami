@@ -17,6 +17,7 @@
 - **Find Teams, seats, and current work.** Team list shows active Teams for the same owner across registered Nodes. Team status puts seats, open Tasks, and unresolved delivery first. Picker also shows Node status, build, login startup, and integrations.
 - **Keep seats through supported conversation changes.** The seat can follow a verified Claude Code `/clear` or a resumed conversation after the previous process exits. Recover a lost coordinator from another registered Node after the old Node is revoked. Use [seat recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Open Codex before the first Task.** On macOS and Linux, the standard interface uses a dedicated App Server and can receive the first Task before a human prompt. On Windows, use the [Herdr seating workflow](docs/getting-started.md#open-codex-for-seating) for Messages and manual Task pickup. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
+- **Use standard Codex for explicit placements on macOS and Linux.** Launch with `--team` and, if needed, `--member`. After seating the window, use the seated CLI for Tasks and Results.
 
 ### Tasks and Messages
 

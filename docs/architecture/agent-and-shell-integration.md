@@ -57,20 +57,19 @@ for installation and removal.
 [First-run setup](#first-run-setup) installs agent skills and hooks. See the
 [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
+On macOS and Linux, `azami agent create codex --team TEAM-ID --member MEMBER-ID` opens the standard Codex TUI.
+After seating the window, use the seated CLI in the conversation to list Tasks and submit Results.
+The first verified placement stays fixed until you exit.
+
 ### Manual Tasks in an owned Codex conversation
 
 Use a connected, enrolled Worker and [open Codex for seating](../getting-started.md#open-codex-for-seating).
 Use `azami pane list` to find the ready window and `azami member add` to
 seat it. In Herdr, the Formation Picker also works.
 
-Read assigned work with `azami task list` and submit a Result with
-`azami task write`. The coordinator reads and closes the Task from their seat.
-On macOS and Linux, eligible Codex launches can also receive Tasks automatically.
-
-If the window has more than one Member placement, launch it with
-`azami agent create codex --team TEAM-ID --member MEMBER-ID` and seat that
-launch. The first successful selection fixes the placement until you exit.
-A restarted conversation needs a fresh seating selection.
+On Windows, the owned Codex launcher supplies tools for listing Tasks and
+submitting Results. Ask for the tools from within the conversation. The
+coordinator reads the Result and closes the Task from their seat.
 
 #### Try the installed Windows Worker
 

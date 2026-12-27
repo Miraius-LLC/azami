@@ -63,7 +63,7 @@ pub async fn first_task(
     use tokio::time::{Duration, Instant, timeout_at};
 
     use crate::world::{
-        departure::{ready_target, target_rows},
+        departure::{ready_target, target_rows, wait_for_departure},
         formation::{SeatedTeam, starts_team},
     };
 
@@ -72,9 +72,33 @@ pub async fn first_task(
     ready_target(world, &mut lead).await?;
     let verifier_target = ready_target(world, &mut verifier).await?;
     let team = starts_team(&mut lead, "first-task").await?;
+    let explicit = std::env::var("AZAMI_E2E_FIRST_TASK_EXPLICIT_TEAM").ok();
+    let existing = if explicit.as_deref() == Some("member") {
+        let mut previous = recipient.start(world, "previous-reviewer").await?;
+        let previous_target = ready_target(world, &mut previous).await?;
+        let seated =
+            SeatedTeam::add_members(&mut lead, team.clone(), &previous_target, &verifier_target)
+                .await?;
+        previous.close_terminal().await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &previous_target).await?;
+        Some(seated)
+    } else {
+        None
+    };
     let before = lead.invoke(&["pane", "list"], None).await?;
     let known = target_rows(&before)?;
-    let mut reviewer = recipient.start_unprompted(world, "reviewer").await?;
+    let mut reviewer = if explicit.is_some() {
+        recipient
+            .start_selected(
+                world,
+                "reviewer",
+                &team,
+                existing.as_ref().map(|seated| seated.reviewer_id.as_str()),
+            )
+            .await?
+    } else {
+        recipient.start_unprompted(world, "reviewer").await?
+    };
     let mut last_inventory = before.clone();
     let deadline = world
         .deadline
@@ -103,7 +127,38 @@ pub async fn first_task(
         reviewer.inputs()?.is_empty(),
         "the recipient received input before seating"
     );
-    let seated = SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?;
+    let seated = match existing {
+        Some(seated) => {
+            lead.invoke(
+                &[
+                    "member",
+                    "move",
+                    &seated.reviewer_id,
+                    &target,
+                    "--team",
+                    &team,
+                ],
+                None,
+            )
+            .await?;
+            seated
+        }
+        None => SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?,
+    };
+    if explicit.is_some() && std::env::var_os("AZAMI_E2E_PLACEMENT_PROOF_TRAFFIC").is_some() {
+        let recipient = format!("id={}", seated.reviewer_id);
+        for index in 0..100 {
+            let body = format!("Placement proof delivery {index:03}.");
+            lead.sends_to(&recipient, &body).await?;
+            reviewer.conversation_shows_once(&body).await?;
+        }
+        reviewer.invoke(&["task", "list"], None).await?;
+        println!("Placement proof traffic: 100 delivered once to {target}");
+        reviewer.stop().await?;
+        verifier.stop().await?;
+        lead.stop().await?;
+        return Ok(());
+    }
     let without_listener = recipient.first_task_route.is_some()
         && std::env::var_os("AZAMI_E2E_FIRST_TASK_WITHOUT_LISTENER").is_some();
     let parked = without_listener
@@ -170,6 +225,44 @@ pub async fn first_task(
         match_row["assignee_member_id"], seated.reviewer_id,
         "{match_row}"
     );
+    if explicit.is_some() {
+        let command_id = format!("start-{}", uuid::Uuid::new_v4().simple());
+        let current = lead.invoke(&["pane", "list"], None).await?;
+        let mut directory = recipient
+            .start_selected(world, "directory", &format!("run:{command_id}"), None)
+            .await?;
+        lead.await_targets(target_rows(&current)?.len() + 1).await?;
+        directory
+            .invoke(
+                &["team", "create", "directory", "--command-id", &command_id],
+                None,
+            )
+            .await?;
+        let mut refusals = Vec::new();
+        for command in ["pane", "team", "member"] {
+            let caller = if command == "team" {
+                &mut directory
+            } else {
+                &mut reviewer
+            };
+            match caller.invoke(&[command, "list"], None).await {
+                Ok(_) => println!("Selected launch {command} list passed"),
+                Err(error) => refusals.push(format!("{command} list: {error}")),
+            }
+        }
+        assert!(refusals.is_empty(), "{}", refusals.join("\n"));
+        directory
+            .invoke(&["team", "close", &format!("run:{command_id}")], None)
+            .await?;
+        directory.stop().await?;
+        let body = "Result from an explicitly selected Team";
+        let report = super::write::report(&mut reviewer, &task, "result", body).await?;
+        let history = lead
+            .invoke(&["task", "read", &task, "--history"], None)
+            .await?;
+        assert_eq!(history["result"]["reports"][0]["report_id"], report);
+        println!("First Task {task} has its Result {report}");
+    }
     let mut windows = [lead, reviewer, verifier];
     seated.check_alive(&mut windows, &[], &[], &[], &[]).await?;
     for window in windows {

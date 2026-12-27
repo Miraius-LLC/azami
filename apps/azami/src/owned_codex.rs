@@ -17,57 +17,13 @@ use tokio::{
 
 use tokio::io::AsyncReadExt as _;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod typing;
-
 const STARTUP: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(2);
 const TURN_START_CORRELATION: Duration = Duration::from_secs(5);
-const MAX_FRAME: usize = 1024 * 1024;
 
-#[cfg(unix)]
-const SUPERVISE: &str = "--azami-owned-codex-supervisor";
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum Error {
-    #[error("The Codex foreground client requires a terminal.")]
-    Terminal,
-    #[error("Could not start Codex App Server. Check that codex is installed and on PATH.")]
-    Launch(#[source] io::Error),
-    #[error("Could not open a new Codex thread before the startup deadline.")]
-    Startup,
-    #[error("The Codex App Server connection ended or returned an unsupported response.")]
-    Connection,
-    #[error("Could not verify the Codex conversation and its tools with the Worker.")]
-    OwnedWorker,
-    #[error("Could not read or write the terminal.")]
-    Console(#[source] io::Error),
-}
-
-struct Connection<I, O> {
-    input: I,
-    output: O,
-    frame: Vec<u8>,
-    next_id: u64,
-}
+use crate::codex_stdio::{Connection, Error, encode_frame, receive_frame};
 
 impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
-    async fn send(&mut self, value: Value) -> Result<(), Error> {
-        let bytes = encode_frame(&value)?;
-        timeout(SHUTDOWN, self.input.write_all(&bytes))
-            .await
-            .map_err(|_| Error::Connection)?
-            .map_err(|_| Error::Connection)
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Result<u64, Error> {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.send(json!({ "id": id, "method": method, "params": params }))
-            .await?;
-        Ok(id)
-    }
-
     fn turn_frame(&mut self, thread: &str, prompt: &str) -> Result<(u64, Vec<u8>), Error> {
         self.next_id += 1;
         let request = self.next_id;
@@ -95,29 +51,6 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
             }
         }))?;
         Ok((request, frame))
-    }
-
-    async fn receive(&mut self) -> Result<Value, Error> {
-        receive_frame(&mut self.output, &mut self.frame).await
-    }
-
-    async fn response(&mut self, id: u64) -> Result<Value, Error> {
-        loop {
-            let message = self.receive().await?;
-            if message["method"].is_string() && !message["id"].is_null() {
-                self.reject_request(&message["id"]).await?;
-            } else if message["id"].as_u64() == Some(id) {
-                return message.get("result").cloned().ok_or(Error::Connection);
-            }
-        }
-    }
-
-    async fn reject_request(&mut self, id: &Value) -> Result<(), Error> {
-        self.send(json!({
-            "id": id,
-            "error": {"code": -32601, "message": "Unsupported foreground client request"}
-        }))
-        .await
     }
 
     async fn verify_member_tools(&mut self, thread: &str) -> Result<(), Error> {
@@ -148,56 +81,6 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
             return Err(Error::OwnedWorker);
         }
         Ok(())
-    }
-
-    async fn start(&mut self) -> Result<String, Error> {
-        let init = self
-            .request(
-                "initialize",
-                json!({ "clientInfo": { "name": "azami", "version": env!("CARGO_PKG_VERSION") } }),
-            )
-            .await?;
-        self.response(init).await?;
-        self.send(json!({ "method": "initialized" })).await?;
-        let id = self.request("thread/start", json!({})).await?;
-        self.response(id).await?["thread"]["id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control))
-            .map(str::to_owned)
-            .ok_or(Error::Startup)
-    }
-}
-
-fn encode_frame(value: &Value) -> Result<Vec<u8>, Error> {
-    let mut bytes = serde_json::to_vec(value).map_err(|_| Error::Connection)?;
-    if bytes.len() >= MAX_FRAME {
-        return Err(Error::Connection);
-    }
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-async fn receive_frame(
-    output: &mut (impl AsyncBufRead + Unpin),
-    frame: &mut Vec<u8>,
-) -> Result<Value, Error> {
-    loop {
-        let bytes = output.fill_buf().await.map_err(|_| Error::Connection)?;
-        if bytes.is_empty() {
-            return Err(Error::Connection);
-        }
-        let end = bytes.iter().position(|byte| *byte == b'\n');
-        let consumed = end.map_or(bytes.len(), |index| index + 1);
-        if frame.len() + consumed > MAX_FRAME {
-            return Err(Error::Connection);
-        }
-        frame.extend_from_slice(&bytes[..consumed]);
-        output.consume(consumed);
-        if end.is_some() {
-            let message = serde_json::from_slice(frame).map_err(|_| Error::Connection);
-            frame.clear();
-            return message;
-        }
     }
 }
 
@@ -492,90 +375,6 @@ fn terminal_text(text: &str) -> String {
         .collect()
 }
 
-#[cfg(unix)]
-pub(super) fn supervisor_invocation() -> Option<std::process::ExitCode> {
-    use nix::{
-        sys::signal::{Signal, killpg},
-        unistd::{getpgrp, getpid},
-    };
-    use std::process::ExitCode;
-
-    let mut args = std::env::args_os().skip(1);
-    if args.next()?.as_os_str() != SUPERVISE || args.next().is_some() {
-        return None;
-    }
-    let group = getpgrp();
-    if group != getpid() {
-        return Some(ExitCode::FAILURE);
-    }
-    // The parent gives the supervisor a socket as fd 2. It is separate
-    // from provider stdin, which may be blocked on a large frame.
-    let Ok(lifetime) = rustix::io::fcntl_dupfd_cloexec(io::stderr(), 3) else {
-        return Some(ExitCode::FAILURE);
-    };
-    let lifetime = std::os::unix::net::UnixStream::from(lifetime);
-    if lifetime.set_nonblocking(true).is_err() {
-        return Some(ExitCode::FAILURE);
-    }
-
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return Some(ExitCode::FAILURE);
-    };
-    runtime.block_on(async {
-        let Ok(mut lifetime) = tokio::net::UnixStream::from_std(lifetime) else {
-            return;
-        };
-        let selected = std::env::var_os(crate::owned_mcp::CODEX_IMAGE);
-        let with_member_tools = selected.is_some();
-        let mut command = Command::new(selected.unwrap_or_else(|| "codex".into()));
-        command.env_remove(crate::owned_mcp::CODEX_IMAGE);
-        command.args(["app-server", "--listen", "stdio://"]);
-        if with_member_tools && crate::owned_mcp::configure_codex(&mut command).is_err() {
-            return;
-        }
-        let Ok(mut provider) = command
-            .stdin(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        else {
-            return;
-        };
-        if with_member_tools {
-            let Some(pid) = provider.id() else {
-                return;
-            };
-            if lifetime.write_u32(pid).await.is_err() {
-                return;
-            }
-        }
-        let Some(mut input) = provider.stdin.take() else {
-            return;
-        };
-        let mut owner = tokio::io::stdin();
-        let mut closed = [0];
-        tokio::select! {
-            _ = provider.wait() => {}
-            _ = lifetime.read(&mut closed) => {
-                // Give Codex a chance to clean up its own process groups.
-                drop(input);
-                let _ = timeout(SHUTDOWN / 2, provider.wait()).await;
-            }
-            _ = tokio::io::copy(&mut owner, &mut input) => {
-                drop(input);
-                let _ = timeout(SHUTDOWN / 2, provider.wait()).await;
-            }
-        }
-    });
-    // The group leader stays alive until this signal. Its process group
-    // cannot be reassigned between provider exit and descendant cleanup.
-    let _ = killpg(group, Signal::SIGKILL);
-    Some(ExitCode::FAILURE)
-}
-
 pub(super) async fn run(
     json_output: bool,
     language: azami_i18n::Language,
@@ -600,34 +399,7 @@ pub(super) async fn run(
             .await
             .map_err(|_| Error::OwnedWorker)?
     };
-    #[cfg(target_os = "macos")]
-    let _executable_pin = member_launch
-        .as_ref()
-        .and_then(|_| std::env::current_exe().ok())
-        .and_then(|path| std::fs::File::open(path).ok());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let automatic = io::stdout().is_terminal()
-        && azami_client::suspend_aware_now().is_some()
-        && member_launch
-            .as_ref()
-            .is_some_and(crate::owned_mcp::Launch::task_delivery_supported);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let automatic = false;
-    #[cfg(unix)]
-    let (mut command, lifetime) = {
-        use std::os::{fd::OwnedFd, unix::net::UnixStream};
-
-        let application = std::env::current_exe().map_err(Error::Launch)?;
-        let (lifetime, peer) = UnixStream::pair().map_err(Error::Launch)?;
-        lifetime.set_nonblocking(true).map_err(Error::Launch)?;
-        let lifetime = tokio::net::UnixStream::from_std(lifetime).map_err(Error::Launch)?;
-        let mut supervisor = Command::new(application);
-        supervisor
-            .arg(SUPERVISE)
-            .process_group(0)
-            .stderr(Stdio::from(OwnedFd::from(peer)));
-        (supervisor, lifetime)
-    };
     #[cfg(windows)]
     let mut command = {
         let executable = member_launch.as_ref().map_or(
@@ -661,13 +433,6 @@ pub(super) async fn run(
         crate::owned_mcp::configure_codex(&mut command).map_err(Error::Launch)?;
     }
     let deadline = Instant::now() + STARTUP;
-    #[cfg(unix)]
-    let (mut child, input, output) = {
-        let mut child = command.spawn().map_err(Error::Launch)?;
-        let input = child.stdin.take().ok_or(Error::Connection)?;
-        let output = child.stdout.take().ok_or(Error::Connection)?;
-        (child, input, output)
-    };
     #[cfg(windows)]
     let (child, input, output) = {
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
@@ -687,13 +452,8 @@ pub(super) async fn run(
         next_id: 0,
     };
     let result = async {
-        #[cfg(unix)]
-        let mut lifetime = lifetime;
         let mut worker = if let Some(launch) = &member_launch {
             let connection = timeout_at(deadline, async {
-                #[cfg(unix)]
-                let pid = lifetime.read_u32().await?;
-                #[cfg(windows)]
                 let pid = child.id().ok_or(io::ErrorKind::NotConnected)?;
                 let stream = launch.register(&random, pid, automatic).await?;
                 Ok::<_, io::Error>((stream, pid))
@@ -733,30 +493,15 @@ pub(super) async fn run(
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
-            if (cfg!(unix)
-                || automatic
-                || member_launch
-                    .as_ref()
-                    .is_some_and(crate::owned_mcp::Launch::message_delivery_supported))
+            if member_launch
+                .as_ref()
+                .is_some_and(crate::owned_mcp::Launch::message_delivery_supported)
                 && let Some((stream, provider_pid)) = worker.take()
             {
                 #[cfg(windows)]
                 let _ = provider_pid;
-                interact_with_worker(
-                    &mut connection,
-                    &thread,
-                    &mut output,
-                    stream,
-                    language,
-                    #[cfg(unix)]
-                    (
-                        member_launch.as_ref().expect("attached owner has a launch"),
-                        &random,
-                        provider_pid,
-                        automatic,
-                    ),
-                )
-                .await?;
+                interact_with_worker(&mut connection, &thread, &mut output, stream, language)
+                    .await?;
                 return Ok(thread);
             }
             interact(
@@ -775,21 +520,6 @@ pub(super) async fn run(
     drop(connection);
     #[cfg(windows)]
     finish_windows_provider(child).await?;
-    #[cfg(unix)]
-    match timeout(SHUTDOWN, child.wait()).await {
-        Ok(status) => {
-            status.map_err(Error::Launch)?;
-        }
-        Err(_) => {
-            if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) {
-                let _ = nix::sys::signal::killpg(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-            }
-            child.kill().await.map_err(Error::Launch)?;
-        }
-    }
     let thread = result?;
     if json_output {
         writeln!(
@@ -826,16 +556,9 @@ async fn worker_disconnected(mut worker: Option<crate::owned_mcp::Stream>) {
 enum ConsoleEvent {
     Line(io::Result<String>),
     Closed,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Key(crossterm::event::Event),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Echo(Vec<u8>),
 }
 
 enum ConsoleAction {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Continue,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Interrupt,
     Line(String),
     Closed,
@@ -843,52 +566,20 @@ enum ConsoleAction {
 
 enum ConsoleInput {
     Lines(mpsc::Receiver<io::Result<String>>),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Typing(typing::Console),
 }
 
 impl ConsoleInput {
     async fn receive(&mut self) -> ConsoleEvent {
-        match self {
-            Self::Lines(lines) => lines
-                .recv()
-                .await
-                .map_or(ConsoleEvent::Closed, ConsoleEvent::Line),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.receive().await,
-        }
+        let Self::Lines(lines) = self;
+        lines
+            .recv()
+            .await
+            .map_or(ConsoleEvent::Closed, ConsoleEvent::Line)
     }
 
     fn close(&mut self) {
-        match self {
-            Self::Lines(lines) => lines.close(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.close(),
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn terminal(&mut self) -> Option<&mut typing::Console> {
-        match self {
-            Self::Typing(console) => Some(console),
-            Self::Lines(_) => None,
-        }
-    }
-
-    fn busy(&self) -> bool {
-        match self {
-            Self::Lines(_) => false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.busy(),
-        }
-    }
-
-    fn has_pending_prompt(&self) -> bool {
-        match self {
-            Self::Lines(_) => false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.has_pending_prompt(),
-        }
+        let Self::Lines(lines) = self;
+        lines.close();
     }
 }
 
@@ -899,11 +590,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     disconnected: impl Future<Output = ()>,
     language: azami_i18n::Language,
 ) -> Result<(), Error> {
-    let input = open_console_input(
-        #[cfg(unix)]
-        display,
-        language,
-    )?;
+    let input = open_console_input(language)?;
     interact_with_console(
         connection,
         thread,
@@ -916,45 +603,21 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     .await
 }
 
-fn open_console_input(
-    #[cfg(unix)] display: &mut impl Write,
-    language: azami_i18n::Language,
-) -> Result<ConsoleInput, Error> {
+fn open_console_input(_language: azami_i18n::Language) -> Result<ConsoleInput, Error> {
     use std::io::BufRead as _;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use std::io::IsTerminal as _;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let interactive_display = io::stdout().is_terminal();
-    #[cfg(windows)]
-    let interactive_display = false;
-
-    let input = if interactive_display {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let console = typing::Console::open(language).map_err(Error::Console)?;
-            console.status(display).map_err(Error::Console)?;
-            ConsoleInput::Typing(console)
-        }
-        #[cfg(windows)]
-        unreachable!("the Windows console still uses line input")
-    } else {
-        #[cfg(windows)]
-        let _ = language;
-        let (sender, input) = mpsc::channel(1);
-        std::thread::Builder::new()
-            .name("codex-terminal-input".into())
-            .spawn(move || {
-                for line in io::stdin().lock().lines() {
-                    if sender.blocking_send(line).is_err() {
-                        break;
-                    }
+    let (sender, input) = mpsc::channel(1);
+    std::thread::Builder::new()
+        .name("codex-terminal-input".into())
+        .spawn(move || {
+            for line in io::stdin().lock().lines() {
+                if sender.blocking_send(line).is_err() {
+                    break;
                 }
-            })
-            .map_err(Error::Console)?;
-        ConsoleInput::Lines(input)
-    };
-    Ok(input)
+            }
+        })
+        .map_err(Error::Console)?;
+    Ok(ConsoleInput::Lines(input))
 }
 
 #[cfg(all(test, windows))]
@@ -1014,14 +677,9 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     display: &mut impl Write,
     stream: crate::owned_mcp::Stream,
     language: azami_i18n::Language,
-    #[cfg(unix)] (launch, id, pid, tasks): (&crate::owned_mcp::Launch, &[u8; 16], u32, bool),
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
-    let input = open_console_input(
-        #[cfg(unix)]
-        display,
-        language,
-    )?;
+    let input = open_console_input(language)?;
     interact_with_delivery_bridge(
         connection,
         thread,
@@ -1030,14 +688,6 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         #[cfg(windows)]
         async {
             let _ = relay_worker_delivery(stream, offers).await;
-        },
-        #[cfg(unix)]
-        async {
-            let mut stream = stream;
-            loop {
-                let _ = relay_worker_delivery(stream, offers.clone()).await;
-                stream = launch.reattach(id, pid, tasks).await;
-            }
         },
         deliveries,
         azami_client::suspend_aware_now,
@@ -1548,11 +1198,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         // A line read from a pipe precedes the pipe's following line or EOF.
         let writing_piped_prompt = matches!(input, ConsoleInput::Lines(_))
             && write.as_ref().is_some_and(|write| !write.is_automatic());
-        let can_send_prompt = write.is_none()
-            && state.starting.is_none()
-            && state.turn.is_none()
-            && state.approval.is_none()
-            && input.has_pending_prompt();
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
@@ -1657,15 +1302,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     return Ok(());
                 }
                 state.interrupt(connection, thread).await?;
-            }
-            () = std::future::ready(()), if can_send_prompt => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if let Some(console) = input.terminal()
-                    && let Some(prompt) = console.take_prompt()
-                {
-                    write = Some(TurnWrite::manual(connection, thread, prompt.trim())?);
-                    console.status(display).map_err(Error::Console)?;
-                }
             }
             () = async {
                 match &steering {
@@ -1791,7 +1427,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             }
             offer = delivery_offer(&mut deliveries), if !partial => {
                 let idle = write.is_none() && evidence.is_none() && steering.is_none() && state.starting.is_none()
-                    && state.turn.is_none() && state.approval.is_none() && !input.busy();
+                    && state.turn.is_none() && state.approval.is_none();
                 let admitted = match offer {
                     DeliveryOffer::CheckMessage(reference, reply) => {
                         let _ = reply.send(confirmed_messages.contains(&reference));
