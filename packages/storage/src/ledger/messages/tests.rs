@@ -6561,7 +6561,44 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .len(),
         1
     );
-    let author = MemberId("third-loss-worker".into());
+    let unanswered_notice = status()
+        .await
+        .into_iter()
+        .find(|notice| notice.state == "waiting_for_route")
+        .unwrap();
+    let unanswered_delivery = format!("delivery:message:{}", unanswered_notice.notice_id);
+    let (unanswered_reference, _) = storage
+        .claim_direct_offer(
+            &unanswered_delivery,
+            node,
+            lead_window,
+            "later-session",
+            &successor,
+            "abcdef29",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let worker_binding = move_worker(
+        "move-loss-worker-for-proven-notice",
+        MemberId("third-loss-worker".into()),
+        "fourth-loss-worker",
+    )
+    .await;
+    assert_eq!(
+        storage
+            .record_window_task_notices(
+                node,
+                worker_binding.window_id.as_deref().unwrap(),
+                std::future::ready(Some(())),
+                render,
+            )
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let author = MemberId("fourth-loss-worker".into());
     let message_binding = SeatBinding {
         window_id: None,
         ..worker_binding.clone()
@@ -6645,7 +6682,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     );
     apply_seating(seating_plan(rotate)).await;
     let final_status = status().await;
-    assert_eq!(final_status.len(), 3);
+    assert_eq!(final_status.len(), 4);
     let restarted = Storage::connect(url).await.unwrap();
     assert_eq!(
         read_status(&restarted, StatusHistoryTarget::Team(&run, None))
@@ -6667,6 +6704,47 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     read.finish(Ok(())).await.unwrap();
     assert_eq!(original_member, "window-loss-successor");
     assert_eq!(reference, original_reference);
+    let mut read = restarted.begin_ledger_read().await.unwrap();
+    let (member, reference) = query!(&mut read, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT d.member_id, r.direct_reference
+             FROM azami_direct_deliveries d JOIN azami_delivery_references r USING (delivery_id)
+             WHERE d.delivery_id = $1 AND d.state = 'waiting'
+               AND d.outcome_ms IS NULL AND d.input_unknown = 0",
+        )
+        .bind(&unanswered_delivery)
+        .fetch_one(conn)
+    })
+    .unwrap();
+    let supplemental = query!(&mut read, |conn| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM azami_pending_window_notices WHERE team_id = $1",
+        )
+        .bind(&run.0)
+        .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!(member, "window-loss-successor");
+    assert_eq!(reference, unanswered_reference);
+    assert_eq!(
+        supplemental, 0,
+        "the addressed outcomes have Ledger evidence"
+    );
+    assert!(
+        restarted
+            .claim_direct_offer(
+                &unanswered_delivery,
+                node,
+                "next-window",
+                "next-session",
+                &MemberId("window-loss-next".into()),
+                "abcdef2a",
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     let mut read = restarted.begin_ledger_read().await.unwrap();
     let (member, reference, reason, unknown) = query!(&mut read, |conn| {
         sqlx::query_as::<_, (String, String, String, i32)>(
@@ -6766,7 +6844,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     );
 
     let legacy_window_binding =
-        move_worker("move-loss-worker-for-legacy", author, "fourth-loss-worker").await;
+        move_worker("move-loss-worker-for-legacy", author, "fifth-loss-worker").await;
     let legacy_window = legacy_window_binding.window_id.as_deref().unwrap();
     assert_eq!(
         storage
@@ -6998,7 +7076,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         "reseat-after-cancellation",
         RunTransition::ChangeSeat(SeatingChange::Transfer {
             role: assignee_role,
-            outgoing: MemberId("fourth-loss-worker".into()),
+            outgoing: MemberId("fifth-loss-worker".into()),
             successor: MemberId("after-cancel-worker".into()),
             tasks: vec![],
             binding: SeatBinding {
@@ -7111,7 +7189,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let (_, history) = read_status(&storage, StatusHistoryTarget::Team(&run, None)).await;
     assert_eq!(
         history.len(),
-        7,
+        8,
         "failure, expiry and Team end create no extra notices"
     );
     let pending = history
