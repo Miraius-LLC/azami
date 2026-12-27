@@ -336,89 +336,11 @@ Result Command IDs, and unchanged Event history on the source and copy.
 
 ## Try the current checkout in isolation
 
-On macOS or Linux, with the checkout prerequisites, OpenSSL, and `herdr` on PATH:
+Use the [independent end-to-end suite](independent-e2e.md) for a disposable
+Server, Worker, and agent workflow. The earlier local trial was built for an
+older enrollment interface.
 
-```sh
-mise exec -- cargo xtask trial
-```
-
-Run from the checkout root. The command builds its current source (including
-local changes), starts a loopback HTTPS SQLite server, checks readiness, approves
-a combined registration through the Server's local endpoint, connects the Worker, creates a pane in a new named Herdr session, and verifies
-that the CLI lists that pane on the enrolled Node. It does not launch agents,
-install hooks, replace installed binaries, or operate the main Herdr session.
-
-Each invocation retains a private `/var/tmp/azt-*` directory with dedicated HOME,
-XDG config/data/state/cache/runtime, temporary files and build output. Runtime
-children receive only these paths, a system PATH, shell and locale settings;
-existing Azami/Herdr overrides and agent credentials are not inherited. Build
-children additionally use the installed Rust toolchain and share only the
-Cargo registry cache through a private Cargo home. Cargo runs offline and
-locked: populate missing public dependencies with the normal checkout build
-first. The build runs with the private work directory as cwd and selects the checkout
-with --manifest-path, so neither the checkout nor its ancestors supply Cargo
-configuration. Personal Cargo configuration, credential files, wrappers and
-remote compiler caches are not shared. This isolates the supported development flow;
-it is not a sandbox for untrusted source or build scripts.
-
-The command prints stage exits and a `result.json` path. The result contains
-HEAD, the observed dirty state, binary SHA-256, owned process IDs and cleanup
-results; it omits raw child output, credentials, codes, and verification phrases. Failed
-build output is withheld too: run the ordinary build separately for compiler
-diagnostics. Code enrollment uses a private terminal; Worker credentials remain in
-the private data directory, never in command arguments. Treat the retained
-directory as secret and remove it when no longer needed. Do not publish its
-contents wholesale. Files are private to the current user, not protected from
-other programs running as that same user.
-
-### Cleanup ownership and failures
-
-Completion, errors, Ctrl-C and SIGTERM stop process groups whose leaders are
-still our unreaped direct children. Status checks use `waitid(NOWAIT)`; only
-after TERM/KILL and final observation are children reaped. Further Ctrl-C does
-not abort cleanup. Process listings never authorize signals. Processes that
-escape those groups are not signalled by recorded PID: any still-observed
-candidates are reported in `cleanup.unverified_pids` and `remaining_pids`.
-This is bounded observation, not proof that arbitrary daemonized descendants
-were discovered. The supported Herdr flow relies on its server shutting down
-its pane sessions; the explicit integration test checks that behavior.
-
-Stage failures include a short `next_action` in `result.json`, pointing to
-readiness/enrollment documentation or installed Herdr help without publishing
-raw output. For cleanup failures, keep the directory and inspect current process
-parent/group, start time and executable location against the result's stage
-names and private paths. A recorded PID alone is not authority: it may have been
-reused. Do not paste it into kill. If ownership cannot be established, leave it
-alone and report the uncertainty. Inspect Herdr only with this trial's private
-HOME/XDG values and named session, never the main session. Do not remove session
-files while a corresponding process might still be live. Inspection or signal
-failures, or a missing session-removal confirmation, make the trial fail.
-If enrollment started, the trial records its Operator origin and asks
-`azami operator forget` to confirm the credential is absent after stopping
-the trial processes. If either store cannot confirm removal, such as when
-the keyring is inaccessible, an otherwise successful trial exits 1.
-`result.json` records `operator_cleanup`, `operator_origin`, and the next
-cleanup action. SIGKILL and host failure cannot run cleanup.
-
-After successful process cleanup, the helper also removes the private Herdr
-session's saved state and verifies its socket is gone. Other retained trial
-artifacts remain private. To exercise interruption after all three services
-are live, run the explicit integration test (requires Herdr):
-
-```sh
-mise exec -- cargo test -p xtask late_stop_services -- --ignored --nocapture
-```
-
-This builds the candidate once and starts three independent private trials.
-Each child announces readiness only after the enrolled Node's pane is visible
-and server, Worker and Herdr are still alive. The controller then sends SIGINT,
-SIGTERM, or SIGINT followed by another SIGINT after cleanup announces that it
-has begun. No fixed startup sleep selects the interruption point. It checks
-exit 130/143/130, received signal counts, empty remaining-process lists, and
-removal of the session state and socket. This real-service test is ignored by
-the normal workspace check to avoid repeated builds and provider dependencies.
-
-### Check documented commands for removed CLI syntax
+## Check documented commands for removed CLI syntax
 
 `cargo xtask check-command-surface` checks public guides and help for
 removed commands and flags. `mise run check` also rejects obsolete examples.

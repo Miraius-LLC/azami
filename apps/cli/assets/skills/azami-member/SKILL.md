@@ -7,8 +7,6 @@ Recheck your seat after conversation changes:
 
 ## Confirm before working
 
-Use the seated CLI. The default Codex launch on macOS and Linux uses the standard
-interface without the `task_list` or `task_result` MCP tools. The Windows owned launcher provides them.
 
 Use `azami task list --json` in the delivered Team for scope, paths and acceptance.
 Check cancellations with `azami task list --all`. Keep the Team and view while paging. Use exact IDs.
