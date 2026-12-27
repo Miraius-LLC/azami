@@ -1431,13 +1431,14 @@ fn settings(
                         t("herdr-picker-hook"),
                         t("herdr-picker-skill"),
                     ));
-                    repairs.extend(
-                        agent
-                            .repair_hooks
-                            .iter()
-                            .chain(agent.repair_skills.iter())
-                            .cloned(),
-                    );
+                    for (step, state) in [("hooks", agent.hooks), ("skills", agent.skills)] {
+                        if matches!(
+                            state,
+                            IntegrationState::Missing | IntegrationState::NeedsUpdate
+                        ) {
+                            repairs.push(format!("azami {step} install --agent {}", agent.agent));
+                        }
+                    }
                 }
                 statuses.extend(repairs);
                 statuses

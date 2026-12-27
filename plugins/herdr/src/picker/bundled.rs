@@ -72,8 +72,7 @@ pub struct AgentSettings {
     pub name: String,
     pub hooks: IntegrationState,
     pub skills: IntegrationState,
-    pub repair_hooks: Option<String>,
-    pub repair_skills: Option<String>,
+    pub agent: &'static str,
 }
 
 #[derive(Clone, Copy)]
