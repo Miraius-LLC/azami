@@ -59,6 +59,9 @@ fn main() -> ExitCode {
             ) {
                 print!("\t@substitute");
             }
+            if *scenario == "task/write-while-closed" {
+                print!("\t@real");
+            }
             if *scenario == "member/move" {
                 print!("\t@distinct");
             }

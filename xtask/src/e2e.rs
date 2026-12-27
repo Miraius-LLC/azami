@@ -339,7 +339,7 @@ fn check(options: &Options) -> io::Result<bool> {
                 continue;
             }
             let mut distinct = false;
-            let mut substitute = false;
+            let mut required_mode = None;
             let mut sized = false;
             let mut event_mode = EventMode::Always;
             let mut unsupported = None;
@@ -366,8 +366,12 @@ fn check(options: &Options) -> io::Result<bool> {
                         event_mode = EventMode::Real;
                         continue;
                     }
-                    "@substitute" => {
-                        substitute = true;
+                    "@substitute" | "@real" => {
+                        required_mode = Some(if event == "@real" {
+                            "real"
+                        } else {
+                            "substitute"
+                        });
                         continue;
                     }
                     _ => {}
@@ -394,7 +398,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     name: scenario.into(),
                     events: events.into_iter().map(str::to_owned).collect(),
                     distinct,
-                    substitute,
+                    required_mode,
                     sized,
                     event_mode,
                     unsupported,
@@ -466,16 +470,16 @@ fn check(options: &Options) -> io::Result<bool> {
             name,
             events,
             distinct,
-            substitute,
+            required_mode,
             sized,
             event_mode: _,
             unsupported,
         } in selected
         {
             let distinct = if distinct { " | distinct agents" } else { "" };
-            let substitute = if substitute { " | substitute only" } else { "" };
+            let mode = required_mode.map_or_else(String::new, |mode| format!(" | {mode} only"));
             let members = if sized { " | supports --members" } else { "" };
-            println!("{name}\t{}{distinct}{substitute}{members}", suite.label());
+            println!("{name}\t{}{distinct}{mode}{members}", suite.label());
             if let Some(reason) = unsupported {
                 println!("  SKIP {reason}");
             }
@@ -675,7 +679,7 @@ struct Scenario<'a> {
     name: String,
     events: Vec<String>,
     distinct: bool,
-    substitute: bool,
+    required_mode: Option<&'static str>,
     sized: bool,
     event_mode: EventMode,
     unsupported: Option<String>,
@@ -843,7 +847,7 @@ fn prepare<'a>(
         name,
         events,
         distinct,
-        substitute,
+        required_mode,
         sized,
         event_mode,
         unsupported,
@@ -868,8 +872,15 @@ fn prepare<'a>(
                 reasons.push(reason.to_string());
             }
         }
-        if *substitute && plan.mode == "real" {
-            reasons.push("the scene needs controlled substitute inputs".into());
+        if let Some(mode) = required_mode
+            && plan.mode != *mode
+        {
+            let reason = if *mode == "substitute" {
+                "the scene needs controlled substitute inputs"
+            } else {
+                "the scene requires real agents"
+            };
+            reasons.push(reason.into());
         }
         if groups.is_empty() {
             reasons.push("no selected agent supports this execution mode".into());
