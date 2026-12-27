@@ -177,6 +177,8 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
         );
     let status = if notice.delivered {
         "cli-message-delivery-handed-off"
+    } else if issue == Some(DeliveryIssue::CodexAwaitingPickup) {
+        "cli-message-delivery-awaiting-confirmation"
     } else if unknown {
         "cli-message-delivery-unknown"
     } else if matches!(
@@ -350,21 +352,23 @@ mod tests {
             unknown_expiry.contains("body expired") && unknown_expiry.contains("Ask the recipient")
         );
         notice.issue = Some(DeliveryIssue::CodexAwaitingPickup);
-        for (locale, reason, action) in [
+        for (locale, status, reason, action) in [
             (
                 "en",
+                "Awaiting confirmation",
                 "has not confirmed",
                 "reopen the original Codex conversation",
             ),
             (
                 "ja",
+                "確認待ち",
                 "読み始めたことは確認できていません",
                 "元の Codex の会話を開き直",
             ),
         ] {
             let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
             assert!(
-                rendered.contains(reason) && rendered.contains(action),
+                rendered.contains(status) && rendered.contains(reason) && rendered.contains(action),
                 "{rendered}"
             );
         }

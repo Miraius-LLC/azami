@@ -2319,6 +2319,22 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             Some("handed_off")
         );
 
+        let assert_expired_pickup = async |id: &str, delivery: &str| {
+            let row = lookup(id).await;
+            assert_eq!(row.delivery_stage.as_deref(), Some("awaiting_confirmation"));
+            assert_eq!(row.notice_reason.as_deref(), Some("codex_queued"));
+            let page = list_sent("a", false).await;
+            let sent = page.messages.iter().find(|item| item.receipt.message_id == id).unwrap();
+            assert_eq!(sent.receipt.delivery_stage, row.delivery_stage);
+            assert_eq!(sent.receipt.notice_reason, row.notice_reason);
+            assert_eq!(
+                azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, delivery)
+                    .await
+                    .unwrap(),
+                0,
+                "expiry must not create an unknown delivery notice",
+            );
+        };
         for (sequence, queued, label) in [
             (2, false, "Lose the initial Codex reply"),
             (4, true, "Close after Codex acknowledged the queue"),
@@ -2440,10 +2456,45 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     assert!(frame.message.as_option().is_none());
                 }
             }
-            assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
+            if queued {
+                assert_expired_pickup(&id, &offer.delivery_id).await;
+                storage.sweep_messages_with_notices().await.unwrap();
+                let notices = storage.waiting_direct_messages("node", Some("a")).await.unwrap();
+                let notice = notices
+                    .iter()
+                    .find(|row| row.delivery_id == format!("non-delivery:{}", offer.delivery_id))
+                    .and_then(|row| row.notice.as_ref())
+                    .expect("the sender receives a notice when the body expires");
+                assert_eq!(notice.issue, Some(azami_storage::messages::DeliveryIssue::CodexAwaitingPickup));
+                assert!(!notice.input_unknown);
+                assert!(notice.excerpt.is_empty());
+            } else {
+                assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
+            }
         }
 
         observe("codex-after-input", 6, "run:b", "run:b", "recipient-window").await;
+        let legacy = send("run:b", "Queue acceptance recorded as a handoff").await;
+        let legacy_offer = next_for(&mut replacement, &format!("delivery:{legacy}")).await;
+        assert!(
+            storage
+                .record_direct_message_outcome(
+                    &legacy_offer.delivery_id,
+                    "node",
+                    ("recipient-window", None),
+                    (&fixture.origin, &digest("directory-worker")),
+                    azami_storage::messages::DirectMessageOutcome::CodexQueued,
+                )
+                .await
+                .unwrap()
+                .0
+        );
+        assert_eq!(lookup(&legacy).await.delivery_stage.as_deref(), Some("handed_off"));
+        azami_storage::test_fixtures::expire_fixture_message(storage, &legacy_offer.delivery_id)
+            .await
+            .unwrap();
+        assert_expired_pickup(&legacy, &legacy_offer.delivery_id).await;
+
         let id = send("run:b", "The final outcome is never accepted").await;
         let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
         let reference = offer.direct_offer_reference.as_deref();
@@ -2623,6 +2674,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 azami_storage::messages::DirectMessageOutcome::InputUnknown(
                     azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED,
                 ),
+                azami_storage::messages::DirectMessageOutcome::InputUnknown("Pickup not confirmed"),
             ] {
                 let (_, notice, _) = storage.record_direct_message_outcome(
                     &queued_offer.delivery_id, "node", ("recipient-window", None), source.credential, outcome,
@@ -7128,7 +7180,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
 #[tokio::test]
 async fn heartbeat_reoffers_the_message_backlog_in_ledger_order() {
     assert_eq!(
-        recover_message_backlog(true).await,
+        recover_message_backlog(BacklogRetry::Heartbeat).await,
         (
             vec![],
             vec!["Older Message".to_owned(), "Newer Message".to_owned()]
@@ -7139,7 +7191,7 @@ async fn heartbeat_reoffers_the_message_backlog_in_ledger_order() {
 #[tokio::test]
 async fn a_new_message_does_not_overtake_the_initial_agent_retry() {
     assert_eq!(
-        recover_message_backlog(false).await,
+        recover_message_backlog(BacklogRetry::Initial).await,
         (
             vec![],
             vec!["Older Message".to_owned(), "Newer Message".to_owned()]
@@ -7147,7 +7199,37 @@ async fn a_new_message_does_not_overtake_the_initial_agent_retry() {
     );
 }
 
-async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) {
+#[tokio::test]
+async fn a_new_message_does_not_overtake_the_second_agent_refusal() {
+    assert_eq!(
+        recover_message_backlog(BacklogRetry::SecondRefusal).await,
+        (
+            vec![],
+            vec!["Older Message".to_owned(), "Newer Message".to_owned()]
+        ),
+    );
+}
+
+#[tokio::test]
+async fn direct_stream_rechecks_a_held_message_at_the_remaining_deadline() {
+    assert_eq!(
+        recover_message_backlog(BacklogRetry::Deadline).await,
+        (
+            vec![],
+            vec!["Older Message".to_owned(), "Newer Message".to_owned()]
+        ),
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BacklogRetry {
+    Heartbeat,
+    Initial,
+    SecondRefusal,
+    Deadline,
+}
+
+async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String>) {
     use azami_formation::message::MessageRoute;
     use azami_storage::messages::MessageScope;
     use futures_util::FutureExt as _;
@@ -7182,7 +7264,7 @@ async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) 
             .connections
             .direct_retry("node", generation)
             .unwrap();
-        retry.lock().unwrap().running = true;
+        retry.lock().unwrap().running = mode != BacklogRetry::Deadline;
 
         let credential = digest("directory-worker");
         let scope = MessageScope {
@@ -7198,7 +7280,7 @@ async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) 
             confirm_live: &|_| Ok(()),
             commit_gate: None,
         };
-        let send = async |body: &str| {
+        let send = async |body: &str, dispatch: bool| {
             let prepared = storage
                 .prepare_message(
                     scope,
@@ -7217,7 +7299,9 @@ async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) 
                 )
                 .await
                 .unwrap();
-            transport.push_direct_to(&prepared.recipient).await;
+            if dispatch {
+                transport.push_direct_to(&prepared.recipient).await;
+            }
             format!("delivery:{}", recorded.receipt.id)
         };
         let refuse = async |offer: &Delivery| {
@@ -7271,10 +7355,48 @@ async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) 
             bodies
         };
 
-        let older = send("Older Message").await;
+        let older = send("Older Message", true).await;
         let older_first = next_for(&mut stream, &older).await;
-        if heartbeat {
-            let newer = send("Newer Message").await;
+        if mode == BacklogRetry::Deadline {
+            let next_scan = || {
+                let (pause, reached) = tokio::sync::oneshot::channel();
+                *transport
+                    .direct_dispatch
+                    .before_waiting_direct_read
+                    .lock()
+                    .unwrap() = Some(pause);
+                async move {
+                    tokio::time::timeout(Duration::from_secs(2), reached)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+            };
+            let first = next_scan();
+            refuse(&older_first).await;
+            let newer = send("Newer Message", false).await;
+            let first = first.await;
+            freeze_retry_clock(&older, 200).await;
+            let second = next_scan();
+            let before = tokio::time::Instant::now();
+            first.send(()).unwrap();
+            let second = second.await;
+            let elapsed = before.elapsed();
+            freeze_retry_clock(&older, 250).await;
+            second.send(()).unwrap();
+            assert!(
+                elapsed >= Duration::from_millis(50) && elapsed < Duration::from_millis(250),
+                "50 ms of the short hold remained, but the stream waited {elapsed:?}"
+            );
+            for delivery in [&older, &newer] {
+                let offer = next(&mut stream).await;
+                assert_eq!(&offer.delivery_id, delivery);
+                observed.1.push(offer.message.body.clone());
+            }
+            return;
+        }
+        if mode == BacklogRetry::Heartbeat {
+            let newer = send("Newer Message", true).await;
             let newer_first = next_for(&mut stream, &newer).await;
             refuse(&older_first).await;
             refuse(&newer_first).await;
@@ -7292,10 +7414,18 @@ async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) 
             transport.maintain_direct_offers("node", generation).await;
         } else {
             refuse(&older_first).await;
+            if mode == BacklogRetry::SecondRefusal {
+                freeze_retry_clock(&older, 250).await;
+                transport.push_direct_node("node", None).await;
+                refuse(&next_for(&mut stream, &older).await).await;
+            }
             freeze_retry_clock(&older, 0).await;
-            send("Newer Message").await;
+            send("Newer Message", true).await;
             observed.0 = drain(&mut stream);
             freeze_retry_clock(&older, 250).await;
+            if mode == BacklogRetry::SecondRefusal {
+                transport.maintain_direct_offers("node", generation).await;
+            }
         }
         transport.push_direct_node("node", None).await;
         observed.1 = drain(&mut stream);

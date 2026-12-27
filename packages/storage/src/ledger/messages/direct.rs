@@ -2,7 +2,9 @@
 use super::*;
 use crate::ledger::{POSTGRES_DATABASE_TIME, SQLITE_DATABASE_TIME};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
-use message_notices::{LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry};
+use message_notices::{
+    CODEX_PICKUP_UNCONFIRMED, LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry,
+};
 use std::collections::{HashMap, HashSet};
 
 pub(in crate::ledger) mod first_input;
@@ -11,6 +13,9 @@ mod waiting_tests;
 mod window_notices;
 pub(in crate::ledger) use window_notices::read_window_notice_status;
 pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeRenderer};
+
+/// The short retry after a Message was refused before input.
+pub const AGENT_UNAVAILABLE_RETRY_MS: u32 = 250;
 
 #[derive(sqlx::FromRow)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -243,10 +248,10 @@ impl WaitingRow {
                     .or_else(|| unconfirmed.strip_suffix(RETAINED_NON_DELIVERY_STATUS_HINT))
             })
             .or_else(|| {
-                message
-                    .strip_prefix(NON_DELIVERY_EXPIRED)
-                    .filter(|text| text.starts_with(DELIVERY_BODY_EXPIRED))
-                    .map(|_| DELIVERY_BODY_EXPIRED)
+                let text = message.strip_prefix(NON_DELIVERY_EXPIRED)?;
+                [CODEX_PICKUP_UNCONFIRMED, DELIVERY_BODY_EXPIRED]
+                    .into_iter()
+                    .find(|&reason| text.starts_with(reason))
             })?;
         let legacy_unconfirmed = !report
             && !self.legacy_expiry_waiting
@@ -255,7 +260,7 @@ impl WaitingRow {
             && matches!(reason, CODEX_THREAD_MISSING | CODEX_HOLD_EXPIRED)
         {
             CODEX_HOLD_EXPIRED
-        } else if self.original_body_expired {
+        } else if self.original_body_expired && reason != CODEX_PICKUP_UNCONFIRMED {
             DELIVERY_BODY_EXPIRED
         } else if reason == LEGACY_EXPIRED_UNCONFIRMED && self.legacy_expiry_waiting {
             LEGACY_EXPIRED_WAITING
@@ -297,7 +302,8 @@ impl WaitingRow {
                 .collect(),
             reason: reason.to_owned(),
             issue,
-            input_unknown: self.original_unknown.unwrap_or(true) || legacy_unconfirmed,
+            input_unknown: issue != Some(DeliveryIssue::CodexAwaitingPickup)
+                && (self.original_unknown.unwrap_or(true) || legacy_unconfirmed),
             delivered: self.original_delivered.unwrap_or(false),
         })
     }
@@ -799,6 +805,7 @@ pub(in crate::ledger) async fn state(
             };
             let stage = match (started, state.as_str(), unknown || unresolved, expired) {
                 (true, _, _, _) => "started",
+                (_, "handed_off" | "waiting", _, true) if codex_queued => "awaiting_confirmation",
                 (_, "handed_off", _, _) => "handed_off",
                 (_, "not_delivered", _, _) => "not_delivered",
                 (_, _, _, false) if reconciling => "awaiting_confirmation",
@@ -809,8 +816,9 @@ pub(in crate::ledger) async fn state(
             MessageNotice::Direct {
                 compatibility,
                 stage,
-                detail: (matches!(stage, "handed_off" | "waiting") && codex_queued)
-                    .then_some(CODEX_QUEUED),
+                detail: (codex_queued
+                    && matches!(stage, "handed_off" | "waiting" | "awaiting_confirmation"))
+                .then_some(CODEX_QUEUED),
                 unoffered: unoffered && stage == "waiting" && compatibility == "pending",
                 awaiting_outcome: node
                     .filter(|_| {
@@ -1227,6 +1235,7 @@ impl Storage {
                 }
             }
             let now = database_time_ms(&mut tx).await?;
+
             let report_cutoff = crate::ledger::report_content::retention_cutoff()
                 .ok_or(MessageError::Storage)?;
             let legacy_prefix = format!("message-notice-offer:{delivery}:");
@@ -1689,7 +1698,7 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
                      SET outcome_ms = $5,
-                         reason = CASE WHEN d.input_unknown = 1 OR d.reason = $11
+                         reason = CASE WHEN d.input_unknown = 1
                                   OR (d.kind <> 'message' AND d.reason = $8) THEN d.reason ELSE $6 END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
@@ -1697,7 +1706,7 @@ impl Storage {
                              THEN 1
                              ELSE d.input_unknown END
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
-                       AND d.reason IS DISTINCT FROM $6
+                       AND d.reason IS DISTINCT FROM $6 AND d.reason IS DISTINCT FROM $11
                        AND d.input_unknown <> 2
                        AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
@@ -1911,13 +1920,13 @@ impl Storage {
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN $19 AND d.reason = $20 THEN d.reason
+                         reason = CASE WHEN ($7 OR $19) AND d.reason = $20 THEN d.reason
                                   WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
                              WHEN EXISTS (SELECT 1 FROM retired) THEN 2
-                             WHEN $10 OR ($19 AND d.reason = $20) THEN 0
+                             WHEN $10 OR (($7 OR $19) AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN $21 AND d.reason = $22 THEN 2
                              WHEN input_unknown = 1 OR $7 THEN 1
@@ -2278,6 +2287,7 @@ pub(super) async fn notice_expired_messages(
                      SELECT $1, 'non_delivery', m.source_team, m.source_member, d.message_sequence,
                             'Message ' || d.delivery_id || CASE
                                 WHEN $3 THEN $4 || $5
+                                WHEN d.reason = $9 THEN $6 || $10
                                 ELSE $6 || $7 ||
                                     CASE WHEN d.offer_route = 'direct' AND d.input_unknown <> 2
                                          THEN ' Input could not be confirmed.' ELSE '' END
@@ -2299,6 +2309,8 @@ pub(super) async fn notice_expired_messages(
                 .bind(NON_DELIVERY_EXPIRED)
                 .bind(DELIVERY_BODY_EXPIRED)
                 .bind(direct)
+                .bind(CODEX_QUEUED)
+                .bind(CODEX_PICKUP_UNCONFIRMED)
                 .fetch_optional(conn)
             })?;
             if let Some((team, member)) = sender {
@@ -2397,6 +2409,7 @@ async fn record_moved_message_outcomes(
                  reason = CASE WHEN d.reason = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 OR d.offer_route IS NULL THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
+               AND d.reason IS DISTINCT FROM 'codex_queued'
                AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
                AND (d.offer_route = 'direct' OR (NOT $8 AND d.offer_route IS NULL
                    AND d.input_unknown = 0 AND d.started_ms IS NULL

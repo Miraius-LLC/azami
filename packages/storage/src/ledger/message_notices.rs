@@ -46,6 +46,9 @@ pub enum DeliveryIssue {
     Unconfirmed,
 }
 
+pub(super) const CODEX_PICKUP_UNCONFIRMED: &str =
+    "Codex queued the delivery but its start is unconfirmed.";
+
 impl DeliveryIssue {
     /// Interprets reasons persisted or returned by older senders.
     pub fn from_legacy_reason(reason: &str) -> Option<Self> {
@@ -65,7 +68,7 @@ impl DeliveryIssue {
             | "Delivery cannot be checked until the recipient's Worker is updated."
             | "legacy_pending"
             | "awaiting_first_turn" => Self::Checking,
-            "Codex queued the delivery but its start is unconfirmed." => Self::CodexAwaitingPickup,
+            CODEX_PICKUP_UNCONFIRMED => Self::CodexAwaitingPickup,
             messages::CODEX_HOLD_EXPIRED => Self::CodexHoldExpired,
             messages::DELIVERY_BODY_EXPIRED => Self::BodyExpired,
             LEGACY_EXPIRED_UNCONFIRMED => Self::LegacyTimeout,
