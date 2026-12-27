@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer,
-    KeyPair, KeyUsagePurpose, date_time_ymd,
+    BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose, date_time_ymd,
 };
 use rustls::{
     CertificateError, Error,
@@ -11,13 +11,12 @@ use rustls::{
 };
 use rustls_platform_verifier::Verifier;
 
-fn fixture_ca() -> (Certificate, Issuer<'static, KeyPair>) {
+fn fixture_ca() -> CertifiedIssuer<'static, KeyPair> {
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
     let key = KeyPair::generate().unwrap();
-    let cert = params.self_signed(&key).unwrap();
-    (cert, Issuer::new(params, key))
+    CertifiedIssuer::self_signed(params, key).unwrap()
 }
 
 fn january_first(year: i32) -> UnixTime {
@@ -34,10 +33,10 @@ fn january_first(year: i32) -> UnixTime {
     reason = "Use the same explicit provider as the production TLS configuration"
 )]
 fn platform_verification_checks_trust_hostname_and_expiration() {
-    let (root, issuer) = fixture_ca();
-    let (_, unrelated_issuer) = fixture_ca();
+    let issuer = fixture_ca();
+    let unrelated_issuer = fixture_ca();
     let verifier = Verifier::new_with_extra_roots(
-        [root.der().clone()],
+        [issuer.der().clone()],
         Arc::new(rustls::crypto::ring::default_provider()),
     )
     .unwrap();

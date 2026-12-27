@@ -156,7 +156,6 @@ async fn system_roots_authenticate_handshake_and_enrollment() {
     let router = enrollment_api(&calls);
     let start = || {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let origin = format!("https://{}", listener.local_addr().unwrap());
         let server = axum_server::from_tcp_rustls(listener, tls.clone()).unwrap();
         let task = tokio::spawn(server.serve(router.clone().into_make_service()));
@@ -168,7 +167,7 @@ async fn system_roots_authenticate_handshake_and_enrollment() {
     let old_trust = home.join("config/azami/worker-trust");
     fs::create_dir_all(&old_trust).unwrap();
     let fingerprint = hex::encode(Sha256::digest(&origin));
-    fs::write(old_trust.join(format!("{fingerprint}.pem")), &ca.pem).unwrap();
+    fs::write(old_trust.join(format!("{fingerprint}.pem")), ca.pem()).unwrap();
 
     let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
@@ -180,7 +179,7 @@ async fn system_roots_authenticate_handshake_and_enrollment() {
     );
     assert!(calls.lock().unwrap().is_empty());
 
-    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem()}});
     import(home, &bundle, &origin);
     let (status, diagnostic) = run(home, &["node", "add", &format!("{origin}/")]);
     assert_eq!(status, 9, "{diagnostic}");
@@ -228,11 +227,11 @@ async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tl
         command.env("AZAMI_SERVER_URL", origin).stdin(Stdio::null());
         command
     };
-    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem()}});
     import(&home, &bundle, origin);
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
         .unwrap();
     let candidate = "fixture-enrolled-operator-bearer";
     let storage = azami_storage::Storage::connect(&server.database)
@@ -275,7 +274,7 @@ async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tl
     let trusted = |credential| {
         Client::new(origin, 4_000, credential)
             .unwrap()
-            .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+            .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
             .unwrap()
     };
     assert_eq!(
@@ -407,11 +406,11 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
-    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem()}});
     import(&home, &bundle, origin);
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
         .unwrap();
     let bearer = "fixture-saved-worker-bearer-value";
     let registration = activate_enrollment(
@@ -482,7 +481,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     for (trusted, bundle) in [
         (
             false,
-            serde_json::json!({"result":{"origin":origin,"ca_pem":wrong_ca.pem}}),
+            serde_json::json!({"result":{"origin":origin,"ca_pem":wrong_ca.pem()}}),
         ),
         (true, bundle.clone()),
     ] {
@@ -606,7 +605,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     assert_eq!(saved.expose_secret(), bearer);
     let verified = Client::new(origin, 4_000, Credential::Worker(saved))
         .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
         .unwrap()
         .inspect_worker_enrollment()
         .await
@@ -630,7 +629,7 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     let ca = FixtureCa::new();
     let first = Server::start(&scratch.path().join("first"), &ca, false).await;
     let second = Server::start(&scratch.path().join("second"), &ca, false).await;
-    let trust = |origin: &str| serde_json::json!({"result":{"origin":origin, "ca_pem":ca.pem}});
+    let trust = |origin: &str| serde_json::json!({"result":{"origin":origin, "ca_pem":ca.pem()}});
     for server in [&first, &second] {
         import(&home, &trust(&server.origin), &server.origin);
     }
@@ -661,7 +660,7 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     let pending = store.pending_enrollment(&first.origin).unwrap().unwrap();
     let client = CodeEnrollmentClient::new(&second.origin, 4_000)
         .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
         .unwrap();
     let bearer = "fixture-worker-at-second-server-bearer";
     activate_enrollment(
@@ -737,7 +736,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
-    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem()}});
     import(&home, &bundle, origin);
 
     let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
@@ -944,7 +943,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     assert!(enrolled.secret.expose_secret() != stale);
     let worker_client = Client::new(origin, 4_000, Credential::Worker(enrolled.secret))
         .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
         .unwrap();
     assert!(
         !worker_client
