@@ -66,3 +66,53 @@ pub(super) async fn native_input(binary: &Path, peer: &Path, herdr: &Path) -> Re
     println!("EVENT PASS {NATIVE_EVENT}");
     Ok(())
 }
+
+pub(super) async fn real_delivery(world: &mut World, host: &Session, event: &str) -> Result<()> {
+    use azami_e2e::{scenarios::message::write::real_delivery, trace::Signal};
+    use tokio::time::{Duration, Instant, timeout_at};
+
+    let event = match event {
+        "busy" => real_delivery::Event::Busy,
+        "compact" => real_delivery::Event::Compact,
+        _ => return Err(io::Error::other("Expected busy or compact").into()),
+    };
+    world.start_worker().await?;
+    real_delivery::run(world, event, async || {
+        let panes = host.invoke(&["pane", "list"]).await?;
+        let pane = panes["result"]["panes"]
+            .as_array()
+            .and_then(|panes| panes.iter().find(|pane| pane["label"] == "reviewer"))
+            .and_then(|pane| pane["pane_id"].as_str())
+            .ok_or_else(|| io::Error::other("The reviewer pane is missing"))?;
+        let signal = Signal::begin("real compaction completed");
+        let mut visible = String::new();
+        timeout_at(
+            world
+                .deadline
+                .at()
+                .min(Instant::now() + Duration::from_secs(8)),
+            async {
+                loop {
+                    let output = host
+                        .output(&["pane", "read", pane, "--lines", "80"])
+                        .await?;
+                    visible = String::from_utf8_lossy(&output.stdout).into_owned();
+                    if visible.to_ascii_lowercase().contains("context compacted")
+                        || visible
+                            .to_ascii_lowercase()
+                            .contains("conversation compacted")
+                        || visible.contains("Compacted (ctrl+o to see full summary)")
+                    {
+                        signal.seen("the terminal showed a completed compaction");
+                        return Ok::<_, io::Error>(());
+                    }
+                    tokio::task::yield_now().await;
+                }
+            },
+        )
+        .await
+        .map_err(|_| io::Error::other(format!("No completed compaction on screen: {visible}")))??;
+        Ok(())
+    })
+    .await
+}

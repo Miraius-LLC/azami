@@ -73,10 +73,12 @@ impl Control {
         args: &[&str],
         stdin: Option<&str>,
         deadline: Instant,
+        language: Option<&str>,
     ) -> crate::Result<serde_json::Value> {
         let mut stream = self.accept(deadline).await?;
         // Dropping the stream lets the tool exit and the provider finish its turn.
-        crate::world::invoke_peer(&mut stream, deadline, args, stdin).await
+        let request = serde_json::json!({"args": args, "stdin": stdin, "json": language.is_none(), "language": language});
+        crate::world::exchange_with_peer(&mut stream, deadline, request, args).await
     }
 }
 
@@ -153,11 +155,11 @@ impl ModelState {
         self.input_changed.notify_one();
         let (hold, command) = {
             let mut state = self.commands.lock().unwrap();
-            let hold = if state
-                .hold
-                .as_ref()
-                .is_some_and(|(marker, _)| user_text.contains(&marker.as_str()))
-            {
+            let hold = if state.hold.as_ref().is_some_and(|(marker, _)| {
+                user_text
+                    .last()
+                    .is_some_and(|text| text.contains(marker.as_str()))
+            }) {
                 state.hold.take().map(|(_, hold)| hold)
             } else {
                 None

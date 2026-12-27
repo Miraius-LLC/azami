@@ -23,6 +23,7 @@ use crate::{
 pub use codex::HostedCodexStart;
 pub(crate) use codex::confined::run as run_confined_provider;
 pub(crate) use codex::ordinary::reserve_native_root as reserve_codex_root;
+pub(crate) use codex::real::COMPACT_PROMPT as CODEX_COMPACT_PROMPT;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 pub type MemberLauncher =

@@ -1383,11 +1383,23 @@ impl Member {
         language: &str,
         stdin: Option<&str>,
     ) -> Result<Value> {
-        let MemberWindow::Substitute(window) = &mut self.window else {
-            return Err(io::Error::other("text capture requires a substitute terminal").into());
+        self.wait_for_cli_turn().await?;
+        let output = match &mut self.window {
+            MemberWindow::Substitute(window) => {
+                let request =
+                    json!({"args": args, "json": false, "stdin": stdin, "language": language});
+                exchange_with_peer(&mut window.cli, self.deadline.at(), request, args).await?
+            }
+            MemberWindow::Real(window) => {
+                window
+                    .conversation
+                    .cli_response(args, stdin, Some(language))
+                    .await?
+            }
+            MemberWindow::ExternalReal(window, _) => {
+                window.cli_response(args, stdin, Some(language)).await?
+            }
         };
-        let request = json!({"args": args, "json": false, "stdin": stdin, "language": language});
-        let output = exchange_with_peer(&mut window.cli, self.deadline.at(), request, args).await?;
         if output["status"] != 0 {
             return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
         }
@@ -1856,6 +1868,25 @@ impl Member {
         self.await_input(|| self.has_input_line(body), body).await
     }
 
+    pub(crate) async fn hold_model_response(
+        &self,
+        prompt: &str,
+        marker: &str,
+    ) -> Result<std::sync::Arc<crate::real::TurnHold>> {
+        match &self.window {
+            MemberWindow::ExternalReal(window, _) => {
+                window.hold_model_response(prompt, marker).await
+            }
+            MemberWindow::Real(window) => {
+                window
+                    .conversation
+                    .hold_model_response(prompt, marker)
+                    .await
+            }
+            MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
+        }
+    }
+
     pub async fn await_turn_after(&self, text: &str) -> Result<()> {
         match &self.window {
             MemberWindow::ExternalReal(window, _) => window.await_turn_after(text).await,
@@ -2040,7 +2071,7 @@ pub(crate) fn successful_cli_output(args: &[&str], output: &Value) -> Result<Val
     )?)
 }
 
-async fn exchange_with_peer(
+pub(crate) async fn exchange_with_peer(
     stream: &mut BufReader<UnixStream>,
     deadline: Instant,
     request: Value,

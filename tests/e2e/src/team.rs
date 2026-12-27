@@ -539,7 +539,7 @@ async fn read_receipt_page(
     }
 }
 
-async fn task_delivery_status(
+pub(crate) async fn task_delivery_status(
     sender: &mut impl Conversation,
     team: &str,
     task: &str,

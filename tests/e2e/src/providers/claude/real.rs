@@ -34,15 +34,14 @@ async fn respond(
         .filter(|part| part["type"] == "tool_result")
         .filter_map(|part| part["tool_use_id"].as_str()?.strip_prefix("toolu_"))
         .collect();
-    let user_text: Vec<_> = if body["tools"]
+    let has_tools = body["tools"]
         .as_array()
-        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "Bash"))
-    {
-        user.flat_map(|item| text(&item["content"])).collect()
-    } else {
-        Vec::new()
-    };
-    let reply = state.next(&user_text, &tool_results).await;
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "Bash"));
+    let user_text: Vec<_> = user.flat_map(|item| text(&item["content"])).collect();
+    let reply = state
+        .next(&user_text, &tool_results)
+        .await
+        .filter(|_| has_tools);
     messages::response(
         &body["model"],
         reply
@@ -72,7 +71,10 @@ pub fn configure(
     tool_command: &str,
     stop_command: &str,
 ) -> io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(profile)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(profile)?;
     fs::write(
         profile.join(".claude.json"),
         json!({

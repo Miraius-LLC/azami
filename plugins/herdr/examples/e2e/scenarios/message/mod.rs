@@ -24,7 +24,16 @@ pub(super) async fn run(binary: &Path, peer: &Path, herdr: &Path, action: &str) 
         azami_e2e::world::AgentMode::Real => World::start_real(binary, peer).await?,
     };
     let (mut world, host) = Session::attach(herdr, world).await?;
-    let outcome = message::run(action, &mut world).await;
+    let outcome = match (
+        action,
+        mode,
+        std::env::var("AZAMI_E2E_REAL_DELIVERY").as_deref(),
+    ) {
+        ("message/write", azami_e2e::world::AgentMode::Real, Ok(event)) => {
+            write::real_delivery(&mut world, &host, event).await
+        }
+        _ => message::run(action, &mut world).await,
+    };
     let finish = Session::finish(host, world).await;
     outcome.and(finish).and(native)
 }

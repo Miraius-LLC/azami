@@ -73,6 +73,31 @@ impl<'a> RealConversation<'a> {
         self
     }
 
+    pub(crate) async fn hold_model_response(
+        &self,
+        prompt: &str,
+        marker: &str,
+    ) -> Result<std::sync::Arc<super::TurnHold>> {
+        self.wait_for_cli_turn().await?;
+        let hold = self.model.state.hold(marker.to_owned());
+        let entered = timeout_at(
+            self.deadline
+                .at()
+                .min(Instant::now() + Duration::from_secs(8)),
+            async {
+                (self.submit)(prompt.to_owned()).await?;
+                hold.entered.notified().await;
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            },
+        )
+        .await;
+        if !matches!(entered, Ok(Ok(()))) {
+            hold.release.notify_one();
+        }
+        entered.map_err(|_| io::Error::other(format!("No model request for {prompt}")))??;
+        Ok(hold)
+    }
+
     pub(crate) fn input_timeout(&self) -> Duration {
         self.input_timeout
     }
@@ -165,6 +190,15 @@ impl<'a> RealConversation<'a> {
         args: &[&str],
         stdin: Option<&str>,
     ) -> Result<Value> {
+        self.cli_response(args, stdin, None).await
+    }
+
+    pub(crate) async fn cli_response(
+        &mut self,
+        args: &[&str],
+        stdin: Option<&str>,
+        language: Option<&str>,
+    ) -> Result<Value> {
         let prompt = crate::trace::Signal::begin("fixture control prompt");
         let marker = format!("Run the fixture CLI tool {}", uuid::Uuid::new_v4());
         self.model
@@ -180,7 +214,7 @@ impl<'a> RealConversation<'a> {
             prompt.seen("control prompt submitted to the terminal");
         }
         self.last_prompt = Some(marker.clone());
-        self.control.invoke(args, stdin, self.deadline.at()).await.map_err(|error| {
+        self.control.invoke(args, stdin, self.deadline.at(), language).await.map_err(|error| {
             let transcript = self.inputs().map(|inputs| inputs.iter().any(|input| input.text.contains(&marker)));
             let model = self.model.state.has_read(&marker);
             io::Error::other(format!("{args:?}: {error}; prompt in transcript: {transcript:?}; prompt reached model: {model}")).into()
