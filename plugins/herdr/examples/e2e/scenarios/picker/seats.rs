@@ -419,6 +419,13 @@ pub(crate) async fn create_from_shell(
         .await?;
         select_candidate(&host, &picker, "formation-coordinator").await?;
         keys(&host, &picker, &["c"]).await?;
+        visible(
+            &host,
+            &picker,
+            "--regex",
+            r"formation-coordinator[^\n]*→ Coordinator",
+        )
+        .await?;
         select_candidate(&host, &picker, "formation-late").await?;
         visible(
             &host,
