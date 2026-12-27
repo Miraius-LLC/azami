@@ -231,3 +231,11 @@ Finally merged the requested Linux-only PTY test fix `848c8bf` (merge
 ignored tests were introduced; the three service OS tests remain registered
 in NON_POSTGRES_IGNORED. This final paragraph records that completed check;
 it changes no executable or test inputs.
+
+## Reported reboot and login
+
+An operator reported a reboot and login on macOS 27.2 on 2026-12-14.
+Herdr 0.9.5 reopened eight Codex windows and one Claude Code window.
+The Worker started automatically, seats recovered, and Tasks and Results
+completed a round trip. The status issue observed at login has a fixture
+test. Status after a real reboot with that fix remains unverified.

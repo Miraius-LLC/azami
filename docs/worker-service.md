@@ -302,7 +302,7 @@ for installation, PATH changes, and how to check Codex availability.
 
 ### Reboot verification
 
-A [manual macOS reboot test](../openspec/changes/autostart-services/tasks.md#current-macos-acceptance-boundary)
+A [manual macOS reboot test](reviews/worker-autostart-macos.md#reported-reboot-and-login)
 confirmed that the Worker started at login, existing seats recovered after
 Herdr reopened the agent panes, and Tasks and Results completed a round trip.
 
