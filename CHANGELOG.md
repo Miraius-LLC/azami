@@ -29,6 +29,8 @@
 - **Restore the coordinator after Node revocation.** If the coordinator’s machine was lost permanently, a Server administrator can revoke that Node. In a verified window on another registered Node, use `member move` to recover the seat. See [seat recovery](docs/seated-run-commands.md#restore-the-coordinators-seat).
 
 - **Allow more time to verify a selected window.** A single selected window can use the full configured observation deadline. Simultaneous managed-window lookups wait for capacity within their deadline. A changed conversation still requires a fresh selection.
+- **Seat and message a window while it is changing state.** A window that starts or finishes a turn during a command is read again within the same deadline. Processes started by Codex itself no longer make its window look like two conversations.
+- **Remove the right seat after a window number is reused.** Picker keeps the previous window's seat on its own row when Herdr gives the same number to a new window.
 
 - **Start a Team with its name.** Run `azami team create NAME` from a verified, unseated window to seat it as `lead`. If Azami finds active seats in the current window, it names their Teams and Roles and directs you to a new window. Add Roles and seats with `member add --new-role`.
 
