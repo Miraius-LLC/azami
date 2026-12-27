@@ -4429,6 +4429,36 @@ mod worker_connection {
         any(target_os = "macos", target_os = "linux")
     ))]
     async fn enrolled_team_create_fixture(fixture: ServerFixture, popup: Option<picker::Scenario>) {
+        enrolled_seating_fixture(fixture, popup, None).await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[tokio::test]
+    async fn enrolled_team_create_resolves_local_window_aliases() {
+        enrolled_seating_fixture(ServerFixture::new("create-window-alias"), None, Some(true)).await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[tokio::test]
+    async fn enrolled_member_add_resolves_local_window_aliases() {
+        enrolled_seating_fixture(ServerFixture::new("add-window-alias"), None, Some(false)).await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    async fn enrolled_seating_fixture(
+        fixture: ServerFixture,
+        popup: Option<picker::Scenario>,
+        test_create_aliases: Option<bool>,
+    ) {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
@@ -4445,6 +4475,21 @@ mod worker_connection {
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
                 .to_owned();
         let test_pending_seats = popup.is_none();
+        let aliases = test_create_aliases.map(|_| {
+            [
+                (
+                    "w1:p2",
+                    "tty:verify",
+                    "verify-window",
+                    Some(r#"["fixture","codex","verify-session"]"#),
+                ),
+                ("w1:p3", "w1:p3", "first-turn-window", None),
+                ("w1:p4", "w1:p4", "shell-window", None),
+            ]
+        });
+        if aliases.is_some() {
+            formation.push_str("[[roles]]\nid = 'shell'\n");
+        }
         let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
         if test_pending_seats
@@ -4528,7 +4573,11 @@ mod worker_connection {
                 async move {
                     let panes = [
                         ("lead-pane", "lead desk", Some("lead-session")),
-                        ("verify-pane", "verify desk", verification_session),
+                        (
+                            "verify-pane",
+                            "verify desk",
+                            verification_session.filter(|_| aliases.is_none()),
+                        ),
                     ]
                     .into_iter()
                     .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
@@ -4551,6 +4600,23 @@ mod worker_connection {
                             .into(),
                         ..Default::default()
                     })
+                    .chain(
+                        aliases
+                            .into_iter()
+                            .flatten()
+                            .map(|(_, pane, window, session)| ObservedPane {
+                                pane_id: pane.into(),
+                                label: Some(window.into()),
+                                window_id: Some(window.into()),
+                                session: session
+                                    .map(|session_id| ObservedSession {
+                                        session_id: session_id.into(),
+                                        ..Default::default()
+                                    })
+                                    .into(),
+                                ..Default::default()
+                            }),
+                    )
                     .collect();
                     worker
                         .report_observations(
@@ -4605,8 +4671,42 @@ mod worker_connection {
         } else {
             None
         };
-        let _member_terminal = (!matches!(popup, Some(picker::Scenario::ReadGuards)))
-            .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket));
+        let _member_terminal = if let Some(aliases) = aliases {
+            let config = fixture.directory.0.join("xdg");
+            azami_config::save_worker_adapter(
+                &config.join("azami/config.toml"),
+                "herdr",
+                true,
+                None,
+            )
+            .unwrap();
+            crate::herdr_registration::register(&config);
+            let receipt =
+                azami_worker::hook_receipts::socket_path_for_runtime(Some(socket_dir.path()))
+                    .unwrap();
+            let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+            listener.publish_provider_socket(&socket).unwrap();
+            let aliases = aliases
+                .into_iter()
+                .filter(|(source, target, _, _)| source != target)
+                .map(
+                    |(source, target, window, session)| azami_worker::target_resolution::Target {
+                        source: source.into(),
+                        source_session: session.map(str::to_owned),
+                        source_window: Some(window.into()),
+                        target: target.into(),
+                        session: session.map(str::to_owned),
+                        window: Some(window.into()),
+                    },
+                )
+                .collect();
+            Some(crate::receipt_socket::serve_fixture_targets_with_aliases(
+                listener, &socket, aliases,
+            ))
+        } else {
+            (!matches!(popup, Some(picker::Scenario::ReadGuards)))
+                .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket))
+        };
         if popup.is_some() {
             assert!(
                 std::process::Command::new("git")
@@ -4835,6 +4935,72 @@ mod worker_connection {
                 extra,
             )
         };
+        if let Some(create) = test_create_aliases {
+            report_panes(1, Some("verify-session"), false, "test-session").await;
+            let mut failures = Vec::new();
+            for (role, source, public) in [
+                ("verify", "w1:p2", "tty:verify"),
+                ("observe", "w1:p3", "w1:p3"),
+                ("shell", "w1:p4", "w1:p4"),
+            ] {
+                let name = format!("alias-{role}");
+                let command = |args: &[&str]| {
+                    let mut command = fixture.directory.azami();
+                    command
+                        .env_remove("AZAMI_SERVER_URL")
+                        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                        .env("HERDR_PANE_ID", "lead-pane")
+                        .env("XDG_RUNTIME_DIR", socket_dir.path())
+                        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                        .arg("--json")
+                        .args(args);
+                    tokio::task::spawn_blocking(move || command.output().unwrap())
+                };
+                let result = if create {
+                    let seat = format!("{role}={role}-member@{source}");
+                    invoke(&["--json"], &name, &name, false, &["--seat", &seat])
+                        .await
+                        .unwrap()
+                } else {
+                    let run = azami_client::start_run_id("alias-add");
+                    if role == "verify" {
+                        let created = invoke(&["--json"], "alias-add", "alias-add", false, &[])
+                            .await
+                            .unwrap();
+                        assert!(created.status.success(), "{created:?}");
+                    }
+                    command(&["member", "add", "--team", &run, &format!("{role}@{source}")])
+                        .await
+                        .unwrap()
+                };
+                if !result.status.success() {
+                    failures.push((
+                        role,
+                        result.status.code(),
+                        String::from_utf8_lossy(&result.stderr).into_owned(),
+                    ));
+                    continue;
+                }
+                if create {
+                    let run = azami_client::start_run_id(&name);
+                    assert_eq!(
+                        picker::coordinator_status(&fixture, &run)
+                            .await
+                            .seated_roles,
+                        2
+                    );
+                    let closed = command(&["team", "close", &run]).await.unwrap();
+                    assert!(closed.status.success(), "{closed:?}");
+                } else {
+                    let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+                    assert_eq!(reply["result"]["added"][0]["pane_id"], public);
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            herdr.abort();
+            server.abort();
+            return;
+        }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let unobserved = tokio::time::timeout_at(
             deadline,
