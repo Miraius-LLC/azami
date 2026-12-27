@@ -611,6 +611,7 @@ impl Provider {
         &self,
         world: &'a World,
         directory: &'a Path,
+        direct: bool,
         setup: &'a HostProfileSetup<'a>,
     ) -> Result<crate::real::HostConversation> {
         if self.id != "codex" {
@@ -619,7 +620,7 @@ impl Provider {
         codex::ordinary::prepare_host_with_profile(
             world,
             directory,
-            true,
+            direct,
             setup,
             world.root().join("home/.codex"),
             true,

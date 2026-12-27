@@ -379,6 +379,9 @@ pub(crate) async fn prepare_host_with_profile(
         command.args(["--profile", "fixture"]);
     }
     if shared {
+        if !direct {
+            command.arg("--");
+        }
         command.args(["-c", &format!("model_providers.fixture.base_url=\"http://{}/v1\"", model.address)]);
     }
     let mut ready = &[

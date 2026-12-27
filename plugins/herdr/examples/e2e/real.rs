@@ -913,19 +913,48 @@ impl Session {
         direct: bool,
         shared_codex: bool,
     ) -> Result<Member> {
+        self.launch_real_member(world, provider, name, pane, (direct, shared_codex), None)
+            .await
+    }
+
+    pub(super) async fn resume_real_codex(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        session: &str,
+    ) -> Result<Member> {
+        self.launch_real_member(world, provider, name, pane, (true, true), Some(session))
+            .await
+    }
+
+    async fn launch_real_member(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        (direct, shared_codex): (bool, bool),
+        session: Option<&str>,
+    ) -> Result<Member> {
         let directory = world.root().canonicalize()?.join(name);
         fs::create_dir(&directory)?;
         let setup: &HostProfileSetup<'_> =
             &|profile| Box::pin(self.install_agent_integration(provider.terminal_agent(), profile));
-        let launch = if shared_codex {
+        let direct = direct && !(shared_codex && env::var_os("AZAMI_E2E_MANAGED_RESUME").is_some());
+        let mut launch = if shared_codex {
             provider
-                .prepare_shared_codex_host(world, &directory, setup)
+                .prepare_shared_codex_host(world, &directory, direct, setup)
                 .await?
         } else {
             provider
                 .prepare_host(world, &directory, direct, setup)
                 .await?
         };
+        if let Some(session) = session {
+            launch.command.args(["resume", session]);
+        }
         self.launch(pane, launch.command).await?;
         let readiness_deadline = if direct && env::var_os("AZAMI_E2E_COLD_WINDOW_MODAL").is_some() {
             self.deadline
