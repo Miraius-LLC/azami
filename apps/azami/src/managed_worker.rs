@@ -1573,7 +1573,15 @@ async fn activate(
         biased;
         () = stopping(&context.stop) => return Err(Error::Stopping),
         () = installer_gone(installer) => return Err(Error::InstallerDisconnected),
-        result = wait_prepared(current, &transition) => result?,
+        result = timeout(DRAIN_BUDGET, async {
+            loop {
+                match next_activation_message(current, receipts).await? {
+                    FromChild::Prepared { transition: id, ok, refusal } if id == transition => break Ok((ok, refusal)),
+                    FromChild::Prepared { .. } => {}
+                    _ => break Err(Error::Protocol),
+                }
+            }
+        }) => result.map_err(|_| Error::Timeout)??,
     };
     if !prepared {
         return Ok(refusal.map_or(InstallResult::Busy, |reason| {
@@ -1631,19 +1639,9 @@ async fn activate(
         transition: id,
         outcome,
         refusal,
-    } = timeout(EXIT_BUDGET, async {
-        loop {
-            match current.link.incoming.recv().await {
-                Some(message @ FromChild::Receipt { .. }) => {
-                    current.settle_receipt(receipts, message)?;
-                }
-                Some(message) => break Ok(message),
-                None => break Err(Error::Protocol),
-            }
-        }
-    })
-    .await
-    .map_err(|_| Error::Timeout)??
+    } = timeout(EXIT_BUDGET, next_activation_message(current, receipts))
+        .await
+        .map_err(|_| Error::Timeout)??
     else {
         return Err(Error::Protocol);
     };
@@ -1658,28 +1656,17 @@ async fn activate(
     .await
 }
 
-async fn wait_prepared(
+async fn next_activation_message(
     child: &mut DeliveryChild,
-    transition: &str,
-) -> Result<(bool, Option<WorkerRetirementReason>), Error> {
-    timeout(DRAIN_BUDGET, async {
-        loop {
-            match child.link.incoming.recv().await {
-                Some(FromChild::Prepared {
-                    transition: id,
-                    ok,
-                    refusal,
-                }) if id == transition => {
-                    return Ok((ok, refusal));
-                }
-                // A cancelled installation can still have a Prepared reply in flight.
-                Some(FromChild::Prepared { .. } | FromChild::Receipt { .. }) => {}
-                _ => return Err(Error::Protocol),
-            }
+    receipts: &ReceiptHost,
+) -> Result<FromChild, Error> {
+    loop {
+        let message = child.link.incoming.recv().await.ok_or(Error::Protocol)?;
+        if !matches!(message, FromChild::Receipt { .. }) {
+            return Ok(message);
         }
-    })
-    .await
-    .map_err(|_| Error::Timeout)?
+        child.settle_receipt(receipts, message)?;
+    }
 }
 
 fn parse_host_origin(origin: &str) -> Result<String, Error> {
@@ -2040,9 +2027,9 @@ async fn serve_host(
     let mut tick = tokio::time::interval(Duration::from_millis(150));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let receipt = child.as_ref().and_then(|current| current.receipt.as_ref());
-        let receipt_idle = receipt.is_none();
-        let receipt_deadline = receipt.and_then(|flight| flight.deadline);
+        let receipt_deadline = child
+            .as_ref()
+            .and_then(|current| current.receipt.as_ref()?.deadline);
         let lookup_idle = child
             .as_ref()
             .is_none_or(|current| current.link.lookup.is_none());
@@ -2059,7 +2046,7 @@ async fn serve_host(
         tokio::select! {
             biased;
             () = stopping(&activation.stop) => break,
-            request = requests.recv(), if receipt_idle => {
+            request = requests.recv(), if receipt_deadline.is_none() => {
                 let Some((request, mut connection)) = request else { break; };
                 let result = match activate(request, &connection, child, &mut recovery, activation).await {
                     Ok(result) => result,

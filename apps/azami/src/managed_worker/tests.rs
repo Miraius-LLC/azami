@@ -937,6 +937,10 @@ impl Fixture {
     }
 
     fn child(&self) -> (DeliveryChild, UnixStream) {
+        self.child_for("old-generation")
+    }
+
+    fn child_for(&self, generation: &str) -> (DeliveryChild, UnixStream) {
         let (local, peer) = UnixStream::pair().unwrap();
         let process = Command::new("/bin/cat")
             .env_clear()
@@ -949,7 +953,7 @@ impl Fixture {
             origin: self.origin.clone(),
             node: "test-node".into(),
             instance: "test-child".into(),
-            generation: "old-generation".into(),
+            generation: generation.into(),
         };
         self.receipts.attach(identity.clone()).unwrap();
         let reconnects = Arc::default();
@@ -1924,12 +1928,13 @@ pub(crate) async fn exercise_held_receipt(
 ) {
     let fixture = Fixture::new();
     let (initial, mut peer) = fixture.child();
+    let mut old_closed = initial.link.closed.clone();
     fixture
         .save_receipts_for(deliveries.map(str::to_owned), "test-session")
         .await;
     let mut child = Some(initial);
     let activation = fixture.activation();
-    let (_install, mut installs) = mpsc::channel(1);
+    let (install, mut installs) = mpsc::channel(1);
     let (_seat, mut seat) = mpsc::channel(1);
     let (_hint, mut hints) = mpsc::channel(1);
     let (lookups, mut targets) = TargetLookups::new();
@@ -1955,10 +1960,10 @@ pub(crate) async fn exercise_held_receipt(
         (reply, request)
     }
 
-    let select_window = async |peer: &mut UnixStream| {
+    let select_window = async |peer: &mut UnixStream, generation: &str| {
         let (local, caller) = UnixStream::pair().unwrap();
         lookups.enqueue(
-            "old-generation".into(),
+            generation.into(),
             target_resolution::Request {
                 sources: vec!["fixture-pane".into()],
             },
@@ -1989,42 +1994,85 @@ pub(crate) async fn exercise_held_receipt(
         assert_eq!(response, b"[]");
     };
 
+    let request_install = async |target: String| {
+        let (host, caller) = UnixStream::pair().unwrap();
+        let request = Install {
+            version: HOST_VERSION,
+            host_pid: std::process::id(),
+            target,
+            inspect: false,
+        };
+        install.send((request, host)).await.unwrap();
+        caller
+    };
     let stage = std::cell::Cell::new("first Receipt");
     let exercised = external_io_with_paused_time(Duration::from_secs(12), async {
-        tokio::select! {
+        let (a, a_event, old_attempt) = tokio::select! {
+            biased;
             result = serve_host(&mut installs, &mut seat, &mut targets, &mut hints, &mut child, &activation) => {
                 panic!("host exited during Receipt forwarding: {result:?}");
             }
-            () = async {
+            result = async {
                 let (late_a, a) = next_receipt(&mut peer).await;
                 assert_eq!(a.receipt.as_option().unwrap().delivery_id, deliveries[0]);
                 stage.set("record A");
                 let a_event = record(a.clone()).await;
                 stage.set("lookup before expiry");
-                // The Server committed A. Withhold its bridge acknowledgment.
-                select_window(&mut peer).await;
+                select_window(&mut peer, "old-generation").await;
                 tokio::time::pause();
                 tokio::time::advance(RECEIPT_REPLY_BUDGET + Duration::from_millis(150)).await;
                 stage.set("lookup after expiry");
-                select_window(&mut peer).await;
+                select_window(&mut peer, "old-generation").await;
+                stage.set("install the same image while A is held");
+                let mut unchanged = request_install("previous-build".into()).await;
+                assert_eq!(recv::<InstallResult>(&mut unchanged).await.unwrap(), InstallResult::Unchanged);
+
+                stage.set("prepare a different image while A is held");
+                let mut replacement = request_install(fingerprint(&fixture.plan.executable).unwrap()).await;
+                let ToChild::Prepare { transition, generation } = recv(&mut peer).await.unwrap() else {
+                    panic!("the host must send Prepare before the held Receipt replies");
+                };
+                assert_eq!(generation, "old-generation");
                 send(&mut peer, &late_a).await.unwrap();
+                send(&mut peer, &FromChild::Prepared { transition, ok: false, refusal: None }).await.unwrap();
+                assert_eq!(recv::<InstallResult>(&mut replacement).await.unwrap(), InstallResult::Busy);
 
                 tokio::time::resume();
                 stage.set("second Receipt");
                 let (accept_b, b) = next_receipt(&mut peer).await;
                 assert_eq!(b.receipt.as_option().unwrap().delivery_id, deliveries[1]);
-                stage.set("record B");
                 assert_ne!(record(b).await, a_event);
                 send(&mut peer, &accept_b).await.unwrap();
 
-                stage.set("retry A");
-                let (accept_a, replay) = next_receipt(&mut peer).await;
+                stage.set("retry A before disconnect");
+                let (held, replay) = next_receipt(&mut peer).await;
                 assert_eq!(replay, a);
-                stage.set("record retry A");
+                assert_eq!(record(replay).await, a_event);
+                let FromChild::Receipt { attempt, .. } = held else { unreachable!() };
+                stage.set("disconnect with A awaiting settlement");
+                drop(peer);
+                old_closed.wait_for(|closed| *closed).await.unwrap();
+                (a, a_event, attempt)
+            } => result
+        };
+        assert!(child.as_ref().is_none_or(|current| current.identity.is_none()));
+        let (replacement, mut peer) = fixture.child_for("replacement-generation");
+        child = Some(replacement);
+        stage.set("replay A on the replacement child");
+        tokio::select! {
+            biased;
+            result = serve_host(&mut installs, &mut seat, &mut targets, &mut hints, &mut child, &activation) => {
+                panic!("replacement host loop exited: {result:?}");
+            }
+            () = async {
+                let (accept_a, replay) = next_receipt(&mut peer).await;
+                let FromChild::Receipt { attempt, ref generation, .. } = accept_a else { unreachable!() };
+                assert_ne!(attempt, old_attempt);
+                assert_eq!(generation, "replacement-generation");
+                assert_eq!(replay, a);
                 assert_eq!(record(replay).await, a_event);
                 send(&mut peer, &accept_a).await.unwrap();
-                stage.set("final lookup");
-                select_window(&mut peer).await;
+                select_window(&mut peer, "replacement-generation").await;
             } => {}
         }
     }).await;
