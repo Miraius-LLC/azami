@@ -11077,12 +11077,7 @@ async fn a_late_bind_after_seat_replacement_leaves_other_deliveries_live() {
         .unwrap();
     assert_eq!(refused["delivery_id"], notices[0].delivery_id);
     assert_eq!(refused["stage"], "bind_session");
-    assert!(
-        refused["purpose"]
-            .as_str()
-            .unwrap()
-            .contains("TaskCancellation")
-    );
+    assert_eq!(refused["purpose"], "DELIVERY_PURPOSE_TASK_CANCELLATION");
 
     stop(&mut worker).await;
     native.process.kill().await.unwrap();
