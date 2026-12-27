@@ -60,6 +60,12 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
+const LEGACY_MESSAGE_ROUTE: &str = "d.offer_route IS NULL OR d.offer_route = 'legacy'";
+const EXACT_RECEIPT_FILTER: &str =
+    "e.event_id = 'delivery-command:hook-turn-started:' || n.delivery_id
+    AND e.causation_id = n.delivery_id AND e.run_id = m.recipient_team
+    AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')";
+const COMPACT_RECEIPT_WINDOW: i64 = 1024;
 const COMPACT_EVENT_FILTER: &str =
     "receipt.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
     AND substr(receipt.event_id, 1, 35) = 'delivery-command:hook-turn-started:'
@@ -86,10 +92,31 @@ pub(super) fn legacy_message_evidence_joins(postgres: bool) -> String {
     };
     format!(
         "LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
-            AND (d.offer_route IS NULL OR d.offer_route = 'legacy')
-         LEFT JOIN {legacy_receipt} ON e.event_id = 'delivery-command:hook-turn-started:' || n.delivery_id
-            AND e.causation_id = n.delivery_id AND e.run_id = m.recipient_team
-            AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')"
+            AND ({LEGACY_MESSAGE_ROUTE})
+         LEFT JOIN {legacy_receipt} ON {EXACT_RECEIPT_FILTER}"
+    )
+}
+
+pub(crate) fn waiting_message_count_sql(clock: &str) -> String {
+    format!(
+        "SELECT COUNT(*) FROM azami_direct_deliveries d
+         JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE d.team_id = seat.team_id AND d.member_id = seat.member_id
+           AND d.kind = 'message' AND d.state = 'waiting' AND d.started_ms IS NULL
+           AND d.offer_route IS DISTINCT FROM 'retired'
+           AND m.body_swept = 0 AND m.expires_ms > ({clock})
+           AND CASE WHEN {LEGACY_MESSAGE_ROUTE} THEN NOT EXISTS (
+               SELECT 1 FROM azami_message_notices n WHERE n.command_id = m.command_id
+                 AND (EXISTS (SELECT 1 FROM azami_ledger_events e WHERE {EXACT_RECEIPT_FILTER})
+                   OR ({LEGACY_INPUT_ADMITTED} AND EXISTS (
+                       SELECT 1 FROM azami_ledger_events receipt
+                       WHERE receipt.run_id = m.recipient_team
+                         AND receipt.causation_id = n.delivery_id
+                         AND receipt.sequence > m.sequence
+                         AND receipt.sequence <= m.sequence + {COMPACT_RECEIPT_WINDOW}
+                         AND {COMPACT_EVENT_FILTER}
+                   )))
+           ) ELSE TRUE END"
     )
 }
 
@@ -177,7 +204,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
             SELECT sequence, recipient_team, legacy_delivery_id
             FROM facts WHERE legacy_reason = 'unconfirmed' AND exact_handoff_ms IS NULL
          ), compact_ranges AS (
-            SELECT recipient_team, MIN(sequence) AS after, MAX(sequence) + 1024 AS through
+            SELECT recipient_team, MIN(sequence) AS after, MAX(sequence) + {COMPACT_RECEIPT_WINDOW} AS through
             FROM (
                 SELECT recipient_team, sequence, SUM(new_range) OVER (
                     PARTITION BY recipient_team ORDER BY sequence ROWS UNBOUNDED PRECEDING
@@ -186,7 +213,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     SELECT recipient_team, sequence,
                            CASE WHEN sequence > LAG(sequence) OVER (
                                PARTITION BY recipient_team ORDER BY sequence
-                           ) + 1024 THEN 1 ELSE 0 END AS new_range
+                           ) + {COMPACT_RECEIPT_WINDOW} THEN 1 ELSE 0 END AS new_range
                     FROM compact_candidates
                 ) gaps
             ) grouped
@@ -198,7 +225,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
             SELECT c.sequence, MIN(e.occurred_at) AS handoff_ms
             FROM compact_candidates c JOIN compact_events e
               ON e.run_id = c.recipient_team AND e.causation_id = c.legacy_delivery_id
-             AND e.sequence > c.sequence AND e.sequence <= c.sequence + 1024
+             AND e.sequence > c.sequence AND e.sequence <= c.sequence + {COMPACT_RECEIPT_WINDOW}
             GROUP BY c.sequence
          ), classified AS (
             SELECT facts.*, COALESCE(exact_handoff_ms, compact_handoffs.handoff_ms) AS legacy_handoff_ms,
@@ -560,6 +587,56 @@ mod tests {
             assert_eq!(expired_reserved.command_id, "expired-reserved");
             assert_eq!(expired_reserved.stage, "unknown");
             assert_eq!(expired_reserved.reason.as_deref(), Some("expired"));
+        }
+        check_waiting_count(connection).await;
+    }
+
+    async fn check_waiting_count(mut connection: LedgerConnection<'_>) {
+        let setup = "ALTER TABLE azami_messages ADD COLUMN body_swept INTEGER NOT NULL DEFAULT 0;
+             INSERT INTO azami_direct_deliveries VALUES
+                 ('delivery:message:compact-receipt', 'destination', 'member', 28,
+                     'message', 'waiting', NULL, NULL, 0, NULL, 'legacy'),
+                 ('delivery:message:only-admitted', 'destination', 'member', 26,
+                     'message', 'waiting', NULL, NULL, 0, NULL, 'legacy');
+             UPDATE azami_direct_deliveries SET reason = 'codex_queued' WHERE message_sequence = 29;
+             UPDATE azami_direct_deliveries SET input_unknown = 1 WHERE message_sequence = 19;
+             UPDATE azami_direct_deliveries SET member_id = delivery_id;";
+        match &mut connection {
+            LedgerConnection::Sqlite(db) => {
+                sqlx::raw_sql(setup).execute(&mut **db).await.map(|_| ())
+            }
+            LedgerConnection::Postgres(db) => {
+                sqlx::raw_sql(setup).execute(&mut **db).await.map(|_| ())
+            }
+        }
+        .unwrap();
+
+        let waiting = waiting_message_count_sql("100");
+        let sql = format!(
+            "SELECT ({waiting}) FROM (SELECT 'destination' AS team_id,
+                CAST($1 AS TEXT) AS member_id) seat"
+        );
+        for (message, expected) in [
+            ("delivered", 0_i64),
+            ("compact-receipt", 0),
+            ("only-admitted", 1),
+            ("direct-pending", 1),
+            ("older-19", 1),
+        ] {
+            macro_rules! count {
+                ($db:expr) => {
+                    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(format!("delivery:message:{message}"))
+                        .fetch_one($db)
+                        .await
+                };
+            }
+            let count = match &mut connection {
+                LedgerConnection::Sqlite(db) => count!(&mut **db),
+                LedgerConnection::Postgres(db) => count!(&mut **db),
+            }
+            .unwrap();
+            assert_eq!(count, expected, "{message}");
         }
     }
 

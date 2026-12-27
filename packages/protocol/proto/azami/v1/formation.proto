@@ -1848,6 +1848,8 @@ message PrepareFormationEntryRequest {
   FormationEntryActor owned_actor = 12;
   string owned_generation = 13;
   optional bytes seating_lookup = 14;
+  // Human CLI output can use the waiting inbox count.
+  bool include_waiting_messages = 15;
   reserved 23;
   reserved "operator_message";
 }
@@ -1857,6 +1859,7 @@ message FormationEntryActor {
   string member_id = 2;
   string placement_event_id = 3;
   optional string team_name = 4;
+  uint32 waiting_messages = 5;
 }
 
 message PrepareFormationEntryResponse {

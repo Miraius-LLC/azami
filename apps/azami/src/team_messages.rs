@@ -169,7 +169,8 @@ async fn read_messages(
     language: Language,
 ) -> Result<(), Failure> {
     let exact = args.message.is_some();
-    let latest = !exact && !args.history && args.page_token.is_none();
+    let history = args.history || args.page_token.is_some();
+    let latest = !exact && !history;
     let action = Action::Read(Box::new(ReadTeamMessage {
         message_id: args.message.unwrap_or_default(),
         page_token: args.page_token.unwrap_or_default(),
@@ -212,6 +213,10 @@ async fn read_messages(
     crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
     let mut output = io::stdout().lock();
     write_page(&mut output, &page, &actor, exact, json, language)?;
+    if history && !json && !page.messages.is_empty() {
+        let text = azami_cli::team_messages::render(language, "cli-message-history-reference", &[]);
+        writeln!(output, "{text}").map_err(Failure::OutputFailed)?;
+    }
     output.flush().map_err(Failure::OutputFailed)
 }
 

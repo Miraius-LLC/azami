@@ -108,6 +108,13 @@ pub(crate) async fn insert_enrolled_worker(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerRegistryError;
 
+#[derive(sqlx::FromRow)]
+pub struct WorkerInboxCount {
+    pub node_id: String,
+    pub placement_event_id: Option<String>,
+    pub waiting_messages: i64,
+}
+
 /// Public metadata for the protected enrollment inventory.
 #[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct NodeInventoryEntry {
@@ -333,6 +340,38 @@ impl Storage {
             .bind(origin)
             .bind(worker_digest.as_slice())
             .fetch_optional(pool))
+    }
+
+    /// Authenticate the Worker and read inbox counts for the claimed window in one query.
+    ///
+    /// # Errors
+    /// Returns an error if the registration or counts cannot be read.
+    pub async fn authenticate_worker_with_inbox(
+        &self,
+        origin: &str,
+        digest: &[u8; 32],
+        pane: &str,
+        session: &str,
+    ) -> Result<Vec<WorkerInboxCount>, WorkerRegistryError> {
+        let clock = match &self.pool {
+            Pool::Sqlite(_) => crate::ledger::SQLITE_DATABASE_TIME,
+            Pool::Postgres(_) => crate::ledger::POSTGRES_DATABASE_TIME,
+        };
+        let waiting = crate::ledger::messages::waiting_message_count_sql(clock);
+        let sql = format!(
+            "WITH worker AS ({AUTHENTICATE_WORKER})
+             SELECT worker.node_id, seat.placement_event_id, ({waiting}) AS waiting_messages
+             FROM worker LEFT JOIN azami_delivery_seats seat
+               ON seat.node_id = worker.node_id AND seat.pane_id = $3 AND seat.session_id = $4"
+        );
+        query_worker_registry!(self, |pool| sqlx::query_as(sqlx::AssertSqlSafe(
+            sql.as_str()
+        ))
+        .bind(origin)
+        .bind(digest.as_slice())
+        .bind(pane)
+        .bind(session)
+        .fetch_all(pool))
     }
 
     /// Update the label only on the currently authenticated registration.

@@ -29,6 +29,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Latency | Project waiting Message counts into Formation Prepare | Adopted | The two-Message follow-up met the paired latency limit for all three commands and kept the existing RPC exchange. | [Record](../cli/member/waiting-inbox-hint.md#results) |
 | 2026-12-27 | Latency | Attribute the time in one member show invocation | Adopted | Normal invocations skip localized help construction and retain the same help and failure output. | [Record](../cli/member-show-phases.md) |
 | 2026-12-27 | Latency | Keep Picker Settings reads out of the first list | Adopted | Deferred Settings details stayed within the registered first-list timing tolerance. | [Record](../cli/pane/picker-settings-opening.md) |
 | 2026-12-24 | Latency | Reuse the Formation connection for seated Member changes | Adopted | Seated changes used one connection and two RPCs, and median PostgreSQL exchanges fell from 108 to 47 for add and from 86 to 34 for move and delete. | [Record](../cli/member/seated-seating-entry.md#results) |

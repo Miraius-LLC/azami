@@ -1,0 +1,60 @@
+--- a/tests/e2e/src/scenarios/message/read.rs
++++ b/tests/e2e/src/scenarios/message/read.rs
+@@ -84,6 +84,27 @@
+         team: &team,
+         member: &lead_id,
+     };
++    if let Ok(arm) = std::env::var("AZAMI_INBOX_TIMING_ARM") {
++        let turn =
++            reviewer_turn.ok_or_else(|| std::io::Error::other("Timing requires a held turn"))?;
++        time_member_commands(&mut reviewer, &arm, 0).await?;
++        let target = format!("id={reviewer_id}");
++        for body in [
++            "Waiting inbox: Pause the deployment.",
++            "Waiting inbox: Use the revised checklist.",
++        ] {
++            lead.invoke(
++                &["message", "write", "member", &target, "--team", &team],
++                Some(body),
++            )
++            .await?;
++            turn.wait_for_queue().await?;
++            super::window_has_no_input(&reviewer, body)?;
++        }
++        time_member_commands(&mut reviewer, &arm, 2).await?;
++        turn.release().await?;
++        return Ok(());
++    }
+     let mut waiting = Vec::new();
+     if let Some(turn) = reviewer_turn {
+         waiting.push(
+@@ -308,3 +329,29 @@
+         assert!(check_private_read_refused(&leaked).is_err());
+     }
+ }
++
++async fn time_member_commands(member: &mut Member, arm: &str, queued: u8) -> Result<()> {
++    for round in 0..25 {
++        for (name, args, body) in [
++            (
++                "write",
++                ["message", "write", "coordinator"].as_slice(),
++                Some("Timing fixture Message."),
++            ),
++            ("tasks", ["task", "list"].as_slice(), None),
++            ("member", ["member", "show"].as_slice(), None),
++        ] {
++            let start = std::time::Instant::now();
++            let output = member.invoke_text(args, "en", body).await?;
++            let elapsed = start.elapsed().as_micros();
++            if round >= 5 {
++                println!(
++                    "BENCH\t{arm}\t{queued}\t{name}\t{}\t{elapsed}\t{}",
++                    round - 4,
++                    output["status"]
++                );
++            }
++        }
++    }
++    Ok(())
++}

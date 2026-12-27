@@ -1436,3 +1436,9 @@ cli-option-working-directory = Set the Worker login service's starting directory
 cli-option-member-show-target = Select a visible Member by ID, Role, or eight digits.
 cli-error-member-display-target-not-found = No visible Member matches that target. Check the Member list.
 cli-error-report-task-required = The Report was not submitted. Specify its Task ID or eight-digit reference when using --command-id.
+
+cli-message-waiting-inbox = { $count ->
+    [one] You have 1 unread Message. Use { $command } to read it.
+   *[other] You have { $count } unread Messages. Use { $command } to read them.
+    }
+cli-message-history-reference = If a Message with the same number enters the conversation later, it is the same Message.

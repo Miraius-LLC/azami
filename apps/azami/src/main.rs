@@ -390,12 +390,16 @@ async fn run_invocation(
                 );
             let waiting_for_reports = matches!(&command, Command::Task(TaskCommand::Wait(_)));
             let language = invocation.language;
-            let work = Box::pin(run(
-                command,
+            let work = Box::pin(waiting_inbox_hint(
                 invocation.json,
-                invocation.language,
-                invocation.language_option,
-                worker_output,
+                language,
+                run(
+                    command,
+                    invocation.json,
+                    invocation.language,
+                    invocation.language_option,
+                    worker_output,
+                ),
             ));
             if interactive {
                 SERVER_WAIT_NOTICE
@@ -578,6 +582,40 @@ struct ServerWaitNotice {
 
 tokio::task_local! {
     static SERVER_WAIT_NOTICE: ServerWaitNotice;
+    static WAITING_INBOX: std::cell::Cell<Option<(u32, Option<String>)>>;
+}
+
+async fn waiting_inbox_hint(
+    json: bool,
+    language: Language,
+    work: impl std::future::Future<Output = Result<(), Failure>>,
+) -> Result<(), Failure> {
+    if json {
+        return work.await;
+    }
+    WAITING_INBOX
+        .scope(Default::default(), async {
+            let result = work.await;
+            if result.is_ok()
+                && let Some((count, team)) = WAITING_INBOX.with(std::cell::Cell::take)
+            {
+                let mut command = "azami message read --history".to_owned();
+                if let Some(team) = team {
+                    command.push_str(&format!(" --team={}", quote_shell_word(&team)));
+                }
+                let text = azami_cli::team_messages::render(
+                    language,
+                    "cli-message-waiting-inbox",
+                    &[
+                        ("count", azami_i18n::MessageValue::Number(f64::from(count))),
+                        ("command", azami_i18n::MessageValue::Text(&command)),
+                    ],
+                );
+                let _ = writeln!(io::stderr().lock(), "{text}");
+            }
+            result
+        })
+        .await
 }
 
 // Observe one command, or one request phase of a polling command. Nothing

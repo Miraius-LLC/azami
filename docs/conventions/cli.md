@@ -698,6 +698,12 @@ page can show the same Messages again. Use the returned page token to reach
 older Messages. Expired Messages show their metadata. Reading can place the
 body in your terminal or agent transcript.
 
+A successful Member command can end with a waiting-Message hint on standard
+error in human-readable mode. It counts readable Messages still awaiting
+input in the indicated Team. Open the inbox with the suggested
+`azami message read --history` command. If a Message with the same short
+number enters the conversation later, it is the same Message.
+
 For example, use `azami message write member lead` when the coordinator's
 Role is `lead`. A current exact Member ID takes precedence over a matching
 Role ID. A vacant or ambiguous Role cannot receive a Message. Use the

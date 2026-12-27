@@ -29224,6 +29224,10 @@ pub struct PrepareFormationEntryRequest {
     pub owned_generation: ::buffa::alloc::string::String,
     /// Field 14: `seating_lookup`
     pub seating_lookup: ::core::option::Option<::buffa::alloc::vec::Vec<u8>>,
+    /// Human CLI output can use the waiting inbox count.
+    ///
+    /// Field 15: `include_waiting_messages`
+    pub include_waiting_messages: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -29244,6 +29248,7 @@ impl ::core::fmt::Debug for PrepareFormationEntryRequest {
             .field("owned_actor", &self.owned_actor)
             .field("owned_generation", &self.owned_generation)
             .field("seating_lookup", &self.seating_lookup)
+            .field("include_waiting_messages", &self.include_waiting_messages)
             .finish()
     }
 }
@@ -29354,6 +29359,9 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         if let Some(ref v) = self.seating_lookup {
             size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
         }
+        if self.include_waiting_messages {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -29418,6 +29426,9 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         }
         if let Some(ref v) = self.seating_lookup {
             ::buffa::types::put_shared_bytes_field(14u32, v, buf);
+        }
+        if self.include_waiting_messages {
+            ::buffa::types::put_bool_field(15u32, self.include_waiting_messages, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -29554,6 +29565,13 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                     buf,
                 )?;
             }
+            15u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.include_waiting_messages = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -29576,6 +29594,7 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         self.owned_actor = ::buffa::MessageField::none();
         self.owned_generation.clear();
         self.seating_lookup = ::core::option::Option::None;
+        self.include_waiting_messages = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -29598,6 +29617,8 @@ pub struct FormationEntryActor {
     pub placement_event_id: ::buffa::alloc::string::String,
     /// Field 4: `team_name`
     pub team_name: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 5: `waiting_messages`
+    pub waiting_messages: u32,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -29608,6 +29629,7 @@ impl ::core::fmt::Debug for FormationEntryActor {
             .field("member_id", &self.member_id)
             .field("placement_event_id", &self.placement_event_id)
             .field("team_name", &self.team_name)
+            .field("waiting_messages", &self.waiting_messages)
             .finish()
     }
 }
@@ -29665,6 +29687,11 @@ impl ::buffa::Message for FormationEntryActor {
         if let Some(ref v) = self.team_name {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.waiting_messages != 0u32 {
+            size
+                += 1u64
+                    + ::buffa::types::uint32_encoded_len(self.waiting_messages) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -29686,6 +29713,9 @@ impl ::buffa::Message for FormationEntryActor {
         }
         if let Some(ref v) = self.team_name {
             ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if self.waiting_messages != 0u32 {
+            ::buffa::types::put_uint32_field(5u32, self.waiting_messages, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -29733,6 +29763,13 @@ impl ::buffa::Message for FormationEntryActor {
                     buf,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.waiting_messages = ::buffa::types::decode_uint32(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -29745,6 +29782,7 @@ impl ::buffa::Message for FormationEntryActor {
         self.member_id.clear();
         self.placement_event_id.clear();
         self.team_name = ::core::option::Option::None;
+        self.waiting_messages = 0u32;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -87063,6 +87101,10 @@ pub mod __buffa {
             pub owned_generation: &'a str,
             /// Field 14: `seating_lookup`
             pub seating_lookup: ::core::option::Option<&'a [u8]>,
+            /// Human CLI output can use the waiting inbox count.
+            ///
+            /// Field 15: `include_waiting_messages`
+            pub include_waiting_messages: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareFormationEntryRequestView<'a> {
@@ -87232,6 +87274,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_bytes(&mut cur)?,
                         );
                     }
+                    15u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.include_waiting_messages = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -87302,6 +87353,7 @@ pub mod __buffa {
                     },
                     owned_generation: self.owned_generation.to_string(),
                     seating_lookup: self.seating_lookup.map(|b| (b).to_vec()),
+                    include_waiting_messages: self.include_waiting_messages,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -87389,6 +87441,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.seating_lookup {
                     size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
                 }
+                if self.include_waiting_messages {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -87458,6 +87513,13 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.seating_lookup {
                     ::buffa::types::put_shared_bytes_field(14u32, v, buf);
+                }
+                if self.include_waiting_messages {
+                    ::buffa::types::put_bool_field(
+                        15u32,
+                        self.include_waiting_messages,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -87646,6 +87708,13 @@ pub mod __buffa {
             pub fn seating_lookup(&self) -> ::core::option::Option<&'_ [u8]> {
                 self.0.reborrow().seating_lookup
             }
+            /// Human CLI output can use the waiting inbox count.
+            ///
+            /// Field 15: `include_waiting_messages`
+            #[must_use]
+            pub fn include_waiting_messages(&self) -> bool {
+                self.0.reborrow().include_waiting_messages
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<PrepareFormationEntryRequestView<'static>>,
@@ -87685,6 +87754,8 @@ pub mod __buffa {
             pub placement_event_id: &'a str,
             /// Field 4: `team_name`
             pub team_name: ::core::option::Option<&'a str>,
+            /// Field 5: `waiting_messages`
+            pub waiting_messages: u32,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for FormationEntryActorView<'a> {
@@ -87751,6 +87822,13 @@ pub mod __buffa {
                         )?;
                         view.team_name = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.waiting_messages = ::buffa::types::decode_uint32(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -87784,6 +87862,7 @@ pub mod __buffa {
                     member_id: self.member_id.to_string(),
                     placement_event_id: self.placement_event_id.to_string(),
                     team_name: self.team_name.map(|s| s.to_string()),
+                    waiting_messages: self.waiting_messages,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -87818,6 +87897,12 @@ pub mod __buffa {
                 if let Some(ref v) = self.team_name {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.waiting_messages != 0u32 {
+                    size
+                        += 1u64
+                            + ::buffa::types::uint32_encoded_len(self.waiting_messages)
+                                as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -87844,6 +87929,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.team_name {
                     ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if self.waiting_messages != 0u32 {
+                    ::buffa::types::put_uint32_field(5u32, self.waiting_messages, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -87959,6 +88047,11 @@ pub mod __buffa {
             #[must_use]
             pub fn team_name(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().team_name
+            }
+            /// Field 5: `waiting_messages`
+            #[must_use]
+            pub fn waiting_messages(&self) -> u32 {
+                self.0.reborrow().waiting_messages
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<FormationEntryActorView<'static>>>

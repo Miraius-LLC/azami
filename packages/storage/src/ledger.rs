@@ -318,8 +318,8 @@ pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, Ledg
     transaction_time_ms(&mut tx.0).await
 }
 
-const SQLITE_DATABASE_TIME: &str = "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const POSTGRES_DATABASE_TIME: &str =
+pub(super) const SQLITE_DATABASE_TIME: &str = "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+pub(super) const POSTGRES_DATABASE_TIME: &str =
     "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
 
 async fn transaction_time_ms(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {

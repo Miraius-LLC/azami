@@ -1275,6 +1275,23 @@ impl Member {
         self.classify_cli_result(args, output).await
     }
 
+    pub(crate) async fn invoke_text(
+        &mut self,
+        args: &[&str],
+        language: &str,
+        stdin: Option<&str>,
+    ) -> Result<Value> {
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(io::Error::other("text capture requires a substitute terminal").into());
+        };
+        let request = json!({"args": args, "json": false, "stdin": stdin, "language": language});
+        let output = exchange_with_peer(&mut window.cli, self.deadline, request, args).await?;
+        if output["status"] != 0 {
+            return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+        }
+        Ok(output)
+    }
+
     fn conversation_key(&self) -> String {
         match (self.provider, self.session_id()) {
             (Some(provider), Some(session)) => format!("{provider}:{session}"),
