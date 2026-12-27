@@ -35,6 +35,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Latency | Reread a selected window after an update | On hold | All 12 title-triggered lookups finished within the existing budget. The steady working windows emitted no selected updates during sampling. | [Record](../herdr/selected-window-update-reread.md) |
 | 2026-12-25 | Latency | Measure idle Herdr session registration for real agents | On hold | Idle Claude registered by 34 ms after detection, idle Codex had no Herdr ID, and stock first input emitted an ID-bearing notice in both revisions. | [Record](../herdr/idle-agent-session-registration.md) |
 | 2026-12-25 | Latency | Compare Picker confirmation for one and five windows | On hold | The isolated comparison measures confirmation through the success frame. Results are descriptive pending a quiet-host comparison. | [Record](../herdr/picker-confirmation.md) |
 | 2026-12-21 | Latency | Measure missing Herdr pane observation signals | On hold | Herdr reports pane creation promptly and publishes no event for the tested session identity updates. | [Record](../herdr/pane-creation-notice-gap.md#results) |
@@ -54,6 +55,7 @@ Experiments for the host provider in `plugins/herdr`.
 ## Revisit conditions
 
 - **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
+- **Reread a selected window after an update** — Repeat the source-specific Worker lookup if a real working-window stream causes the two-second deadline to expire. ([Record](../herdr/selected-window-update-reread.md))
 - **Compare real Claude startup adoption with early Herdr reconciliation** — Repeat the comparison when a real Claude ID is observed missing after detection and verify Worker adoption on both revisions. ([Record](../herdr/claude-initial-adoption.md))
 - **Measure idle Herdr session registration for real agents** — Measure verified Worker adoption and first Task delivery under the same idle-then-input schedule before changing the budget. ([Record](../herdr/idle-agent-session-registration.md))
 - **Compare Picker confirmation for one and five windows** — Repeat the one- and five-window fixture on a quiet host. Collect A/A first and measure the Herdr snapshot count and confirmation wall time before attributing a latency change. ([Record](../herdr/picker-confirmation.md))
