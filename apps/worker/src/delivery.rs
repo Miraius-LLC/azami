@@ -5769,6 +5769,13 @@ done
                     QueueReply::ReconciliationIncomplete,
                     2,
                 ),
+                (
+                    // Compaction can keep the thread active while a live queue
+                    // read fails. A later hook can still confirm this input.
+                    vec![empty.clone(), hook_running.clone(), Value::Null],
+                    QueueReply::Busy,
+                    0,
+                ),
             ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
