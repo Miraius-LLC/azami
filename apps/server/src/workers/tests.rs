@@ -3608,21 +3608,47 @@ async fn sqlite_automatic_input_expiry_replays_both_event_versions_once() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    delivery_worker_rpc(DeliveryWorkerRpcCase::AutomaticExpiry, database.url()).await;
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry {
+            assignee_report: false,
+        },
+        database.url(),
+    )
+    .await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_automatic_input_expiry_replays_both_event_versions_once() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    delivery_worker_rpc(DeliveryWorkerRpcCase::AutomaticExpiry, database.url()).await;
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry {
+            assignee_report: false,
+        },
+        database.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_current_result_ends_the_assignee_task_waiting_display() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry {
+            assignee_report: true,
+        },
+        database.url(),
+    )
+    .await;
 }
 
 enum DeliveryWorkerRpcCase {
     Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
     ExpiredInput { retry: bool },
-    AutomaticExpiry,
+    AutomaticExpiry { assignee_report: bool },
     NoInput,
     Closure,
 }
@@ -3670,7 +3696,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let automatic_expiry = matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry);
+    let automatic_expiry = matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry { .. });
     let mut definition =
         "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n"
             .to_owned();
@@ -3736,7 +3762,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         .await
         .unwrap();
     let task = TaskId("assignment".into());
-    let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry) {
+    let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry { .. }) {
         crate::unix_epoch_milliseconds(std::time::SystemTime::now()).unwrap()
     } else {
         2
@@ -3844,7 +3870,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let reference = "0123abcd";
     let token_digest = if compact { digest(reference) } else { [7; 32] };
     let bind_event_id = prepare_delivery(&delivery, token_digest, compact).await;
-    if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry) {
+    if let DeliveryWorkerRpcCase::AutomaticExpiry { assignee_report } = case {
         let admit = async |delivery: &DeliveryId, bound: &str| {
             let admission = storage
                 .append_delivery_input_admission(
@@ -4036,6 +4062,67 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap();
         assert!(messages.malformed.is_empty());
+        if assignee_report {
+            let assignee = RunPrincipal::Member {
+                placement_event: None,
+                run: run.clone(),
+                member: member.clone(),
+                role: RoleId("assignee".into()),
+                binding: binding.clone(),
+            };
+            restarted
+                .lifecycle
+                .report_with_body(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "current-assignee-report",
+                        occurred_at: task_time,
+                    },
+                    &assignee,
+                    &task,
+                    azami_formation::ReportId("current-report".into()),
+                    azami_formation::ReportKind::Result,
+                    "Completed",
+                )
+                .await
+                .unwrap();
+            let inbox = restarted
+                .lifecycle
+                .read_inbox(&assignee, &run, &member, None)
+                .await
+                .unwrap();
+            assert!(
+                restarted
+                    .lifecycle
+                    .load_run(&run)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .delivery_receipts(&automatic)
+                    .is_empty(),
+                "the Result cannot confirm input of the original Task body"
+            );
+            let entry = inbox
+                .entries
+                .iter()
+                .find(|entry| entry.task == task)
+                .unwrap();
+            assert_eq!(entry.task_details.as_ref().unwrap().0, "result_submitted");
+            assert!(
+                entry.delivery_recovery.iter().all(|summary| {
+                    summary.current_delivery_id != automatic.0
+                        || !matches!(
+                            summary.reason_code.as_str(),
+                            "codex_queued"
+                                | "awaiting_input_confirmation"
+                                | "input_outcome_unknown"
+                        )
+                }),
+                "the current Result must end the waiting display: {:?}",
+                entry.delivery_recovery,
+            );
+            return;
+        }
         assert_eq!(messages.ready.len(), 1);
         assert_eq!(messages.ready[0].recipient.member, sender);
         let body = &messages.ready[0].body;

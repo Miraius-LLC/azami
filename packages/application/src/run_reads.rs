@@ -642,16 +642,19 @@ impl RunLifecycle {
             .and_then(|_| page.last().map(|entry| entry.sequence));
         let receipts = inbox_receipts(run, events, &page);
         let mut recovery = run.delivery_recovery_summaries();
-        if coordinator {
-            for summary in &mut recovery {
-                if matches!(
-                    summary.reason_code.as_str(),
-                    "input_outcome_unknown" | "awaiting_input_confirmation"
-                ) && run.delivery_has_current_assignment_report(&DeliveryId(
+        for summary in &mut recovery {
+            if matches!(
+                summary.reason_code.as_str(),
+                "input_outcome_unknown" | "awaiting_input_confirmation"
+            ) && (coordinator
+                || run
+                    .task(&TaskId(summary.task_id.clone()))
+                    .is_some_and(|task| task.has_current_result()))
+                && run.delivery_has_current_assignment_report(&DeliveryId(
                     summary.current_delivery_id.clone(),
-                )) {
-                    summary.reason_code = "report_recorded_input_unconfirmed".into();
-                }
+                ))
+            {
+                summary.reason_code = "report_recorded_input_unconfirmed".into();
             }
         }
         let notices = run.cancellation_notice_summaries();
