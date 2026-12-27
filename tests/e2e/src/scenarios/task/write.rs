@@ -84,14 +84,18 @@ pub async fn while_coordinator_closed(
     let task = create::issue(&mut lead, &team.recipient(), SUMMARY).await?;
     crate::team::await_task_delivery(&mut lead, &reviewer, &team.id, &task, SUMMARY).await?;
     let session = lead.control_session_id()?;
+    let prior_tty = terminal.tty()?;
 
     terminal.request_agent_exit()?;
     lead.await_terminal_exit().await?;
+    let retained_terminal = if retain {
+        Some(terminal)
+    } else {
+        terminal.close_retained().await?;
+        None
+    };
     wait_for_departure(&mut reviewer, world.deadline.at(), &old_target).await?;
-    println!(
-        "COORDINATOR CLOSED {old_target} {session} {:?}",
-        terminal.tty()?
-    );
+    println!("COORDINATOR CLOSED {old_target} {session} {prior_tty:?}");
     let report_id = report(&mut reviewer, &task, "result", BODY).await?;
     println!("RESULT RECORDED WHILE CLOSED {report_id}");
     let outcome = async {
@@ -99,11 +103,7 @@ pub async fn while_coordinator_closed(
             .resume(
                 world,
                 "closed-coordinator",
-                if retain {
-                    Some(terminal.duplicate()?)
-                } else {
-                    None
-                },
+                retained_terminal,
                 &session.to_string(),
             )
             .await?;
@@ -130,10 +130,7 @@ pub async fn while_coordinator_closed(
         let resumed = lead.control_session_id();
         println!("COORDINATOR RESUMED {resumed:?}");
         let new_target = reopened_target(&mut lead, &old_target, retain).await;
-        println!(
-            "REOPEN target={new_target} retained={retain} prior_tty={:?}",
-            terminal.tty()?
-        );
+        println!("REOPEN target={new_target} retained={retain} prior_tty={prior_tty:?}");
         if !exact {
             let recovery = lead
                 .invoke(&["member", "move", "lead", "--team", &team.id], None)
