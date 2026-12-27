@@ -69,16 +69,15 @@ pub(super) fn write_sent(
             if delivery_time != time {
                 write!(output, "  {delivery_time}")?;
             }
-            let issue = receipt
-                .notice_reason
-                .as_deref()
-                .and_then(DeliveryIssue::from_legacy_reason);
-            if let Some(reason) = receipt
-                .notice_reason
-                .as_deref()
-                .filter(|reason| *reason != "worker_offline")
-            {
+            let reason = receipt.notice_reason.as_deref();
+            let agent_unavailable = stage == "waiting"
+                && reason == Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE);
+            let issue = reason.and_then(DeliveryIssue::from_legacy_reason);
+            if let Some(reason) = reason.filter(|reason| *reason != "worker_offline") {
                 let localized = match reason {
+                    _ if agent_unavailable => {
+                        render(language, "cli-message-delivery-agent-unavailable", &[])
+                    }
                     "codex_queued" if stage == "waiting" => {
                         render(language, "cli-message-delivery-codex-awaiting-pickup", &[])
                     }
@@ -110,13 +109,15 @@ pub(super) fn write_sent(
                     write!(output, "  {line}")?;
                 }
             }
-            if receipt
-                .notice_reason
-                .as_deref()
-                .is_some_and(|reason| !matches!(reason, "codex_queued" | "worker_offline"))
+            if reason.is_some_and(|reason| !matches!(reason, "codex_queued" | "worker_offline"))
                 && matches!(stage, "waiting" | "unknown")
             {
-                let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
+                let key = if agent_unavailable {
+                    "cli-message-delivery-action-agent-unavailable"
+                } else {
+                    delivery_action(issue, stage == "unknown")
+                };
+                let action = render(language, key, &[]);
                 write!(output, "  {}", sent_line(&action))?;
             }
             write!(
@@ -431,6 +432,52 @@ fn offline_message_receipt_and_sent_list_explain_the_wait() {
     assert_eq!(sent["result"]["notice_reason"], "worker_offline");
     assert!(sent["result"].get("notice_next").is_none());
     assert_eq!(list["messages"][0]["reason"], "worker_offline");
+}
+
+#[cfg(test)]
+#[test]
+fn sent_list_explains_an_unavailable_agent_without_changing_json() {
+    use azami_formation::message::DIRECT_AGENT_UNAVAILABLE;
+
+    let page = SentTeamMessagePage {
+        messages: vec![azami_protocol::azami::v1::SentTeamMessage {
+            receipt: TeamMessageReceipt {
+                delivery_stage: Some("waiting".into()),
+                notice_reason: Some(DIRECT_AGENT_UNAVAILABLE.into()),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (language, reason, no_resend, check_agent) in [
+        (
+            Language::Japanese,
+            "宛先の窓でエージェントを確認できませんでした。",
+            "送り直すと二重に届くことがあります。",
+            "宛先の窓でエージェントが動いているかを確かめてください。",
+        ),
+        (
+            Language::English,
+            "Azami could not verify the agent in the recipient's window.",
+            "Resending may deliver it twice.",
+            "check whether the agent is running in the recipient's window.",
+        ),
+    ] {
+        let mut text = Vec::new();
+        write_sent(&mut text, &page, false, language).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains(reason), "{text}");
+        assert!(text.contains(no_resend), "{text}");
+        assert!(text.contains(check_agent), "{text}");
+    }
+
+    let mut json = Vec::new();
+    write_sent(&mut json, &page, true, Language::Japanese).unwrap();
+    let list: Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(list["messages"][0]["delivery_stage"], "waiting");
+    assert_eq!(list["messages"][0]["reason"], DIRECT_AGENT_UNAVAILABLE);
 }
 
 #[cfg(any(test, unix, windows))]
