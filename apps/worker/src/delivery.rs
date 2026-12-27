@@ -5459,6 +5459,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     "id": 6, "result": {"thread": {"id": SESSION, "status": {"type": thread_status}}},
                 });
                 std::fs::write(fixtures.join("thread"), format!("{thread}\n")).unwrap();
+                let accepted_steer = !queue && reply == Some(&accepted);
                 let reply = reply.map_or_else(String::new, |reply| format!("{reply}\n"));
                 std::fs::write(fixtures.join("steer"), &reply).unwrap();
                 let mut script = std::fs::read_to_string(&executable).unwrap();
@@ -5548,13 +5549,16 @@ done
                             SubmissionOutcome::ConfirmedHandoff(_),
                         ),
                     )
-                    | (DeliveryPurpose::TeamMessage, true, _, DirectInput::CodexAwaitingPickup)
-                    | (
+                    | (DeliveryPurpose::TeamMessage, true, _, DirectInput::CodexAwaitingPickup) => {
+                    }
+                    (DeliveryPurpose::TeamMessage, false, _, DirectInput::CodexTurnPending)
+                        if accepted_steer => {}
+                    (
                         DeliveryPurpose::TeamMessage,
                         false,
                         _,
                         DirectInput::Native(_, SubmissionOutcome::Uncertain),
-                    ) => {}
+                    ) if !accepted_steer => {}
                     _ => panic!("unexpected handoff outcome for {purpose:?}, {status}, {reply:?}"),
                 }
                 let transcript = std::fs::read_to_string(fixtures.join("transcript")).unwrap();
