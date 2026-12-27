@@ -60,6 +60,12 @@ Picker SHALL list eligible windows on the enrolled Node even when the opening wi
 - **THEN** the agent window is selectable as coordinator and the shell is identified as having no running agent
 - **AND** confirming the draft creates the Team and sends the formation notice to the selected coordinator
 
+#### Scenario: Creation completes while notice delivery is pending
+
+- **WHEN** Picker receives a successfully created Team whose formation notice remains queued
+- **THEN** Picker shows the Team name and where to check the notice's delivery
+- **AND** a notice reported as undelivered remains distinct from one awaiting delivery
+
 #### Scenario: An agent has no conversation yet
 
 - **WHEN** a local agent is running without a conversation

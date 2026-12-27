@@ -37,7 +37,6 @@ pub enum Modal<'a> {
     Close(Close<'a>),
     Created {
         name: &'a str,
-        id: &'a str,
         status: Option<&'a str>,
     },
     Unknown(String),
@@ -101,14 +100,18 @@ impl Modal<'_> {
         let t = text.label;
         match self {
             Self::Close(state) => state.render(text, height, width, scroll),
-            Self::Created { name, id, status } => (
-                vec![
+            Self::Created { name, status } => (
+                [
                     t("herdr-picker-created"),
                     format!("{}  {name}", t("herdr-picker-name")),
-                    t("herdr-picker-team-id"),
-                    id.into(),
-                    t(notice_status(status)),
-                ],
+                ]
+                .into_iter()
+                .chain(status.map(|status| match status {
+                    "pending" | "awaiting_first_turn" => t("herdr-picker-created-notice-queued"),
+                    "unknown" | "input_unknown" => t("herdr-picker-created-notice-status"),
+                    _ => t(notice_status(Some(status))),
+                }))
+                .collect(),
                 t("herdr-picker-notice-result-help"),
             ),
             Self::Unknown(id) => (
@@ -345,7 +348,6 @@ mod tests {
             let render = |status| {
                 Modal::Created {
                     name: "shell-first-input",
-                    id: "run:start-e9714ba5424a038828f66f82b8cdd61b",
                     status,
                 }
                 .render(&text, 20, 100, 0)
