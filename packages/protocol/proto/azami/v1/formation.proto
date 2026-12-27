@@ -474,6 +474,8 @@ message ContinuationBinding {
   string session_id = 2;
   // Required for a Worker observation of an ended window.
   string window_id = 3;
+  // Another session binding verified for the same live destination.
+  optional string destination_alias = 4;
 }
 
 message ClaimContinuationSeatRequest {

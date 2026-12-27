@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EndedWindow {
+    pub destination_alias: Option<String>,
     pub pane_id: String,
     pub session_id: String,
     pub window_id: String,

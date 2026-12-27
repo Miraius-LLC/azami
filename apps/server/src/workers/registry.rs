@@ -1956,19 +1956,26 @@ impl WorkerConnections {
             };
             let session = pane.observation.session.as_ref()?;
             let ended = session.ended_predecessor.as_deref()?;
-            let same_conversation = if ended.session_id == destination.session_id {
+            let alias = ended.destination_alias.as_ref();
+            let binding = alias.unwrap_or(&destination.session_id);
+            let same_conversation = if &ended.session_id == binding {
                 !view.panes().any(|candidate| {
                     candidate.observation.pane_id != destination.pane_id
-                        && candidate
-                            .observation
-                            .session
-                            .as_ref()
-                            .is_some_and(|seen| seen.session_id == destination.session_id)
+                        && candidate.observation.session.as_ref().is_some_and(|seen| {
+                            &seen.session_id == binding
+                                || alias.is_some()
+                                    && PlainClaudeSession::parse(&seen.session_id)
+                                        .zip(PlainClaudeSession::parse(&destination.session_id))
+                                        .is_some_and(|(other, current)| {
+                                            other.conversation == current.conversation
+                                        })
+                        })
                 })
             } else {
-                PlainClaudeSession::parse(&ended.session_id)
-                    .zip(PlainClaudeSession::parse(&destination.session_id))
-                    .is_some_and(|(old, current)| old.conversation == current.conversation)
+                alias.is_none()
+                    && PlainClaudeSession::parse(&ended.session_id)
+                        .zip(PlainClaudeSession::parse(&destination.session_id))
+                        .is_some_and(|(old, current)| old.conversation == current.conversation)
             };
             (session.window_rebind_verified
                 && (pane.observation.target_kind
@@ -2508,6 +2515,7 @@ fn projectable_pane(
                         pane_id: old.pane_id,
                         session_id: old.session_id,
                         window_id: old.window_id,
+                        destination_alias: old.destination_alias,
                     })
                 }),
             window_rebind_verified: session.window_rebind_verified,

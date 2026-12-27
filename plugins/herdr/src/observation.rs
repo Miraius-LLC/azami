@@ -504,6 +504,7 @@ async fn verify_window_rebinds(
                 session.id.0.clone(),
                 process,
                 || EndedWindow {
+                    destination_alias: None,
                     pane_id: target.clone(),
                     session_id: session.id.0.clone(),
                     window_id: window.clone(),
@@ -3370,6 +3371,7 @@ mod tests {
             conversation.0.clone(),
             (pid, NonZeroU64::new(generation.get() - 1).unwrap()),
             || EndedWindow {
+                destination_alias: None,
                 pane_id: "A".into(),
                 session_id: conversation.0.clone(),
                 window_id: old_window.clone(),

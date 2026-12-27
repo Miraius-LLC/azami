@@ -100,7 +100,18 @@ fn on_wire(pane: &PaneObservation) -> ObservedPane {
 
 #[tokio::test]
 async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
-    let mut fixture = Fixture::start(Path::new(CURRENT), false).await;
+    verify_claude_follow(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the previous Server executable"]
+async fn previous_server_ignores_the_destination_alias() {
+    let previous = std::env::var_os("AZAMI_E2E_PREVIOUS_SERVER").expect("previous Server path");
+    verify_claude_follow(Some(Path::new(&previous))).await;
+}
+
+async fn verify_claude_follow(previous: Option<&Path>) {
+    let mut fixture = Fixture::start(previous.unwrap_or_else(|| Path::new(CURRENT)), false).await;
     let peer_bin = fixture.directory.path().join("peer-bin");
     std::fs::create_dir(&peer_bin).unwrap();
     let executable = peer_bin.join("claude");
@@ -291,7 +302,27 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
     windows
         .send(vec![("B", Some(successor.observation()))])
         .unwrap();
-    let remaining = updates("C", 1, true).await;
+    let mut remaining = updates("C", 1, true).await;
+    if previous.is_some() {
+        assert_eq!(remaining.len(), 1);
+        remaining[0].target_kind = azami_client::ObservedTargetKind::NativeTerminal.into();
+        let session = remaining[0].session.as_option_mut().unwrap();
+        let ended = session.ended_predecessor.as_option_mut().unwrap();
+        ended.destination_alias = Some(session.session_id.clone());
+        let live = successor.observation();
+        session.session_id = azami_formation::PlainClaudeSession::binding(
+            live.pid,
+            std::num::NonZeroU64::MIN,
+            MANAGED_REVIEW_SESSION,
+        )
+        .unwrap();
+        publish(5, remaining).await;
+        assert_eq!(placement().await, "A");
+        successor.process.kill().await.unwrap();
+        stop(&mut fixture.server).await;
+        herdr.abort();
+        return;
+    }
     publish(5, remaining.clone()).await;
     publish(6, remaining).await;
     assert_eq!(placement().await, "B");

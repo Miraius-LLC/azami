@@ -861,6 +861,8 @@ pub enum TargetKind {
 /// A previously verified window whose foreground launch has ended.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EndedWindow {
+    /// Another binding verified for the live destination in this observation.
+    pub destination_alias: Option<String>,
     pub pane_id: String,
     pub session_id: String,
     pub window_id: String,
@@ -879,6 +881,13 @@ impl WindowFollow {
     /// Seed tracking with a source whose terminal has already been proved ended.
     pub fn from_ended_source(source: EndedWindow) -> Self {
         Self(source, None, None)
+    }
+
+    /// Preserve the address published for the verified foreground.
+    pub fn remember_address(&mut self, process: (u32, std::num::NonZeroU64), binding: EndedWindow) {
+        if self.1 == Some(process) {
+            self.0 = binding;
+        }
     }
 
     /// The old window whose absence must still be checked for this foreground.

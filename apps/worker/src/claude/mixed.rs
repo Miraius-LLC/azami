@@ -157,6 +157,7 @@ pub(super) struct Windows {
     choices: Arc<Mutex<Choices>>,
     pins: Option<Arc<WindowPins>>,
     publishes_observations: bool,
+    plain: Option<PlainClaude>,
 }
 
 #[derive(Clone)]
@@ -655,6 +656,9 @@ impl Windows {
                 }
                 if let Some(other) = same_adapter_window {
                     choice.observation = other.observation.clone();
+                    if let (Some(plain), Some((_, owner))) = (&self.plain, &evidence) {
+                        plain.remember_address(owner, &alias);
+                    }
                 }
                 choice.process = Some(alias.process);
                 choice.alias = Some(alias);
@@ -696,6 +700,15 @@ impl Windows {
                             (&mut local.observation.session, &other.observation.session)
                         {
                             local_session.activity.clone_from(&adapter_session.activity);
+                            if let Some(ended) = local_session.ended_predecessor.as_deref_mut()
+                                && adapter_session.ended_predecessor.as_deref() == Some(&*ended)
+                                && azami_formation::PlainClaudeSession::parse(&local_session.id.0)
+                                    .is_some_and(|native| {
+                                        Some(native.conversation) == other.conversation.as_deref()
+                                    })
+                            {
+                                ended.destination_alias = Some(adapter_session.id.0.clone());
+                            }
                         }
                         resolved.insert(
                             other.observation.target.clone(),
@@ -793,7 +806,9 @@ impl Windows {
         let mut plugin = plugin.ok();
         let native_panes = initial(&mut native);
         let plugin_panes = plugin.as_mut().map_or_else(Panes::new, initial);
-        let current = self.merge(&native_panes, &plugin_panes, pins.as_deref(), |target| {
+        let mut windows = self.clone();
+        windows.plain = Some(plain.clone());
+        let current = windows.merge(&native_panes, &plugin_panes, pins.as_deref(), |target| {
             plain.window_evidence(target)
         });
         let (sender, receiver) = mpsc::channel(8);
@@ -806,7 +821,7 @@ impl Windows {
                     .collect(),
             },
             updates: Box::new(Updates {
-                windows: self.clone(),
+                windows,
                 pins,
                 plain: plain.clone(),
                 native: native.updates,
@@ -975,7 +990,9 @@ mod tests {
         use azami_plugin::worker::{EndedWindow, TargetKind};
 
         let root = tempfile::tempdir().unwrap();
-        let windows = Windows::persistent(root.path().join("pins"), true);
+        let mut windows = Windows::persistent(root.path().join("pins"), true);
+        let plain = PlainClaude::default();
+        windows.plain = Some(plain.clone());
         let pins = windows.pins.as_deref().unwrap();
         pins.prepare().unwrap();
         let pid = std::process::id();
@@ -1016,6 +1033,13 @@ mod tests {
         };
         let (old_native_id, old_native) = native_pane("tty:old", SYNTHETIC_PID);
         let (old_adapter_id, old_adapter) = adapter_pane("pane-a", "window-a", SYNTHETIC_PID);
+        let ended = |pane: &Pane| EndedWindow {
+            destination_alias: None,
+            pane_id: pane.observation.target.0.clone(),
+            session_id: pane.observation.session.as_ref().unwrap().id.0.clone(),
+            window_id: pane.observation.window_id.clone().unwrap(),
+        };
+        plain.test_source(old_native.process.unwrap(), Some(ended(&old_native)));
         let original = windows.merge(
             &Panes::from([(old_native_id.clone(), old_native.clone())]),
             &Panes::from([(old_adapter_id.clone(), old_adapter.clone())]),
@@ -1028,17 +1052,22 @@ mod tests {
         let (new_native_id, mut new_native) = native_pane("tty:new", OTHER_SYNTHETIC_PID);
         let (new_adapter_id, mut new_adapter) =
             adapter_pane("pane-b", "window-b", OTHER_SYNTHETIC_PID);
-        for (next, prior) in [
-            (&mut new_native, &old_native),
-            (&mut new_adapter, &old_adapter),
-        ] {
-            next.observation.session.as_mut().unwrap().ended_predecessor =
-                Some(Box::new(EndedWindow {
-                    pane_id: prior.observation.target.0.clone(),
-                    session_id: prior.observation.session.as_ref().unwrap().id.0.clone(),
-                    window_id: prior.observation.window_id.clone().unwrap(),
-                }));
-        }
+        // Both inputs have already proved that the old process has ended.
+        let native_predecessor = plain
+            .test_source(new_native.process.unwrap(), None)
+            .unwrap();
+        new_native
+            .observation
+            .session
+            .as_mut()
+            .unwrap()
+            .ended_predecessor = Some(Box::new(native_predecessor));
+        new_adapter
+            .observation
+            .session
+            .as_mut()
+            .unwrap()
+            .ended_predecessor = Some(Box::new(ended(&old_adapter)));
         let native = Panes::from([(new_native_id.clone(), new_native)]);
         let adapter = Panes::from([(new_adapter_id.clone(), new_adapter)]);
         let first_adapter_view = if native_first {
@@ -1059,6 +1088,18 @@ mod tests {
         };
         assert_eq!(first.len(), 1);
         assert!(first.contains_key(&first_id));
+        assert!(
+            first[&first_id]
+                .observation
+                .session
+                .as_ref()
+                .unwrap()
+                .ended_predecessor
+                .as_ref()
+                .unwrap()
+                .destination_alias
+                .is_none()
+        );
         let combined = windows.merge(&native, &adapter, Some(pins), evidence(OTHER_SYNTHETIC_PID));
         assert_eq!(combined.len(), 1);
         let current = &combined[&first_id].observation;
@@ -1077,6 +1118,10 @@ mod tests {
         let (ended, published) = recovery_predecessor(true);
         assert_eq!(published, "tty:new");
         assert_eq!(
+            ended.destination_alias.as_deref(),
+            Some("adapter-conversation")
+        );
+        assert_eq!(
             (ended.pane_id.as_str(), ended.window_id.as_str()),
             ("pane-a", "window-a")
         );
@@ -1086,6 +1131,7 @@ mod tests {
     fn adapter_first_keeps_the_published_predecessor_of_a_resumed_terminal() {
         let (ended, published) = recovery_predecessor(false);
         assert_eq!(published, "pane-b");
+        assert_eq!(ended.destination_alias, None);
         assert_eq!(
             (ended.pane_id.as_str(), ended.window_id.as_str()),
             ("pane-a", "window-a")

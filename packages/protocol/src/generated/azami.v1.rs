@@ -8878,6 +8878,10 @@ pub struct ContinuationBinding {
     ///
     /// Field 3: `window_id`
     pub window_id: ::buffa::alloc::string::String,
+    /// Another session binding verified for the same live destination.
+    ///
+    /// Field 4: `destination_alias`
+    pub destination_alias: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8887,6 +8891,7 @@ impl ::core::fmt::Debug for ContinuationBinding {
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
             .field("window_id", &self.window_id)
+            .field("destination_alias", &self.destination_alias)
             .finish()
     }
 }
@@ -8896,6 +8901,18 @@ impl ContinuationBinding {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.ContinuationBinding";
+}
+impl ContinuationBinding {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::destination_alias`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_destination_alias(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.destination_alias = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(ContinuationBinding);
 impl ::buffa::MessageName for ContinuationBinding {
@@ -8926,6 +8943,9 @@ impl ::buffa::Message for ContinuationBinding {
         if !self.window_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.window_id) as u64;
         }
+        if let Some(ref v) = self.destination_alias {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8944,6 +8964,9 @@ impl ::buffa::Message for ContinuationBinding {
         }
         if !self.window_id.is_empty() {
             ::buffa::types::put_string_field(3u32, &self.window_id, buf);
+        }
+        if let Some(ref v) = self.destination_alias {
+            ::buffa::types::put_string_field(4u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8979,6 +9002,18 @@ impl ::buffa::Message for ContinuationBinding {
                 )?;
                 ::buffa::types::merge_string(&mut self.window_id, buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .destination_alias
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8990,6 +9025,7 @@ impl ::buffa::Message for ContinuationBinding {
         self.pane_id.clear();
         self.session_id.clear();
         self.window_id.clear();
+        self.destination_alias = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -48751,6 +48787,10 @@ pub mod __buffa {
             ///
             /// Field 3: `window_id`
             pub window_id: &'a str,
+            /// Another session binding verified for the same live destination.
+            ///
+            /// Field 4: `destination_alias`
+            pub destination_alias: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ContinuationBindingView<'a> {
@@ -48810,6 +48850,15 @@ pub mod __buffa {
                         )?;
                         view.window_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.destination_alias = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -48842,6 +48891,7 @@ pub mod __buffa {
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
                     window_id: self.window_id.to_string(),
+                    destination_alias: self.destination_alias.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -48872,6 +48922,9 @@ pub mod __buffa {
                         += 1u64
                             + ::buffa::types::string_encoded_len(&self.window_id) as u64;
                 }
+                if let Some(ref v) = self.destination_alias {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -48891,6 +48944,9 @@ pub mod __buffa {
                 }
                 if !self.window_id.is_empty() {
                     ::buffa::types::put_string_field(3u32, &self.window_id, buf);
+                }
+                if let Some(ref v) = self.destination_alias {
+                    ::buffa::types::put_string_field(4u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -49003,6 +49059,13 @@ pub mod __buffa {
             #[must_use]
             pub fn window_id(&self) -> &'_ str {
                 self.0.reborrow().window_id
+            }
+            /// Another session binding verified for the same live destination.
+            ///
+            /// Field 4: `destination_alias`
+            #[must_use]
+            pub fn destination_alias(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().destination_alias
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ContinuationBindingView<'static>>>

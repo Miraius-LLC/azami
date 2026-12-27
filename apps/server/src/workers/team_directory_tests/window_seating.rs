@@ -669,6 +669,12 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                     "managed-conversation-a",
                     "managed-conversation-b",
                 ),
+                (
+                    "mixed",
+                    r#"["adapter","claude","mixed-a"]"#,
+                    "claude:tty:52:200:mixed-a",
+                    "claude:tty:52:200:mixed-b",
+                ),
             ];
             transport.connections.connect(
                 "node",
@@ -827,7 +833,45 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 .as_option_mut()
                 .unwrap()
                 .ended_predecessor = Some(ended).into();
-            check(8, resumed, &["plain", "native-codex", "codex", "claude"]).await;
+            let earlier = ["plain", "native-codex", "codex", "claude"];
+            check(8, resumed.clone(), &earlier).await;
+
+            let (old_pane, old_binding, _, _) = cases[4];
+            let with_alias = |alias: Option<&str>| {
+                let mut next = resumed.clone();
+                next[4].session.as_option_mut().unwrap().ended_predecessor =
+                    Some(ContinuationBinding {
+                        pane_id: old_pane.into(),
+                        session_id: old_binding.into(),
+                        window_id: format!("window-{old_pane}"),
+                        destination_alias: alias.map(str::to_owned),
+                        ..Default::default()
+                    })
+                    .into();
+                next
+            };
+            check(9, with_alias(None), &earlier).await;
+            check(
+                10,
+                with_alias(Some(r#"["adapter","claude","mixed-b"]"#)),
+                &earlier,
+            )
+            .await;
+            let mut old_still_live = with_alias(Some(old_binding));
+            old_still_live.push(original[4].clone());
+            check(11, old_still_live, &earlier).await;
+            let mut duplicated = with_alias(Some(old_binding));
+            duplicated.push(observation(
+                "duplicate-native".into(),
+                "claude:tty:59:233:mixed-a",
+            ));
+            check(12, duplicated, &earlier).await;
+            check(
+                13,
+                with_alias(Some(old_binding)),
+                &["plain", "native-codex", "codex", "claude", "mixed"],
+            )
+            .await;
         })
         .await;
     database.close().unwrap();

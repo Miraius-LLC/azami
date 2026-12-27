@@ -170,6 +170,7 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
     let live = (pid, generation);
     let ended = (pid, NonZeroU64::new(generation.get() - 1).unwrap());
     let window = |id: &str| EndedWindow {
+        destination_alias: None,
         pane_id: id.into(),
         session_id: "conversation".into(),
         window_id: id.into(),

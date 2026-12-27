@@ -21,7 +21,7 @@ use azami_plugin::{
 };
 use tokio::sync::Notify;
 
-use super::{LocalClaudeStart, terminal::TerminalWindow};
+use super::{LocalClaudeStart, terminal::TerminalWindow, window_pins::Alias};
 use azami_plugin::claude_process::{
     ProcessConversation, RegisteredConversation, claude_process_config,
     claude_process_config_in_home, connect_claude_peer, parent_process, process_ids, process_stamp,
@@ -423,6 +423,35 @@ impl PlainClaude {
             .unwrap_or_default()
     }
 
+    pub(super) fn remember_address(&self, owner: &ProcessConversation, alias: &Alias) {
+        let mut history = self.history.lock().unwrap();
+        if let Some(source) = history.get_mut(&("claude", owner.session_id.clone())) {
+            source.remember_address(
+                alias.process,
+                EndedWindow {
+                    destination_alias: None,
+                    pane_id: alias.target.clone(),
+                    session_id: alias.binding.clone(),
+                    window_id: alias.window.clone(),
+                },
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_source(
+        &self,
+        process: (u32, NonZeroU64),
+        initial: Option<EndedWindow>,
+    ) -> Option<EndedWindow> {
+        let mut history = self.history.lock().unwrap();
+        let key = ("claude", "conversation".into());
+        if let Some(initial) = initial {
+            follow_window(&mut history, key.clone(), process, || initial, false, 0);
+        }
+        history.get(&key)?.source(process).cloned()
+    }
+
     pub(super) fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
         let mut sources = HashMap::new();
         for source in ended {
@@ -693,6 +722,7 @@ fn follow(
             (provider, conversation.to_owned()),
             process,
             || EndedWindow {
+                destination_alias: None,
                 pane_id: target.0.clone(),
                 session_id: session.id.0.clone(),
                 window_id: window_id.clone(),
@@ -825,6 +855,7 @@ mod tests {
     fn cold_seeds_require_one_source_and_an_explicit_codex_resume() {
         let host = PlainClaude::default();
         let source = |pane: &str, session: &str| EndedWindow {
+            destination_alias: None,
             pane_id: pane.into(),
             session_id: session.into(),
             window_id: pane.into(),

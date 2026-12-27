@@ -113,6 +113,7 @@ impl ObservationReports {
                 .iter()
                 .filter(|binding| crate::claude::ended_native_terminal(&binding.window_id, uid))
                 .map(|binding| azami_plugin::worker::EndedWindow {
+                    destination_alias: None,
                     pane_id: binding.pane_id.clone(),
                     session_id: binding.session_id.clone(),
                     window_id: binding.window_id.clone(),
@@ -779,6 +780,7 @@ fn observed_pane(
                     pane_id: window.pane_id.clone(),
                     session_id: window.session_id.clone(),
                     window_id: window.window_id.clone(),
+                    destination_alias: window.destination_alias.clone(),
                     ..Default::default()
                 })
                 .into(),
