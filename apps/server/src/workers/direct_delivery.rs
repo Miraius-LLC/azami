@@ -521,6 +521,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) agent_retry_as_of_ms: Mutex<Option<i64>>,
+    #[cfg(test)]
     pub(super) fail_pending_window_notice: AtomicBool,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
@@ -997,6 +999,14 @@ impl DirectDispatcher {
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
         let mut blocked_codex = std::collections::HashSet::new();
+        let retry_as_of_ms = waiting.as_of_ms;
+        #[cfg(test)]
+        let retry_as_of_ms = self
+            .state
+            .agent_retry_as_of_ms
+            .lock()
+            .unwrap()
+            .unwrap_or(retry_as_of_ms);
         let codex_in_flight = self.connections.codex_retries_in_flight(node, generation);
         for mut message in waiting.ready {
             let Some(window) = message.window_id.as_deref() else {
@@ -1060,7 +1070,7 @@ impl DirectDispatcher {
                 // Other dispatches can run before the delayed retry. Keep the
                 // current refusal until this window has had time to recover.
                 if message.agent_unavailable_ms.is_some_and(|refused_at| {
-                    waiting.as_of_ms
+                    retry_as_of_ms
                         < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
                 }) {
                     failed = true;

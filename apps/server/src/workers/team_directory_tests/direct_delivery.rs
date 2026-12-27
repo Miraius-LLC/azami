@@ -7124,3 +7124,182 @@ async fn verify_committed_seating_cleanup(url: &str) {
         })
         .await;
 }
+
+#[tokio::test]
+async fn heartbeat_reoffers_the_message_backlog_in_ledger_order() {
+    assert_eq!(
+        recover_message_backlog(true).await,
+        (
+            vec![],
+            vec!["Older Message".to_owned(), "Newer Message".to_owned()]
+        ),
+    );
+}
+
+#[tokio::test]
+async fn a_new_message_does_not_overtake_the_initial_agent_retry() {
+    assert_eq!(
+        recover_message_backlog(false).await,
+        (
+            vec![],
+            vec!["Older Message".to_owned(), "Newer Message".to_owned()]
+        ),
+    );
+}
+
+async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::MessageScope;
+    use futures_util::FutureExt as _;
+
+    let mut observed = (Vec::new(), Vec::new());
+    Fixture::sqlite(async |fixture| {
+        let sender = RunId("run:backlog-sender".into());
+        let receiver = RunId("run:backlog-receiver".into());
+        for team in [&sender, &receiver] {
+            fixture.seed(&team.0, "owner").await;
+        }
+
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let generation = "backlog-generation";
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
+            ],
+        );
+        let mut stream = transport.connections.subscribe("node", generation).unwrap();
+        observe_closure_window(fixture, &receiver.0, generation).await;
+
+        // Drive each dispatch explicitly. Refusals and the heartbeat still
+        // use the normal state transitions, without racing the retry timer.
+        let retry = transport
+            .connections
+            .direct_retry("node", generation)
+            .unwrap();
+        retry.lock().unwrap().running = true;
+
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &sender,
+            member: &MemberId("leader".into()),
+            binding: &SeatBinding {
+                node_id: "node".into(),
+                pane_id: sender.0.clone(),
+                session_id: sender.0.clone(),
+                window_id: None,
+            },
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let send = async |body: &str| {
+            let prepared = storage
+                .prepare_message(
+                    scope,
+                    MessageRoute::TeamCoordinator(receiver.clone()),
+                    Sha256::digest(body).into(),
+                )
+                .await
+                .unwrap();
+            let recorded = storage
+                .submit_direct_message(
+                    scope,
+                    &prepared.command_id,
+                    body.as_bytes(),
+                    || Ok(()),
+                    &|_| false,
+                )
+                .await
+                .unwrap();
+            transport.push_direct_to(&prepared.recipient).await;
+            format!("delivery:{}", recorded.receipt.id)
+        };
+        let refuse = async |offer: &Delivery| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        connection_generation: generation.into(),
+                        delivery_id: offer.delivery_id.clone(),
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: offer.direct_offer_reference.clone(),
+                        outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                        reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let freeze_retry_clock = async |id: &str, elapsed| {
+            let rows = storage
+                .waiting_direct_messages_for_window("node", None, None)
+                .await
+                .unwrap();
+            let outcome_ms = rows
+                .ready
+                .iter()
+                .find(|row| row.delivery_id == id)
+                .unwrap()
+                .agent_unavailable_ms
+                .unwrap();
+            *transport
+                .direct_dispatch
+                .agent_retry_as_of_ms
+                .lock()
+                .unwrap() = Some(outcome_ms + elapsed);
+        };
+        let drain = |stream: &mut ServiceStream<Delivery>| {
+            let mut bodies = Vec::new();
+            while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
+                assert!(!offer.retransmission);
+                bodies.push(offer.message.body.clone());
+            }
+            bodies
+        };
+
+        let older = send("Older Message").await;
+        let older_first = next_for(&mut stream, &older).await;
+        if heartbeat {
+            let newer = send("Newer Message").await;
+            let newer_first = next_for(&mut stream, &newer).await;
+            refuse(&older_first).await;
+            refuse(&newer_first).await;
+            freeze_retry_clock(&newer, 250).await;
+            transport.push_direct_node("node", None).await;
+            let older_second = next_for(&mut stream, &older).await;
+            let newer_second = next_for(&mut stream, &newer).await;
+
+            refuse(&newer_second).await;
+            azami_storage::test_fixtures::age_fixture_direct_outcome(storage, &newer)
+                .await
+                .unwrap();
+            refuse(&older_second).await;
+            freeze_retry_clock(&older, 200).await;
+            transport.maintain_direct_offers("node", generation).await;
+        } else {
+            refuse(&older_first).await;
+            freeze_retry_clock(&older, 0).await;
+            send("Newer Message").await;
+            observed.0 = drain(&mut stream);
+            freeze_retry_clock(&older, 250).await;
+        }
+        transport.push_direct_node("node", None).await;
+        observed.1 = drain(&mut stream);
+    })
+    .await;
+    observed
+}
