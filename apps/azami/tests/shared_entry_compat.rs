@@ -1626,9 +1626,10 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     #[cfg(feature = "bundled-herdr")]
     let _local_worker = {
         let config = fixture.directory.path().join("config");
+        let path = config.join("azami/config.toml");
+        std::fs::write(&path, "version = 1\n[client]\nunary_deadline_ms = 1000\n").unwrap();
         herdr_registration::register(&config);
-        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-            .unwrap();
+        azami_config::save_worker_adapter(&path, "herdr", true, None).unwrap();
         fixture.publish_local_terminal()
     };
     let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
@@ -1656,7 +1657,9 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         .flat_map(|session| commands.clone().map(move |args| (session, args)))
     {
         let output = member_command(session, args).output().await.unwrap();
-        assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
+        let bundled = cfg!(feature = "bundled-herdr");
+        let exit = if bundled { 8 } else { 15 };
+        assert_eq!(output.status.code(), Some(exit), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = std::str::from_utf8(&output.stderr).unwrap();
         let error: serde_json::Value = serde_json::from_str(stderr).unwrap();
@@ -1665,6 +1668,9 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         #[cfg(not(feature = "bundled-herdr"))]
         let reason = "member_pane_context_missing";
         assert_eq!(error["diagnostic"]["reason"], reason, "{args:?}");
+        let stage = bundled.then_some("local_observation");
+        assert_eq!(error["diagnostic"]["observation_stage"].as_str(), stage);
+        assert_eq!(error["retry_safe"], bundled, "{args:?}");
         assert!(!stderr.contains("other-session"), "{stderr}");
         assert!(!stderr.contains("fixture-session"), "{stderr}");
         assert_eq!(trace.take_requests(), (0, 0), "{args:?}");
