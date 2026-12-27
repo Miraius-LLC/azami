@@ -88,8 +88,10 @@ pub(super) async fn run(
         }
 
         assert!(screen.lines().any(|line| line.contains('❯') && line.contains(local_name)), "{screen}");
-        assert_eq!(screen.matches("Primary workstation").count(), 1, "{screen}");
-        assert_eq!(screen.matches("Unnamed machine").count(), 1, "{screen}");
+        for name in ["Primary workstation", "Unnamed machine"] {
+            let heading = format!("│ {name} ");
+            assert_eq!(screen.lines().filter(|line| line.trim_start().starts_with(&heading)).count(), 1, "{screen}");
+        }
         host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
         picker_add::visible(&host, &picker, "--regex", r"❯[^\n]*picker-remote").await?;
         host.invoke(&["pane", "send-keys", &picker, "r"]).await?;
