@@ -18,6 +18,7 @@
 - **Keep seats through supported conversation changes.** The seat can follow a verified Claude Code `/clear` or a resumed conversation after the previous process exits. On macOS, an ordinary-terminal Claude Code or managed Codex seat can follow the same conversation even if the old terminal closed while the Worker was stopped, once the Worker verifies that the old terminal ended. Recover a lost coordinator from another registered Node after the old Node is revoked. Use [seat recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Open Codex before the first Task.** On macOS and Linux, the standard interface uses a dedicated App Server and can receive the first Task before a human prompt. On Windows, use the [Herdr seating workflow](docs/getting-started.md#open-codex-for-seating) for Messages and manual Task pickup. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
 - **Use standard Codex for explicit placements on macOS and Linux.** Launch with `--team` and, if needed, `--member`. The selection also applies when you reopen a saved conversation with `-- resume SESSION-ID`. A verified continuation can keep its seat, Tasks, and pending Messages in the new window. Use the seated CLI for Tasks and Results.
+- **Start a fresh Codex conversation in an existing window.** Use `azami member move --fresh` to seat a new Member in the same window and keep the Codex launch settings. Azami refuses the move while the previous Member has open Tasks.
 
 ### Tasks and Messages
 
