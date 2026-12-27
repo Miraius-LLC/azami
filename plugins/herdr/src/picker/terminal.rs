@@ -1622,6 +1622,21 @@ mod tests {
     }
 
     #[test]
+    fn settings_identifies_worker_and_configuration_guidance() {
+        let view = empty_view();
+        for width in [140, 100, 80] {
+            let frame = panel_frame(&|_| String::new(), (width, 26), |canvas, panel| {
+                settings(canvas, panel, &view, &str::to_owned)
+            });
+            assert!(
+                frame.contains("herdr-picker-worker-autostart"),
+                "{width}: {frame}"
+            );
+            assert!(frame.contains("azami node show"), "{width}: {frame}");
+        }
+    }
+
+    #[test]
     fn narrow_review_lists_each_change_once() {
         use crate::picker::modal::{Modal, Text};
 
