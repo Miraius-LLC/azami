@@ -647,6 +647,36 @@ pub fn create_private_directories(path: &Path) -> io::Result<()> {
     builder.recursive(true).create(path)
 }
 
+/// Check that a Linux directory has group-only extra writes and no access ACL.
+#[cfg(unix)]
+pub fn private_group_dir(fd: impl std::os::fd::AsFd, uid: u32) -> Option<()> {
+    use rustix::{fs as unix, io::Errno};
+    let stat = unix::fstat(&fd).ok()?;
+    let local_owner = cfg!(target_os = "linux") && uid != 0 && stat.st_uid == uid;
+    let group_write = stat.st_mode & 0o022 == 0o020;
+    (local_owner
+        && group_write
+        && unix::fgetxattr_query(fd, "system.posix_acl_access") == Err(Errno::NODATA))
+    .then_some(())?;
+    let passwd = fs::read_to_string("/etc/passwd").ok()?;
+    let group = fs::read_to_string("/etc/group").ok()?;
+    let mut users = passwd.lines().filter_map(|line| {
+        let mut fields = line.split(':');
+        let [name, _, owner, primary] = std::array::from_fn(|_| fields.next().unwrap_or_default());
+        (primary.parse() == Ok(stat.st_gid)).then_some((name, owner))
+    });
+    let (name, owner) = users.next()?;
+    let mut groups = group.lines().filter_map(|line| {
+        let mut fields = line.splitn(4, ':');
+        let (name, id, members) = (fields.next()?, fields.nth(1)?, fields.next()?);
+        (id.parse() == Ok(stat.st_gid)).then_some((name, members))
+    });
+    let (group_name, members) = groups.next()?;
+    let sole_owner = owner.parse() == Ok(uid) && users.next().is_none();
+    let private_group = !name.is_empty() && group_name == name && groups.next().is_none();
+    (sole_owner && private_group && (members.is_empty() || members == name)).then_some(())
+}
+
 fn write_config_atomically(
     path: &Path,
     bytes: &[u8],

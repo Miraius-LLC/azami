@@ -49,7 +49,20 @@ pub(super) fn safe_path(
     {
         return Err(Error::DefinitionConflict);
     }
-    if metadata.mode() & if private { 0o077 } else { 0o022 } != 0 {
+    use rustix::fs::{Mode, OFlags, open};
+    let private_group = || {
+        open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()
+        .and_then(|fd| azami_config::private_group_dir(fd, uid))
+        .is_some()
+    };
+    if metadata.mode() & if private { 0o077 } else { 0o022 } != 0
+        && !(directory && !private && private_group())
+    {
         return Err(if directory {
             let path = format!("{path:?}");
             if private {

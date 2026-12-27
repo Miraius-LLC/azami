@@ -101,7 +101,9 @@ pub(super) fn check_directory(directory: &OwnedFd, private: bool) -> io::Result<
         owned && mode.bits() & 0o077 == 0
     } else {
         (owned || stat.st_uid == 0)
-            && (mode.bits() & 0o022 == 0 || stat.st_uid == 0 && mode.contains(Mode::SVTX))
+            && (mode.bits() & 0o022 == 0
+                || stat.st_uid == 0 && mode.contains(Mode::SVTX)
+                || azami_config::private_group_dir(directory, stat.st_uid).is_some())
     };
     if !trusted {
         return Err(Errno::ACCESS.into());

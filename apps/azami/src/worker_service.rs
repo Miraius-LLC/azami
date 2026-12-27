@@ -1085,7 +1085,9 @@ fn open_approval(path: &Path, uid: u32) -> Result<Option<File>, Error> {
             // directory can protect user-owned entries while allowing creation.
             if !metadata.is_dir()
                 || (owner != 0 && owner != uid)
-                || (mode & 0o022 != 0 && !(owner == 0 && mode & 0o1000 != 0))
+                || (mode & 0o022 != 0
+                    && !(owner == 0 && mode & 0o1000 != 0
+                        || azami_config::private_group_dir(&file, owner).is_some()))
             {
                 return Err(unsafe_approval());
             }
