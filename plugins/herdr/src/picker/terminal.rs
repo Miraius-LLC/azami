@@ -155,7 +155,6 @@ pub struct View<'a> {
     pub team: Option<Team<'a>>,
     pub teams: Teams<'a>,
     pub settings: Option<&'a super::bundled::SettingsDetails>,
-    pub settings_node: Option<&'a str>,
     pub draft: Draft<'a>,
     pub review: Review<'a>,
     pub enrolled: bool,
@@ -1159,9 +1158,7 @@ fn teams(
     let mut start = teams.focus.min(teams.rows.len().saturating_sub(1));
     let mut used = 2;
     while start > 0 {
-        let needed = 1 + usize::from(
-            teams.rows[start - 1].coordinator_node_id != teams.rows[start].coordinator_node_id,
-        );
+        let needed = 1 + usize::from(teams.rows[start - 1].group() != teams.rows[start].group());
         if used + needed > capacity {
             break;
         }
@@ -1174,23 +1171,17 @@ fn teams(
         if y == end {
             break;
         }
-        if i == start || team.coordinator_node_id != teams.rows[i - 1].coordinator_node_id {
+        if i == start || team.group() != teams.rows[i - 1].group() {
             if y + 1 == end && i != start {
                 break;
             }
-            let heading = if let Some(id) = &team.coordinator_node_id {
-                teams
-                    .rows
-                    .iter()
-                    .find_map(|row| {
-                        (row.coordinator_node_id.as_ref() == Some(id))
-                            .then_some(row.coordinator_node_name.as_deref())
-                            .flatten()
-                            .filter(|name| !name.is_empty())
-                    })
-                    .map_or_else(|| t("herdr-picker-teams-unnamed-node"), str::to_owned)
-            } else {
-                t("herdr-picker-teams-no-coordinator")
+            let heading = match team.group() {
+                (Some(_), _) => team
+                    .coordinator_node_name
+                    .clone()
+                    .unwrap_or_else(|| t("herdr-picker-teams-unnamed-node")),
+                (None, true) => t("herdr-picker-own-team"),
+                (None, false) => t("herdr-picker-teams-no-coordinator"),
             };
             if y + 1 < end {
                 canvas.line(list, y, &heading, Ink::Title)?;
@@ -1210,7 +1201,8 @@ fn teams(
             canvas.text(list.x + 2, y, "❯", Ink::Accent, Attribute::Bold)?;
         }
         let name = team.name();
-        let title = if popup.seats.iter().any(|seat| seat.run_id == team.team_id) {
+        let title = if !team.seat_only && popup.seats.iter().any(|seat| seat.run_id == team.team_id)
+        {
             format!("{name} ({})", t("herdr-picker-own-team"))
         } else {
             name.to_owned()
@@ -1349,6 +1341,8 @@ fn settings(
             WorkerState::Ready => "herdr-picker-worker-ready",
             WorkerState::Preparing => "herdr-picker-worker-preparing",
             WorkerState::Stopped => "herdr-picker-worker-stopped",
+            WorkerState::Unconfigured => "herdr-picker-settings-unset",
+            WorkerState::Unavailable => "herdr-picker-settings-unavailable",
         })
     });
     let mut worker_rows = vec![
@@ -1375,13 +1369,6 @@ fn settings(
         };
         worker_rows.push(row("herdr-picker-worker-failure", restart));
     }
-    if worker.is_some_and(|worker| worker.login_start == Some(false)) && p.h >= 16 {
-        let endpoint = config
-            .and_then(|config| config.endpoint.as_deref())
-            .unwrap_or("SERVER");
-        worker_rows.push(format!("azami node add {endpoint}"));
-    }
-
     let with_source = |value: String, source: Option<&str>| match source {
         Some(source) => format!("{value}  ·  {source}"),
         None => value,
@@ -1390,9 +1377,12 @@ fn settings(
         row(
             "herdr-picker-endpoint",
             with_source(
-                config
-                    .and_then(|config| config.endpoint.clone())
-                    .unwrap_or_else(unknown),
+                config.map_or_else(unknown, |config| {
+                    config
+                        .endpoint
+                        .clone()
+                        .unwrap_or_else(|| t("herdr-picker-settings-unset"))
+                }),
                 config.and_then(|config| config.endpoint_source.as_deref()),
             ),
         ),
@@ -1405,15 +1395,11 @@ fn settings(
         ),
         row(
             "herdr-picker-machine",
-            popup
-                .settings_node
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| match details.map(|details| &details.node) {
-                    Some(NodeName::Named(name)) => name.clone(),
-                    Some(NodeName::Unset) => t("herdr-picker-settings-unset"),
-                    Some(NodeName::Unavailable) | None => unknown(),
-                }),
+            match details.map(|details| &details.node) {
+                Some(NodeName::Named(name)) => name.clone(),
+                Some(NodeName::Unset) => t("herdr-picker-settings-unset"),
+                Some(NodeName::Unavailable) | None => unknown(),
+            },
         ),
     ];
     if let Some(message) = details
@@ -1444,6 +1430,7 @@ fn settings(
         t(match state {
             IntegrationState::Current => current,
             IntegrationState::NeedsUpdate => "herdr-picker-integration-update",
+            IntegrationState::Disabled => "herdr-picker-integration-disabled",
             IntegrationState::Missing => "herdr-picker-integration-missing",
             IntegrationState::Unavailable => "herdr-picker-settings-unavailable",
         })
@@ -1642,7 +1629,6 @@ mod tests {
                 loading: false,
             },
             settings: None,
-            settings_node: None,
             draft: Draft {
                 focus: 0,
                 path: "",
@@ -1777,7 +1763,7 @@ mod tests {
         let stopped = render(&details, 100);
         assert!(stopped.contains("herdr-picker-worker-stopped"));
         assert!(stopped.contains("herdr-picker-worker-autostart-off"));
-        assert!(stopped.contains("azami node add https://example.net"));
+        assert!(!stopped.contains("azami node add https://example.net"));
         assert!(!stopped.contains("abcd1235"));
 
         details.worker = None;
@@ -1812,6 +1798,57 @@ mod tests {
     }
 
     #[test]
+    fn member_team_heading_does_not_claim_no_coordinator() {
+        let mut popup = empty_view();
+        popup.seats = vec![Seat {
+            run_id: "own",
+            member_id: "member",
+            role: "reviewer",
+            team_name: Some("Own"),
+        }];
+        let rows = [TeamRow {
+            team_id: "own".into(),
+            team_name: Some("Own".into()),
+            coordinator_node_id: None,
+            coordinator_node_name: None,
+            seat_only: true,
+        }];
+        popup.teams.rows = &rows;
+        let frame = panel_frame(&|_| String::new(), (100, 26), |canvas, panel| {
+            teams(canvas, panel, &popup, &str::to_owned)
+        });
+        assert!(
+            !frame.contains("herdr-picker-teams-no-coordinator"),
+            "{frame:?}"
+        );
+    }
+
+    #[test]
+    fn settings_distinguishes_unset_endpoint_and_ignores_seat_name() {
+        use super::super::bundled::{NodeName, Settings, SettingsDetails};
+
+        let details = SettingsDetails {
+            config: Some(Settings::default()),
+            node: NodeName::Unavailable,
+            ..SettingsDetails::default()
+        };
+        let mut view = empty_view();
+        view.settings = Some(&details);
+        let frame = panel_frame(&|_| String::new(), (100, 30), |canvas, panel| {
+            settings(canvas, panel, &view, &str::to_owned)
+        });
+        assert!(
+            frame.contains("herdr-picker-endpoint: herdr-picker-settings-unset"),
+            "{frame:?}"
+        );
+        assert!(
+            frame.contains("herdr-picker-machine: herdr-picker-settings-unavailable"),
+            "{frame:?}"
+        );
+        assert!(!frame.contains("Previous machine"), "{frame:?}");
+    }
+
+    #[test]
     fn teams_draws_a_heading_even_for_one_group() {
         let mut popup = empty_view();
         let rows = [TeamRow {
@@ -1819,6 +1856,7 @@ mod tests {
             team_name: Some("local-team".into()),
             coordinator_node_id: None,
             coordinator_node_name: None,
+            ..TeamRow::default()
         }];
         popup.teams.rows = &rows;
         let frame = panel_frame(&|_| String::new(), (80, 18), |canvas, panel| {

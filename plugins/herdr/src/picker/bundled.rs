@@ -64,6 +64,8 @@ pub enum WorkerState {
     Ready,
     Preparing,
     Stopped,
+    Unconfigured,
+    Unavailable,
 }
 
 pub struct AgentSettings {
@@ -78,18 +80,25 @@ pub struct AgentSettings {
 pub enum IntegrationState {
     Current,
     NeedsUpdate,
+    Disabled,
     Missing,
     Unavailable,
 }
 
+#[derive(Default)]
 pub struct TeamRow {
     pub team_id: String,
     pub team_name: Option<String>,
     pub coordinator_node_id: Option<String>,
     pub coordinator_node_name: Option<String>,
+    pub seat_only: bool,
 }
 
 impl TeamRow {
+    pub(super) fn group(&self) -> (Option<&str>, bool) {
+        (self.coordinator_node_id.as_deref(), self.seat_only)
+    }
+
     pub(super) fn name(&self) -> &str {
         self.team_name.as_deref().unwrap_or(&self.team_id)
     }

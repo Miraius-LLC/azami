@@ -2440,14 +2440,16 @@ pub(super) async fn inspect() -> Result<Status, Failure> {
 
 #[cfg(feature = "bundled-herdr")]
 impl Status {
+    pub(super) fn installed(&self) -> bool {
+        self.installed
+    }
+
     pub(super) fn running(&self) -> bool {
         self.pid.is_some()
     }
 
-    pub(super) fn delivery_ready(&self) -> bool {
-        self.managed
-            .as_ref()
-            .is_some_and(|status| status.delivery_ready)
+    pub(super) fn delivery_ready(&self) -> Option<bool> {
+        self.managed.as_ref().map(|status| status.delivery_ready)
     }
 
     pub(super) fn login_start(&self) -> Option<bool> {

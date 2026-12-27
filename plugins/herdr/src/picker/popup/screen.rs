@@ -188,19 +188,6 @@ pub(super) fn draw(
             loading: popup.team_load.is_some(),
         },
         settings: popup.settings.as_ref(),
-        settings_node: (popup.tab == Tab::Settings)
-            .then(|| {
-                let source = popup.enrolled.as_ref()?;
-                current?
-                    .status
-                    .members
-                    .as_ref()?
-                    .iter()
-                    .filter_map(|member| member.seat.as_ref())
-                    .find(|seat| seat.node_id == source.node)
-                    .and_then(|seat| seat.node_display_name.as_deref())
-            })
-            .flatten(),
         draft: view::Draft {
             focus: popup.draft.focus,
             path: &popup.draft.path,
