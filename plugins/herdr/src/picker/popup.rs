@@ -786,8 +786,13 @@ impl<B: Backend> Popup<B> {
     }
 
     fn read_teams(&mut self, more: bool) {
-        if !self.teams.loaded && self.pane_load.is_some() {
-            return;
+        if !self.teams.loaded {
+            if self.pane_refresh_interrupted {
+                self.read_panes(false);
+            }
+            if self.pane_load.is_some() {
+                return;
+            }
         }
         let Some(source) = self.origin.pane.clone() else {
             self.message = Some("herdr-picker-source-observation");
