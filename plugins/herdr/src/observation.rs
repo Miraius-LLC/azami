@@ -472,6 +472,8 @@ async fn verify_window_rebinds(
                 continue;
             };
             if duplicates.contains(&session.id.0) {
+                let duplicate = current.get_mut(target).unwrap();
+                duplicate.session.as_mut().unwrap().window_rebind_verified = false;
                 continue;
             }
             let matches = resume.as_ref() == Some(&session.id);

@@ -692,7 +692,7 @@ impl Windows {
                 if let Some(other) = counterpart {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
-                    if fresh_alias.is_some() {
+                    if let Some(alias) = &fresh_alias {
                         local.observation.alternate_target_id =
                             Some(other.observation.target.0.clone());
                         local.observation.label.clone_from(&other.observation.label);
@@ -712,11 +712,7 @@ impl Windows {
                                     && adapter_session.window_rebind_verified
                                     && ended.pane_id == other.observation.target.0
                                     && ended.session_id == adapter_session.id.0
-                                    && other
-                                        .observation
-                                        .window_id
-                                        .as_ref()
-                                        .is_some_and(|window| window != &ended.window_id)
+                                    && alias.window != ended.window_id
                                     && !plugin.values().any(|pane| {
                                         pane.observation.window_id.as_ref()
                                             == Some(&ended.window_id)

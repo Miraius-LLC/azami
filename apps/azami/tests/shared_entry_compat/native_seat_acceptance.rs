@@ -10,12 +10,20 @@ async fn start_peer(
     fixture: &Fixture,
     record_receipts: bool,
 ) -> (ManagedFixtureChild, FixtureClaudeProcess) {
+    start_peer_at(fixture, record_receipts, &std::env::current_exe().unwrap()).await
+}
+
+pub(super) async fn start_peer_at(
+    fixture: &Fixture,
+    record_receipts: bool,
+    executable: &Path,
+) -> (ManagedFixtureChild, FixtureClaudeProcess) {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
 
     let root = fixture.directory.path();
     std::fs::write(root.join("claude-session"), A).unwrap();
     let terminal = fixture_terminal::Terminal::new();
-    let mut command = fixture_command(root, &std::env::current_exe().unwrap());
+    let mut command = fixture_command(root, executable);
     command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env(claude_pty_peer::ROOT, root)

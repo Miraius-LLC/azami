@@ -98,6 +98,117 @@ fn on_wire(pane: &PaneObservation) -> ObservedPane {
     }
 }
 
+fn claude_host(socket: &Path) -> ClaudeHost {
+    let terminal = azami_plugin_herdr::HerdrWorkerProvider::new(socket.to_path_buf())
+        .host(None)
+        .unwrap()
+        .with_session_probes(
+            |_, _| Box::pin(std::future::ready(None)),
+            // The qualifier still checks the peer and the registration.
+            |_, owner, _| owner.map(|owner| owner.session_id.clone()),
+            azami_worker::claude::qualify_adapter_foreground,
+        );
+    ClaudeHost::with_terminal(
+        Arc::new(terminal),
+        ConversationBinding {
+            encode: azami_plugin_herdr::claude_binding,
+            decode: azami_plugin_herdr::parse_claude_binding,
+        },
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
+    use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+    use azami_worker::claude::LocalClaudeStart;
+
+    let mut fixture = Fixture::start(Path::new(CURRENT), false).await;
+    let executable = fixture.directory.path().join("claude");
+    let test_binary = std::env::current_exe().unwrap();
+    if std::fs::hard_link(&test_binary, &executable).is_err() {
+        std::fs::copy(test_binary, &executable).unwrap();
+    }
+    let (mut old, process) =
+        super::native_seat_acceptance::start_peer_at(&fixture, false, &executable).await;
+    let (windows, view) = tokio::sync::watch::channel(vec![("B", Some(process.clone()))]);
+    let blocked = Arc::new(tokio::sync::Notify::new());
+    let listener = fake_herdr(&fixture.socket, view, blocked.clone());
+    let host = claude_host(&fixture.socket)
+        .with_window_pins(fixture.directory.path().join("window-pins"), true);
+    let refresh_native = async |pid| {
+        let (start, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let observation: LocalClaudeStart = serde_json::from_value(json!({
+            "pid": pid, "start": start, "session": MANAGED_REVIEW_SESSION,
+        }))
+        .unwrap();
+        host.refresh_local_terminal(observation).await;
+    };
+    refresh_native(process.pid).await;
+    let mut subscription = host.observe().await.unwrap();
+    let initial = subscription
+        .initial
+        .panes
+        .iter()
+        .find(|p| p.target.0 == "B")
+        .unwrap();
+    let prior_window = initial.window_id.clone().unwrap();
+    assert!(initial.session.is_some());
+
+    listener.abort();
+    let _ = listener.await;
+    drop(windows);
+    std::fs::remove_file(&fixture.socket).unwrap();
+    old.process.kill().await.unwrap();
+    std::fs::remove_file(fixture.directory.path().join("claude-registered")).unwrap();
+    let (mut successor, process) =
+        super::native_seat_acceptance::start_peer_at(&fixture, false, &executable).await;
+    drop(old);
+    refresh_native(process.pid).await;
+    let mut next_native = async |has_adapter| {
+        timeout(Duration::from_secs(8), async {
+            loop {
+                if let ObservationChange::PaneUpdated(pane) =
+                    subscription.updates.next().await.unwrap()
+                    && pane.target.0.starts_with("tty:")
+                    && pane.alternate_target_id.is_some() == has_adapter
+                    && let Some(predecessor) =
+                        pane.session.and_then(|session| session.ended_predecessor)
+                {
+                    assert_eq!(predecessor.pane_id, "B");
+                    assert_eq!(predecessor.window_id, prior_window);
+                    break predecessor.destination_alias;
+                }
+            }
+        })
+        .await
+        .expect("expected the resumed native observation")
+    };
+    assert_eq!(next_native(false).await, None);
+
+    let (windows, view) =
+        tokio::sync::watch::channel(vec![("B", Some(process.clone())), ("C", None)]);
+    let listener = fake_herdr(&fixture.socket, view, blocked.clone());
+    let (alias, ()) = tokio::join!(next_native(true), async {
+        timeout(Duration::from_secs(8), blocked.notified())
+            .await
+            .expect("C's foreground request reached the gate");
+    });
+    assert_eq!(alias, None, "C still reports the same conversation");
+    windows.send(vec![("B", Some(process))]).unwrap();
+    assert_eq!(
+        next_native(true).await.as_deref(),
+        Some(
+            azami_plugin_herdr::claude_binding(MANAGED_REVIEW_SESSION)
+                .0
+                .as_str()
+        )
+    );
+    successor.process.kill().await.unwrap();
+    listener.abort();
+    stop(&mut fixture.server).await;
+}
+
 #[tokio::test]
 async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
     verify_claude_follow(None).await;
@@ -127,23 +238,7 @@ async fn verify_claude_follow(previous: Option<&Path>) {
     let (windows, view) = tokio::sync::watch::channel(vec![("A", Some(old.observation()))]);
     let blocked = Arc::new(tokio::sync::Notify::new());
     let herdr = fake_herdr(&fixture.socket, view, blocked.clone());
-    let terminal = azami_plugin_herdr::HerdrWorkerProvider::new(fixture.socket.clone())
-        .host(None)
-        .unwrap()
-        .with_session_probes(
-            |_, _| Box::pin(std::future::ready(None)),
-            // The native qualifier still checks the peer and registration. The
-            // fixture processes have no PTY for the separate OS foreground check.
-            |_, owner, _| owner.map(|owner| owner.session_id.clone()),
-            azami_worker::claude::qualify_adapter_foreground,
-        );
-    let host = ClaudeHost::with_terminal(
-        Arc::new(terminal),
-        ConversationBinding {
-            encode: azami_plugin_herdr::claude_binding,
-            decode: azami_plugin_herdr::parse_claude_binding,
-        },
-    );
+    let host = claude_host(&fixture.socket);
     let mut subscription = host.observe().await.unwrap();
     let a = subscription
         .initial
@@ -280,14 +375,14 @@ async fn verify_claude_follow(previous: Option<&Path>) {
             ("C", Some(duplicate.observation())),
         ])
         .unwrap();
-    let competing = updates("A", 2, true).await;
+    let competing = updates("A", 2, false).await;
     timeout(Duration::from_secs(1), blocked.notified())
         .await
         .expect("C's foreground query must reach the gate");
     assert!(
         competing
             .iter()
-            .any(|pane| pane.pane_id == "B" && pane.session.window_rebind_verified)
+            .any(|pane| pane.pane_id == "B" && pane.session.is_set())
     );
     assert!(
         competing
