@@ -2398,8 +2398,8 @@ async fn record_moved_message_outcomes(
     only_uncertain: bool,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
     let now = database_time_ms(tx).await?;
-    // The old conversation's load requirement can end at a verified move.
-    // Keep the before-input evidence for the next conditional claim.
+    // Clear the old destination's waiting reason after a verified move.
+    // Keep the committed before-input evidence for the next claim.
     let moved = query!(tx, |conn| {
         sqlx::query_scalar::<_, Option<String>>(
             "UPDATE azami_direct_deliveries AS d
@@ -2409,7 +2409,7 @@ async fn record_moved_message_outcomes(
                      WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                  ) THEN 'retired' ELSE d.offer_route END,
                  reason = CASE
-                     WHEN d.reason = $7 AND NOT $8 AND CAST($5 AS TEXT) IS NOT NULL
+                     WHEN NOT $8 AND CAST($5 AS TEXT) IS NOT NULL
                           AND d.offer_route = 'direct' AND d.input_unknown = 2
                           AND d.outcome_ms IS NOT NULL AND d.started_ms IS NULL
                           AND EXISTS (SELECT 1 FROM azami_delivery_seats s

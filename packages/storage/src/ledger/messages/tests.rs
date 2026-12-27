@@ -1209,10 +1209,16 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
         delivery
     };
     let ready = send("Refusal committed before move", "abc00001").await;
+    let unavailable = send("Agent unavailable before input", "abc00009").await;
     let late = send("Refusal commits after move", "abc00002").await;
     let queued = send("Accepted by the old agent queue", "abc00003").await;
     let notified = send("Sender already notified", "abc00004").await;
     report(&ready, DirectMessageOutcome::BeforeInput(None)).await;
+    report(
+        &unavailable,
+        DirectMessageOutcome::BeforeInput(Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)),
+    )
+    .await;
     report(&queued, DirectMessageOutcome::CodexQueued).await;
     report(&notified, DirectMessageOutcome::BeforeInput(None)).await;
     report(&notified, DirectMessageOutcome::CodexStillNotLoaded).await;
@@ -1297,6 +1303,12 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
         "the old conversation must not gate the new placement"
     );
     assert_eq!(notice_count(&ready).await, 0);
+    assert_eq!(notice_count(&unavailable).await, 0);
+    assert!(
+        claim(&unavailable, "new-window", "new-conversation", "abc0000a")
+            .await
+            .is_some()
+    );
     assert!(
         claim(
             &ready,
