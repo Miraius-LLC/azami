@@ -33,13 +33,23 @@ and its fresh Ledger have a separate
 
 | Field | Plan |
 | --- | --- |
-| Sampling and order | Use the next two eligible development integrations. Reserve a third slot if a run is unavailable or misses a required boundary. Each cycle contains a Server-only run and a separate Worker-only run. Alternate their order when the artifact compatibility allows it. Capture every incomplete and failed attempt. |
+| Sampling and order | Use the next two eligible development integrations. Reserve a third slot if a run is unavailable or misses a required boundary. Each cycle contains a Server-only run and a separate Worker-only run. For the next two integrations, verify the candidate CLI and Worker against the previous Server, replace the CLI and Workers first, then replace the Server with those Workers still running. Capture every incomplete and failed attempt. |
 | Artifacts and conditions | Before each run record Server, CLI, Worker host and Worker child commits and executable or image digests, negotiated protocol, backend and version, migration history status, provider and platform, load, and concurrent activity. Use the same approved Ledger and origin during each pair. Keep published evidence free of deployment addresses, private identifiers, and payloads. |
 | TLS | Verify that the CLI and Workers use the intended HTTPS origin and normal deployment trust, without bypassing certificate or name validation. Preserve typed outcomes and build identifiers. A local readiness check does not test this path. |
-| Control and timing | Run three parallel authorized Member `team show` loops for 20 seconds before the replacement. Each loop waits 300 ms after the preceding call. Use the same invocation, seat, origin and CLI deadline during the replacement. These are operational A/B observations with steady-state controls. There is no same-build operational A/A comparison. |
+| Control and timing | Obtain a steady-state control and continue authorized Member reads through each replacement and recovery, using the same invocation, seat, origin and command deadline. Keep one observation lane per affected Node. |
 | Server-only run | Replace the Server at the same origin. Leave Worker processes and agent sessions running. Record stop request, confirmed old exit, candidate start and ready, first current observation from each Worker where observed, and Receipt convergence. |
 | Worker-only run | Keep the Server build and process fixed. Replace one managed delivery child at a time using the owned service's live install path. Keep each host and receipt listener running. Check the host identity, old and new child identities, selected artifact, and verified new admission before advancing to the next Node. Observe a Member seat on each affected Node. A probe in one seat provides end-to-end evidence only for that seat. A bootstrap requiring a full service restart is a separate cohort. |
-| Workload | Keep normal CLI reads in flight. For each replacement, exercise a Task assignment, a Progress or Result write, a genuinely pending Task wait, and a real supported agent hook. Allocate distinct operation identities and retain the expected effect per identity. Record the intended boundaries before starting, including a Report or wait outstanding during the switch and a valid Receipt reaching the Worker during the interruption. |
+| Workload | Keep normal CLI reads in flight. For each replacement, exercise a Message, a Task assignment, a Progress or Result write, a genuinely pending Task wait, and a real supported agent hook. Allocate distinct operation identities and retain the expected effect per identity. Record the intended boundaries before starting, including a Report or wait outstanding during the switch and a valid Receipt reaching the Worker during the interruption. |
+
+### Sampling settings
+
+The earlier sampler used three parallel lanes, a 20-second control,
+300 ms between calls, collection budgets of 75 seconds for Server
+replacement and 600 seconds for Worker replacement, and a 20-second
+target for the first post-recovery read. Record the actual sampling
+settings and observed durations. These settings can vary with the
+runner and the affected Nodes. Keep the ordinary command deadlines and
+the effect deadline below.
 
 ### Run the synthetic operational workload
 
@@ -56,7 +66,7 @@ tools directory:
 The command creates `run:criterion3-cycle3a` with the `lead` and
 `receiver` seats and the `criterion3-probe` Formation. The workload
 validates that immutable Team, its name and Formation before sending
-anything. Run the replacement command from the synthetic lead seat.
+anything. Run capture from the synthetic lead seat. The operator runs the approved replacement separately.
 The receiver uses its own dedicated seat to submit the fixed Result
 through the command in the delivered Task.
 
@@ -72,24 +82,18 @@ both disposable sessions with the probe Node's operational Worker socket
 and matching state and data directories. Keep the production hook
 settings in place.
 
-```sh
-"$TOOLS_DIR/swap-server.run.sh" "$REVISION" run:criterion3-cycle3a cycle3a
-"$TOOLS_DIR/switch-three.sh" "$REVISION" run:criterion3-cycle3a cycle3a
-```
-
-The opt-in probe checks a zero-count baseline for two fixed Command IDs
-per replacement. It sends the first Task before the switch and holds
-only that Task's real receipt hook until a transport gap is sampled.
-The coordinator starts a pending wait on the first Task. A second
-Task create starts when a TCP connection fails during Server replacement
-or the old delivery child exits during Worker replacement. It uses one
-attempt per write and leaves any uncertain outcome visible in the
-record. The receiver's Result commands, the coordinator's report reads,
-and the read-only Ledger audit use those same identities. The audit
-checks exactly one Task, one Report with the intended Command ID,
-and one hook Receipt for each Delivery. The retained hook counter
-separately detects repeated provider hook invocations. A hook count
-alone cannot establish the number of native inputs.
+Start read capture before the first replacement and keep it running
+until both replacement windows have recovered. Prepare one distinct
+synthetic Task per window and start a Task wait on that ID before
+replacing anything. Verify that the wait remains pending at the boundary
+and returns the matching Report after recovery. During each interruption,
+send a uniquely marked Message and start one additional Task create.
+Record each initial exit and any outcome lookup under the original
+Command ID. Preserve the IDs and timing of the receiver's Result, the
+provider input, the delivery, the durable local hook entry and the
+forwarded Receipt. Keep the original observations for calls or hooks
+that fail. A hook invocation count alone cannot establish the number of
+native inputs.
 
 For the Server case, count the boundary only when the real hook's local
 queue record is observed, its invocation fits between confirmed old exit
@@ -132,13 +136,9 @@ separate observation in the isolated environment.
   candidate ready marker as the recovery marker. For the Worker-only run,
   use the first child switch start and the final verified switch completion
   after the new generation reopens admission. Retain the start and
-  admission markers for every individual child. Keep the existing
-  75-second Server probe collection budget and 600-second Worker probe
-  collection budget. A budget that ends before the required evidence
-  leaves the run unobserved.
+  admission markers for every individual child.
 - End the command window at the last completion among the first probes
-  started at or after the recovery marker in each lane. Require those
-  completions within 20 seconds of that marker. Count each replacement
+  started at or after the recovery marker in each lane. Count each replacement
   invocation once if it starts by the end of the window and finishes at
   or after the start, including an invocation already in flight at the
   start or still running at the end. Let those calls finish within their
@@ -156,11 +156,11 @@ separate observation in the isolated environment.
 
 ### Passing a cycle
 
-- Require both operational runs to meet the window and effect deadlines.
+- Require both operational runs to cover the replacement windows and meet the declared command and effect deadlines.
   A cycle with control-window failures cannot establish a zero-failure
   baseline. Mark a cycle unobserved when either operational run lacks
   required evidence.
-- Match the intended Task, Report, Delivery and Receipt identities to the
+- Match the intended Message, Task, Report, Delivery and Receipt identities to the
   actual effects. Check final Task state, exactly one Report per intended
   write, exactly one native provider input per Delivery, and exactly one
   durable Ledger Receipt per expected hook. Compare the provider and Ledger
@@ -208,7 +208,9 @@ unobserved even when the supplementary test passes.
    versions the candidate can activate in the planned deployment.
    In a later qualification, use a fresh consistent copy of the actual
    post-switch Ledger if it contains a state the rehearsal did not cover.
-   Keep the copy and credentials private and isolated from live clients.
+   Agree on access, scope and retention with the owner before taking the
+   copy. Restore it under separate credentials in an isolated database
+   with no route to live clients or Workers.
 3. Gracefully stop the candidate and confirm exit. Start the exact previous
    build against the same **post-switch** test database with an isolated
    endpoint. Preserve the migration history, Event records and activation
