@@ -4651,13 +4651,17 @@ mod worker_connection {
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
                                 {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","terminal_id":"fixture-lead-terminal","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
-                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent":localized_pending.then_some("codex"),"agent_session":if localized_pending {
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":if localized_pending { "idle" } else { "working" },"terminal_id":"fixture-verify-terminal","agent":localized_pending.then_some("codex"),"agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
-                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"docs-session"}},
+                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
+                                    serde_json::Value::Null
+                                } else { serde_json::json!({
+                                    "source":"fixture","agent":"codex","kind":"id","value":"docs-session"
+                                }) }},
                                 {"pane_id":"test-pane","terminal_id":"fixture-test-terminal","workspace_id":"work","tab_id":"team","label":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "renamed test desk" } else { "test desk" },"cwd":cwd,"agent_status":"blocked","agent_session":{
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
