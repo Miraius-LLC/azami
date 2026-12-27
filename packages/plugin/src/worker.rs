@@ -841,6 +841,8 @@ pub struct PaneObservation {
 pub enum TargetKind {
     /// The target belongs to an attached terminal adapter.
     Adapter,
+    /// The adapter identified a live agent that can be seated by window identity.
+    AdapterWithWindowSeating,
     /// The Worker verified an operating-system terminal.
     NativeTerminal,
     /// The Worker verified a provider launch without a terminal.

@@ -1315,6 +1315,7 @@ pub(super) async fn exercise(
                 pane_id: "reused-pane".into(),
                 label: Some("reused desk".into()),
                 window_id: Some(lifetime.into()),
+                window_seatable: true,
                 ..Default::default()
             };
             worker.report_observations(
@@ -2116,6 +2117,7 @@ pub(super) async fn exercise_pending_conversation(
             pane_id: target.0.clone(),
             label: Some(label.into()),
             window_id: Some(host.window_id_at(&target).await.unwrap().unwrap()),
+            window_seatable: pane == "verify-pane",
             ..Default::default()
         });
     }

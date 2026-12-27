@@ -30,6 +30,7 @@ pub struct PaneObservation {
     pub workspace_id: Option<Box<str>>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
+    pub window_seatable: bool,
     // Keep owned evidence out of legacy Member credentials and Delivery.
     pub owned_launch: Option<Box<OwnedLaunch>>,
 }
@@ -708,6 +709,7 @@ mod tests {
             workspace_id: None,
             label: None,
             owned_launch: None,
+            window_seatable: false,
             session: Some(SessionObservation {
                 ended_predecessor: None,
                 window_rebind_verified: false,
@@ -1423,6 +1425,7 @@ mod receipt_time_tests {
             workspace_id: None,
             label: None,
             owned_launch: None,
+            window_seatable: false,
             session: None,
         };
         let report = ObservationReport::Snapshot(vec![pane("a"), pane("b")]);

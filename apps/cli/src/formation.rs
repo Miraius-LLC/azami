@@ -4867,6 +4867,7 @@ mod tests {
         }
         .into();
         view.panes[0].binding_revision = Some("revision".into());
+        view.panes[0].seating_issue = Default::default();
         let definition = azami_formation::FormationDefinition::from_toml(
             "version = 1\nid = 'sample'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reviewer'\n",
         ).unwrap();

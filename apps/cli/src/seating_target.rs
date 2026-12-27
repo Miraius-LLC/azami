@@ -60,10 +60,20 @@ pub(crate) fn target_by_label(
     if matches.next().is_some() {
         return Err(TargetSelectionError::Invalid);
     }
-    if allow_window_only
-        && observation.freshness == ObservationFreshness::Current
-        && let Some(mut target) = observed_target(observation)
+    verified_target(observation, allow_window_only)
+}
+
+fn verified_target(
+    observation: &PickerPaneObservation,
+    allow_window_only: bool,
+) -> Result<PaneTarget, TargetSelectionError> {
+    if observation.freshness == ObservationFreshness::Stale {
+        return Err(TargetSelectionError::Stale);
+    }
+    let mut target = observed_target(observation).ok_or(TargetSelectionError::Invalid)?;
+    if observation.freshness == ObservationFreshness::Current
         && target.session_id.is_none()
+        && !observation.seating_issue.is_set()
         && let Some(window) = observation
             .pane
             .window_id
@@ -74,20 +84,13 @@ pub(crate) fn target_by_label(
             .as_ref()
             .filter(|id| !id.is_empty())
     {
+        if !allow_window_only {
+            return Err(TargetSelectionError::IdentityPending);
+        }
         target.window_id = Some(window.clone());
         target.binding_revision = Some(revision.clone());
         return Ok(target);
     }
-    verified_target(observation)
-}
-
-fn verified_target(
-    observation: &PickerPaneObservation,
-) -> Result<PaneTarget, TargetSelectionError> {
-    if observation.freshness == ObservationFreshness::Stale {
-        return Err(TargetSelectionError::Stale);
-    }
-    let target = observed_target(observation).ok_or(TargetSelectionError::Invalid)?;
     if observation.freshness == ObservationFreshness::Current
         && target.session_id.is_none()
         && observation
@@ -109,7 +112,7 @@ pub(crate) fn unseated_targets(
     view: &ReadPickerViewResponse,
 ) -> impl Iterator<Item = (&PickerPaneObservation, PaneTarget)> {
     view.panes.iter().filter_map(|observation| {
-        let target = verified_target(observation).ok()?;
+        let target = verified_target(observation, true).ok()?;
         let pane = observation.pane.as_option()?;
         let binding = azami_formation::SeatBinding {
             node_id: target.node_id.clone(),
@@ -305,7 +308,7 @@ mod tests {
         };
         assert!(matches!(
             target_by_label(&view, "Editor", false),
-            Err(TargetSelectionError::Invalid)
+            Err(TargetSelectionError::IdentityPending)
         ));
 
         let explicit = target_by_label(&view, "Editor", true).unwrap();
@@ -315,7 +318,7 @@ mod tests {
             Some("binding-revision")
         );
         assert!(explicit.session_id.is_none());
-        assert!(unseated_targets(&view).next().is_none());
+        assert_eq!(unseated_targets(&view).count(), 1);
 
         let mut stale_pending = pending.clone();
         stale_pending.freshness = ObservationFreshness::Stale.into();

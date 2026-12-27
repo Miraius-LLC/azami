@@ -1808,6 +1808,7 @@ struct Pane {
     label: Option<String>,
     title: Option<String>,
     agent_status: Option<String>,
+    agent: Option<String>,
     agent_session: Option<AgentSession>,
 }
 
@@ -1863,6 +1864,16 @@ impl Pane {
         }
         // Path references can contain local paths. Only host-issued IDs cross
         // the provider boundary, with the agent and source as their namespace.
+        use azami_plugin::worker::TargetKind;
+        let agent = self
+            .agent
+            .as_deref()
+            .or_else(|| self.agent_session.as_ref().map(AgentSession::agent));
+        let kind = if agent == Some("codex") {
+            TargetKind::AdapterWithWindowSeating
+        } else {
+            TargetKind::Adapter
+        };
         let session = self.agent_session.and_then(|session| {
             Some(SessionObservation {
                 ended_predecessor: None,
@@ -1873,7 +1884,7 @@ impl Pane {
             })
         });
         Ok(PaneObservation {
-            kind: azami_plugin::worker::TargetKind::Adapter,
+            kind,
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             workspace_id: self.workspace_id,
@@ -2034,6 +2045,27 @@ mod tests {
     use tokio::{io::AsyncWriteExt as _, net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn only_an_identified_window_agent_supports_window_seating() {
+        use azami_plugin::worker::TargetKind;
+
+        for (agent, kind) in [
+            (Some("codex"), TargetKind::AdapterWithWindowSeating),
+            (Some("claude"), TargetKind::Adapter),
+            (None, TargetKind::Adapter),
+        ] {
+            let pane: Pane = serde_json::from_value(json!({
+                "pane_id": "pane",
+                "terminal_id": "window",
+                "agent": agent,
+            }))
+            .unwrap();
+            let observation = pane.into_observation().unwrap();
+            assert_eq!(observation.kind, kind);
+            assert!(observation.session.is_none());
+        }
+    }
 
     #[test]
     fn reads_and_preserves_the_stored_claude_binding() {

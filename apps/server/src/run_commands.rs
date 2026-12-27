@@ -283,7 +283,7 @@ async fn start_run(
                     );
                     Ok((guard, guide, observation))
                 },
-                workers.seating_commit(&plan.targets, None),
+                workers.seating_commit(&plan.targets, None, Some(&identity.node_id)),
             )
             .await
             .map_err(ledger_error)?
@@ -298,6 +298,17 @@ async fn start_run(
             Some(transport.member_worker_credential(&context)?)
         } else {
             None
+        };
+        let seating_node = match &principal {
+            RunPrincipal::Member { binding, .. } => Some(binding.node_id.as_str()),
+            _ => plan.changes.iter().find_map(|change| match change {
+                SeatingChange::Add { role, binding, .. }
+                    if role == &start.definition.coordinator =>
+                {
+                    Some(binding.node_id.as_str())
+                }
+                _ => None,
+            }),
         };
         let mut confirmed = None;
         lifecycle
@@ -326,7 +337,7 @@ async fn start_run(
                     derived_team_credential: credential
                         .as_ref()
                         .map(|(origin, digest)| (*origin, digest)),
-                    confirm_commit: workers.seating_commit(&plan.targets, None),
+                    confirm_commit: workers.seating_commit(&plan.targets, None, seating_node),
                 },
             )
             .await
@@ -492,11 +503,14 @@ fn explicit_team_id(value: String) -> Result<RunId, ConnectError> {
     Ok(RunId(value))
 }
 
-pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPanesResponse {
+pub(crate) fn member_pane_inventory(
+    workers: &WorkerConnections,
+    node: &str,
+) -> ListMemberPanesResponse {
     // Construct a closed projection: never forward session, binding, seating,
     // activity, or unknown fields from the full coordinator picker response.
     let panes = workers
-        .picker_observations()
+        .picker_observations_for_seating(Some(node))
         .into_iter()
         .map(|observation| MemberPane {
             node_id: observation.node_id,
@@ -561,7 +575,7 @@ async fn read_node_picker_view(
         }));
     }
 
-    let mut panes = workers.picker_observations();
+    let mut panes = workers.picker_observations_for_seating(Some(&node));
     panes.retain(|pane| pane.node_id == node && pane.freshness == ObservationFreshness::Current);
     let candidates: Vec<_> = panes
         .iter()
@@ -733,7 +747,7 @@ async fn read_picker_view(
                 ..Default::default()
             }));
         }
-        let mut panes = workers.picker_observations();
+        let mut panes = workers.picker_observations_for_seating(Some(&identity.node_id));
         let observation_unavailable =
             || ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE);
         let current = panes
@@ -899,8 +913,12 @@ async fn read_picker_view(
         }
         None
     };
+    let node = match &principal {
+        RunPrincipal::Member { binding, .. } => Some(binding.node_id.as_str()),
+        _ => None,
+    };
     Ok(Response::new(ReadPickerViewResponse {
-        panes: workers.picker_observations(),
+        panes: workers.picker_observations_for_seating(node),
         seating: seating.into(),
         ..Default::default()
     }))
@@ -1551,7 +1569,7 @@ pub(crate) async fn apply_seating_with_authority(
             new_seating = true;
             seating_window(workers, &plan.targets, &mut confirmed, binding)
         }),
-        confirm_commit: workers.seating_commit(&plan.targets, Some(member_admission)),
+        confirm_commit: workers.seating_commit(&plan.targets, Some(member_admission), None),
     };
     let outcome = if let Some(intent) = &role_add {
         if !addition_matches_plan(&intent.pairs, &plan.changes) {

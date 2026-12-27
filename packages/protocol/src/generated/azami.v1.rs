@@ -11671,6 +11671,10 @@ pub struct ObservedPane {
     ///
     /// Field 6: `target_kind`
     pub target_kind: ::buffa::EnumValue<ObservedTargetKind>,
+    /// The adapter identified an agent that can be seated by window identity.
+    ///
+    /// Field 7: `window_seatable`
+    pub window_seatable: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11683,6 +11687,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("window_id", &self.window_id)
             .field("workspace_id", &self.workspace_id)
             .field("target_kind", &self.target_kind)
+            .field("window_seatable", &self.window_seatable)
             .finish()
     }
 }
@@ -11771,6 +11776,9 @@ impl ::buffa::Message for ObservedPane {
                 size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
             }
         }
+        if self.window_seatable {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11806,6 +11814,9 @@ impl ::buffa::Message for ObservedPane {
             if val != 0 {
                 ::buffa::types::put_int32_field(6u32, val, buf);
             }
+        }
+        if self.window_seatable {
+            ::buffa::types::put_bool_field(7u32, self.window_seatable, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11881,6 +11892,13 @@ impl ::buffa::Message for ObservedPane {
                     ::buffa::types::decode_int32(buf)?,
                 );
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.window_seatable = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11895,6 +11913,7 @@ impl ::buffa::Message for ObservedPane {
         self.window_id = ::core::option::Option::None;
         self.workspace_id = ::core::option::Option::None;
         self.target_kind = ::buffa::EnumValue::from(0);
+        self.window_seatable = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -53712,6 +53731,10 @@ pub mod __buffa {
             ///
             /// Field 6: `target_kind`
             pub target_kind: ::buffa::EnumValue<super::super::ObservedTargetKind>,
+            /// The adapter identified an agent that can be seated by window identity.
+            ///
+            /// Field 7: `window_seatable`
+            pub window_seatable: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -53812,6 +53835,13 @@ pub mod __buffa {
                             ::buffa::types::decode_int32(&mut cur)?,
                         );
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.window_seatable = ::buffa::types::decode_bool(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -53855,6 +53885,7 @@ pub mod __buffa {
                     window_id: self.window_id.map(|s| s.to_string()),
                     workspace_id: self.workspace_id.map(|s| s.to_string()),
                     target_kind: self.target_kind,
+                    window_seatable: self.window_seatable,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53897,6 +53928,9 @@ pub mod __buffa {
                         size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
                     }
                 }
+                if self.window_seatable {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -53933,6 +53967,9 @@ pub mod __buffa {
                     if val != 0 {
                         ::buffa::types::put_int32_field(6u32, val, buf);
                     }
+                }
+                if self.window_seatable {
+                    ::buffa::types::put_bool_field(7u32, self.window_seatable, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -54072,6 +54109,13 @@ pub mod __buffa {
                 &self,
             ) -> ::buffa::EnumValue<super::super::ObservedTargetKind> {
                 self.0.reborrow().target_kind
+            }
+            /// The adapter identified an agent that can be seated by window identity.
+            ///
+            /// Field 7: `window_seatable`
+            #[must_use]
+            pub fn window_seatable(&self) -> bool {
+                self.0.reborrow().window_seatable
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>
