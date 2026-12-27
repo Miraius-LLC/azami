@@ -1,5 +1,12 @@
 #![cfg(unix)]
 
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "macos", target_os = "linux")
+))]
+#[path = "shared_entry_compat/claude_follow.rs"]
+mod claude_follow;
+
 #[cfg(feature = "bundled-herdr")]
 #[path = "support/herdr_registration.rs"]
 mod herdr_registration;
@@ -10821,6 +10828,16 @@ async fn managed_fixture_peer(
     session: &str,
     capture: Option<&Path>,
 ) -> ManagedFixtureChild {
+    managed_fixture_peer_at(fixture, session, capture, &std::env::current_exe().unwrap()).await
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn managed_fixture_peer_at(
+    fixture: &Fixture,
+    session: &str,
+    capture: Option<&Path>,
+    executable: &Path,
+) -> ManagedFixtureChild {
     let config = fixture.directory.path().join("claude");
     // Keep Claude's registration records inside a private sessions directory.
     std::fs::DirBuilder::new()
@@ -10828,7 +10845,7 @@ async fn managed_fixture_peer(
         .mode(0o700)
         .create(config.join("sessions"))
         .unwrap();
-    let mut command = fixture_command(fixture.directory.path(), &std::env::current_exe().unwrap());
+    let mut command = fixture_command(fixture.directory.path(), executable);
     if let Some(capture) = capture {
         command.env("AZAMI_FIXTURE_CAPTURE_NATIVE", capture);
     }
