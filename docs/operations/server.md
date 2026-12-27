@@ -394,23 +394,10 @@ that will request or approve enrollment or connect to the Server.
    [check readiness](#check-readiness) on its host. Use the same HTTPS
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
-2. For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
-3. Enroll in the account that will run the Worker:
-
-   ```sh
-   azami node add https://server.example.com:7420
-   ```
-   Use [local enrollment administration](#local-enrollment-administration)
-   on the Server host.
-
-   ```sh
-   azami server node add --config server.toml
-   ```
-
-   Enter the code and review the origin, the self-reported machine name, and
-   each requested effect. Type `y` only for a registration you started on the
-   intended machine. Any other input leaves the request unapproved.
-4. Start the registered Worker using one foreground or
+2. Follow [approval-code registration](../getting-started.md#register-with-a-live-approval-code)
+   from the account that will run the Worker. That guide covers private CA
+   trust, request approval, and registration recovery.
+3. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    [Open Codex for seating](../getting-started.md#open-codex-for-seating)
    and check the window from that conversation:
@@ -531,7 +518,7 @@ using the [startup guidance](#check-readiness).
 After a host reboot, run the `azami server show` probe for your
 startup path below from inside the running container.
 
-After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
+After readiness succeeds, set `AZAMI_SERVER_URL` in the requesting terminal
 to an HTTPS origin using the certificate's DNS name and the client-facing
 port. Use the same origin for the Worker. When publishing on loopback,
 arrange for the certificate name to reach that bind from the local

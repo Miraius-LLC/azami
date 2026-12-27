@@ -24,8 +24,8 @@ Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
 The CLI reports seating eligibility for observed windows. In JSON, use
 `targets` and `target_id`.
-A verified owned launch can list through its enrolled Worker before it has a
-seat. Its own target is marked `is_self: true` when present in that view.
+A verified unseated window can list through its enrolled Worker. This view
+covers its own Node and marks its target `is_self: true` when present.
 The Member inventory excludes raw sessions, binding revisions, activity, credentials,
 other Teams' seating and Task contents. Eligibility is observation
 readiness, not permission to seat a pane.
@@ -36,14 +36,9 @@ membership changes. Use matching Server, Worker, and CLI builds.
 
 ## Provider usage limits
 
-This is planned after v0.0.2. See the
+Provider quota notices are deferred. See the
 [quota notice decision](../experiments/decisions/worker-message-delivery.md#quota-notices-after-v002)
 for scope and evidence rules.
-
-The planned notice would expose the Member's blocked state through
-`azami team show` or `azami task list`. When a provider supplies a resume time,
-the design retains the original display text and an absolute timestamp when
-resolvable.
 
 <a id="cli-skills-and-mcp"></a>
 
@@ -88,26 +83,18 @@ builds before enrolling. The Codex CLI needs its own login for normal
 conversation use. The [current release workflow](../release.md#release-assets)
 publishes Linux and macOS archives.
 
-1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
-   the CA certificate from the Server administrator and follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
-   Use the HTTPS origin covered by the certificate. A Server with a publicly
-   trusted certificate needs no additional setup.
-2. Unset any inherited `AZAMI_TOKEN` in the requesting terminal. Run
-   `azami node add https://server.example.com:7420` with your Server's
-   verified HTTPS origin. Ask the Server administrator to approve the
-   request from the Server host using the
-   [live approval procedure](../getting-started.md#register-with-a-live-approval-code).
-   Keep the code out of shell history.
-3. Check the managed Worker with `azami node show`. To use a foreground
+1. Open PowerShell in a dedicated Herdr pane and follow
+   [Windows Worker setup](../getting-started.md#start-the-worker-at-sign-in-on-windows).
+2. Check the managed Worker with `azami node show`. To use a foreground
    Worker instead, stop the managed Worker with `azami worker stop` before
    running `azami worker start` in the Herdr session.
-4. [Open Codex for seating](../getting-started.md#open-codex-for-seating).
+3. [Open Codex for seating](../getting-started.md#open-codex-for-seating).
    On Linux or macOS, prepare a coordinator window with the Picker enabled.
    Once the Windows conversation is ready, follow
    [Create a Team from Picker](#create-a-team-from-picker) from that
    coordinator window. Assign the Windows pane to a Member Role and keep
    the Team name shown by Picker.
-5. From the coordinator seat, run `azami team show TEAM_NAME` and find
+4. From the coordinator seat, run `azami team show TEAM_NAME` and find
    the Member ID for the Windows pane's Role. Create a Task for that Member
    and keep the returned `result.task_id`.
 
@@ -117,7 +104,7 @@ publishes Linux and macOS archives.
      --command-id windows-first-task
    ```
 
-6. The Windows pane uses manual Task pickup. In the owned conversation,
+5. The Windows pane uses manual Task pickup. In the owned conversation,
    use `azami task list` and submit the answer to
    `azami task write TASK_ID -k result` on standard input.
    The Windows owned launcher also exposes the scoped `task_list` and

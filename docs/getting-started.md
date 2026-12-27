@@ -23,14 +23,14 @@ If the Server uses a private CA, obtain the public CA certificate from the
 Server administrator through a trusted channel and add it to the operating
 system’s trusted roots for the account that runs Azami. If the Worker runs
 under a different account or on another machine, make the CA trusted there
-too. Then run `azami node add SERVER` with the verified HTTPS origin.
+too.
 
-1. Unset `AZAMI_TOKEN` if set, then run `azami node add https://server.example:8443`
-   in the account that will run the Worker.
+1. Run `azami node add https://server.example:8443` in the account that will run
+   the Worker. Use your Server's verified HTTPS origin.
 2. Ask the Server administrator to run
    `azami server node add --config server.toml` on the Server host.
    Enter the request code and review the origin, the self-reported machine
-   name, and the effects. Type `y` only for a registration you started on
+   name, and the effects. Type `y` or `Y` only for a registration you started on
    the intended machine.
 3. The registration command configures the Worker to start at login. On Linux,
    see [resume a partial registration](worker-service-linux.md#resume-a-partial-registration)
@@ -40,10 +40,11 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
-Run the same registration command to resume an interrupted request or
-to verify a saved Node. If the Server rejects that Node's saved credential,
-type `yes` at the interactive prompt to request a new registration and
-have the Server administrator approve it. To switch Servers, use
+Run the same command to resume an interrupted request. If the Server
+rejects the saved credential, `yes` in the requesting terminal starts a
+new request. Use `azami node add SERVER --replace` to request replacement
+of the credential for the same Node. Both requests need administrator
+approval. To switch Servers, use
 `azami node delete`, update or clear any conflicting Server URL setting,
 and run `azami node add SERVER` for the new origin. Setup shows the
 registration command when needed.
@@ -58,20 +59,11 @@ to publish it.
 
 ## Start the Worker at sign-in on Windows
 
-Open a terminal in the Windows account that will run the Worker. Use the
-matching Azami build and enroll that account with the Server. If the Server
-uses a private CA, follow [the system trust step](#register-with-a-live-approval-code) first.
-
-```powershell
-azami node add https://server.example:8443
-azami node show
-```
-
-The Server administrator approves the enrollment request as described above. If a
-foreground `azami worker start` is running, stop it with Ctrl+C before
-installing the login task. Install uses the current account and starts the
-Worker at each interactive sign-in. Keep the installed executable at its
-recorded path. The default working directory is your Windows user profile.
+[Register with the Server](#register-with-a-live-approval-code) from the Windows
+account that will run the Worker. Stop any foreground Worker with Ctrl+C
+before installing the login task. The task starts the Worker at each
+interactive sign-in. Keep the executable at its recorded path.
+The default working directory is your Windows user profile.
 On Windows 11 24H2 and later, the Worker starts at sign-in without opening
 a terminal window. Its diagnostics are written to the Worker log shown by
 `azami node show`.
@@ -87,14 +79,11 @@ a Member.
 
 ```powershell
 azami worker restart
-azami node delete
 ```
 
 Restart stops the running Worker and starts it again. `azami worker stop`
 stops it while retaining login startup and enrollment. `azami node delete`
-removes login startup and the saved local Node credential. To change the
-Server, delete the local registration and run `azami node add SERVER` for
-the new origin.
+removes login startup and the saved local Node credential.
 
 ## Try a local SQLite server
 
@@ -161,7 +150,7 @@ in every trial terminal, including the approval and Worker terminals. Keep any p
 
 ```sh
 cd -P /path/to/azami-preview
-unset AZAMI_TOKEN HERDR_SOCKET_PATH SSL_CERT_DIR
+unset HERDR_SOCKET_PATH SSL_CERT_DIR
 export SSL_CERT_FILE="$PWD/ca.pem"
 export XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data"
 export AZAMI_SERVER_URL="$(cat origin)"
@@ -175,8 +164,8 @@ azami server show --config server.toml &&
 ```
 
 From a second terminal in the same directory, run
-`azami server node add --config server.toml`. Enter the request code,
-review the machine name and effects, and type `y` to approve. After registration, run `azami setup` in the requesting terminal.
+`azami server node add --config server.toml` and follow the
+[approval steps](#register-with-a-live-approval-code).
 
 If setup rejects skills because `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory, unset that override to use the default location and rerun `azami setup`.
 

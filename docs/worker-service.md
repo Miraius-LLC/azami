@@ -1,10 +1,8 @@
 # Start a Worker at macOS login
 
-For first-time setup with an existing HTTPS Server, run `herdr` in its own
-terminal and leave it open. Follow [approval-code registration](getting-started.md#register-with-a-live-approval-code)
-and select the Worker service in `azami setup`. If the Worker is already
-running in the foreground, use [Install and inspect](#install-and-inspect)
-to stop it and move to the service.
+Follow [approval-code registration](getting-started.md#register-with-a-live-approval-code)
+to configure the Worker at login. If a foreground Worker is already
+running, follow [Install and inspect](#install-and-inspect).
 
 This guide covers manual installation and maintenance of the LaunchAgent
 for your macOS user. For Linux, see the [systemd Worker guide](worker-service-linux.md).
@@ -15,10 +13,9 @@ Finish unresolved writes with the original CLI before replacing it.
 
 ## Install and inspect
 
-Before stopping your foreground Worker, record the exact socket from the
-command or environment used to start it. Finish current work and stop the
-foreground Worker with Ctrl+C. Keep the same HOME and XDG runtime context.
-If Herdr integration is enabled, put the recorded absolute path in the
+Finish current work before stopping a foreground Worker with Ctrl+C.
+Keep the same HOME and XDG runtime context. If Herdr integration is enabled,
+record its socket before stopping the Worker and put the absolute path in the
 [trusted user configuration](configuration.md#user-settings):
 
 ```toml

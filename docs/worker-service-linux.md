@@ -32,12 +32,12 @@ result with `azami node show`.
 
 ## Move a foreground Worker to the service
 
-Enroll the Worker and start Herdr as described in [getting started](getting-started.md).
-Before Ctrl+C, record the exact socket from the foreground invocation,
-including any invocation-only `AZAMI_WORKER_PROVIDER_SOCKET` value. Finish
-current work and stop that Worker yourself. In the same logged-in user's
-HOME, configuration and XDG runtime context, set the recorded socket in the
-[approved adapter settings](worker-service.md#install-and-inspect), then run:
+Finish current work before stopping the foreground Worker with Ctrl+C.
+If you use a terminal adapter, first record its socket, including any
+invocation-only `AZAMI_WORKER_PROVIDER_SOCKET` value, and configure it in
+the [approved adapter settings](worker-service.md#install-and-inspect).
+From the same logged-in user's HOME, configuration and XDG runtime context,
+run:
 
 ```sh
 azami node add SERVER

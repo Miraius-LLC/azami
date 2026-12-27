@@ -199,9 +199,8 @@ If you installed Azami through Linuxbrew and are switching to mise, use the
 [mise instructions](../getting-started.md#use-mise-on-linux) to install the same
 Azami version as the staged server. In a new shell, check that
 `command -v azami` points to the mise installation and `azami --version` matches
-the staged build. Start Herdr from that shell, then follow
-[step 5](#5-start-the-server-then-clients) for setup, hooks, and the Worker
-service switch.
+the staged build. Follow [step 5](#5-start-the-server-then-clients) for setup
+and the Worker service switch. If you use Herdr, start it from that shell.
 
 Update Formation files from `[assignment_defaults]` to `[task_defaults]`
 and keep their `version = 1`. Keep original files with the old deployment.
@@ -274,7 +273,7 @@ definitions. Use the new Team IDs and seats before resuming agents.
 Set an explicit `server_url` for the intended origin in the shared
 configuration read by each Worker and CLI. Check both the user and system
 configuration. Remove or update any `AZAMI_SERVER_URL` override in the
-Worker launch context, management service or wrapper, Operator terminal,
+Worker launch context, management service or wrapper, requesting terminal,
 and agent panes. The environment overrides shared files. An explicit
 setting takes precedence over the saved Worker origin, even after a
 successful `azami node add SERVER`.

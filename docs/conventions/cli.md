@@ -451,16 +451,10 @@ store and restart the Worker to use the existing credential and Node ID.
 
 ### Worker registration and recovery
 
-Run `azami node add SERVER` from an interactive terminal. Ask the
-Server administrator to approve the request with `azami server node add`. To keep the current
-Node while repairing its saved origin, run `azami node add SERVER`
-with the original registration origin. To rotate an active Worker
-credential at the same origin, use `azami node add SERVER --replace`.
-If the Server explicitly rejects a saved credential, confirm the interactive
-prompt to request a new registration. The saved credential stays in place
-until enrollment succeeds. An interrupted approval-code registration
-resumes with its original command. Keep its local pending state when the
-completion result is unknown.
+Follow [approval-code registration and recovery](../getting-started.md#register-with-a-live-approval-code).
+To repair a saved origin, run `azami node add SERVER` with the original
+registration origin. The saved credential stays in place until enrollment
+succeeds. Keep local pending state when the completion result is unknown.
 
 A Server administrator revokes a Node locally with
 `azami server node delete NODE --config server.toml`.
@@ -575,8 +569,8 @@ can return multiple explicitly scoped results; `member show` with no selectors
 returns all verified own seats, including an empty list. The Node’s
 registration also supports scoped reads and initial Team creation.
 
-Task create requires an explicit recipient and accepts a Member ID or a Role
-ID. Member show also accepts a Role when that seat is visible to the caller.
+Task create accepts a Member ID or Role ID and can infer the recipient when
+exactly one other Member is seated. Member show also accepts a visible Role.
 An exact Member ID takes precedence in both commands. Task write/read may infer exactly
 one open Task held by the actor; write requires `--kind progress` or `result`.
 Task wait without IDs watches all readable open Tasks from the current coordinator seat.
@@ -588,10 +582,10 @@ For a manual repeat, keep the original Team, authority and Command ID from
 The primary target may be positional where the table permits it; matching
 positional/flag inputs agree, conflicting ones fail before mutation.
 
-`team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
-`--node` filters by immutable Node ID. Team list is limited to active Teams
-of the same Operator owner and is denied to ordinary Members. Pane list uses
-`targets` with an opaque `target_id` for each eligible target. Member list is
+`team list` and `pane list` reject `--team`. The `--node` filter uses an
+immutable Node ID. Team list shows authorized active Teams. Pane list spans
+Nodes from a verified seat. Before seating, the view is limited to the
+caller's Node. Its `targets` carry opaque `target_id` values. Member list is
 same-Team only. `member show coordinator` reads the current seat.
 From a seated pane, `member list TEAM` lists each Message recipient's
 Member ID, Role ID, and current window label when available. The JSON retains
@@ -677,9 +671,6 @@ coordinator to relay the Message. The cross-Team refusal is
 based on your source seat and appears regardless of the target's existence
 or state. Unavailable destinations otherwise use
 `message_destination_unavailable`.
-Upgrade the CLI for the relay guidance and exit 5. An older CLI paired with
-the updated Server stops at Prepare with `client_server_error_unknown`
-and exit 14.
 
 Use `azami message read` for the latest
 received Message, `azami message read --history` for the paged inbox,
@@ -700,7 +691,7 @@ Role ID. A vacant or ambiguous Role cannot receive a Message. Use the
 recipient list to find the intended Member ID. Use
 `azami message write member id=MEMBER_ID` for an exact Member ID.
 Reply commands use this form so a reply fails if its original sender no
-longer has a seat on the Team. This form requires an updated Server.
+longer has a seat on the Team.
 
 Use `azami message list` to see the latest 20 recipients of Messages
 sent from your current Member seat. A historical announcement has one row per
