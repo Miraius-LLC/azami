@@ -147,6 +147,9 @@ async fn peer_request(
 fn configure_child_process(command: &mut Command) {
     // Codex starts tools and hooks in their own process groups.
     command.process_group(0);
+    if let Some(thread) = env::var_os("AZAMI_E2E_THREAD") {
+        command.env("CODEX_THREAD_ID", thread);
+    }
 }
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
