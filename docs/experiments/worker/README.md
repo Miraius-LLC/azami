@@ -47,6 +47,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | CPU | Measure idle managed Worker process enumeration | On hold | Thirteen idle panes triggered 260 full PID enumerations in 45 seconds, using about 59% of parent and child CPU combined. Zero panes triggered none. | [Record](../worker/idle-managed-worker-process-enumeration.md) |
 | 2026-12-21 | Latency | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
 | 2026-12-21 | Latency | Measure Worker delivery, seating, and return paths | On hold | Quiet Herdr reconciliation and the Message notice scan account for the longest observed waits. | [Record](../worker/end-to-end-wait-survey.md) |
 | 2026-12-21 | Memory | Dedicated App Server comparison | On hold | Dedicated listeners isolated failures and preserved same-turn steer, at a cost of 402.836–422.444 MiB in the 28-window fixture. | [Record](../worker/historical-native-window-delivery.md#dedicated-app-server-comparison) |
@@ -84,6 +85,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Measure idle managed Worker process enumeration** — Prototype parent-owned coalescing only if fresh proof and open, close, and replacement timing are preserved. ([Record](../worker/idle-managed-worker-process-enumeration.md))
 - **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Measure Worker delivery, seating, and return paths** — Repeat the same SQLite fixture with five or more samples per condition after changing the owning wait. ([Record](../worker/end-to-end-wait-survey.md))
 - **Dedicated App Server comparison** — Repeat the 28-window memory and same-turn delivery controls with protected per-window endpoint discovery and tested abnormal launcher exit. ([Record](../worker/historical-native-window-delivery.md#dedicated-app-server-comparison))
