@@ -3072,6 +3072,129 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
+    use azami_protocol::azami::v1::{
+        HandshakeRejection, HandshakeResponse, PeerCompatibility, handshake_rejection,
+        handshake_response::Outcome,
+    };
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+
+    for (case, worker, range, accepted, en, ja) in [
+        ("cli", false, (2, 2), false, "CLI is older", "CLI の"),
+        (
+            "worker",
+            true,
+            (2, 2),
+            false,
+            "Worker is older",
+            "Worker の",
+        ),
+        (
+            "missing",
+            false,
+            (1, 1),
+            true,
+            azami_protocol::MEMBER_CREDENTIAL_CAPABILITY,
+            azami_protocol::MEMBER_CREDENTIAL_CAPABILITY,
+        ),
+        (
+            "unknown",
+            false,
+            (0, 1),
+            false,
+            "Cannot tell",
+            "特定できません",
+        ),
+    ] {
+        for (language, expected) in [("en", en), ("ja", ja)] {
+            let fixture = ServerConfigFixture::new(&format!("handshake-{case}-{language}"));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            fixture.write(
+                "xdg/azami/config.toml",
+                &format!("version = 1\nserver_url = '{origin}'\n"),
+            );
+            fixture.write("xdg/azami/worker-origin", &format!("{origin}\n"));
+            let target =
+                azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                    .unwrap();
+            azami_config::CredentialStore::new(
+                Some(fixture.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            )
+            .save_enrollment(&target, Ok("fixture-worker".into()))
+            .unwrap();
+            let runtime = tempfile::tempdir_in("/tmp").unwrap();
+            let mut command = fixture.azami();
+            command
+                .env("XDG_RUNTIME_DIR", runtime.path())
+                .args(["--lang", language]);
+            if worker {
+                command.args(["worker", "start"]);
+            } else {
+                command.args(["node", "add", &origin]);
+            }
+            let mut child =
+                tokio::task::spawn_blocking(move || command.stdin(Stdio::null()).output().unwrap());
+            let reply = connectrpc::codec::encode_proto(&HandshakeResponse {
+                peer: PeerCompatibility {
+                    minimum_supported_version: range.0,
+                    version: range.1,
+                    ..Default::default()
+                }
+                .into(),
+                outcome: Some(if accepted {
+                    Outcome::NegotiatedVersion(1)
+                } else {
+                    Outcome::Rejection(Box::new(HandshakeRejection {
+                        code: handshake_rejection::Code::IncompatibleVersion.into(),
+                        ..Default::default()
+                    }))
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+            let exchange = timeout(std::time::Duration::from_secs(5), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(&mut socket).lines();
+                assert_eq!(
+                    request.next_line().await.unwrap().unwrap(),
+                    "POST /azami.v1.HandshakeService/Handshake HTTP/1.1"
+                );
+                while !request.next_line().await.unwrap().unwrap().is_empty() {}
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.len()
+                );
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                socket.write_all(&reply).await.unwrap();
+            });
+            tokio::select! {
+                biased;
+                result = exchange => result.expect("the process should reach the handshake"),
+                output = &mut child => panic!("process exited before the handshake: {:?}", output.unwrap()),
+            }
+            let output = child.await.unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(13), "{case}: {stderr}");
+            assert!(
+                stderr.contains("client_protocol_incompatible"),
+                "{case}: {stderr}"
+            );
+            assert!(stderr.contains("retry_safe: false"), "{case}: {stderr}");
+            assert!(stderr.contains(expected), "{case} {language}: {stderr}");
+            assert!(stderr.contains("next: azami --version"), "{case}: {stderr}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn member_status_sends_the_resolved_unary_budget_on_the_rpc() {
     use std::{num::NonZeroU64, time::Duration};
