@@ -658,6 +658,7 @@ pub fn private_group_dir(fd: impl std::os::fd::AsFd, uid: u32) -> Option<()> {
         && group_write
         && unix::fgetxattr_query(fd, "system.posix_acl_access") == Err(Errno::NODATA))
     .then_some(())?;
+    // Administrators must keep local GIDs unique across account sources.
     let passwd = fs::read_to_string("/etc/passwd").ok()?;
     let group = fs::read_to_string("/etc/group").ok()?;
     let mut users = passwd.lines().filter_map(|line| {
