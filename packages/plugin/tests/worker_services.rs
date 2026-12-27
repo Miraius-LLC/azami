@@ -155,3 +155,47 @@ fn worker_can_use_a_provider_through_the_public_contract() {
     ));
     assert!(matches!(result, SubmissionOutcome::ConfirmedHandoff(_)));
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
+    use azami_plugin::{
+        unix_process::{process_stamp, worker_effective_uid},
+        worker::{EndedWindow, WindowFollow, follow_window},
+    };
+
+    let pid = std::process::id();
+    let uid = worker_effective_uid().unwrap();
+    let (generation, _) = process_stamp(pid, uid).unwrap();
+    let live = (pid, generation);
+    let ended = (pid, NonZeroU64::new(generation.get() - 1).unwrap());
+    let window = |id: &str| EndedWindow {
+        pane_id: id.into(),
+        session_id: "conversation".into(),
+        window_id: id.into(),
+    };
+
+    let mut running = std::collections::HashMap::new();
+    let mut closed = std::collections::HashMap::new();
+    let advance = |history: &mut std::collections::HashMap<&'static str, WindowFollow>,
+                   process,
+                   pane: &str,
+                   matching| {
+        follow_window(
+            history,
+            "conversation",
+            process,
+            || window(pane),
+            matching,
+            uid,
+        )
+    };
+    advance(&mut running, live, "old", true);
+    assert_eq!(advance(&mut running, ended, "new", true), None);
+    advance(&mut closed, ended, "old", true);
+    assert_eq!(advance(&mut closed, live, "new", false), None);
+    assert_eq!(
+        advance(&mut closed, live, "new", true),
+        Some(Box::new(window("old")))
+    );
+}

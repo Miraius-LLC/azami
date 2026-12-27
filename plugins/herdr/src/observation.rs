@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, MetadataExt},
@@ -21,11 +21,13 @@ use crate::worker::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::ProcessConversation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::unix_process::{process_info, process_stamp, worker_effective_uid};
+use azami_plugin::unix_process::{
+    ManagedForeground, process_info, process_stamp, worker_effective_uid,
+};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory, TerminalPane,
-    TerminalPeer, TerminalProcess,
+    EndedWindow, NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory,
+    TerminalPane, TerminalPeer, TerminalProcess, WindowFollow, follow_window,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -380,6 +382,8 @@ async fn verify_window_rebinds(
     dedicated_codex: &mut DedicatedSessions,
 ) -> BTreeSet<String> {
     let mut continuity_only = claude.continuity_only();
+    dedicated_codex.foregrounds.clear();
+    dedicated_codex.resume_intents.clear();
     let sessions = &mut dedicated_codex.sessions;
     sessions.retain(|id, _| current.contains_key(id));
     dedicated_codex.waits.retain(|id, (window, _, _)| {
@@ -387,7 +391,7 @@ async fn verify_window_rebinds(
     });
     // Explicit selections are already fenced by a lifecycle subscription.
     let single_selection = !read.recheck && current.len() == 1;
-    for (id, pane) in current {
+    for (id, pane) in current.iter_mut() {
         let limit = if single_selection {
             deadline
         } else {
@@ -418,6 +422,49 @@ async fn verify_window_rebinds(
                 claude.evidence.remove(id);
                 continuity_only.remove(id);
             }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let duplicates: BTreeSet<_> = current
+        .iter()
+        .filter_map(|(id, pane)| {
+            pane.session
+                .as_ref()
+                .map(|session| &session.id)
+                .or_else(|| dedicated_codex.resume_intents.get(id))
+        })
+        .map(|session| &session.0)
+        .filter(|id| !seen.insert((*id).clone()))
+        .cloned()
+        .collect();
+    if let Some(uid) = worker_effective_uid() {
+        for (target, foreground) in dedicated_codex.foregrounds.drain() {
+            let Some(pane) = current.get_mut(&target) else {
+                continue;
+            };
+            let (Some(session), Some(window)) = (&mut pane.session, &pane.window_id) else {
+                continue;
+            };
+            if duplicates.contains(&session.id.0) {
+                continue;
+            }
+            let resume = foreground
+                .resume
+                .as_deref()
+                .map(|id| session_binding("herdr:codex", "codex", id));
+            session.ended_predecessor = follow_window(
+                &mut dedicated_codex.history,
+                session.id.0.clone(),
+                foreground.process,
+                || EndedWindow {
+                    pane_id: target,
+                    session_id: session.id.0.clone(),
+                    window_id: window.clone(),
+                },
+                resume.as_ref() == Some(&session.id),
+                uid,
+            );
+            session.window_rebind_verified |= session.ended_predecessor.is_some();
         }
     }
     continuity_only
@@ -457,6 +504,9 @@ struct DedicatedCodexSession {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct DedicatedSessions {
+    foregrounds: HashMap<String, ManagedForeground>,
+    resume_intents: HashMap<String, SessionId>,
+    history: HashMap<String, WindowFollow>,
     sessions: BTreeMap<String, DedicatedCodexSession>,
     waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
 }
@@ -550,22 +600,34 @@ async fn qualify_observed_dedicated_codex(
         return false;
     }
 
-    let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
+    let discover = || async {
+        Ok::<_, NativeRouteRejection>(
+            dedicated_codex_socket(read.socket, &pane.target, window)
+                .await?
+                .map(|(socket, foreground)| (socket, Some(foreground))),
+        )
+    };
     #[cfg(test)]
     let discover = || async {
         if let Ok(endpoint) =
             DEDICATED_TEST_DISCOVERY.try_with(|replies| replies.borrow_mut().pop_front().unwrap())
         {
-            return Ok(endpoint);
+            return Ok(endpoint.map(|socket| (socket, None)));
         }
         discover().await
     };
     let mut readiness = None;
     let mut watched_process = None;
     let mut answer = None;
+    let mut qualified = None;
+    let mut intended = None;
     let result = if Instant::now() < deadline {
         tokio::time::timeout_at(deadline, async {
-            let endpoint = discover().await.unwrap_or_default().ok_or(Unavailable)?;
+            let (endpoint, foreground) = discover().await.unwrap_or_default().ok_or(Unavailable)?;
+            intended = foreground
+                .as_ref()
+                .and_then(|f| f.resume.as_deref())
+                .map(|id| session_binding("herdr:codex", "codex", id));
             let process = (endpoint.process_id, endpoint.process_generation);
             let watch = observations
                 .as_mut()
@@ -577,9 +639,10 @@ async fn qualify_observed_dedicated_codex(
             let identity = answer.insert((process, session_binding("herdr:codex", "codex", &id)));
             read.require_current(&pane.target, window).await?;
             let current = discover().await.unwrap_or_default().ok_or(Unavailable)?;
-            if current != endpoint {
+            if current != (endpoint, foreground.clone()) {
                 return Err(Changed);
             }
+            qualified = foreground;
             Ok(Some(identity.clone()))
         })
         .await
@@ -598,6 +661,16 @@ async fn qualify_observed_dedicated_codex(
 
     let reported = pane.session.take();
     let id = if let Some((sessions, continuity_only)) = observations {
+        if let Some(intent) = intended {
+            sessions
+                .resume_intents
+                .insert(pane.target.0.clone(), intent);
+        }
+        if let Some(foreground) = qualified {
+            sessions
+                .foregrounds
+                .insert(pane.target.0.clone(), foreground);
+        }
         sessions.observe_probe(
             &pane.target.0,
             window,

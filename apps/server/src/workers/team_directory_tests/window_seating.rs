@@ -660,7 +660,19 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 .as_option_mut()
                 .unwrap()
                 .ended_predecessor = Some(ended).into();
-            check(5, resumed, &["plain", "native-codex"]).await;
+            check(5, resumed.clone(), &["plain", "native-codex"]).await;
+            resumed[2]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ContinuationBinding {
+                pane_id: cases[2].0.into(),
+                session_id: cases[2].1.into(),
+                window_id: format!("window-{}", cases[2].0),
+                ..Default::default()
+            })
+            .into();
+            check(6, resumed, &["plain", "native-codex", "codex"]).await;
         })
         .await;
     database.close().unwrap();

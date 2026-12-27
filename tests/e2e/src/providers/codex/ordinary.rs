@@ -374,6 +374,15 @@ pub(crate) async fn prepare_host_with_profile(
         install_hooks(world, &project, &profile, &policy, &command, Some(setup)).await?;
     } else {
         codex::configure_launch(&mut command, &profile, &project);
+        if !direct {
+            // The dedicated App Server reads the profile before the TUI applies its overrides.
+            let path = profile.join("config.toml");
+            let config = fs::read_to_string(&path)?;
+            let endpoint = config.lines().find(|line| line.starts_with("base_url = "))
+                .ok_or_else(|| io::Error::other("the shared Codex fixture has no model endpoint"))?;
+            let new_endpoint = format!(r#"base_url = "http://{}/v1""#, model.address);
+            fs::write(path, config.replacen(endpoint, &new_endpoint, 1))?;
+        }
     }
     if cold_delivery {
         command.args(["--profile", "fixture"]);

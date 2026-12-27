@@ -207,7 +207,9 @@ async fn real_cross_window(
             .await_target_labels(&["resumed"])
             .await?;
         let visible = host
-            .output(&["pane", "read", &new_pane, "--source", "visible"])
+            .output(&[
+                "pane", "read", &new_pane, "--source", "recent", "--lines", "200",
+            ])
             .await?;
         if !visible.status.success() || !String::from_utf8_lossy(&visible.stdout).contains(marker) {
             return Err(
@@ -229,6 +231,15 @@ async fn real_cross_window(
             return Err(error);
         }
         println!("Original Message {message} reached the resumed Codex");
+        await_task_delivery(
+            &mut windows.lead.member,
+            &resumed,
+            &team.id,
+            task,
+            task_body,
+        )
+        .await?;
+        resumed.await_turn_after(task_body).await?;
         let authority = resumed
             .invoke(&["member", "show", "--team", &team.id], None)
             .await?;
@@ -251,14 +262,6 @@ async fn real_cross_window(
             .await?;
         println!("Old window refused a Report for {task}: {refused}");
 
-        await_task_delivery(
-            &mut windows.lead.member,
-            &resumed,
-            &team.id,
-            task,
-            task_body,
-        )
-        .await?;
         resumed
             .invoke(
                 &["task", "write", task, "-k", "progress"],

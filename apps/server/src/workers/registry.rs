@@ -1920,8 +1920,9 @@ impl WorkerConnections {
                     .is_some_and(|(old, current)| old.conversation == current.conversation)
             };
             (session.window_rebind_verified
-                && pane.observation.target_kind
+                && (pane.observation.target_kind
                     == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+                    || ended.session_id == destination.session_id)
                 && ended.pane_id != destination.pane_id
                 && pane
                     .observation
