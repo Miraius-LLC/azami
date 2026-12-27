@@ -1368,7 +1368,9 @@ impl WorkerService for WorkerTransport {
                     .await;
                     if let Some(session) = &window.session
                         && previous.is_none_or(|prior| {
-                            prior.session != window.session || prior.window_id != window.window_id
+                            prior.session != window.session
+                                || prior.window_id != window.window_id
+                                || prior.follow != window.follow
                         })
                     {
                         self.rebind_observed_window(

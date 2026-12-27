@@ -48,6 +48,7 @@ impl WorkerHost for Host {
                     workspace_id: None,
                     label: None,
                     session: Some(SessionObservation {
+                        ended_predecessor: None,
                         window_rebind_verified: false,
                         id: SessionId(format!("session-{number}")),
                         agent_label: None,

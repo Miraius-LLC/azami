@@ -13,6 +13,7 @@ use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
+    pub ended_predecessor: Option<(String, String)>,
     pub window_rebind_verified: bool,
     pub session_id: String,
     pub agent_runtime_id: Option<String>,
@@ -672,6 +673,15 @@ impl ObservationProjection {
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.window_id == pane.window_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
+                && previous
+                    .observation
+                    .session
+                    .as_ref()
+                    .map(|seen| (seen.window_rebind_verified, &seen.ended_predecessor))
+                    == pane
+                        .session
+                        .as_ref()
+                        .map(|seen| (seen.window_rebind_verified, &seen.ended_predecessor))
                 && previous.observation.owned_launch == pane.owned_launch
         });
         let revision = matching_binding.map_or_else(
@@ -708,6 +718,7 @@ mod tests {
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
+                ended_predecessor: None,
                 window_rebind_verified: false,
                 continuity_only: false,
                 foreground_launch: None,

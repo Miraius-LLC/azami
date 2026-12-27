@@ -57,6 +57,7 @@ impl WorkerHost for OwnedHost {
                         target: TargetId("lead-pane".into()),
                         label: None,
                         session: Some(SessionObservation {
+                            ended_predecessor: None,
                             window_rebind_verified: false,
                             id: SessionId("lead-session".into()),
                             agent_label: Some("claude-code".into()),
@@ -441,6 +442,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         target: TargetId(id.into()),
         label: None,
         session: Some(SessionObservation {
+            ended_predecessor: None,
             window_rebind_verified: false,
             id: SessionId(session.into()),
             agent_label: None,

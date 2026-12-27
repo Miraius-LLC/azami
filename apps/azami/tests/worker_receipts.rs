@@ -303,6 +303,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         window_id: Some(format!("{role}-window")),
         label: None,
         session: Some(SessionObservation {
+            ended_predecessor: None,
             window_rebind_verified: false,
             id: SessionId(format!("{role}-session")),
             agent_label: Some("codex".into()),
@@ -2467,6 +2468,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                         window_id: None,
                         workspace_id: None,
                         session: Some(azami_plugin::SessionObservation {
+                            ended_predecessor: None,
                             window_rebind_verified: false,
                             id: azami_plugin::SessionId(SESSION.into()),
                             agent_label: Some("claude-code".into()),

@@ -127,6 +127,7 @@ pub struct ObservedWindowRebind {
 }
 
 pub enum ObservedRebindSource<'a> {
+    Ended(&'a SeatBinding),
     Native {
         verified: bool,
         current_windows: Option<&'a HashSet<String>>,
@@ -153,12 +154,11 @@ impl Storage {
         (origin, credential): (&str, &[u8; 32]),
         confirm: impl FnOnce(bool) -> F + Send,
     ) -> Result<ObservedWindowRebind, LedgerError> {
-        let mut read = self.begin_ledger_read().await?;
         let current_windows = match source {
             ObservedRebindSource::Native {
                 current_windows, ..
             } => current_windows,
-            ObservedRebindSource::Owned { .. } => None,
+            ObservedRebindSource::Owned { .. } | ObservedRebindSource::Ended(_) => None,
         };
         let replacement_window = current_windows.and(window);
         let restores_window = |seat: &enrolled_seats::CurrentSeat| {
@@ -168,31 +168,38 @@ impl Storage {
                 })
             })
         };
-        let seats = enrolled_seats::seats_before_window_change(
-            &mut read.0,
-            destination,
-            replacement_window,
-        )
-        .await;
-        if !read
-            .finish(seats)
-            .await?
-            .iter()
-            .any(|seat| seat.session_id != destination.session_id || restores_window(seat))
-        {
-            return Ok(ObservedWindowRebind::default());
+        if !matches!(source, ObservedRebindSource::Ended(_)) {
+            let mut read = self.begin_ledger_read().await?;
+            let seats = enrolled_seats::seats_before_window_change(
+                &mut read.0,
+                destination,
+                replacement_window,
+            )
+            .await;
+            if !read
+                .finish(seats)
+                .await?
+                .iter()
+                .any(|seat| seat.session_id != destination.session_id || restores_window(seat))
+            {
+                return Ok(ObservedWindowRebind::default());
+            }
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let mut guard = None;
         let result = async {
             crate::workers::require_worker(&mut tx, &destination.node_id, origin, credential)
                 .await?;
-            let seats = enrolled_seats::seats_before_window_change(
-                &mut tx.0,
-                destination,
-                replacement_window,
-            )
-            .await?;
+            let seats = if let ObservedRebindSource::Ended(old) = source {
+                enrolled_seats::current_seats_at(&mut tx.0, old).await?
+            } else {
+                enrolled_seats::seats_before_window_change(
+                    &mut tx.0,
+                    destination,
+                    replacement_window,
+                )
+                .await?
+            };
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
             let mut restored_window = false;
@@ -222,6 +229,7 @@ impl Storage {
                     continue;
                 }
                 let (matches_launch, delivery) = match source {
+                    ObservedRebindSource::Ended(_) => (true, RebindDelivery::Native),
                     ObservedRebindSource::Native { verified, .. } => (
                         verified && same_window_agent(&seat.session_id, &destination.session_id),
                         RebindDelivery::Native,
@@ -250,7 +258,8 @@ impl Storage {
                 }
                 if !matches_launch
                     || window.is_none()
-                    || window != seat.window_id.as_deref()
+                    || (!matches!(source, ObservedRebindSource::Ended(_))
+                        && window != seat.window_id.as_deref())
                     || !run.rebind_target_is_vacant(&member, destination)
                 {
                     for task in &run.delivery_recovery_summaries() {

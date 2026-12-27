@@ -19,6 +19,16 @@ coordinator authority. The
 [separate coordinator recovery change](../recover-coordinator-seat/design.md)
 defines a narrow owning-Operator intent for a stale coordinator.
 
+## Follow an ended ordinary-terminal conversation
+
+The Worker keeps the last uniquely verified native Claude binding for each
+conversation in memory. A different verified binding can report that
+predecessor only after confirming the old process generation has ended.
+The Server matches the predecessor's Node, pane and binding to a current
+placement and confirms that the destination still carries the same evidence
+before committing through the normal rebind writer. The history survives
+recreating an observation subscription within the same Worker process.
+
 ## Confirm a specific old and new placement
 
 Use `azami member rebind MEMBER TARGET [--team TEAM]`. The coordinator's
