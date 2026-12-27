@@ -14479,11 +14479,13 @@ async fn measure_codex_queue_capability() {
     }
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 async fn sqlite_seating_window_guidance_recovers_the_conflict() {
     check_seating_window_guidance(None).await;
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_seating_window_guidance_recovers_the_conflict() {
@@ -14491,6 +14493,7 @@ async fn postgres_seating_window_guidance_recovers_the_conflict() {
     check_seating_window_guidance(Some(database.url())).await;
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn check_seating_window_guidance(database: Option<&str>) {
     use azami_formation::{MemberId, Run, RunId, TaskId};
 

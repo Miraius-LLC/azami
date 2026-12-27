@@ -7693,7 +7693,7 @@ mod worker_connection {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "bundled-herdr"))]
     #[test]
     fn coordinator_recovers_the_original_team_close_after_losing_the_reply() {
         run_member_report_fixture(async || {
