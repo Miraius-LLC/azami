@@ -19,7 +19,6 @@ This comes before every release item.
 ## Respond at once
 
 - [ ] Keep everyday commands responsive. Close when the warm median and p95 of the [baseline commands](docs/experiments/cli/startup/command-latency-baseline.md) that do not wait for a Delivery or Result are below 0.5 seconds in representative successful runs, and entries with p95 at or above 0.1 seconds have a measured cause and a decision.
-- [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when each recovery scan returns rows proportional to the placements needing recovery.
 
 ## Keep contracts checked
 
