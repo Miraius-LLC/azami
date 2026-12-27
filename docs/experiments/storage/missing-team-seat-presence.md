@@ -57,7 +57,8 @@ baseline for this lookup.
   attempts produced no timing samples and are retained privately. The
   successful timed run passed both cases with no sample exclusions.
 - The [timing fixture patch](fixtures/missing-team-seat-presence/paired-seat-presence.patch)
-  applies to this change's test file. Run
+  applies at `90d3bec23bcf83ced51e0e1ed3220c05c8e74b65`, before the
+  replay comparator was removed from the active tests. Run
   `cargo test --locked --jobs 2 -p azami-storage --features test-fixtures --lib seat_presence_latency_trial -- --ignored --test-threads=1 --nocapture`
   with the disposable PostgreSQL test service configured. The patch is
   used only for the experiment. The disposable cluster and files were
