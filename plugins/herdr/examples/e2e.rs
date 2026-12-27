@@ -74,6 +74,7 @@ const PICKER_CREATE: &str = "picker/create";
 const PICKER_LIST: &str = "picker/list";
 const PICKER_SEATS: &str = "picker/seats";
 const SERVER_RESTART: &str = "server/restart";
+const SERVER_AUTO_RESUME: &str = "server/restart-auto-resume";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
 const WORKER_START: &str = "worker/start";
@@ -123,6 +124,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | PICKER_LIST
                     | PICKER_SEATS
                     | SERVER_RESTART
+                    | SERVER_AUTO_RESUME
                     | WORKER_RESTART
                     | WORKER_START
             ) || MESSAGE_ACTIONS.contains(&scenario)
@@ -206,7 +208,16 @@ async fn main() -> azami_e2e::Result<()> {
                     )
                     .await
                 }
-                SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
+                SERVER_RESTART | SERVER_AUTO_RESUME => {
+                    server_restart::run(
+                        binary,
+                        &peer,
+                        &herdr,
+                        &providers,
+                        scenario == SERVER_AUTO_RESUME,
+                    )
+                    .await
+                }
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_START => {
                     worker_start::run(binary, &peer, &herdr, providers[0], providers[1]).await
@@ -261,6 +272,7 @@ fn list_scenarios() {
     println!("{PICKER_LIST}\t@substitute");
     println!("{PICKER_SEATS}\t@substitute");
     println!("{SERVER_RESTART}");
+    println!("{SERVER_AUTO_RESUME}\t@substitute");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
     println!("{WORKER_START}");

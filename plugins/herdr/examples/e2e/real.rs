@@ -494,6 +494,61 @@ impl Session {
             .write_all(b"\n[session]\nresume_agents_on_restore = false\n")
     }
 
+    pub(super) fn prepare_automatic_resume(&self, providers: [&Provider; 2]) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = self.root.join("bin");
+        fs::create_dir(&bin)?;
+        for provider in providers {
+            let launcher = bin.join(provider.terminal_agent());
+            // Herdr supplies the original conversation to the fixture in its normal resume argv.
+            fs::write(&launcher, b"#!/bin/sh\nprintf 'azami-resumed:%s\\n' \"$2\"\nIFS= read -r launch || exit 1\nexec /bin/sh -c \"$launch\"\n")?;
+            fs::set_permissions(launcher, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn attach_screen(&self, world: &World) -> Result<tokio::process::Child> {
+        let (mut client, mut output) = world.terminal(Path::new("/bin/sh"))?;
+        let settings = command_at(&self.root, &self.executable);
+        client.current_dir(&self.root).env_clear().envs(
+            settings
+                .as_std()
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        let child = client
+            .args(["-c", "stty rows 42 cols 120 && exec \"$@\"", "sh"])
+            .arg(&self.executable)
+            .args(settings.as_std().get_args())
+            .spawn()?;
+        tokio::task::spawn_blocking(move || io::copy(&mut output, &mut io::sink()));
+        Ok(child)
+    }
+
+    pub(super) async fn restored_process(&self, pane: &str, session: &str) -> io::Result<Value> {
+        let args = ["pane", "process-info", "--pane", pane];
+        if !self.root.join("bin").is_dir() {
+            return self.invoke(&args).await;
+        }
+        let marker = format!("azami-resumed:{session}");
+        timeout_at(self.deadline.at(), async {
+            let mut probes = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                probes.tick().await;
+                match self.invoke(&args).await {
+                    Ok(process) => {
+                        self.invoke(&["pane", "wait-output", pane, "--match", &marker])
+                            .await?;
+                        return Ok(process);
+                    }
+                    Err(error) if error.to_string().contains("pane_not_found") => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        })
+        .await?
+    }
+
     pub(super) async fn restart(self) -> io::Result<Self> {
         let executable = self.executable.clone();
         let root = self.root.clone();
@@ -645,7 +700,10 @@ fn command_at(root: &Path, executable: &Path) -> Command {
         .env_clear()
         .current_dir(root)
         .env("HOME", root)
-        .env("PATH", "/usr/bin:/bin")
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", root.join("bin").display()),
+        )
         .env("SHELL", "/bin/sh")
         .env("TERM", "xterm-256color")
         .env("XDG_CONFIG_HOME", root.join("config"))

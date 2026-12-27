@@ -332,7 +332,7 @@ impl Window {
             .session_id()
             .ok_or_else(|| io::Error::other("fixture pane had no conversation to resume"))?;
         let process = host
-            .invoke(&["pane", "process-info", "--pane", pane])
+            .restored_process(pane, session)
             .await
             .inspect_err(|_| restored.missing())?;
         if process["result"]["process_info"]["pane_id"] != pane

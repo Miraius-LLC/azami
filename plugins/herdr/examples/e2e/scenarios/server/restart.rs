@@ -12,20 +12,31 @@ use crate::{
     real::Session,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Restart {
+    Server,
+    HerdrManual,
+    HerdrAutomatic,
+}
+
 pub(super) async fn run(
     binary: &Path,
     peer: &Path,
     herdr: &Path,
     providers: &[&Provider],
+    automatic: bool,
 ) -> Result<()> {
-    let server = restart(binary, peer, herdr, providers, false).await;
+    if automatic {
+        return restart(binary, peer, herdr, providers, Restart::HerdrAutomatic).await;
+    }
+    let server = restart(binary, peer, herdr, providers, Restart::Server).await;
     if AgentMode::selected()? == AgentMode::Real {
         println!(
             "SKIP Herdr restart: restoring a conversation in a restarted host needs a substitute session"
         );
         return server;
     }
-    let host = restart(binary, peer, herdr, providers, true).await;
+    let host = restart(binary, peer, herdr, providers, Restart::HerdrManual).await;
     match (server, host) {
         (Err(server), Err(host)) => {
             Err(io::Error::other(format!("Server restart: {server}; Herdr restart: {host}")).into())
@@ -39,7 +50,7 @@ async fn restart(
     peer: &Path,
     herdr: &Path,
     providers: &[&Provider],
-    restart_host: bool,
+    mode: Restart,
 ) -> Result<()> {
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
@@ -48,8 +59,10 @@ async fn restart(
                 AgentMode::Real => World::start_real(binary, peer).await?,
             };
             let mut host = Session::start(herdr, &world).await?;
-            if restart_host {
-                host.disable_agent_resume_on_restore()?;
+            match mode {
+                Restart::HerdrManual => host.disable_agent_resume_on_restore()?,
+                Restart::HerdrAutomatic => host.prepare_automatic_resume([first, second])?,
+                Restart::Server => {}
             }
             host.enable_worker(&world)?;
             world.start_worker().await?;
@@ -61,8 +74,12 @@ async fn restart(
             let other = neighbor.form("neighbor").await?;
 
             for round in 1..=RESTART_ROUNDS {
-                if restart_host {
+                let mut _screen = None;
+                if mode != Restart::Server {
                     host = host.restart().await?;
+                    if mode == Restart::HerdrAutomatic {
+                        _screen = Some(host.attach_screen(&world)?);
+                    }
                     let inventory = host.invoke(&["pane", "list"]).await?;
                     println!("Herdr restart {round}: {inventory}");
                     main = main
