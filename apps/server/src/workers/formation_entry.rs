@@ -442,6 +442,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         Route::TeamShow
         | Route::MemberShow
         | Route::MemberList
+        | Route::TaskList
         | Route::TaskRead
         | Route::MessageRead
         | Route::MessageSent
@@ -451,7 +452,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::TaskWrite
         | Route::TaskWait
         | Route::TaskWaitOpen => MemberEntryAccess::SharedReadSnapshot,
-        Route::TaskList | Route::TaskClose => MemberEntryAccess::SharedWriterFence,
+        Route::TaskClose => MemberEntryAccess::SharedWriterFence,
         _ => MemberEntryAccess::WriterFence,
     }
 }
@@ -2320,6 +2321,37 @@ mod tests {
             (pending, proof)
         };
         let lead = RunId("run:named-team-lead".into());
+        azami_storage::test_fixtures::with_fixture_writer_lock(&storage, async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                for open_only in [true, false] {
+                    for team in [None, Some(&lead)] {
+                        let intent = Intent::TaskList {
+                            cursor: None,
+                            open_only,
+                        };
+                        let (pending, proof) = prepare(intent, team).await;
+                        let command = WireCommand::from(ReadInboxRequest {
+                            run_id: team.map_or_else(String::new, |team| team.0.clone()),
+                            open_only,
+                            ..Default::default()
+                        });
+                        let response = transport
+                            .execute_prepared_read(command, pending, proof.expose_secret())
+                            .await
+                            .unwrap();
+                        let Some(WireResult::TaskList(inboxes)) = response.body.result else {
+                            panic!("expected the committed Team's inbox");
+                        };
+                        assert_eq!(inboxes.contexts.len(), 1);
+                        assert!(inboxes.contexts[0].entries.is_empty());
+                    }
+                }
+            })
+            .await
+            .expect("Task list Prepare and Execute must finish while the writer is held");
+        })
+        .await
+        .unwrap();
         let (implicit, implicit_proof) = prepare(list, None).await;
         assert_eq!(implicit.placements.len(), 1);
         let (scoped, scoped_proof) = prepare(list, Some(&lead)).await;
