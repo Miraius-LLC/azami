@@ -12845,6 +12845,10 @@ pub struct Delivery {
     ///
     /// Field 19: `owned_message_placement`
     pub owned_message_placement: ::core::option::Option<::buffa::alloc::string::String>,
+    /// The stored Message body deadline, checked again before first input.
+    ///
+    /// Field 20: `body_expires_at_unix_ms`
+    pub body_expires_at_unix_ms: ::core::option::Option<i64>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12869,6 +12873,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("retransmission", &self.retransmission)
             .field("direct_offer_reference", &self.direct_offer_reference)
             .field("owned_message_placement", &self.owned_message_placement)
+            .field("body_expires_at_unix_ms", &self.body_expires_at_unix_ms)
             .finish()
     }
 }
@@ -12918,6 +12923,13 @@ impl Delivery {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.owned_message_placement = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::body_expires_at_unix_ms`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_body_expires_at_unix_ms(mut self, value: i64) -> Self {
+        self.body_expires_at_unix_ms = Some(value);
         self
     }
 }
@@ -13018,6 +13030,9 @@ impl ::buffa::Message for Delivery {
         if let Some(ref v) = self.owned_message_placement {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(v) = self.body_expires_at_unix_ms {
+            size += 2u64 + ::buffa::types::int64_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -13092,6 +13107,9 @@ impl ::buffa::Message for Delivery {
         }
         if let Some(ref v) = self.owned_message_placement {
             ::buffa::types::put_string_field(19u32, v, buf);
+        }
+        if let Some(v) = self.body_expires_at_unix_ms {
+            ::buffa::types::put_int64_field(20u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -13260,6 +13278,15 @@ impl ::buffa::Message for Delivery {
                     buf,
                 )?;
             }
+            20u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.body_expires_at_unix_ms = ::core::option::Option::Some(
+                    ::buffa::types::decode_int64(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -13286,6 +13313,7 @@ impl ::buffa::Message for Delivery {
         self.retransmission = false;
         self.direct_offer_reference = ::core::option::Option::None;
         self.owned_message_placement = ::core::option::Option::None;
+        self.body_expires_at_unix_ms = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -55837,6 +55865,10 @@ pub mod __buffa {
             ///
             /// Field 19: `owned_message_placement`
             pub owned_message_placement: ::core::option::Option<&'a str>,
+            /// The stored Message body deadline, checked again before first input.
+            ///
+            /// Field 20: `body_expires_at_unix_ms`
+            pub body_expires_at_unix_ms: ::core::option::Option<i64>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -56031,6 +56063,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    20u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.body_expires_at_unix_ms = Some(
+                            ::buffa::types::decode_int64(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -56086,6 +56127,7 @@ pub mod __buffa {
                     owned_message_placement: self
                         .owned_message_placement
                         .map(|s| s.to_string()),
+                    body_expires_at_unix_ms: self.body_expires_at_unix_ms,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -56194,6 +56236,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.owned_message_placement {
                     size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(v) = self.body_expires_at_unix_ms {
+                    size += 2u64 + ::buffa::types::int64_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -56277,6 +56322,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.owned_message_placement {
                     ::buffa::types::put_string_field(19u32, v, buf);
+                }
+                if let Some(v) = self.body_expires_at_unix_ms {
+                    ::buffa::types::put_int64_field(20u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -56498,6 +56546,13 @@ pub mod __buffa {
             #[must_use]
             pub fn owned_message_placement(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().owned_message_placement
+            }
+            /// The stored Message body deadline, checked again before first input.
+            ///
+            /// Field 20: `body_expires_at_unix_ms`
+            #[must_use]
+            pub fn body_expires_at_unix_ms(&self) -> ::core::option::Option<i64> {
+                self.0.reborrow().body_expires_at_unix_ms
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>

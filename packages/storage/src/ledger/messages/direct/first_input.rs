@@ -16,6 +16,7 @@ pub struct FirstInputOffer {
     pub task: Option<TaskId>,
     pub source_team: String,
     pub source_member: String,
+    pub expires_ms: Option<i64>,
 }
 
 pub(crate) async fn register(
@@ -70,6 +71,7 @@ pub(super) async fn record_start(
              JOIN azami_delivery_references r USING (delivery_id)
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
                 AND s.node_id = $2 AND s.window_id = $3
+                AND s.placement_event_id = r.bind_command_id
              WHERE d.delivery_id = $1 AND d.offer_route = 'first_input'
                AND r.digest = $4 AND r.direct_session = ''",
         )
@@ -194,6 +196,7 @@ struct Candidate {
     assignment_id: Option<String>,
     source_team: String,
     source_member: String,
+    expires_ms: Option<i64>,
 }
 
 impl Storage {
@@ -257,7 +260,7 @@ impl Storage {
                 sqlx::query_as::<_, Candidate>(
                     "SELECT d.delivery_id, d.team_id, d.member_id, s.placement_event_id,
                             b.body, e.assignment_id, COALESCE(m.source_team, '') AS source_team,
-                            COALESCE(m.source_member, '') AS source_member
+                            COALESCE(m.source_member, '') AS source_member, m.expires_ms
                      FROM azami_delivery_seats s
                      JOIN azami_direct_deliveries d USING (team_id, member_id)
                      LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
@@ -274,8 +277,10 @@ impl Storage {
                            SELECT 1 FROM azami_direct_deliveries pending
                            JOIN azami_delivery_references r USING (delivery_id)
                            WHERE pending.offer_route = 'first_input'
+                             AND pending.state = 'waiting' AND pending.input_unknown = 1
+                             AND pending.team_id = s.team_id AND pending.member_id = s.member_id
                              AND r.direct_node = $1 AND r.direct_window = $3
-                             AND r.direct_session = '')
+                             AND r.direct_session = '' AND r.bind_command_id = s.placement_event_id)
                      ORDER BY COALESCE(m.accepted_ms, e.occurred_at), d.delivery_id",
                 )
                 .bind(node)
@@ -301,7 +306,9 @@ impl Storage {
                     String::from_utf8(candidate.body.ok_or(MessageError::Storage)?)
                         .map_err(|_| MessageError::Encoding)?
                 };
-                let reference = register_direct_reference(&mut tx, &delivery, (node, window, ""), None).await?;
+                let reference = register_direct_reference(
+                    &mut tx, (&delivery, &candidate.placement_event_id), (node, window, ""), None,
+                ).await?;
                 execute!(&mut tx, |conn| {
                     sqlx::query(
                         "UPDATE azami_direct_deliveries SET offer_route = 'first_input', input_unknown = 1
@@ -319,6 +326,7 @@ impl Storage {
                     task,
                     source_team: candidate.source_team,
                     source_member: candidate.source_member,
+                    expires_ms: candidate.expires_ms,
                 }));
             }
             Ok(None)

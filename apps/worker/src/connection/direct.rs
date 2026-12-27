@@ -5,7 +5,7 @@ use std::{
     future::{Future, pending},
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use azami_agent_runtime::AgentCatalog;
@@ -541,9 +541,13 @@ async fn report_first_input(
 ) -> Result<AttemptOutcome, ClientError> {
     let outcome = if offer.retransmission || tracking.retransmission {
         SubmissionOutcome::Uncertain
-    } else if let Some(((host, window), message)) = host
+    } else if let Some((((host, window), message), deadline)) = host
         .zip(offer.window_id.as_deref())
         .zip(offer.message.as_option())
+        .zip(first_input_deadline(
+            offer.body_expires_at_unix_ms,
+            (SystemTime::now(), Instant::now()),
+        ))
     {
         let mut cancelled = tracking.cancelled.subscribe();
         if let Some(report) = &tracking.end_report {
@@ -565,7 +569,7 @@ async fn report_first_input(
                 &target,
                 window,
                 &text,
-                Instant::now() + Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+                deadline,
             ) => outcome,
         }
     } else {
@@ -592,6 +596,22 @@ async fn report_first_input(
         worker.report_direct_delivery_outcome(report).await?;
     }
     Ok(AttemptOutcome::Complete)
+}
+
+fn first_input_deadline(
+    expires_ms: Option<i64>,
+    (wall, monotonic): (SystemTime, Instant),
+) -> Option<Instant> {
+    let budget = Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get());
+    let remaining = if let Some(expires) = expires_ms {
+        let expires =
+            UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(expires).ok()?))?;
+        let remaining = expires.duration_since(wall).ok()?;
+        remaining.min(budget)
+    } else {
+        budget
+    };
+    (!remaining.is_zero()).then(|| monotonic + remaining)
 }
 
 fn rendered_body(offer: &Delivery, raw: &str, retransmission: bool) -> String {
@@ -1383,6 +1403,18 @@ mod tests {
     use tokio::sync::{Notify, mpsc};
 
     use super::*;
+
+    #[test]
+    fn first_input_uses_the_original_body_deadline_after_waiting() {
+        let wall = UNIX_EPOCH + Duration::from_millis(1_000);
+        let monotonic = Instant::now();
+        assert_eq!(first_input_deadline(Some(950), (wall, monotonic)), None);
+        assert_eq!(first_input_deadline(Some(1_000), (wall, monotonic)), None);
+        assert_eq!(
+            first_input_deadline(Some(1_050), (wall, monotonic)),
+            Some(monotonic + Duration::from_millis(50))
+        );
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[derive(Clone, Copy)]

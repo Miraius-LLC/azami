@@ -46,3 +46,14 @@ The Server SHALL authorize at most one first input at a time to the verified win
 
 - **WHEN** the result is unknown and the conversation attaches before the Worker is replaced
 - **THEN** the original Delivery ID remains receipt-only on both routes
+
+#### Scenario: A new seat uses the same window
+
+- **WHEN** a Team closes and a new Team seats the same window before its conversation starts
+- **THEN** an earlier Delivery cannot block the new seat's first input
+- **AND** the earlier Delivery remains receipt-only if input could have occurred
+
+#### Scenario: A waiting Message expires
+
+- **WHEN** the stored Message body expires before first input begins
+- **THEN** the Worker leaves the window untouched

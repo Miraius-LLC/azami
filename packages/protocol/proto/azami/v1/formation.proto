@@ -785,6 +785,8 @@ message Delivery {
   optional string direct_offer_reference = 18;
   // Committed placement checked by the owned Message relay before input.
   optional string owned_message_placement = 19;
+  // The stored Message body deadline, checked again before first input.
+  optional int64 body_expires_at_unix_ms = 20;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.

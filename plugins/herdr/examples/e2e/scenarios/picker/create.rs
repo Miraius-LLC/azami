@@ -303,10 +303,7 @@ async fn exercise(
             tokio::time::sleep(Duration::from_millis(5_300)).await;
             for ((label, pane, member), before) in members.iter().zip(before) {
                 let explain = host.invoke(&["agent", "explain", pane, "--json"]).await?;
-                assert_eq!(
-                    explain["result"]["explain"]["visible_idle"], false,
-                    "{explain}"
-                );
+                assert_eq!(explain["visible_idle"], false, "{explain}");
                 assert!(
                     settings(label) == before,
                     "{modal} settings changed before the fixture answered"

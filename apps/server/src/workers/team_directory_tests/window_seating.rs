@@ -1,4 +1,5 @@
 use super::*;
+use azami_application::RunCommand;
 use azami_formation::{DeliveryId, RunTransition};
 use azami_protocol::{
     FORMATION_PREPARATION_HEADER, WORKER_DIRECT_DELIVERY_CAPABILITY,
@@ -39,6 +40,17 @@ async fn sqlite_first_input_disconnect_keeps_task_receipt_only() {
 async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     exercise(database.url(), Arrival::FirstInputDisconnected).await;
+}
+
+#[tokio::test]
+async fn sqlite_first_input_reformed_team_gets_new_work() {
+    for confirmed in [true, false] {
+        let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(fixture.url(), Arrival::FirstInputReformed { confirmed }).await;
+        fixture.close().unwrap();
+    }
 }
 
 #[tokio::test]
@@ -3015,6 +3027,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 enum Arrival {
     Immediate,
     FirstInputDisconnected,
+    FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
     ReplacedBeforeCommit,
     SeatAfterObservation,
@@ -3040,7 +3053,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                     azami_protocol::WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                     azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY,
                 ];
-                if arrival == Arrival::FirstInputDisconnected {
+                if matches!(
+                    arrival,
+                    Arrival::FirstInputDisconnected | Arrival::FirstInputReformed { .. }
+                ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
                 }
                 connections.connect(
@@ -3312,6 +3328,78 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .unwrap()
                     .awaiting_session()
             );
+            if let Arrival::FirstInputReformed { confirmed } = arrival {
+                let old = waiting_message(fixture, &run, &original_reader).await;
+                let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                    .await
+                    .expect("the old first Message")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
+                assert_eq!(offer.delivery_id, format!("delivery:{old}"));
+                if confirmed {
+                    let mut panes = fresh();
+                    panes[1] = pane("reader", "w-reader", Some("old-conversation"));
+                    observe(2, snapshot(panes)).await;
+                    use sha2::{Digest as _, Sha256};
+                    let reference = Sha256::digest(offer.short_reference.as_bytes()).into();
+                    assert_eq!(
+                        store
+                            .record_direct_start(
+                                &reference,
+                                "node",
+                                "old-conversation",
+                                (&fixture.origin, &digest("directory-worker")),
+                                |_| Some("old-conversation".to_owned()),
+                            )
+                            .await
+                            .unwrap(),
+                        Some((offer.delivery_id.clone(), true))
+                    );
+                }
+                lifecycle
+                    .end(
+                        &RunCommand {
+                            run: &run,
+                            command_id: "close-first-team",
+                            occurred_at: now_ms().unwrap(),
+                        },
+                        &RunPrincipal::Operator {
+                            operator_id: "operator".into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                observe(3, snapshot(fresh())).await;
+                create("reformed-window-team", "reformed-window")
+                    .await
+                    .error_for_status()
+                    .unwrap();
+                let reformed = RunId(azami_protocol::start_run_id("reformed-window-team"));
+                let body = "First work for the new Team";
+                let new = write_window_message(
+                    fixture,
+                    &reformed,
+                    &original_reader,
+                    ("lead", "lead-session"),
+                    body,
+                )
+                .await;
+                let next = tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        let next = subscription.next().await.unwrap().unwrap();
+                        if next.action.as_known() == Some(DeliveryAction::FirstInput) {
+                            return next;
+                        }
+                    }
+                })
+                .await
+                .expect("the new Team's first input");
+                assert_eq!(next.delivery_id, format!("delivery:{}", new.message_id));
+                assert_eq!(next.message.body, body);
+                assert_ne!(next.delivery_id, offer.delivery_id);
+                return;
+            }
 
             let apply = async |command: &str, change: SeatingChange, action| {
                 let selection = match &change {

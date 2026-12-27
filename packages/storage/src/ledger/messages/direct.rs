@@ -1370,7 +1370,7 @@ impl Storage {
                 return Ok(Some((reference, retry, task_body, placement)));
             }
             let reference = register_direct_reference(
-                &mut tx, delivery, (node, window, session), Some(preferred_reference)
+                &mut tx, (delivery, delivery), (node, window, session), Some(preferred_reference)
             ).await?;
             inserted_task_notice = is_task_notice;
             Ok(Some((reference, false, task_body, placement)))
@@ -2078,7 +2078,7 @@ impl Storage {
 
 async fn register_direct_reference(
     tx: &mut LedgerWriteTx,
-    delivery: &str,
+    (delivery, binding): (&str, &str),
     (node, window, session): (&str, &str, &str),
     mut preferred: Option<&str>,
 ) -> Result<String, MessageError> {
@@ -2095,10 +2095,10 @@ async fn register_direct_reference(
             sqlx::query(
                 "INSERT INTO azami_delivery_references
                  (digest, delivery_id, bind_command_id, direct_node, direct_window, direct_session, direct_reference)
-                 VALUES ($1, $2, $2, $3, $4, $5, $6)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (digest) DO NOTHING",
             )
-            .bind(digest.as_slice()).bind(delivery).bind(node).bind(window).bind(session)
+            .bind(digest.as_slice()).bind(delivery).bind(binding).bind(node).bind(window).bind(session)
             .bind(&reference).execute(conn)
         })?;
         if inserted != 0 {

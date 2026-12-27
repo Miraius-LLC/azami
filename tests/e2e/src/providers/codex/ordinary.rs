@@ -400,7 +400,7 @@ pub(crate) async fn prepare_host_with_profile(
                 fs::remove_file(profile.join("auth.json"))?;
                 command.env_remove("OPENAI_API_KEY")
                     .env("OPENAI_BASE_URL", format!("http://{}/v1", model.address));
-                &["Choose how you want to use Codex"]
+                &["Welcome to Codex"]
             }
             _ => return Err(io::Error::other(format!("unknown cold-window fixture {modal}")).into()),
         };

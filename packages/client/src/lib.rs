@@ -2042,7 +2042,7 @@ impl Client {
         self
     }
 
-    /// Advertise a terminal provider that can submit a fixed seating notice.
+    /// Advertise a terminal provider that can submit first input.
     #[must_use]
     pub fn with_first_input(mut self) -> Self {
         self.first_input = true;

@@ -924,6 +924,8 @@ impl DirectDispatcher {
                 return false;
             }
         };
+        // Start the remaining time after the read so query time cannot shorten it.
+        let sampled_at = Instant::now();
         if self.connections.supports_first_input(node, generation) {
             for (&window, candidate) in &windows_by_id {
                 if let Some((target, observation)) = *candidate
@@ -932,7 +934,13 @@ impl DirectDispatcher {
                         == azami_protocol::azami::v1::ObservedTargetKind::Adapter
                     && pane.is_none_or(|pane| pane == target)
                     && let Err(error) = self
-                        .offer_first_input(node, generation, target, window)
+                        .offer_first_input(
+                            node,
+                            generation,
+                            target,
+                            window,
+                            (waiting.as_of_ms, sampled_at),
+                        )
                         .await
                 {
                     tracing::debug!(%error, "Could not reserve first input");
@@ -940,8 +948,6 @@ impl DirectDispatcher {
                 }
             }
         }
-        // Start the remaining time after the read so query time cannot shorten it.
-        let sampled_at = Instant::now();
         if let Some(row) = waiting.malformed.first()
             && !self.state.logged_malformed.swap(true, Ordering::Relaxed)
         {
@@ -1198,6 +1204,7 @@ impl DirectDispatcher {
         generation: &str,
         pane: &str,
         window: &str,
+        (as_of_ms, sampled_at): (i64, Instant),
     ) -> Result<(), MessageError> {
         let Some(first) = self.storage.claim_first_input(node, pane, window).await? else {
             return Ok(());
@@ -1217,6 +1224,7 @@ impl DirectDispatcher {
             window_id: Some(window.to_owned()),
             purpose: purpose.into(),
             action: DeliveryAction::FirstInput.into(),
+            body_expires_at_unix_ms: first.expires_ms,
             short_reference: first.reference,
             message: Message {
                 message_id: "first-input".into(),
@@ -1230,9 +1238,12 @@ impl DirectDispatcher {
             ..Default::default()
         };
         let delivery = offer.delivery_id.clone();
+        let expiry = first
+            .expires_ms
+            .map(|deadline| DirectOfferExpiry::new(deadline, as_of_ms, sampled_at));
         if !self
             .connections
-            .send_direct(node, generation, first.placement, offer, None)
+            .send_direct(node, generation, first.placement, offer, expiry)
         {
             self.storage
                 .release_first_input(&delivery, node, window)
