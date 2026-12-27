@@ -4607,6 +4607,14 @@ mod worker_connection {
             None,
         )
         .await;
+        for language in ["ja", "fr-CA"] {
+            let database = azami_storage::PostgresDatabase::create().await.unwrap();
+            enrolled_team_create_fixture(
+                ServerFixture::with_database_url("postgres-picker-language", Some(database.url())),
+                Some(picker::Scenario::LegacyLanguage(Some(language))),
+            )
+            .await;
+        }
     }
 
     #[cfg(all(

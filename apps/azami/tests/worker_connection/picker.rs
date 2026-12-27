@@ -2257,29 +2257,31 @@ pub(super) async fn exercise_legacy_language(
     );
     assert_eq!(
         lead.action.as_known(),
-        Some(azami_protocol::azami::v1::DeliveryAction::DirectHandOff)
+        Some(azami_protocol::azami::v1::DeliveryAction::FencedHandOff)
     );
-    let mut command = fixture.directory.azami();
-    command
-        .env("HERDR_PANE_ID", "lead-pane")
-        .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
-        .args(["--lang", "en", "message", "list", "--team", &team.run_id]);
-    command.arg("--json");
-    let output = tokio::process::Command::from(command)
-        .output()
-        .await
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let messages = result["result"]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1, "{result}");
+    let invoke = async |args: &[&str]| {
+        let output = tokio::process::Command::from(fixture.directory.azami())
+            .env("HERDR_PANE_ID", "lead-pane")
+            .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
+            .args(["--lang", "en", "message"])
+            .args(args)
+            .args(["--team", &team.run_id])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
     let guidance = if recorded_language == Some("ja") {
         "チーム「demo」"
     } else {
         "Seats added to Team \"demo\"."
     };
-    assert!(
-        messages[0]["body"].as_str().unwrap().contains(guidance),
-        "{result}"
-    );
+    let body = invoke(&["read", &lead.message.message_id]).await;
+    assert!(String::from_utf8(body).unwrap().contains(guidance));
+    let inbox = invoke(&["list", "--json"]).await;
+    let result: serde_json::Value = serde_json::from_slice(&inbox).unwrap();
+    let messages = result["result"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{result}");
+    assert_eq!(messages[0]["message_id"], lead.message.message_id);
 }

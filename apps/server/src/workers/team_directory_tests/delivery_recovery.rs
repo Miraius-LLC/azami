@@ -483,26 +483,33 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
         assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
         assert_eq!(retry.delivery_id, check.delivery_id);
         assert_ne!(retry.recovery_check_id, check.recovery_check_id);
-        assert!(
-            connections
-                .complete_recovery_check(
-                    &transport.storage,
-                    "node",
-                    (command, &check.recovery_check_id, &check.delivery_id),
-                    azami_formation::DeliveryRecoveryOutcome::Ready,
-                    (&fixture.origin, &credential),
-                )
-                .await
-                .unwrap()
-                .is_none(),
-            "an expired check must not authorize input or generate a notice",
-        );
+        let restarted = Arc::new(WorkerConnections::new(NORMAL_WAIT));
+        for (registry, generation, check_id) in [
+            (connections, command, &check.recovery_check_id),
+            (connections, "retired-worker", &retry.recovery_check_id),
+            (&restarted, command, &retry.recovery_check_id),
+        ] {
+            assert!(
+                registry
+                    .complete_recovery_check(
+                        &transport.storage,
+                        "node",
+                        (generation, check_id, &check.delivery_id),
+                        azami_formation::DeliveryRecoveryOutcome::Ready,
+                        (&fixture.origin, &credential),
+                    )
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "an expired, retired, or unarmed check must not authorize input or generate a notice",
+            );
+        }
         assert_eq!(
             transport.storage.read_run_events(run).await.unwrap(),
             before_expiry
         );
-        let check = retry;
-        let report = |outcome: DeliveryRecoveryOutcome| {
+        let mut check = retry;
+        let report = |check: &Delivery, outcome: DeliveryRecoveryOutcome| {
             fixture
                 .rpc("WorkerService/ReportDeliveryRecovery", "directory-worker")
                 .body(
@@ -517,15 +524,17 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                 )
                 .send()
         };
-        let before = transport.storage.read_run_events(run).await.unwrap();
-        let response = if size_supported {
+        for (step, outcome) in [
+            (4, DeliveryRecoveryOutcome::AtCapacity),
+            (7, DeliveryRecoveryOutcome::ObservationUnavailable),
+        ] {
             let processed = Arc::new(tokio::sync::Notify::new());
             let resume = Arc::new(tokio::sync::Notify::new());
             *connections.recovery_commit_pause.lock().unwrap() =
                 Some((Arc::clone(&processed), Arc::clone(&resume)));
             let across_expiry = async {
                 processed.notified().await;
-                *connections.recovery_clock.lock().unwrap() = Some(clock + NORMAL_WAIT * 4);
+                *connections.recovery_clock.lock().unwrap() = Some(clock + NORMAL_WAIT * step);
                 tokio::select! {
                     biased;
                     () = connections.recovery_scan_idle.notified() => {},
@@ -534,19 +543,30 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                 resume.notify_one();
             };
             let (response, ()) = timeout(NORMAL_WAIT, async {
-                tokio::join!(
-                    report(DeliveryRecoveryOutcome::PayloadTooLarge),
-                    across_expiry
-                )
+                tokio::join!(report(&check, outcome), across_expiry)
             })
             .await
             .unwrap();
-            response.unwrap()
-        } else {
-            report(DeliveryRecoveryOutcome::PayloadTooLarge)
+            let response = response.unwrap().error_for_status().unwrap();
+            let ack: ReportDeliveryRecoveryResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(ack.check_id, check.recovery_check_id);
+            let projection = transport.lifecycle.load_run(run).await.unwrap().unwrap();
+            assert_eq!(projection.delivery_successor(&delivery), None);
+            let next = timeout(NORMAL_WAIT, stream.next())
                 .await
                 .unwrap()
-        };
+                .unwrap()
+                .unwrap();
+            assert_eq!(next.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            assert_eq!(next.delivery_id, check.delivery_id);
+            assert_ne!(next.recovery_check_id, check.recovery_check_id);
+            check = next;
+        }
+        let before = transport.storage.read_run_events(run).await.unwrap();
+        let response = report(&check, DeliveryRecoveryOutcome::PayloadTooLarge)
+            .await
+            .unwrap();
         if !size_supported {
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert!(
@@ -560,7 +580,7 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                 transport.storage.read_run_events(run).await.unwrap(),
                 before
             );
-            let ready = report(DeliveryRecoveryOutcome::Ready)
+            let ready = report(&check, DeliveryRecoveryOutcome::Ready)
                 .await
                 .unwrap()
                 .error_for_status()
