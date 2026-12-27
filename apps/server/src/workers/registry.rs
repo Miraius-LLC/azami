@@ -1958,10 +1958,9 @@ impl WorkerConnections {
             let alias = ended.destination_alias.as_ref();
             if let Some(alias) = alias {
                 let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(alias).ok()?;
-                let matches = agent == "claude"
-                    && PlainClaudeSession::parse(&destination.session_id)?.conversation
-                        == conversation;
-                matches.then_some(())?;
+                let native = PlainClaudeSession::parse(&destination.session_id)?;
+                (agent == PlainClaudeSession::ADAPTER_AGENT && native.conversation == conversation)
+                    .then_some(())?;
             }
             let binding = alias.unwrap_or(&destination.session_id);
             let same_conversation = if &ended.session_id == binding {

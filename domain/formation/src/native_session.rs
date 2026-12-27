@@ -16,6 +16,7 @@ impl<'a> PlainClaudeSession<'a> {
         "Claude changed conversation in the same process before input.";
 
     pub const PREFIX: &'static str = "claude:tty:";
+    pub const ADAPTER_AGENT: &'static str = "claude";
 
     pub fn binding(pid: u32, start: NonZeroU64, conversation: &str) -> Option<String> {
         let pid = NonZeroU32::new(pid)?;
