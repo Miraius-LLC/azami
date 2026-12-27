@@ -262,7 +262,7 @@ pub struct Team<T> {
 pub enum Update<E, T> {
     Window { id: String, has_agent: bool },
     Windows(Vec<PickerWindow>, bool),
-    Enrolled(Arc<Source<E>>),
+    Enrolled(Option<Arc<Source<E>>>),
     Panes(String, Vec<Pane>),
     Seats(Vec<Seat>),
     Team(Box<Team<T>>),
