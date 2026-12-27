@@ -216,6 +216,8 @@ pub struct SeatedMember {
     pub evidence: SeatEvidence,
     #[serde(skip)]
     pub binding: Option<Binding>,
+    #[serde(skip)]
+    pub(super) observed: bool,
 }
 
 #[derive(Default, serde::Serialize)]

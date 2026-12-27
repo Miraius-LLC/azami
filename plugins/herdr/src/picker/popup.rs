@@ -252,13 +252,14 @@ impl<T> TeamView<T> {
                             && pane.id == row.pane
                     })
                     .any(|pane| {
-                        pane.window_match(
-                            &row.node,
-                            &row.pane,
-                            row.evidence.window.as_deref(),
-                            &row.evidence.session,
-                        ) == panes::WindowMatch::Different
-                            || pane_changed(pane, row.binding.as_ref())
+                        pane_changed(pane, row.binding.as_ref())
+                            || (row.observed
+                                && pane.window_match(
+                                    &row.node,
+                                    &row.pane,
+                                    row.evidence.window.as_deref(),
+                                    &row.evidence.session,
+                                ) == panes::WindowMatch::Different)
                     })
         };
         draft.additions.retain(|binding| {
@@ -319,6 +320,7 @@ fn seated_member(member: &Member, pane: &Pane) -> Option<SeatedMember> {
         pane: seat.pane_id.clone(),
         evidence: seat.evidence.clone()?,
         binding: pane.binding.clone(),
+        observed: pane.unobserved_member.is_none(),
     })
 }
 
@@ -1929,8 +1931,8 @@ mod tests {
         );
         assert_eq!(team.toggle(original, None), None);
         assert_eq!(team.draft.removals[0].member, "member");
-        assert!(team.reconcile(&rows));
-        assert_eq!(team.mark(original), Some("herdr-picker-seat-changed"));
+        assert!(!team.reconcile(&rows));
+        assert_eq!(team.mark(original), Some("herdr-picker-mark-remove"));
         assert_eq!(team.mark(replacement), Some("herdr-picker-mark-member"));
     }
 
