@@ -91,3 +91,38 @@ After an action that might disrupt a Team, use the shared
 the roster, Messages, Tasks, sender-visible outcomes, and isolation from
 neighboring or closed Teams. Pass the neighboring Team and any closed
 Team IDs or foreign input markers relevant to the scenario.
+
+## Rehearse delivery across two machines
+
+Use one staged Azami build on both machines and record its full revision
+and the installed agent and host versions. Run a disposable Server and
+Ledger on the first machine, with one foreground Worker on each machine.
+Give each Worker and its terminal host a separate home, configuration,
+registration, and session. Use the test Server's TLS trust and the
+[remote Worker enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
+
+1. From an unseated window on the first machine, run
+   `azami team create NAME`. In `azami pane list`, find the uniquely
+   named reviewer window on the second machine. Seat it with
+   `azami member add --new-role reviewer@LABEL`. Confirm with
+   `azami team show NAME` that the seats have distinct Node IDs.
+2. Create a Task for the reviewer with a unique summary. Observe its
+   input on the second machine. From that seat, write a Result with
+   `azami task write TASK_ID --kind result`. Read it from the coordinator
+   with `azami task read TASK_ID`, then run `azami task close TASK_ID`.
+   Create a second Task, wait for its input, then run `azami task cancel
+   TASK_ID`. Verify the canceled status and that its original input occurs
+   once.
+3. Send a Message each way with `azami message write member MEMBER`.
+   Then send five distinct numbered Messages in order without waiting
+   for individual deliveries. Check the destination's conversation for
+   the sequence and one occurrence of each full input.
+4. Finish with the shared `assert_team_alive` check when using an E2E
+   driver. Keep its result with the CLI outputs and conversation evidence.
+
+Use small responses for one rehearsal with the installed agents. Repeat
+with substitutes using the suite's confidence run count. Record latency
+from command start until the receiving conversation contains the input,
+as well as the count, median, and p95. Keep the first failure and its
+diagnostic. Stop the isolated host sessions and Workers, then stop the
+Server and remove its disposable state after retaining the evidence.
