@@ -3742,6 +3742,7 @@ pub mod native_input {
                     delivery_id,
                     history.reference,
                     history.scans,
+                    checked.flatten() == Some(codex::ThreadStatus::Active),
                 ),
             )
             .await

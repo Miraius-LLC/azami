@@ -336,6 +336,7 @@ pub(super) async fn find_submission(
     delivery: &str,
     reference: &str,
     history_scans: &AtomicU8,
+    mut active: bool,
 ) -> Option<SubmissionEvidence> {
     const MAX_HISTORY_SCANS_PER_OFFER: u8 = 2;
     let mut request_id = 3;
@@ -360,8 +361,8 @@ pub(super) async fn find_submission(
                 Some(evidence @ (SubmissionEvidence::Queued | SubmissionEvidence::InHistory)) => {
                     return Some(evidence);
                 }
-                Some(SubmissionEvidence::Idle) => {}
-                Some(SubmissionEvidence::Busy) => busy = true,
+                Some(SubmissionEvidence::Idle) => active = false,
+                Some(SubmissionEvidence::Busy) => active = true,
                 None => incomplete = true,
             }
         } else {
@@ -377,10 +378,10 @@ pub(super) async fn find_submission(
             }
         }
     }
-    if incomplete {
-        None
-    } else if busy {
+    if active || (busy && !incomplete) {
         Some(SubmissionEvidence::Busy)
+    } else if incomplete {
+        None
     } else {
         Some(SubmissionEvidence::Idle)
     }
