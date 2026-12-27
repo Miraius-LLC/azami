@@ -41,9 +41,12 @@ fn executable() -> Option<PathBuf> {
         .find(|path| runnable(path))
 }
 
+use azami_e2e::providers::HostedCodexStart;
+
 pub(super) struct Session {
     root: PathBuf,
     fixture: Arc<tempfile::TempDir>,
+    codex_start: HostedCodexStart,
     executable: PathBuf,
     server: Child,
     socket: PathBuf,
@@ -130,10 +133,16 @@ impl Session {
             executable,
             server,
             socket: PathBuf::new(),
+            codex_start: HostedCodexStart::default(),
             deadline,
         };
         session.socket = session.wait_ready().await?;
         Ok(session)
+    }
+
+    pub(super) fn with_codex_start(mut self, start: HostedCodexStart) -> Self {
+        self.codex_start = start;
+        self
     }
 
     pub(super) fn socket(&self) -> &Path {
@@ -197,9 +206,13 @@ impl Session {
                     .start_in_session(world, name, &launch, session)
                     .await?
             }
-            None => provider.start_in(world, name, &launch).await?,
+            None => {
+                provider
+                    .start_in_with_codex_start(world, name, &launch, self.codex_start)
+                    .await?
+            }
         };
-        if provider.hosted_substitute_resumes() {
+        if self.codex_start == HostedCodexStart::Resume && provider.hosted_substitute_resumes() {
             // This substitute resumes an existing conversation without sending a prompt.
             let session = member
                 .session_id()

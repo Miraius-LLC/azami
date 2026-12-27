@@ -3293,7 +3293,7 @@ mod tests {
             },
         )]);
         let mut claude = ClaudeReconciliation::default();
-        let mut sessions = DedicatedSessions::new();
+        let mut sessions = DedicatedSessions::default();
         let deadline = snapshot_deadline();
         let observe = verify_window_rebinds(
             WindowRead {
