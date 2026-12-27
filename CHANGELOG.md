@@ -31,6 +31,7 @@
 - **Review setup and keep local edits.** Choose a display language, machine name, agent integrations, and the optional Herdr plugin. Installed role skill entry points read instructions from the current executable. Hook and skill updates preserve unrelated files and user edits.
 - **Manage local services.** Use `azami worker restart` after replacing a managed Worker. On Linux and macOS use [Server stop or restart](docs/operations/server.md#stop-or-restart-a-local-server) with the running deployment configuration. A managed Worker can resume Herdr observation when its approved socket appears.
 - **Identify the installed and running builds.** Development version output and startup logs record the commit and source state. Numbered candidates stay out of the latest and Homebrew channels.
+- **Know which installation to check when a connection fails.** A version mismatch identifies the older side when the Server provides enough information. A missing feature points to the Server's build or settings. Enrollment errors use the current approval-code workflow.
 
 ## 2026-12
 

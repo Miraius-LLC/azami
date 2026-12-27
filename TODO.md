@@ -5,7 +5,7 @@ evidence in the linked change, review, or experiment.
 
 ## Finish the Picker boundary
 
-- [ ] Move the remaining [Picker command wiring](openspec/changes/isolate-terminal-host-boundary/tasks.md#4-move-bundled-integration-behavior-behind-public-contracts) into the Herdr plugin. Close when Picker works through the public contracts, the core builds and passes its checks without the plugin, and the replaced wiring is removed.
+- [ ] Finish moving the remaining [Picker screen and settings presentation](openspec/changes/isolate-terminal-host-boundary/tasks.md#4-move-bundled-integration-behavior-behind-public-contracts) into the Herdr plugin. Close when Picker works through the public contracts, the core builds and passes its checks without the plugin, and the replaced wiring is removed.
 
 ## Talk without effort
 
@@ -21,8 +21,6 @@ This comes before every release item.
 - [ ] Keep everyday commands responsive. Close when the warm median and p95 of the [baseline commands](docs/experiments/cli/startup/command-latency-baseline.md) that do not wait for a Delivery or Result are below 0.5 seconds in representative successful runs, and entries with p95 at or above 0.1 seconds have a measured cause and a decision.
 
 ## Keep contracts checked
-
-Checks for peer capabilities and installed skills.
 
 - [ ] After v0.0.3, verify supported updates from the previous stable release.
   Close when the release checks compare protocol descriptors with that
