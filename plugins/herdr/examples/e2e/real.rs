@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::UnixStream,
     process::Command,
     time::{Instant, sleep, timeout_at},
 };
@@ -964,8 +966,12 @@ impl Session {
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok())
             .ok_or_else(|| io::Error::other(format!("missing pane process: {process}")))?;
-        let (root, executable, pane) =
-            (self.root.clone(), self.executable.clone(), pane.to_owned());
+        let (root, executable, socket, pane) = (
+            self.root.clone(),
+            self.executable.clone(),
+            self.socket.clone(),
+            pane.to_owned(),
+        );
         let deadline = self.deadline;
         let conversation = azami_e2e::real::RealConversation::new(
             launch.profile,
@@ -973,10 +979,15 @@ impl Session {
             launch.model,
             launch.control,
             Box::new(move |text| {
-                let (root, executable, pane) = (root.clone(), executable.clone(), pane.clone());
-                Box::pin(
-                    async move { send_prompt(&root, &executable, &pane, &text, deadline).await },
-                )
+                let (root, executable, socket, pane) = (
+                    root.clone(),
+                    executable.clone(),
+                    socket.clone(),
+                    pane.clone(),
+                );
+                Box::pin(async move {
+                    send_prompt(&root, &executable, &socket, &pane, &text, deadline).await
+                })
             }),
             deadline,
         )
@@ -986,23 +997,33 @@ impl Session {
     }
 
     pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {
-        send_prompt(&self.root, &self.executable, pane, text, self.deadline).await
+        send_prompt(
+            &self.root,
+            &self.executable,
+            &self.socket,
+            pane,
+            text,
+            self.deadline,
+        )
+        .await
     }
 }
 
 async fn send_prompt(
     root: &Path,
     executable: &Path,
+    socket: &Path,
     pane: &str,
     text: &str,
     deadline: Instant,
 ) -> Result<()> {
-    let output = timeout_at(
-        deadline,
+    let output = timeout_at(deadline, async {
+        await_agent_detection(root, executable, socket, pane).await?;
         command_at(root, executable)
             .args(["agent", "prompt", pane, text])
-            .output(),
-    )
+            .output()
+            .await
+    })
     .await??;
     if !output.status.success() {
         return Err(io::Error::other(format!(
@@ -1012,6 +1033,60 @@ async fn send_prompt(
         .into());
     }
     Ok(())
+}
+
+async fn await_agent_detection(
+    root: &Path,
+    executable: &Path,
+    socket: &Path,
+    pane: &str,
+) -> io::Result<()> {
+    // Subscribe before the first read so detection between the read and wait is retained.
+    let mut events = UnixStream::connect(socket).await?;
+    let subscribe = json!({
+        "id": "prompt-ready",
+        "method": "events.subscribe",
+        "params": {"subscriptions": [{"type": "pane.agent_detected"}, {"type": "pane.updated"}]},
+    });
+    events
+        .write_all(format!("{subscribe}\n").as_bytes())
+        .await?;
+    let mut events = BufReader::new(events).lines();
+    let next_frame = |line: Option<String>| -> io::Result<Value> {
+        let line = line.ok_or_else(|| io::Error::other("Herdr detection events disconnected"))?;
+        serde_json::from_str(&line).map_err(io::Error::other)
+    };
+    let subscribed = next_frame(events.next_line().await?)?;
+    if subscribed["result"]["type"] != "subscription_started" {
+        return Err(io::Error::other(format!(
+            "Herdr detection subscription failed: {subscribed}"
+        )));
+    }
+    loop {
+        let status = command_at(root, executable)
+            .args(["agent", "get", pane])
+            .output()
+            .await?;
+        if status.status.success() {
+            return Ok(());
+        }
+        let failure = String::from_utf8_lossy(&status.stderr);
+        let error: Value = serde_json::from_str(&failure)
+            .map_err(|_| io::Error::other(format!("Herdr agent get failed: {failure}")))?;
+        if error["error"]["code"] != "agent_not_found" {
+            return Err(io::Error::other(format!("Herdr agent get failed: {error}")));
+        }
+        loop {
+            let frame = next_frame(events.next_line().await?)?;
+            let data = &frame["data"];
+            if frame["event"] == "events_lost"
+                || data["pane_id"] == pane
+                || data["pane"]["pane_id"] == pane
+            {
+                break;
+            }
+        }
+    }
 }
 
 fn write_codex_first_input_hook(root: &Path, herdr: &Path) -> io::Result<()> {
