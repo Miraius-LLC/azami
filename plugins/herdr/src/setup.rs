@@ -174,7 +174,7 @@ impl Registration for HerdrRegistration {
             }
             let external = installed
                 .filter(|plugin| !plugin.belongs_to(&self.manifest, self.installed.as_deref()));
-            let manifest = self.installed.as_deref().unwrap_or(&self.manifest);
+            let cached = self.installed.as_deref().filter(|_| external.is_none());
             let matches = self.installed.is_none()
                 && installed.is_some_and(|plugin| plugin.manifest_path == self.manifest);
             let operation = match action {
@@ -183,15 +183,14 @@ impl Registration for HerdrRegistration {
                 Action::Remove if external.is_none() && installed.is_some() => Some("unlink"),
                 Action::Remove => None,
             };
-            if external.is_none()
-                && let Some(cached) = &self.installed
-            {
-                update_bundle(&self.manifest, cached, action)?;
-            }
             if let Some(operation) = operation {
                 let mut process = herdr_process(&self.executable);
                 process.args(["plugin", operation]);
                 let next = if operation == "link" {
+                    if let Some(cached) = cached {
+                        update_bundle(&self.manifest, cached, action)?;
+                    }
+                    let manifest = cached.unwrap_or(&self.manifest);
                     process.arg(manifest).arg("--enabled");
                     let path = manifest.to_string_lossy().replace('\'', "'\\''");
                     format!("herdr plugin link '{path}' --enabled")
@@ -202,14 +201,13 @@ impl Registration for HerdrRegistration {
                 let path = external.map_or(&self.manifest, |_| &self.executable);
                 herdr_action(&mut process, path, &next).await?;
             }
-            Ok(if external.is_none() {
-                Applied::Managed
-            } else {
-                Applied::Preserved {
-                    enabled: enabled || action.enables(),
-                    next: HERDR_STATUS_COMMAND.into(),
-                }
-            })
+            if let (Action::Remove, Some(cached)) = (action, cached) {
+                update_bundle(&self.manifest, cached, action)?;
+            }
+            Ok(external.map_or(Applied::Managed, |_| Applied::Preserved {
+                enabled: enabled || action.enables(),
+                next: HERDR_STATUS_COMMAND.into(),
+            }))
         })
     }
 }
@@ -377,7 +375,7 @@ case "$1:$2" in
     directory=$(cd -P "${3%/*}" && pwd) || exit 1
     printf '%s/%s\n' "$directory" "${3##*/}" > "$root/registry"
     ;;
-  plugin:unlink) /bin/rm "$root/registry" ;;
+  plugin:unlink) [ ! -e "$root/deny-unlink" ] && /bin/rm "$root/registry" ;;
   plugin:reload)
     read -r manifest < "$root/registry" || exit 1
     test -r "${manifest%/*}/open.sh" && test -r "${manifest%/*}/open-claude.sh" &&
@@ -501,6 +499,11 @@ esac
         refreshed.apply(Action::Enable, true).await.unwrap();
         let unrelated = cached.with_file_name("notes.txt");
         fs::write(&unrelated, "keep").unwrap();
+        let deny_unlink = root.path().join("deny-unlink");
+        fs::write(&deny_unlink, "").unwrap();
+        assert!(refreshed.apply(Action::Remove, true).await.is_err());
+        assert!(reload().status.success());
+        fs::remove_file(deny_unlink).unwrap();
         refreshed.apply(Action::Remove, true).await.unwrap();
         refreshed.apply(Action::Remove, true).await.unwrap();
         assert!(!registry.exists());
