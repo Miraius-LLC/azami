@@ -546,10 +546,12 @@ async fn answer_confirmation(
         "login" => {
             keys(host, pane, &["Down", "Down", "Enter"]).await?;
             visible(host, pane, "--match", "Use an OpenAI API key").await?;
-            keys(host, pane, &["Enter"]).await?;
-            visible(host, pane, "--regex", "(?i)enter.*API key|paste.*API key").await?;
+            // The onboarding step suppresses repeated activation by the same key.
+            keys(host, pane, &["1"]).await?;
+            visible(host, pane, "--match", "Paste or type").await?;
             host.invoke(&["pane", "send-text", pane, "sk-local-fixture-only"])
                 .await?;
+            visible(host, pane, "--match", "sk-local-fixture").await?;
             keys(host, pane, &["Enter"]).await?;
         }
         _ => return Err(io::Error::other(format!("unknown confirmation {modal}")).into()),
