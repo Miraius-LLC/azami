@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    observations::{PaneView, ProjectedPane},
+    workers::{caller_seating_proof, member_binding_rejected},
+};
 
 fn placement_read(placements: &[MemberPlacement]) -> Response<PrepareFormationEntryResponse> {
     Response::new(PrepareFormationEntryResponse {
@@ -9,17 +13,34 @@ fn placement_read(placements: &[MemberPlacement]) -> Response<PrepareFormationEn
     .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
 }
 
+fn reads_unseated_directory(route: Route) -> bool {
+    matches!(
+        route,
+        Route::TeamShow | Route::MemberShow | Route::MemberList | Route::TeamList | Route::PaneList
+    )
+}
+
 impl WorkerTransport {
     fn with_formation_caller<T>(
         &self,
         binding: &SeatBinding,
-        pane_list: bool,
-        project: impl FnOnce(&str, &crate::observations::ProjectedPane) -> T,
+        route: Option<Route>,
+        project: impl FnOnce(&str, &ProjectedPane) -> T,
     ) -> Result<Option<T>, ConnectError> {
-        use crate::observations::PaneView;
-
+        let proof = |pane: &ProjectedPane| {
+            let observed = &pane.observation;
+            let session = observed
+                .session
+                .as_ref()
+                .map(|session| session.session_id.as_str());
+            caller_seating_proof(&binding.session_id, session, observed.can_seat_or_deliver())
+        };
+        let unavailable =
+            || crate::run_commands::ledger_error(LedgerError::MemberObservationUnavailable);
+        let seating = matches!(route, Some(Route::MemberSeating | Route::MemberRebind));
         let owned = ExternalSession::classify(&binding.session_id).is_owned_codex();
-        self.connections
+        let observation = self
+            .connections
             .with_active_projection(&binding.node_id, |generation, projection| match projection
                 .pane(&binding.pane_id)
             {
@@ -28,48 +49,35 @@ impl WorkerTransport {
                     .owned_codex()
                     .filter(|launch| launch.session() == binding.session_id)
                     .map(|_| Some(project(generation, pane)))
-                    .ok_or_else(crate::workers::member_binding_rejected),
-                PaneView::Current(pane) => {
-                    let Some(session) = &pane.observation.session else {
-                        return Ok(None);
-                    };
-                    if session.session_id != binding.session_id {
-                        return Err(crate::workers::member_binding_rejected());
-                    }
-                    Ok(Some(project(generation, pane)))
-                }
-                PaneView::Stale(pane)
-                    if pane
-                        .observation
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.session_id != binding.session_id) =>
-                {
-                    Err(crate::workers::member_binding_rejected())
-                }
-                PaneView::Unavailable if projection.is_current() && pane_list => Err(
-                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE),
-                ),
+                    .ok_or_else(member_binding_rejected),
+                PaneView::Current(pane) => match proof(pane)? {
+                    Some(seatable) if seatable || !seating => Ok(Some(project(generation, pane))),
+                    None if !seating => Ok(None),
+                    _ => Err(unavailable()),
+                },
+                PaneView::Stale(pane) if proof(pane).is_err() => Err(member_binding_rejected()),
                 PaneView::Unavailable if projection.is_current() => {
-                    Err(crate::workers::member_binding_rejected())
+                    Err(if seating || route.is_some_and(reads_unseated_directory) {
+                        unavailable()
+                    } else {
+                        member_binding_rejected()
+                    })
                 }
-                _ if owned => Err(crate::workers::member_binding_rejected()),
                 _ => Ok(None),
             })
-            .unwrap_or_else(|| {
-                if owned {
-                    Err(crate::workers::member_binding_rejected())
-                } else {
-                    Ok(None)
-                }
-            })
+            .transpose()?
+            .flatten();
+        if owned && observation.is_none() {
+            return Err(member_binding_rejected());
+        }
+        Ok(observation)
     }
 
     pub(in crate::workers) fn formation_observation(
         &self,
         binding: &SeatBinding,
     ) -> Result<Option<(CallerObservation, String)>, ConnectError> {
-        self.with_formation_caller(binding, false, |generation, pane| {
+        self.with_formation_caller(binding, None, |generation, pane| {
             (
                 CallerObservation::new(generation, pane),
                 pane.revision.opaque_token(),
@@ -81,7 +89,7 @@ impl WorkerTransport {
         &self,
         binding: &SeatBinding,
     ) -> Result<Option<CallerObservation>, ConnectError> {
-        self.with_formation_caller(binding, false, CallerObservation::new)
+        self.with_formation_caller(binding, None, CallerObservation::new)
     }
 
     pub(super) fn entry_observation(
@@ -90,7 +98,7 @@ impl WorkerTransport {
         binding: &SeatBinding,
     ) -> Result<Option<CallerObservation>, ConnectError> {
         let observation =
-            self.with_formation_caller(binding, route == Route::PaneList, CallerObservation::new)?;
+            self.with_formation_caller(binding, Some(route), CallerObservation::new)?;
         if observation.is_none()
             && permits_observation_gap(route)
             && self.connections.last_observation_conflicts(binding)
@@ -571,14 +579,7 @@ impl WorkerTransport {
         let mut result = match replay {
             Some(command) => reconcile(scope, &command).await,
             None => {
-                let distinguish_unseated = native_placement || matches!(
-                    scope.route,
-                    Route::TeamShow
-                        | Route::MemberShow
-                        | Route::MemberList
-                        | Route::TeamList
-                        | Route::PaneList
-                );
+                let distinguish_unseated = native_placement || reads_unseated_directory(scope.route);
                 let has_directory_owner = AtomicBool::new(false);
                 let fresh = self.storage
                     .with_member_entry_task_targets(

@@ -654,6 +654,18 @@ fn discovery_revision(
         .flatten()
 }
 
+pub(crate) fn caller_seating_proof(
+    expected: &str,
+    observed: Option<&str>,
+    seatable: bool,
+) -> Result<Option<bool>, ConnectError> {
+    match observed {
+        None => Ok(None),
+        Some(session) if session == expected => Ok(Some(seatable)),
+        Some(_) => Err(member_binding_rejected()),
+    }
+}
+
 fn member_binding_rejected() -> ConnectError {
     ConnectError::permission_denied("Member binding is no longer current")
 }
