@@ -127,7 +127,13 @@ impl Fixture {
         let paused = b.pause_delivery()?;
         let pending = send(&mut a, &team, &original, PENDING).await?;
         // The original endpoint is parked before submission, so no input can reach it.
-        waiting(&mut a, &team, &original, &pending).await?;
+        let waiting = Signal::begin("parked Message waiting");
+        let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+        wait_for_parked_message(deadline, async || {
+            message_receipt(&mut a, &team, &original, &pending).await
+        })
+        .await?;
+        waiting.seen(&pending);
         assert!(!b.has_input_line(PENDING)?);
 
         Ok(Self {
@@ -308,6 +314,26 @@ pub(crate) async fn waiting(
     assert_waiting(&row)
 }
 
+async fn wait_for_parked_message(
+    deadline: Instant,
+    mut read: impl AsyncFnMut() -> Result<Value>,
+) -> Result<()> {
+    let mut last = Value::Null;
+    timeout_at(deadline, async {
+        loop {
+            last = read().await?;
+            // A reserved offer can look unknown until the Worker reports its
+            // refusal. Keep the socket parked until the sender sees waiting.
+            if last["delivery_stage"] != "unknown" || !last["reason"].is_null() {
+                return assert_waiting(&last);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other(format!("The parked Message did not settle: {last}")))?
+}
+
 pub(crate) fn assert_waiting(row: &Value) -> Result<()> {
     if row["delivery_stage"] == "waiting" {
         Ok(())
@@ -376,4 +402,44 @@ fn field(value: &Value, key: &str) -> Result<String> {
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| io::Error::other(format!("missing {key}: {value}")).into())
+}
+
+#[cfg(test)]
+mod parked_message_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn parked_message_waits_for_an_in_flight_offer_to_settle() {
+        let mut rows = [
+            json!({"delivery_stage": "unknown", "reason": null}),
+            json!({"delivery_stage": "waiting", "reason": "no input"}),
+        ]
+        .into_iter();
+        wait_for_parked_message(Instant::now() + Duration::from_secs(1), async || {
+            Ok(rows.next().expect("the observation order is fixed"))
+        })
+        .await
+        .unwrap();
+        assert!(rows.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn parked_message_does_not_accept_an_unconfirmed_input_or_handoff() {
+        for row in [
+            json!({"delivery_stage": "unknown", "reason": "input unconfirmed"}),
+            json!({"delivery_stage": "handed_off", "reason": null}),
+        ] {
+            let mut observed = Some(row);
+            assert!(
+                wait_for_parked_message(Instant::now() + Duration::from_secs(1), async || {
+                    Ok(observed
+                        .take()
+                        .expect("a conclusive mismatch stops the wait"))
+                })
+                .await
+                .is_err()
+            );
+        }
+    }
 }
