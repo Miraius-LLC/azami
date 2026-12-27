@@ -65,12 +65,8 @@ mod managed_codex;
 mod managed_worker;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_codex;
-// On Unix the standalone build retains the client protocol for local Codex,
-// while the owned relay currently needs the bundled adapter.
-#[cfg_attr(all(unix, not(feature = "bundled-herdr")), allow(dead_code))]
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_mcp;
-#[cfg_attr(all(unix, not(feature = "bundled-herdr")), allow(dead_code))]
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_worker;
 #[cfg(all(test, windows))]

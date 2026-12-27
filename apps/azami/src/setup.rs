@@ -974,8 +974,10 @@ pub(super) async fn run(
     plugins: &[&dyn Plugin],
     language_explicit: bool,
 ) -> Result<(), Failure> {
-    #[allow(unused_mut)]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let mut language = *selected_language;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let language = *selected_language;
     let command = |yes| {
         let mut command = if language_explicit {
             format!("azami --lang {} setup", selected_language.tag())
