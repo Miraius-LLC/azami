@@ -292,10 +292,33 @@ fn review(
                 let status = &review.status;
                 let ready = review.can_close();
                 let members = status.members.as_deref().unwrap_or_default();
+                let observed_members = popup
+                    .team
+                    .as_ref()
+                    .filter(|team| team.status.run_id == status.run_id)
+                    .and_then(|team| team.status.members.as_deref())
+                    .unwrap_or_default();
                 let member_name = |member: &super::Member| {
-                    member.seat.as_ref().map_or_else(
+                    let observed_seat = member.seat.as_ref().and_then(|seat| {
+                        observed_members.iter().find_map(|current| {
+                            let current_seat = current.seat.as_ref()?;
+                            (current.member_id == member.member_id
+                                && current_seat.node_id == seat.node_id
+                                && current_seat.pane_id == seat.pane_id
+                                && current_seat.evidence.is_some())
+                            .then_some(current_seat)
+                        })
+                    });
+                    observed_seat.map_or_else(
                         || (popup.member_label)(&member.member_id),
-                        |seat| window_name(popup, &seat.node_id, &seat.pane_id),
+                        |seat| {
+                            window_name(
+                                &popup.panes,
+                                &seat.node_id,
+                                &seat.pane_id,
+                                seat.window_id(),
+                            )
+                        },
                     )
                 };
                 modal::Close::Review(modal::CloseReview {
@@ -373,7 +396,12 @@ fn review(
                 format!(
                     "{}{} ({}) → {}",
                     row_status(addition.additions_applied),
-                    window_name(popup, &row.binding.node, &row.binding.pane),
+                    window_name(
+                        &popup.panes,
+                        &row.binding.node,
+                        &row.binding.pane,
+                        row.binding.window_id()
+                    ),
                     row.role,
                     label(view::role_key(false))
                 )
@@ -387,7 +415,12 @@ fn review(
             format!(
                 "{}{} ({}) {}",
                 row_status(absent),
-                window_name(popup, &row.node, &row.pane),
+                window_name(
+                    &popup.panes,
+                    &row.node,
+                    &row.pane,
+                    row.evidence.window.as_deref()
+                ),
                 row.role,
                 (copy.label)("herdr-picker-mark-remove")
             )
@@ -402,7 +435,12 @@ fn review(
                 rows.push(format!(
                     "{}{} ({}) → {}",
                     row_status(observed),
-                    window_name(popup, &from.node, &from.pane),
+                    window_name(
+                        &popup.panes,
+                        &from.node,
+                        &from.pane,
+                        from.evidence.window.as_deref()
+                    ),
                     to.role,
                     label(view::role_key(coordinator))
                 ));
@@ -454,7 +492,12 @@ fn review(
             .map(|seat| {
                 format!(
                     "{} ({}) → {}",
-                    window_name(popup, &seat.binding.node, &seat.binding.pane),
+                    window_name(
+                        &popup.panes,
+                        &seat.binding.node,
+                        &seat.binding.pane,
+                        seat.binding.window_id()
+                    ),
                     seat.role,
                     (copy.label)(view::role_key(seat.role == intent.formation.coordinator))
                 )
@@ -480,16 +523,19 @@ fn review(
     ))
 }
 
-fn window_name(popup: &Popup<impl Backend>, node: &str, pane: &str) -> String {
-    let Some(window) = popup
-        .panes
+pub(super) fn window_name(
+    panes: &[super::Pane],
+    node: &str,
+    pane: &str,
+    id: Option<&str>,
+) -> String {
+    let Some(window) = panes
         .iter()
-        .find(|window| window.node == node && window.id == pane)
+        .find(|window| window.matches_window(node, pane, id))
     else {
         return "—".into();
     };
-    if popup
-        .panes
+    if panes
         .iter()
         .filter(|other| other.label == window.label)
         .take(2)

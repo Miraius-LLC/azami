@@ -141,6 +141,12 @@ pub struct MemberPlace {
     pub evidence: Option<SeatEvidence>,
 }
 
+impl MemberPlace {
+    pub(super) fn window_id(&self) -> Option<&str> {
+        self.evidence.as_ref()?.window.as_deref()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SeatEvidence {
     pub session: String,

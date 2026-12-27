@@ -15,11 +15,12 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub(super) fn window_id(&self) -> Option<&str> {
+        self.local.as_ref().map(|window| window.window.as_str())
+    }
+
     pub fn pending_window(&self) -> Option<&str> {
-        self.local
-            .as_ref()
-            .filter(|_| self.session.is_empty())
-            .map(|window| window.window.as_str())
+        self.window_id().filter(|_| self.session.is_empty())
     }
 
     pub(super) fn matches_selection(&self, current: &Self) -> bool {
@@ -68,6 +69,12 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub(super) fn matches_window(&self, node: &str, pane: &str, window: Option<&str>) -> bool {
+        self.node == node
+            && self.id == pane
+            && window.is_none_or(|id| self.window_id.as_deref() == Some(id))
+    }
+
     pub fn vacancy(&self) -> Option<&Binding> {
         self.binding
             .as_ref()
@@ -113,7 +120,7 @@ impl PaneData {
         for seat in fallback {
             if panes
                 .iter()
-                .any(|pane| pane.node == seat.node && pane.id == seat.id)
+                .any(|pane| pane.matches_window(seat.node, seat.id, seat.window_id))
             {
                 continue;
             }
@@ -280,17 +287,21 @@ pub fn focus_place(panes: &[Pane], include: impl Fn(&Pane) -> bool + Copy) -> us
 pub fn restore_focus(
     panes: &[Pane],
     include: impl Fn(&Pane) -> bool + Copy,
-    previous: Option<(String, String, Place)>,
+    previous: Option<(String, String, Option<String>, Place)>,
 ) -> usize {
     previous
-        .and_then(|(node, id, previous_place)| {
+        .and_then(|(node, id, window, previous_place)| {
             visible(panes, include)
                 .find(|(_, pane)| {
-                    pane.id == id
-                        && (pane.node == node
-                            || (previous_place != Place::Remote
-                                && pane.place != Place::Remote
-                                && (node.is_empty() || pane.node.is_empty())))
+                    let node = if previous_place != Place::Remote
+                        && pane.place != Place::Remote
+                        && (node.is_empty() || pane.node.is_empty())
+                    {
+                        &pane.node
+                    } else {
+                        &node
+                    };
+                    pane.matches_window(node, &id, window.as_deref())
                 })
                 .map(|(index, _)| index)
         })
