@@ -35,6 +35,8 @@ pub(crate) enum DirectInput {
     CodexBusy,
     #[cfg(unix)]
     CodexRecheckOnReconnect,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SocketInputUnconfirmed,
     #[cfg(unix)]
     CodexEndpointUnavailable,
 }
@@ -1357,6 +1359,38 @@ pub mod native_input {
         {
             return Err(DirectWindowError::Changed);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if route == Some(&NativeRoute::SessionSocket)
+            && reconciliation == CodexReconciliation::Check
+            && offer.delivery_id.starts_with("delivery:message:")
+        {
+            check_receipt().await?;
+            if identity.binding.0 == offer.expected_session_id
+                && !offer.short_reference.is_empty()
+                && verify_window().await.is_ok()
+                && let Some(Ok((socket, observed))) =
+                    until(deadline, host.native_socket_with_identity(target)).await
+                && observed == identity
+            {
+                let reference = offer.short_reference.clone();
+                let history = tokio::task::spawn_blocking(move || {
+                    crate::claude::observed_claude_transcript(
+                        (socket.process_id, socket.process_generation),
+                        &identity.id,
+                    )
+                    .and_then(|transcript| transcript.open_matching())
+                    .is_some_and(|file| claude_delivery_recorded(file, &reference))
+                });
+                if matches!(until(deadline, history).await, Some(Ok(true))) {
+                    return Ok(DirectInput::Native(
+                        Route::SessionSocket,
+                        confirmed_handoff(),
+                    ));
+                }
+            }
+            // Claude can hold queued input that is not yet in the transcript.
+            return Ok(DirectInput::SocketInputUnconfirmed);
+        }
         if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
             return Ok(DirectInput::CodexRecheckOnReconnect);
         }
@@ -1580,6 +1614,42 @@ pub mod native_input {
             receipt_id: None,
             observed_at: None,
         })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn claude_delivery_recorded(mut file: std::fs::File, reference: &str) -> bool {
+        use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
+
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        let Ok(metadata) = file.metadata() else {
+            return false;
+        };
+        if file
+            .seek(SeekFrom::Start(metadata.len().saturating_sub(LIMIT)))
+            .is_err()
+        {
+            return false;
+        }
+        let matches = |text: &str| {
+            text.split_once(CLAUDE_MESSAGE_PREFIX)
+                .and_then(|(_, frame)| frame.split_once(CLAUDE_MESSAGE_SUFFIX))
+                .and_then(|(body, _)| DeliveryFrame::reference(body))
+                == Some(reference)
+        };
+        BufReader::new(file.take(LIMIT))
+            .split(b'\n')
+            .map_while(Result::ok)
+            .any(|line| {
+                let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                    return false;
+                };
+                let content = &record["message"]["content"];
+                record["type"] == "user"
+                    && (content.as_str().is_some_and(matches)
+                        || content.as_array().into_iter().flatten().any(|block| {
+                            block["type"] == "text" && block["text"].as_str().is_some_and(matches)
+                        }))
+            })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -6106,6 +6176,43 @@ done
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn claude_history_confirms_only_a_matching_native_user_input() {
+            use std::io::Write as _;
+
+            let reference = "1234abcd";
+            let frame = DeliveryFrame::append_reference("Original message", reference);
+            let input = format!(
+                "Another Claude session sent a message:\n{CLAUDE_MESSAGE_PREFIX}{frame}{CLAUDE_MESSAGE_SUFFIX}\n\nThis came from another Claude session."
+            );
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"assistant","message":{"content":input}})
+            )
+            .unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"user","message":{"content":frame}})
+            )
+            .unwrap();
+            assert!(!claude_delivery_recorded(file.reopen().unwrap(), reference));
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"user","message":{"content":[{"type":"text","text":input}]}})
+            )
+            .unwrap();
+            assert!(claude_delivery_recorded(file.reopen().unwrap(), reference));
+            assert!(!claude_delivery_recorded(
+                file.reopen().unwrap(),
+                "1234abce"
+            ));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
         async fn direct_claude_reoffer_checks_receipt_without_repeating_input() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -6179,13 +6286,7 @@ done
                 assert_eq!(receipt_checks.load(Ordering::Relaxed), 1);
                 match (saved, outcome) {
                     (true, DirectInput::Window(DirectWindowError::SavedStartReceipt))
-                    | (
-                        false,
-                        DirectInput::Native(
-                            azami_client::DirectDeliveryRoute::SessionSocket,
-                            SubmissionOutcome::Uncertain,
-                        ),
-                    ) => {}
+                    | (false, DirectInput::SocketInputUnconfirmed) => {}
                     _ => panic!("the socket route did not reconcile the Claude offer"),
                 }
             }
