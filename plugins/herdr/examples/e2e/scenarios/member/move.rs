@@ -17,6 +17,36 @@ pub(super) async fn run(
     herdr: &Path,
     providers: &[&Provider],
 ) -> Result<()> {
+    if std::env::var_os("AZAMI_E2E_CODEX_FRESH_MOVE").is_some() {
+        let [coordinator, codex] = providers else {
+            return Err(std::io::Error::other("select a coordinator and Codex").into());
+        };
+        let mut world = World::start(binary, peer).await?;
+        let host = Session::start(herdr, &world)
+            .await?
+            .with_codex_start(azami_e2e::providers::HostedCodexStart::New);
+        host.enable_worker(&world)?;
+        world.start_worker().await?;
+        let mut windows = TeamPanes::start(&world, &host, "fresh", coordinator, codex).await?;
+        windows.await_windows().await?;
+        let formed = windows
+            .form_as("fresh-codex", ["reviewer", "verifier"])
+            .await?;
+        let [reviewer_id, verifier_id] = formed.members;
+        let team = SeatedTeam {
+            id: formed.id,
+            reviewer_id,
+            verifier_id,
+        };
+        let checked =
+            azami_e2e::scenarios::verify_fresh_codex_move(&world, windows.into_members(), team)
+                .await;
+        let stopped = host.stop().await;
+        let finished = world.finish().await;
+        checked?;
+        stopped?;
+        return finished;
+    }
     let mut outcome = Ok(());
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {

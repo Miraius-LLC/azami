@@ -1791,6 +1791,7 @@ impl Member {
     }
 
     pub(crate) async fn exit_substitute(&mut self) -> Result<()> {
+        let (_, listener) = self.provider_socket()?;
         let MemberWindow::Substitute(window) = &mut self.window else {
             return Err(io::Error::other("expected a substitute terminal").into());
         };
@@ -1800,7 +1801,21 @@ impl Member {
         if read != 0 {
             return Err(io::Error::other("exiting substitute sent unexpected output").into());
         }
+        timeout_at(self.deadline.at(), async {
+            while listener.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
         Ok(())
+    }
+
+    pub(crate) fn prepare_substitute_successor(&self) -> Result<String> {
+        let directory = &self.substitute()?.directory;
+        fs::remove_file(directory.join("turn.sock"))?;
+        let session = uuid::Uuid::new_v4().to_string();
+        fs::write(directory.join("next-thread"), &session)?;
+        Ok(session)
     }
 
     pub(crate) async fn reconnect_substitute(&mut self, session: String) -> Result<()> {

@@ -35,3 +35,20 @@ SHALL remain associated with the original attempt.
 - **WHEN** an authorized seat change commits while an earlier input attempt remains unresolved
 - **THEN** the replacement receives no repeated input
 - **AND** later evidence is reconciled with the original attempt and its recorded destination
+
+### Requirement: Replace an exited dedicated Codex conversation on request
+
+After a dedicated Codex child exits successfully, its terminal guardian
+SHALL remain available for an explicit fresh restart. The existing managed
+reservation SHALL require a verified coordinator, the same terminal and
+previous conversation, and a seat without unresolved work.
+
+#### Scenario: A coordinator requests a fresh Codex Member
+
+- **WHEN** a verified coordinator runs `member move MEMBER --fresh` after the dedicated Codex child exits
+- **THEN** the same terminal guardian starts a new conversation and the existing seating writer transfers the Role to a new Member only after verifying that launch
+
+#### Scenario: A different window or conversation attempts to claim the restart
+
+- **WHEN** exit evidence comes from a different window or previous conversation
+- **THEN** the restart remains unclaimed

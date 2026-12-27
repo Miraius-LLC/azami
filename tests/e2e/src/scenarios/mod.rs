@@ -4,7 +4,7 @@ use crate::{Result, providers::Provider};
 
 mod member;
 pub use member::delete::delete_from_fixture;
-pub use member::r#move::replace_live_agent;
+pub use member::r#move::{replace_live_agent, verify_fresh_codex_move};
 pub use member::show::verify_reopened_member;
 pub mod message;
 pub mod pane;

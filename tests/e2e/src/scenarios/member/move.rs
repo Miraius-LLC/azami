@@ -15,24 +15,22 @@ pub(crate) async fn fresh_codex(
     assert_eq!(codex.name, "Codex");
     let mut world = World::start(binary, peer).await?;
     world.start_worker().await?;
-    let next_thread_file = world.root().join("reviewer-next-thread");
     let mut windows = [
         coordinator.start(&world, "lead").await?,
-        codex
-            .start_with(
-                &world,
-                "reviewer",
-                &[(
-                    "AZAMI_E2E_CODEX_NEXT_THREAD",
-                    next_thread_file
-                        .to_str()
-                        .ok_or("fixture path is not UTF-8")?,
-                )],
-            )
-            .await?,
+        codex.start(&world, "reviewer").await?,
         codex.start(&world, "verifier").await?,
     ];
     let team = SeatedTeam::create(&world, &mut windows, "fresh-codex").await?;
+    let checked = verify_fresh_codex_move(&world, windows, team).await;
+    checked.and(world.finish().await)
+}
+
+/// Verify the dedicated Codex restart from an already formed Team.
+pub async fn verify_fresh_codex_move(
+    world: &World,
+    windows: [Member; 3],
+    team: SeatedTeam,
+) -> Result<()> {
     let [mut lead, mut reviewer, mut verifier] = windows;
     let checked = async {
         let pane = own_pane(&mut reviewer, &team.id, &team.reviewer_id).await?;
@@ -75,9 +73,7 @@ pub(crate) async fn fresh_codex(
             .await?;
 
         reviewer.exit_substitute().await?;
-        wait_for_conversation_departure(&mut lead, world.deadline.at(), &pane).await?;
-        let session = uuid::Uuid::new_v4().to_string();
-        std::fs::write(&next_thread_file, &session)?;
+        let session = reviewer.prepare_substitute_successor()?;
         let moved = lead.invoke(&move_reviewer, None).await?;
         let command = moved["result"]["command_id"]
             .as_str()
@@ -134,8 +130,7 @@ pub(crate) async fn fresh_codex(
     for window in windows {
         window.stop().await?;
     }
-    let finished = world.finish().await;
-    checked.and(finished)
+    checked
 }
 
 pub(crate) async fn run(

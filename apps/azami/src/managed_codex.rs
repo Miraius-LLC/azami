@@ -33,7 +33,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::managed_claude::{LaunchError, Terminal};
+use crate::managed_claude::{Claim, LaunchError, ManagedTerminal, Terminal};
 
 pub(crate) mod qualification;
 
@@ -340,11 +340,94 @@ async fn guard(
     if rustix::termios::tcgetpgrp(&tty)? != getpgrp() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let socket = directory.join("app.sock");
-    let address = format!("unix://{}", socket.display());
-    let mut server = None;
-    let mut tui = None;
-    let run = async {
+    let target = crate::composition::hook_target()
+        .map(azami_plugin::TargetId)
+        .or_else(|| {
+            azami_worker::claude::native_foreground(std::process::id()).map(|(target, _)| target)
+        });
+    let managed = match target {
+        Some(target) => ManagedTerminal::connect(target).await,
+        None => None,
+    };
+    let mut claim = None;
+    let mut arguments: Vec<_> = arguments.collect();
+    let mut interrupted = signal(SignalKind::interrupt())?;
+    loop {
+        let mut children = CodexChildren::default();
+        let lease = managed.as_ref().map(|parent| (parent, claim.as_ref()));
+        let (result, owner_lost) = tokio::select! {
+            biased;
+            _ = owner.read_u8() => (Ok(ExitCode::SUCCESS), true),
+            _ = interrupted.recv() => (Ok(ExitCode::SUCCESS), true),
+            _ = closed.recv() => (Ok(ExitCode::SUCCESS), true),
+            _ = terminated.recv() => (Ok(ExitCode::SUCCESS), true),
+            result = children.launch(directory, (&tty, &terminal), &arguments, &mut child_changed, lease) => (result, false),
+        };
+        stop_children(
+            children.tui,
+            children.server,
+            directory,
+            &terminal,
+            owner_lost,
+        )
+        .await;
+        if owner_lost {
+            return result;
+        }
+        let Some(parent) = managed.as_ref() else {
+            return result;
+        };
+        let Some(exited) = children
+            .running
+            .filter(|_| matches!(result, Ok(ExitCode::SUCCESS)))
+        else {
+            if let Some(claim) = claim.as_ref() {
+                parent
+                    .unseated(claim, azami_client::ManagedClaudePhase::Unseated)
+                    .await;
+            }
+            return result;
+        };
+        eprintln!("Codex exited. Press Ctrl+C to leave or wait for a fresh restart.");
+        claim = tokio::select! {
+            biased;
+            _ = interrupted.recv() => None,
+            _ = owner.read_u8() => None,
+            _ = closed.recv() => None,
+            _ = terminated.recv() => None,
+            claim = parent.await_claim(exited) => claim,
+        };
+        if claim.is_none() {
+            return result;
+        }
+        DirBuilder::new().mode(0o700).create(directory)?;
+        arguments.clear();
+    }
+}
+
+#[derive(Default)]
+struct CodexChildren {
+    server: Option<tokio::process::Child>,
+    tui: Option<tokio::process::Child>,
+    running: Option<uuid::Uuid>,
+}
+
+impl CodexChildren {
+    async fn launch(
+        &mut self,
+        directory: &Path,
+        (tty, terminal): (&File, &Terminal),
+        arguments: &[OsString],
+        child_changed: &mut tokio::signal::unix::Signal,
+        lease: Option<(&ManagedTerminal, Option<&Claim>)>,
+    ) -> io::Result<ExitCode> {
+        let Self {
+            server,
+            tui,
+            running,
+        } = self;
+        let socket = directory.join("app.sock");
+        let address = format!("unix://{}", socket.display());
         let deadline = Instant::now() + Duration::from_secs(10);
         let diagnostics = File::options()
             .write(true)
@@ -374,7 +457,7 @@ async fn guard(
             Command::new("codex")
                 .args(["--remote", &address])
                 .args(arguments)
-                .stdin(tty)
+                .stdin(tty.try_clone()?)
                 .kill_on_drop(true)
                 .spawn()?,
         );
@@ -387,11 +470,26 @@ async fn guard(
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw)
             .ok_or_else(|| io::Error::other("The Codex terminal process is unavailable"))?;
+        let server_pid = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
+        let register = async {
+            let (managed, claim) = lease?;
+            let session = claim.map_or_else(uuid::Uuid::new_v4, |claim| claim.successor);
+            managed.register_running(session, claim, server_pid?).await
+        };
+        tokio::pin!(register);
+        let mut registered = false;
         loop {
             tokio::select! {
                 biased;
                 status = child.wait() => return app_server_exit(directory, RUNNING_LOG, Some(status?)),
                 status = display.wait() => return status?.success().then_some(ExitCode::SUCCESS).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
+                result = &mut register, if !registered => {
+                    registered = true;
+                    *running = result;
+                }
                 _ = child_changed.recv() => {
                     let status = rustix::io::retry_on_intr(|| {
                         waitid(WaitId::Pid(display_pid), WaitIdOptions::STOPPED | WaitIdOptions::NOHANG)
@@ -405,14 +503,16 @@ async fn guard(
                 }
             }
         }
-    };
-    let (result, owner_lost) = tokio::select! {
-        biased;
-        _ = owner.read_u8() => (Ok(ExitCode::SUCCESS), true),
-        _ = closed.recv() => (Ok(ExitCode::SUCCESS), true),
-        _ = terminated.recv() => (Ok(ExitCode::SUCCESS), true),
-        result = run => (result, false),
-    };
+    }
+}
+
+async fn stop_children(
+    mut tui: Option<tokio::process::Child>,
+    mut server: Option<tokio::process::Child>,
+    directory: &Path,
+    terminal: &Terminal,
+    owner_lost: bool,
+) {
     for child in [&mut tui, &mut server]
         .into_iter()
         .filter_map(Option::as_mut)
@@ -432,7 +532,6 @@ async fn guard(
         // already be gone, so the guardian also handles remaining descendants.
         let _ = kill_process_group(getpgrp(), Signal::KILL);
     }
-    result
 }
 
 fn app_server_exit(
