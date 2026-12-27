@@ -192,23 +192,36 @@ pub(super) fn launch_unprompted<'a>(
     })
 }
 
-pub(super) async fn prepare_host(
+pub async fn prepare_host(
     world: &World,
     directory: &Path,
-    _: bool,
+    session: Option<&str>,
     setup: &crate::providers::HostProfileSetup<'_>,
 ) -> Result<crate::real::HostConversation> {
     let executable = super::PROVIDER.real_executable()?.canonicalize()?;
     let profile = directory.join("profile");
+    let runtime = if session.is_some() {
+        match fs::remove_file(profile.join("message.sock")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        tempfile::Builder::new()
+            .prefix("resume-")
+            .tempdir_in(directory)?
+            .keep()
+    } else {
+        directory.to_path_buf()
+    };
     let model = LocalModel::start(claude::router).await?;
     let policy = sandbox(
-        directory,
+        &runtime,
         world.root(),
         model.address,
         world.api_address()?,
         Some(&executable),
     )?;
-    let control = Control::new(&directory.join("tool.sock"), &world.peer, world.binary())?;
+    let control = Control::new(&runtime.join("tool.sock"), &world.peer, world.binary())?;
     let mut command = world.command_in_sandbox(&executable, &policy)?;
     command
         .env("CLAUDE_CODE_TMPDIR", world.root())
@@ -224,7 +237,11 @@ pub(super) async fn prepare_host(
         &format!("'{}' claude-stop", world.peer.display()),
     )?;
     setup(profile.clone()).await?;
-    command.arg("Prepare the disposable conversation.");
+    if let Some(session) = session {
+        command.args(["--resume", session]);
+    } else {
+        command.arg("Prepare the disposable conversation.");
+    }
     Ok(crate::real::HostConversation {
         command,
         profile,

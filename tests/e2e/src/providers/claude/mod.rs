@@ -31,8 +31,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real_executable_override: "AZAMI_TEST_CLAUDE",
     install: "Install Claude Code from https://code.claude.com/docs/en/setup and put its CLI on PATH.",
     stage_real: None,
-    host: |world, directory, direct, setup| {
-        Box::pin(ordinary::prepare_host(world, directory, direct, setup))
+    host: |world, directory, _, setup| {
+        Box::pin(ordinary::prepare_host(world, directory, None, setup))
     },
     real_unprompted: ordinary::launch_unprompted,
     reset_substitute: Some(|member| Box::pin(reset_conversation(member))),
@@ -258,7 +258,9 @@ fn defer_receipts(prefix: &str) -> (&str, &str) {
 fn cross_session_body(input: &str) -> Option<&str> {
     if let Some(notice) = input
         .strip_prefix("Another Claude session sent a message:\n")
-        .or_else(|| input.strip_prefix("Another Claude session sent a message while you were working:\n"))
+        .or_else(|| {
+            input.strip_prefix("Another Claude session sent a message while you were working:\n")
+        })
     {
         let (frame, _) = notice
             .rsplit_once("\n</cross-session-message>\n\nThis came from another Claude session")?;

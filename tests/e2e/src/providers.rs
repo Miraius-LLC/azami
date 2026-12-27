@@ -649,6 +649,19 @@ impl Provider {
         (self.host)(world, directory, direct, setup).await
     }
 
+    pub async fn prepare_resumed_claude_host(
+        &self,
+        world: &World,
+        directory: &Path,
+        session: &str,
+        setup: &HostProfileSetup<'_>,
+    ) -> Result<crate::real::HostConversation> {
+        if self.id != "claude-code" {
+            return Err(io::Error::other("a resumed Claude profile requires Claude Code").into());
+        }
+        claude::ordinary::prepare_host(world, directory, Some(session), setup).await
+    }
+
     pub async fn prepare_shared_codex_host<'a>(
         &self,
         world: &'a World,

@@ -968,6 +968,25 @@ impl Session {
             .await
     }
 
+    pub(super) async fn resume_real_claude(
+        &self,
+        world: &World,
+        provider: &Provider,
+        original_name: &str,
+        pane: &str,
+        session: &str,
+    ) -> Result<Member> {
+        self.launch_real_member(
+            world,
+            provider,
+            original_name,
+            pane,
+            (false, false),
+            Some(session),
+        )
+        .await
+    }
+
     async fn launch_real_member(
         &self,
         world: &World,
@@ -978,7 +997,9 @@ impl Session {
         session: Option<&str>,
     ) -> Result<Member> {
         let directory = world.root().canonicalize()?.join(name);
-        fs::create_dir(&directory)?;
+        if session.is_none() || shared_codex {
+            fs::create_dir(&directory)?;
+        }
         let setup: &HostProfileSetup<'_> =
             &|profile| Box::pin(self.install_agent_integration(provider.terminal_agent(), profile));
         let direct = direct && !(shared_codex && env::var_os("AZAMI_E2E_MANAGED_RESUME").is_some());
@@ -986,12 +1007,16 @@ impl Session {
             provider
                 .prepare_shared_codex_host(world, &directory, direct, setup)
                 .await?
+        } else if let Some(session) = session {
+            provider
+                .prepare_resumed_claude_host(world, &directory, session, setup)
+                .await?
         } else {
             provider
                 .prepare_host(world, &directory, direct, setup)
                 .await?
         };
-        if let Some(session) = session {
+        if let Some(session) = session.filter(|_| shared_codex) {
             launch.command.args(["resume", session]);
         }
         self.launch(pane, launch.command).await?;

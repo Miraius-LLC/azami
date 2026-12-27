@@ -23,6 +23,20 @@ pub(super) async fn run(
     herdr: &Path,
     providers: &[&Provider],
 ) -> Result<()> {
+    if let Ok(role) = std::env::var("AZAMI_E2E_CLAUDE_RESUME") {
+        let [coordinator, member] = providers else {
+            return Err(io::Error::other("select the coordinator and a Member").into());
+        };
+        return match (AgentMode::selected()?, role.as_str()) {
+            (AgentMode::Real, "member") if member.terminal_agent() == "claude" => {
+                real_cross_window(binary, peer, herdr, coordinator, member).await
+            }
+            (AgentMode::Real, "coordinator") if coordinator.terminal_agent() == "claude" => {
+                real_coordinator(binary, peer, herdr, coordinator, member).await
+            }
+            _ => Err(io::Error::other("select real Claude for the requested Role").into()),
+        };
+    }
     if std::env::var_os("AZAMI_E2E_MANAGED_RESUME").is_some() {
         let [coordinator, member] = providers else {
             return Err(io::Error::other("select the coordinator and a Codex Member").into());
@@ -150,19 +164,26 @@ async fn real_cross_window(
     peer: &Path,
     herdr: &Path,
     coordinator: &Provider,
-    codex: &Provider,
+    provider: &Provider,
 ) -> Result<()> {
     let mut world = World::start_real(binary, peer).await?;
     let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
     world.start_worker().await?;
-    let mut windows =
-        TeamPanes::start_with_first_input(&world, &host, "continuation", coordinator, codex, true)
-            .await?;
+    let mut windows = TeamPanes::start_with_first_input(
+        &world,
+        &host,
+        "continuation",
+        coordinator,
+        provider,
+        true,
+    )
+    .await?;
     windows.await_windows().await?;
     let roles = ["reviewer", "verifier"];
     let team = windows.form_as("continuation", roles).await?;
     let [old, _] = &mut windows.members;
+    let claude = provider.terminal_agent() == "claude";
 
     let marker = "Save this conversation for the continuation check.";
     host.submit_prompt(&old.pane, marker).await?;
@@ -172,7 +193,7 @@ async fn real_cross_window(
         .as_str()
         .ok_or_else(|| {
             io::Error::other(format!(
-                "original Codex has no saved conversation: {evidence}"
+                "original Member has no saved conversation: {evidence}"
             ))
         })?;
     let old_pane = old.pane.clone();
@@ -196,31 +217,36 @@ async fn real_cross_window(
 
         host.invoke(&["pane", "rename", &new_pane, "resumed"])
             .await?;
-        let mut resumed = host
-            .resume_real_codex(&world, codex, "resumed", &new_pane, session)
-            .await?
-            .with_identity("codex", session.to_owned());
-        resumed.use_codex_session(session)?;
+        let mut resumed = if claude {
+            host.resume_real_claude(&world, provider, &old.label, &new_pane, session)
+                .await?
+        } else {
+            let mut resumed = host
+                .resume_real_codex(&world, provider, "resumed", &new_pane, session)
+                .await?
+                .with_identity("codex", session.to_owned());
+            resumed.use_codex_session(session)?;
+            resumed
+        };
         windows
             .lead
             .member
             .await_target_labels(&["resumed"])
             .await?;
-        let visible = host
-            .output(&[
-                "pane", "read", &new_pane, "--source", "recent", "--lines", "200",
-            ])
-            .await?;
-        if !visible.status.success() || !String::from_utf8_lossy(&visible.stdout).contains(marker) {
-            return Err(
-                io::Error::other("the resumed Codex did not show the original turn").into(),
-            );
+        if !claude {
+            let visible = host
+                .output(&[
+                    "pane", "read", &new_pane, "--source", "recent", "--lines", "200",
+                ])
+                .await?;
+            if !visible.status.success()
+                || !String::from_utf8_lossy(&visible.stdout).contains(marker)
+            {
+                return Err(
+                    io::Error::other("the resumed Codex did not show the original turn").into(),
+                );
+            }
         }
-        let evidence = host.invoke(&["pane", "get", &new_pane]).await?;
-        let observed = &evidence["result"]["pane"]["agent_session"]["value"];
-        println!(
-            "Original Codex turn visible in {new_pane}; Herdr session observation: {observed}"
-        );
         if let Err(error) = resumed.conversation_shows_once(message_body).await {
             let roster = windows
                 .lead
@@ -230,7 +256,15 @@ async fn real_cross_window(
             println!("Coordinator roster after resume without input: {roster:?}");
             return Err(error);
         }
-        println!("Original Message {message} reached the resumed Codex");
+        let evidence = host.invoke(&["pane", "get", &new_pane]).await?;
+        let observed = &evidence["result"]["pane"]["agent_session"]["value"];
+        if claude && (observed != session || !resumed.has_input_line(marker)?) {
+            return Err(
+                io::Error::other(format!("Claude did not reopen {session}: {observed}")).into(),
+            );
+        }
+        println!("Resumed pane {new_pane}; Herdr session observation: {observed}");
+        println!("Original Message {message} reached the resumed Member");
         await_task_delivery(
             &mut windows.lead.member,
             &resumed,
@@ -246,13 +280,17 @@ async fn real_cross_window(
         let actor = &authority["result"]["contexts"][0]["actor"];
         if actor["member_id"] != team.members[0] || actor["team_id"] != team.id {
             return Err(io::Error::other(format!(
-                "resumed Codex did not inherit the Member: {authority}"
+                "resumed Member did not inherit the Member: {authority}"
             ))
             .into());
         }
-        println!("Resumed Codex {} kept Member {}", new_pane, team.members[0]);
+        println!(
+            "Resumed Member {} kept Member {}",
+            new_pane, team.members[0]
+        );
 
-        let mut stale = Window::start(&world, &host, codex, "previous-window", &old_pane).await?;
+        let mut stale =
+            Window::start(&world, &host, provider, "previous-window", &old_pane).await?;
         let refused = stale
             .member
             .invoke_failure(
@@ -260,6 +298,12 @@ async fn real_cross_window(
                 Some("Old window must not report."),
             )
             .await?;
+        if refused["code"] != "member_selection_no_match" {
+            return Err(io::Error::other(format!(
+                "expected the old seat to be refused: {refused}"
+            ))
+            .into());
+        }
         println!("Old window refused a Report for {task}: {refused}");
 
         resumed
@@ -268,7 +312,7 @@ async fn real_cross_window(
                 Some("Resumed Member can report."),
             )
             .await?;
-        println!("Original Task {task} reached the resumed Codex and allowed a Report");
+        println!("Original Task {task} reached the resumed Member and allowed a Report");
         *old = Window {
             pane: new_pane.clone(),
             label: "resumed".into(),
@@ -294,6 +338,90 @@ async fn real_cross_window(
     let stopped = host.stop().await;
     let finished = world.finish().await;
     checked?;
+    stopped?;
+    finished
+}
+
+async fn real_coordinator(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    coordinator: &Provider,
+    provider: &Provider,
+) -> Result<()> {
+    let mut world = World::start_real(binary, peer).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let mut windows = TeamPanes::start(&world, &host, "recovery", coordinator, provider).await?;
+    windows.await_windows().await?;
+    let team = windows.form("coordinator-recovery").await?;
+    let old_pane = windows.lead.pane.clone();
+    let evidence = host.invoke(&["pane", "get", &old_pane]).await?;
+    let session = evidence["result"]["pane"]["agent_session"]["value"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("original coordinator has no saved conversation"))?;
+    let new_pane = host.workspace_pane(world.root()).await?;
+    let outcome: Result<()> = async {
+        let worker = &mut windows.members[0].member;
+        let target = format!("id={}", team.members[0]);
+        let summary = "Task to report to the closed Herdr coordinator.";
+        let task = windows
+            .lead
+            .member
+            .invoke(&["task", "create", &target, "--summary", summary], None)
+            .await?;
+        let task = task["result"]["task_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("Task creation omitted its ID"))?;
+        await_task_delivery(&mut windows.lead.member, worker, &team.id, task, summary).await?;
+
+        host.submit_prompt(&old_pane, "/exit").await?;
+        await_shell(&host, &old_pane, &world).await?;
+        host.invoke(&["pane", "close", &old_pane]).await?;
+        wait_for_departure(worker, world.deadline.at(), &old_pane).await?;
+        let body = "Result recorded while the Herdr coordinator was closed.";
+        worker
+            .invoke(&["task", "write", task, "-k", "result"], Some(body))
+            .await?;
+
+        host.invoke(&["pane", "rename", &new_pane, "recovered"])
+            .await?;
+        let mut lead = host
+            .resume_real_claude(&world, coordinator, &windows.lead.label, &new_pane, session)
+            .await?;
+        lead.conversation_shows_once(body).await?;
+        let shown = lead
+            .invoke(&["member", "show", "--team", &team.id], None)
+            .await?;
+        let actor = &shown["result"]["contexts"][0]["actor"];
+        let current = host.invoke(&["pane", "get", &new_pane]).await?;
+        if actor["member_id"] != "lead"
+            || actor["team_id"] != team.id
+            || current["result"]["pane"]["agent_session"]["value"] != session
+        {
+            return Err(io::Error::other(format!(
+                "the new pane did not recover the coordinator: {shown}; {current}"
+            ))
+            .into());
+        }
+        println!("Original coordinator and Result recovered in {new_pane}");
+        windows.lead = Window {
+            pane: new_pane.clone(),
+            label: "recovered".into(),
+            member: lead,
+        };
+        windows.check_alone(&team).await
+    }
+    .await;
+    if let Err(error) = &outcome {
+        eprintln!("Coordinator recovery failed: {error}");
+        record_screen(&host, &old_pane).await;
+        record_screen(&host, &new_pane).await;
+    }
+    let stopped = host.stop().await;
+    let finished = world.finish().await;
+    outcome?;
     stopped?;
     finished
 }
