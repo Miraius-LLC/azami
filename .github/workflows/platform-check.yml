@@ -42,7 +42,7 @@ jobs:
       - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           minimum_release_age: '0s'
-      - uses: fujimogn/develop-tools-action@580673a748158e54d5787b5ca90816434ce84a72 # v0.3.13
+      - uses: fujimogn/develop-tools-action@378b4968736bc38b93fd971ff8abd1692ffa6085 # v0.3.14
       - run: develop-docs-check --tracked
       - run: mise exec -- gitleaks git . --redact --no-banner --log-opts=--all
       - run: mise exec -- cargo deny --locked --config .config/deny.toml check advisories
