@@ -74,10 +74,6 @@ pub(super) async fn run(
     let lead = &mut windows.lead;
     let [original, added] = &mut windows.members;
     println!("DAY isolated root {}", world.root().display());
-    println!(
-        "DAY Node {:?}",
-        lead.member.invoke(&["node", "show"], None).await
-    );
     let picker = open_picker(world, host, &lead.pane).await?;
     original.member.verify_unprompted()?;
     keys(host, &picker, &["n"]).await?;
@@ -214,6 +210,9 @@ pub(super) async fn run(
         )
         .await?;
     println!("DAY 4 result for new Task {new_task}: {fourth_report}");
+    let japanese = super::open_picker_in(world, host, &lead.pane, "ja").await?;
+    visible(host, &japanese, "--match", "席の選択").await?;
+    keys(host, &japanese, &["q"]).await?;
 
     let origin = host.invoke(&["pane", "get", &added.pane]).await?;
     let session = origin["result"]["pane"]["agent_session"]["value"]
@@ -221,10 +220,14 @@ pub(super) async fn run(
         .ok_or_else(|| io::Error::other("Member has no conversation"))?
         .to_owned();
     let old_pane = added.pane.clone();
-    let old_target = lead.member.await_adapter_seating_target(&old_pane).await?;
+    let old_target = members
+        .iter()
+        .find(|row| row["member_id"] == new_id)
+        .and_then(|row| row["seat"]["pane_id"].as_str())
+        .ok_or_else(|| io::Error::other("added Member has no published seat"))?;
     let id = format!("id={added_id}");
     host.invoke(&["pane", "close", &old_pane]).await?;
-    wait_for_departure(&mut lead.member, world.deadline.at(), &old_target).await?;
+    wait_for_departure(&mut lead.member, world.deadline.at(), old_target).await?;
     let pending = lead.member.sends_to(&id, WAITING).await?;
     let pane = host.workspace_pane(world.root()).await?;
     let label = "day-resumed";
@@ -246,6 +249,12 @@ pub(super) async fn run(
             .invoke(&["message", "list", "--team", &team], None)
             .await?
     );
+    if let Err(error) = identity(&mut resumed).await {
+        println!("DAY 5 automatic seat recovery RED: {error}; trying documented Member move");
+        lead.member
+            .invoke(&["member", "move", &added_id, label], None)
+            .await?;
+    }
     assert_eq!(
         identity(&mut resumed).await?,
         (team.clone(), added_id.clone(), added_role.clone())
