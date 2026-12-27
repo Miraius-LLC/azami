@@ -1206,6 +1206,9 @@ impl DirectDeliveries {
                 outcome,
                 release_slot,
             } => {
+                if !release_slot && !self.is_current(&attempt) {
+                    return Ok(());
+                }
                 let outcome = outcome?;
                 if release_slot {
                     self.take_next(&attempt.offer.pane_id, submit);
@@ -3104,8 +3107,9 @@ mod tests {
     #[tokio::test]
     async fn a_pending_queue_acceptance_report_does_not_block_the_same_window() {
         use crate::delivery::tests::{
-            FIXTURE_DELIVERY_CAPABILITIES, connect_delayed_fixture_worker,
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_reply_gate,
         };
+        use buffa::Message;
 
         const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
         let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
@@ -3117,15 +3121,35 @@ mod tests {
             ])
             .collect();
         let report_opened = Arc::new(Notify::new());
-        let opened = Arc::clone(&report_opened);
-        let (worker, server) = connect_delayed_fixture_worker(
-            vec![(RPC, "", "", Vec::new())],
+        let drop_ack = Arc::new(Notify::new());
+        let finish_withdrawal = Arc::new(Notify::new());
+        let (worker, server) = connect_fixture_worker_with_reply_gate(
+            vec![
+                (RPC, "disconnect", "", Vec::new()),
+                (RPC, "200 OK", "application/proto", Vec::new()),
+                (RPC, "200 OK", "application/proto", Vec::new()),
+            ],
             &capabilities,
-            move |path| {
-                if path == RPC {
-                    opened.notify_one();
+            |_| Duration::ZERO,
+            "generation",
+            {
+                let (opened, drop_ack, finish_withdrawal) = (
+                    report_opened.clone(),
+                    drop_ack.clone(),
+                    finish_withdrawal.clone(),
+                );
+                move |index| {
+                    let (opened, drop_ack, finish_withdrawal) =
+                        (opened.clone(), drop_ack.clone(), finish_withdrawal.clone());
+                    async move {
+                        if index == 1 {
+                            opened.notify_one();
+                            drop_ack.notified().await;
+                        } else if index == 2 {
+                            finish_withdrawal.notified().await;
+                        }
+                    }
                 }
-                Duration::ZERO
             },
         )
         .await;
@@ -3133,8 +3157,10 @@ mod tests {
         let mut deliveries =
             DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
         let (submitted, mut submissions) = mpsc::unbounded_channel();
+        let finish_second = Arc::new(Notify::new());
         let submit = |offer: Delivery, retrying, tracking: DirectTracking| {
             let submitted = submitted.clone();
+            let finish_second = finish_second.clone();
             let worker = worker.clone();
             async move {
                 submitted
@@ -3153,7 +3179,15 @@ mod tests {
                     )
                     .await
                 } else {
-                    Ok(AttemptOutcome::Complete)
+                    finish_second.notified().await;
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (DirectDeliveryRoute::CodexQueued, Ok(())),
+                    )
+                    .await
                 }
             }
         };
@@ -3189,13 +3223,39 @@ mod tests {
             next_input
         })
         .await;
-        drop(deliveries);
-        server.abort();
         assert_eq!(
             next.ok().flatten(),
             Some(("second".into(), false)),
             "the unanswered queue acceptance RPC must not hold the input slot"
         );
+
+        deliveries.withdraw(&Delivery {
+            delivery_id: "first".into(),
+            window_id: Some("same-window".into()),
+            ..Default::default()
+        });
+        drop_ack.notify_one();
+        tokio::time::timeout(guard, deliveries.advance(&submit))
+            .await
+            .expect("A's acceptance response was lost")
+            .expect("a stale acceptance report must leave B on the same connection");
+        finish_withdrawal.notify_one();
+        finish_second.notify_one();
+        tokio::time::timeout(guard, async {
+            while deliveries.has_work() {
+                deliveries.advance(&submit).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let bodies = server.await.unwrap();
+        let second = ReportDirectDeliveryOutcomeRequest::decode(&mut bodies[2].as_slice()).unwrap();
+        assert_eq!(second.delivery_id, "second");
+        assert_eq!(
+            second.outcome.as_known(),
+            Some(DirectDeliveryOutcome::HandedOff)
+        );
+        assert!(submissions.try_recv().is_err());
     }
 
     #[cfg(unix)]

@@ -9521,6 +9521,25 @@ pub(super) mod tests {
         reply_delay: impl Fn(&str) -> Duration + Send + 'static,
         generation: &str,
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_fixture_worker_with_reply_gate(
+            responses,
+            capabilities,
+            reply_delay,
+            generation,
+            |_| async {},
+        )
+        .await
+    }
+
+    pub(crate) async fn connect_fixture_worker_with_reply_gate<
+        F: std::future::Future<Output = ()> + Send,
+    >(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
+        reply_delay: impl Fn(&str) -> Duration + Send + 'static,
+        generation: &str,
+        before_reply: impl Fn(usize) -> F + Send + 'static,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
@@ -9550,6 +9569,7 @@ pub(super) mod tests {
             {
                 let (stream, _) = listener.accept().await.unwrap();
                 let delay = reply_delay(path);
+                before_reply(index).await;
                 let request_body = tokio::task::spawn_blocking(move || {
                     let stream = stream.into_std().unwrap();
                     stream.set_nonblocking(false).unwrap();
