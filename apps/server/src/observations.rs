@@ -1250,6 +1250,38 @@ mod tests {
     }
 
     #[test]
+    fn alternate_address_does_not_change_the_binding_revision() {
+        let mut projection = current_projection();
+        let revisions =
+            [(2, None), (3, Some("alternate")), (4, None)].map(|(sequence, address)| {
+                let mut observation = observed_pane(SESSION);
+                observation.window_id = Some("window".into());
+                observation.alternate_target_id = address.map(|id| Arc::new(id.to_owned()));
+                assert_eq!(
+                    projection.report(
+                        NODE,
+                        GENERATION,
+                        sequence,
+                        ObservationReport::PaneUpdated(observation)
+                    ),
+                    ReportOutcome::Accepted
+                );
+                let PaneView::Current(pane) = projection.pane(PANE) else {
+                    panic!("the address update did not keep a current observation");
+                };
+                assert_eq!(
+                    pane.observation
+                        .alternate_target_id
+                        .as_deref()
+                        .map(String::as_str),
+                    address
+                );
+                pane.revision.clone()
+            });
+        assert_eq!(revisions, std::array::from_fn(|_| revisions[0].clone()));
+    }
+
+    #[test]
     fn another_node_cannot_claim_a_binding_or_advance_its_sequence() {
         let mut projection = current_projection();
         let revision = projection
