@@ -28,16 +28,12 @@ fn january_first(year: i32) -> UnixTime {
 }
 
 #[test]
-#[allow(
-    deprecated,
-    reason = "Use the same explicit provider as the production TLS configuration"
-)]
 fn platform_verification_checks_trust_hostname_and_expiration() {
     let issuer = fixture_ca();
     let unrelated_issuer = fixture_ca();
     let verifier = Verifier::new_with_extra_roots(
         [issuer.der().clone()],
-        Arc::new(rustls::crypto::ring::default_provider()),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     )
     .unwrap();
 

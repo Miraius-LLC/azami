@@ -137,7 +137,8 @@ dbus_attributions() {
                             continue
                             ;;
                         libdbus-sys:vendor/dbus/COPYING|regex-syntax:src/unicode_tables/LICENSE-UNICODE|\
-                        ring:third_party/fiat/LICENSE|ring:src/polyfill/once_cell/LICENSE-*|\
+                        aws-lc-rs:LICENSE|aws-lc-sys:LICENSE|\
+                        aws-lc-sys:aws-lc/LICENSE|aws-lc-sys:aws-lc/third_party/fiat/LICENSE|\
                         tracing-core:src/spin/LICENSE)
                             ;;
                         *)

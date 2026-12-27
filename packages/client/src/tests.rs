@@ -238,11 +238,88 @@ async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
     }
 }
 
+#[test]
+fn tls_negotiates_hybrid_and_classical_peers() {
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    use rustls::{
+        ClientConnection, NamedGroup, RootCertStore, ServerConfig, ServerConnection,
+        crypto::aws_lc_rs::{default_provider, kx_group::SECP256R1},
+        pki_types::{PrivatePkcs8KeyDer, ServerName},
+        version::{TLS12, TLS13},
+    };
+
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let certificate = CertificateParams::new(vec!["localhost".into()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(issuer.der().clone()).unwrap();
+    let mut classical = default_provider();
+    classical.kx_groups = vec![SECP256R1];
+    let classical = Arc::new(classical);
+
+    for (version, legacy_client, legacy_server, group) in [
+        (&TLS13, false, false, NamedGroup::X25519MLKEM768),
+        (&TLS13, false, true, NamedGroup::secp256r1),
+        (&TLS13, true, false, NamedGroup::secp256r1),
+        (&TLS12, false, true, NamedGroup::secp256r1),
+        (&TLS12, true, false, NamedGroup::secp256r1),
+    ] {
+        let client = if legacy_client {
+            rustls::ClientConfig::builder_with_provider(classical.clone())
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .with_root_certificates(roots.clone())
+                .with_no_client_auth()
+        } else {
+            super::tls::client_config(Some(&roots)).unwrap()
+        };
+        let server = ServerConfig::builder_with_provider(if legacy_server {
+            classical.clone()
+        } else {
+            Arc::new(default_provider())
+        })
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certificate.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+        let mut client =
+            ClientConnection::new(Arc::new(client), ServerName::try_from("localhost").unwrap())
+                .unwrap();
+        let mut server = ServerConnection::new(Arc::new(server)).unwrap();
+
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut client_records = Vec::new();
+            let mut server_records = Vec::new();
+            client.write_tls(&mut client_records).unwrap();
+            if !client_records.is_empty() {
+                server.read_tls(&mut client_records.as_slice()).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            server.write_tls(&mut server_records).unwrap();
+            if !server_records.is_empty() {
+                client.read_tls(&mut server_records.as_slice()).unwrap();
+                client.process_new_packets().unwrap();
+            }
+            assert!(!client_records.is_empty() || !server_records.is_empty());
+        }
+        assert_eq!(client.protocol_version(), Some(version.version));
+        assert_eq!(
+            client.negotiated_key_exchange_group().unwrap().name(),
+            group
+        );
+    }
+}
+
 #[tokio::test]
-#[allow(
-    deprecated,
-    reason = "Use the same explicit provider as OriginTransport for the plaintext HTTP/2 fixture"
-)]
 async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
     use connectrpc::client::{ClientBody, ClientTransport};
     use hyper_rustls::HttpsConnectorBuilder;
@@ -282,7 +359,7 @@ async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
         hold_connection.await.unwrap();
     });
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
