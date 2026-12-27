@@ -339,7 +339,6 @@ impl CodeEnrollmentService for WorkerTransport {
             Ok(Reply::Started(started)) => StartedCodeEnrollment {
                 attempt: attempt(started.attempt).into(),
                 code: started.code,
-                verification_phrase: started.phrase,
                 ..Default::default()
             }
             .into(),

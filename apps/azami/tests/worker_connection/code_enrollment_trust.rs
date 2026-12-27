@@ -365,9 +365,7 @@ pub(super) async fn activate_enrollment(
         &config,
         Request::Decide {
             handle: preview.handle,
-            phrase: started
-                .verification_phrase
-                .map(|phrase| phrase.expose_secret().to_owned()),
+            approve: true,
         },
     )
     .await
@@ -902,7 +900,6 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
                 .to_owned()
         };
         let code = value("Approval code ");
-        let phrase = value("Verification phrase ");
         let store = CredentialStore::new(Some(fresh_home.join("data/azami/credentials")), FileOnly);
         let target = CredentialTarget::new(&fresh_origin, CredentialScope::Worker).unwrap();
         assert_eq!(
@@ -926,7 +923,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
                 &config,
                 Request::Decide {
                     handle: preview.handle,
-                    phrase: Some(phrase),
+                    approve: true,
                 },
             )
             .await

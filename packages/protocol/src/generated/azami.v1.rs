@@ -34381,12 +34381,10 @@ pub struct StartedCodeEnrollment {
         CodeEnrollmentAttempt,
         ::buffa::Inline<CodeEnrollmentAttempt>,
     >,
-    /// Sensitive values for the proven requester, returned only while pending.
+    /// Sensitive value for the proven requester, returned only while pending.
     ///
     /// Field 2: `code`
     pub code: ::core::option::Option<::buffa::alloc::string::String>,
-    /// Field 3: `verification_phrase`
-    pub verification_phrase: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -34395,7 +34393,6 @@ impl ::core::fmt::Debug for StartedCodeEnrollment {
         f.debug_struct("StartedCodeEnrollment")
             .field("attempt", &self.attempt)
             .field("code", &::core::format_args!("[REDACTED]"))
-            .field("verification_phrase", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -34415,16 +34412,6 @@ impl StartedCodeEnrollment {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.code = Some(value.into());
-        self
-    }
-    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
-    #[inline]
-    ///Sets [`Self::verification_phrase`] to `Some(value)`, consuming and returning `self`.
-    pub fn with_verification_phrase(
-        mut self,
-        value: impl Into<::buffa::alloc::string::String>,
-    ) -> Self {
-        self.verification_phrase = Some(value.into());
         self
     }
 }
@@ -34459,9 +34446,6 @@ impl ::buffa::Message for StartedCodeEnrollment {
         if let Some(ref v) = self.code {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
-        if let Some(ref v) = self.verification_phrase {
-            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -34482,9 +34466,6 @@ impl ::buffa::Message for StartedCodeEnrollment {
         }
         if let Some(ref v) = self.code {
             ::buffa::types::put_string_field(2u32, v, buf);
-        }
-        if let Some(ref v) = self.verification_phrase {
-            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -34520,18 +34501,6 @@ impl ::buffa::Message for StartedCodeEnrollment {
                     buf,
                 )?;
             }
-            3u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(
-                    self
-                        .verification_phrase
-                        .get_or_insert_with(::buffa::alloc::string::String::new),
-                    buf,
-                )?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -34542,7 +34511,6 @@ impl ::buffa::Message for StartedCodeEnrollment {
     fn clear(&mut self) {
         self.attempt = ::buffa::MessageField::none();
         self.code = ::core::option::Option::None;
-        self.verification_phrase = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -34814,7 +34782,7 @@ impl ::buffa::ExtensionSet for PreviewCodeEnrollmentRequest {
 }
 #[derive(Clone, PartialEq, Default)]
 pub struct CodeEnrollmentPreview {
-    /// Opaque handle bound to the exact attempt and approver. No phrase is returned.
+    /// Opaque handle bound to the exact attempt and approver.
     ///
     /// Field 1: `approval_handle`
     pub approval_handle: ::buffa::alloc::string::String,
@@ -34988,10 +34956,6 @@ pub struct DecideCodeEnrollmentRequest {
     pub approval_handle: ::buffa::alloc::string::String,
     /// Field 2: `decision`
     pub decision: ::buffa::EnumValue<decide_code_enrollment_request::Decision>,
-    /// Required for approval. Only the phrase entered by the approver is sent.
-    ///
-    /// Field 3: `verification_phrase`
-    pub verification_phrase: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -35000,7 +34964,6 @@ impl ::core::fmt::Debug for DecideCodeEnrollmentRequest {
         f.debug_struct("DecideCodeEnrollmentRequest")
             .field("approval_handle", &self.approval_handle)
             .field("decision", &self.decision)
-            .field("verification_phrase", &::core::format_args!("[REDACTED]"))
             .finish()
     }
 }
@@ -35010,18 +34973,6 @@ impl DecideCodeEnrollmentRequest {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.DecideCodeEnrollmentRequest";
-}
-impl DecideCodeEnrollmentRequest {
-    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
-    #[inline]
-    ///Sets [`Self::verification_phrase`] to `Some(value)`, consuming and returning `self`.
-    pub fn with_verification_phrase(
-        mut self,
-        value: impl Into<::buffa::alloc::string::String>,
-    ) -> Self {
-        self.verification_phrase = Some(value.into());
-        self
-    }
 }
 ::buffa::impl_default_instance!(DecideCodeEnrollmentRequest);
 impl ::buffa::MessageName for DecideCodeEnrollmentRequest {
@@ -35054,9 +35005,6 @@ impl ::buffa::Message for DecideCodeEnrollmentRequest {
                 size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
             }
         }
-        if let Some(ref v) = self.verification_phrase {
-            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -35075,9 +35023,6 @@ impl ::buffa::Message for DecideCodeEnrollmentRequest {
             if val != 0 {
                 ::buffa::types::put_int32_field(2u32, val, buf);
             }
-        }
-        if let Some(ref v) = self.verification_phrase {
-            ::buffa::types::put_string_field(3u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -35108,18 +35053,6 @@ impl ::buffa::Message for DecideCodeEnrollmentRequest {
                     ::buffa::types::decode_int32(buf)?,
                 );
             }
-            3u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(
-                    self
-                        .verification_phrase
-                        .get_or_insert_with(::buffa::alloc::string::String::new),
-                    buf,
-                )?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -35130,7 +35063,6 @@ impl ::buffa::Message for DecideCodeEnrollmentRequest {
     fn clear(&mut self) {
         self.approval_handle.clear();
         self.decision = ::buffa::EnumValue::from(0);
-        self.verification_phrase = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -96800,12 +96732,10 @@ pub mod __buffa {
             pub attempt: ::buffa::MessageFieldView<
                 super::super::__buffa::view::CodeEnrollmentAttemptView<'a>,
             >,
-            /// Sensitive values for the proven requester, returned only while pending.
+            /// Sensitive value for the proven requester, returned only while pending.
             ///
             /// Field 2: `code`
             pub code: ::core::option::Option<&'a str>,
-            /// Field 3: `verification_phrase`
-            pub verification_phrase: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::core::fmt::Debug for StartedCodeEnrollmentView<'a> {
@@ -96813,7 +96743,6 @@ pub mod __buffa {
                 f.debug_struct("StartedCodeEnrollmentView")
                     .field("attempt", &self.attempt)
                     .field("code", &::core::format_args!("[REDACTED]"))
-                    .field("verification_phrase", &::core::format_args!("[REDACTED]"))
                     .finish()
             }
         }
@@ -96885,15 +96814,6 @@ pub mod __buffa {
                         )?;
                         view.code = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
-                    3u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.verification_phrase = Some(
-                            ::buffa::types::borrow_str(&mut cur)?,
-                        );
-                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -96933,7 +96853,6 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     code: self.code.map(|s| s.to_string()),
-                    verification_phrase: self.verification_phrase.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -96959,9 +96878,6 @@ pub mod __buffa {
                 if let Some(ref v) = self.code {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
-                if let Some(ref v) = self.verification_phrase {
-                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -96983,9 +96899,6 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.code {
                     ::buffa::types::put_string_field(2u32, v, buf);
-                }
-                if let Some(ref v) = self.verification_phrase {
-                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -97091,17 +97004,12 @@ pub mod __buffa {
             > {
                 &self.0.reborrow().attempt
             }
-            /// Sensitive values for the proven requester, returned only while pending.
+            /// Sensitive value for the proven requester, returned only while pending.
             ///
             /// Field 2: `code`
             #[must_use]
             pub fn code(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().code
-            }
-            /// Field 3: `verification_phrase`
-            #[must_use]
-            pub fn verification_phrase(&self) -> ::core::option::Option<&'_ str> {
-                self.0.reborrow().verification_phrase
             }
         }
         impl ::core::convert::From<
@@ -97735,7 +97643,7 @@ pub mod __buffa {
         }
         #[derive(Clone, Debug, Default)]
         pub struct CodeEnrollmentPreviewView<'a> {
-            /// Opaque handle bound to the exact attempt and approver. No phrase is returned.
+            /// Opaque handle bound to the exact attempt and approver.
             ///
             /// Field 1: `approval_handle`
             pub approval_handle: &'a str,
@@ -98013,7 +97921,7 @@ pub mod __buffa {
             pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
                 self.0.into_bytes()
             }
-            /// Opaque handle bound to the exact attempt and approver. No phrase is returned.
+            /// Opaque handle bound to the exact attempt and approver.
             ///
             /// Field 1: `approval_handle`
             #[must_use]
@@ -98061,7 +97969,7 @@ pub mod __buffa {
             type View<'a> = CodeEnrollmentPreviewView<'a>;
             type ViewHandle = CodeEnrollmentPreviewOwnedView;
         }
-        #[derive(Clone, Default)]
+        #[derive(Clone, Debug, Default)]
         pub struct DecideCodeEnrollmentRequestView<'a> {
             /// Field 1: `approval_handle`
             pub approval_handle: &'a str,
@@ -98069,20 +97977,7 @@ pub mod __buffa {
             pub decision: ::buffa::EnumValue<
                 super::super::decide_code_enrollment_request::Decision,
             >,
-            /// Required for approval. Only the phrase entered by the approver is sent.
-            ///
-            /// Field 3: `verification_phrase`
-            pub verification_phrase: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
-        }
-        impl<'a> ::core::fmt::Debug for DecideCodeEnrollmentRequestView<'a> {
-            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                f.debug_struct("DecideCodeEnrollmentRequestView")
-                    .field("approval_handle", &self.approval_handle)
-                    .field("decision", &self.decision)
-                    .field("verification_phrase", &::core::format_args!("[REDACTED]"))
-                    .finish()
-            }
         }
         impl<'a> ::buffa::MessageView<'a> for DecideCodeEnrollmentRequestView<'a> {
             type Owned = super::super::DecideCodeEnrollmentRequest;
@@ -98136,15 +98031,6 @@ pub mod __buffa {
                             ::buffa::types::decode_int32(&mut cur)?,
                         );
                     }
-                    3u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.verification_phrase = Some(
-                            ::buffa::types::borrow_str(&mut cur)?,
-                        );
-                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -98176,7 +98062,6 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::DecideCodeEnrollmentRequest {
                     approval_handle: self.approval_handle.to_string(),
                     decision: self.decision,
-                    verification_phrase: self.verification_phrase.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -98203,9 +98088,6 @@ pub mod __buffa {
                         size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
                     }
                 }
-                if let Some(ref v) = self.verification_phrase {
-                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -98225,9 +98107,6 @@ pub mod __buffa {
                     if val != 0 {
                         ::buffa::types::put_int32_field(2u32, val, buf);
                     }
-                }
-                if let Some(ref v) = self.verification_phrase {
-                    ::buffa::types::put_string_field(3u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -98341,13 +98220,6 @@ pub mod __buffa {
                 super::super::decide_code_enrollment_request::Decision,
             > {
                 self.0.reborrow().decision
-            }
-            /// Required for approval. Only the phrase entered by the approver is sent.
-            ///
-            /// Field 3: `verification_phrase`
-            #[must_use]
-            pub fn verification_phrase(&self) -> ::core::option::Option<&'_ str> {
-                self.0.reborrow().verification_phrase
             }
         }
         impl ::core::convert::From<

@@ -14,8 +14,6 @@ const ORIGIN: &str = "https://registration.example:8443";
 #[cfg(unix)]
 const FIXTURE_CODE: &str = "TEST-CODE";
 #[cfg(unix)]
-const FIXTURE_PHRASE: &str = "fixture blue river";
-
 #[cfg(unix)]
 struct FakeRegistry {
     state: Cell<State>,
@@ -137,8 +135,6 @@ impl Registry for FakeRegistry {
         Ok(StartedEnrollment {
             attempt: self.attempt(),
             code: (self.state.get() == State::Pending).then(|| FIXTURE_CODE.into()),
-            verification_phrase: (self.state.get() == State::Pending)
-                .then(|| FIXTURE_PHRASE.into()),
         })
     }
 
@@ -239,7 +235,6 @@ impl ApprovalRegistry for FakeRegistry {
     async fn decide(&self, request: DecideCodeEnrollmentRequest) -> Result<CodeEnrollmentAttempt> {
         assert_eq!(request.approval_handle, "handle");
         assert_eq!(request.decision.as_known(), Some(Decision::Approve));
-        assert_eq!(request.verification_phrase.as_deref(), Some(FIXTURE_PHRASE));
         self.decisions.set(self.decisions.get() + 1);
         self.state.set(State::Approved);
         if self.lose_decision.replace(false) {
@@ -268,10 +263,9 @@ struct TestTerminal {
 
 #[cfg(unix)]
 impl EnrollmentTerminal for TestTerminal {
-    fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()> {
+    fn request(&self, origin: &str, code: &SecretString) -> Result<()> {
         assert_eq!(origin, ORIGIN);
         assert_eq!(code.expose_secret(), FIXTURE_CODE);
-        assert_eq!(phrase.expose_secret(), FIXTURE_PHRASE);
         self.requester_display.set(true);
         Ok(())
     }
@@ -294,14 +288,14 @@ impl EnrollmentTerminal for TestTerminal {
                 "the approval preview must carry the requesting machine name"
             );
         }
-        assert!(!format!("{preview:?}").contains(FIXTURE_PHRASE));
+        assert!(!format!("{preview:?}").contains(FIXTURE_CODE));
         self.preview.set(true);
         Ok(())
     }
 
-    async fn phrase(&self) -> Result<SecretString> {
+    async fn confirm_approval(&self) -> Result<bool> {
         assert!(self.preview.get());
-        Ok(if self.approve { FIXTURE_PHRASE } else { "" }.into())
+        Ok(self.approve)
     }
 
     fn approved(&self) -> Result<()> {

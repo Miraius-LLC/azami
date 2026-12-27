@@ -95,7 +95,7 @@ publishes Linux and macOS archives.
    verified HTTPS origin. Ask the Server administrator to approve the
    request from the Server host using the
    [live approval procedure](../getting-started.md#register-with-a-live-approval-code).
-   Keep the code and phrase out of shell history.
+   Keep the code out of shell history.
 3. Check the managed Worker with `azami node show`. To use a foreground
    Worker instead, stop the managed Worker with `azami worker stop` before
    running `azami worker start` in the Herdr session.

@@ -85,7 +85,7 @@ pub async fn register(database_url: &str, origin: &str, bootstrap: &str) -> Enro
     assert!(matches!(request(Request::Decide {
         authority,
         handle: &preview.handle,
-        decision: Decision::Approve(started.phrase.as_deref().unwrap()),
+        decision: Decision::Approve,
     }).await.unwrap().unwrap(), Reply::Attempt(attempt) if attempt.state == State::Approved));
     let Reply::Completed { attempt, .. } = request(Request::Complete(
         Proof {

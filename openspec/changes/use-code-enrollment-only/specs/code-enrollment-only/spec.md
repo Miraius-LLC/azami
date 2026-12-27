@@ -75,7 +75,7 @@ its own runtime directory and expose no management port.
 #### Scenario: Recover administration locally
 
 - **WHEN** the first Operator must be enrolled or all enrolled Operator credentials are unavailable
-- **THEN** the server-local administrator can approve a fresh Client enrollment through the existing code and verification-phrase flow
+- **THEN** the server-local administrator can approve a fresh Client enrollment through the existing code flow
 - **AND** unrelated active registrations and Ledger history remain
 - **AND** bootstrap cannot perform ordinary authenticated API operations
 

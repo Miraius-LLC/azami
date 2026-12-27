@@ -118,7 +118,6 @@ impl CodeEnrollmentError {
 pub struct StartedEnrollment {
     pub attempt: CodeEnrollmentAttempt,
     pub code: Option<SecretString>,
-    pub verification_phrase: Option<SecretString>,
 }
 
 /// Short-code client fixed to one origin. There is no implicit credential or legacy fallback.
@@ -186,7 +185,6 @@ impl CodeEnrollmentClient {
                 Ok(StartedEnrollment {
                     attempt,
                     code: started.code.map(SecretString::from),
-                    verification_phrase: started.verification_phrase.map(SecretString::from),
                 })
             }
             Some(start_code_enrollment_response::Outcome::Rejection(rejection)) => {

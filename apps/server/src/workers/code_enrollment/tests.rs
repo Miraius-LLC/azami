@@ -232,8 +232,6 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
     .unwrap() else {
         panic!("expected local approval preview");
     };
-    let phrase = started.verification_phrase.as_deref().unwrap();
-    assert!(preview.label.as_deref() != Some(phrase));
     let decision = storage
         .code_enrollment(
             registry::Registry {
@@ -244,7 +242,7 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             Operation::Decide {
                 authority,
                 handle: &preview.handle,
-                decision: registry::Decision::Approve(phrase),
+                decision: registry::Decision::Approve,
             },
         )
         .await
@@ -490,7 +488,7 @@ async fn check_replacement(lose_commit_ack: bool) {
             Operation::Decide {
                 authority,
                 handle: &preview.handle,
-                decision: Decision::Approve(started.phrase.as_deref().unwrap()),
+                decision: Decision::Approve,
             },
         )
         .await

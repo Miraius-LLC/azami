@@ -196,7 +196,7 @@ for totals already represented by the registry.
 | --- | --- |
 | Start | 3/min per source, 30/min per deployment, 4 pending per source, 48 pending per deployment |
 | Preview and approval decisions | 10/min per approver and 60/min per deployment |
-| Failed code or phrase lookup | 5 per five minutes per approver and 30 per five minutes per deployment |
+| Failed code lookup | 5 per five minutes per approver and 30 per five minutes per deployment |
 | Poll and invalid or unknown requester proof | 30/min per source, 240/min per deployment; poll at least 5 seconds apart, adding 5 seconds on slow-down |
 | Valid-proof resume and completion | 12/min per approved attempt in its own budget |
 | Approved and incomplete | 16 per deployment; the total live capacity is the sum of the pending and approved capacities |
@@ -229,19 +229,10 @@ the allocated Node ID or verified existing Node) and **Grant Operator
 Team management authority** as separate effects. Show that the issued
 credential has no enrollment administration.
 
-Show the expected verification phrase only on the initiating terminal.
-The public request ID, code and preview cannot derive or retrieve it.
-Derive the phrase with the existing deployment-held key under a purpose
-distinct from the approval code, and return it only to the proven
-requester. Require the approver to read the phrase from the live screen
-they control or have independently verified, enter it at the approval
-prompt, review the effects, and give a separate default-No confirmation.
-Preview, validation errors, and diagnostics never reveal the expected
-phrase. The Server checks the submitted phrase with the exact attempt,
-origin, approver, scopes and deadline on commit. A wrong phrase counts
-against the failed-lookup budget. The Server checks the value; it
-cannot attest which screen the approver saw. A forwarded code and phrase
-together do not establish that the approver inspected the requesting machine.
+Require a default-No confirmation after the approver reviews the effects.
+The Server checks the exact attempt, origin, approver, scopes and deadline on
+commit. It cannot attest which screen the approver saw, and a forwarded code
+does not establish that the approver inspected the requesting machine.
 [RFC 8628, section 5.4](https://www.rfc-editor.org/rfc/rfc8628.html#section-5.4)
 
 - **Client:** Enroll a distinct installation credential for the existing

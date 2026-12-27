@@ -30,8 +30,8 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
 2. Ask the Server administrator to run
    `azami server node add --config server.toml` on the Server host.
    Enter the request code and review the origin, the self-reported machine
-   name, and the effects. Verify the requesting machine before entering the
-   verification phrase from its live screen.
+   name, and the effects. Type `y` only for a registration you started on
+   the intended machine.
 3. The registration command configures the Worker to start at login. Run
    `azami setup` to install local agent integrations. Check the Worker service with `azami node show`, then
    [start a Team](#create-a-team-and-finish-a-task). Check the
@@ -174,8 +174,7 @@ azami server show --config server.toml &&
 
 From a second terminal in the same directory, run
 `azami server node add --config server.toml`. Enter the request code,
-review the effects, and enter the phrase displayed by the requester to
-approve. After registration, run `azami setup` in the requesting terminal.
+review the machine name and effects, and type `y` to approve. After registration, run `azami setup` in the requesting terminal.
 
 If setup rejects skills because `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory, unset that override to use the default location and rerun `azami setup`.
 

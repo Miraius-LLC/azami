@@ -728,10 +728,8 @@ async fn wait_for_approval(
         return Ok(attempt);
     }
     pending.save(slot)?;
-    let (Some(code), Some(phrase)) = (started.code, started.verification_phrase) else {
-        return Err(ClientError::ProtocolIncompatible.into());
-    };
-    terminal.request(origin, &code, &phrase)?;
+    let code = started.code.ok_or(ClientError::ProtocolIncompatible)?;
+    terminal.request(origin, &code)?;
     let mut delay = poll_delay(attempt.poll_after_ms);
     loop {
         tokio::time::sleep(delay).await;
@@ -796,8 +794,7 @@ async fn review_approval(
         return Err(ClientError::ProtocolIncompatible.into());
     }
     terminal.preview(&preview)?;
-    let phrase = terminal.phrase().await?;
-    if phrase.expose_secret().is_empty() {
+    if !terminal.confirm_approval().await? {
         return Err(LocalError::ApprovalPending.into());
     }
     let handle = preview.approval_handle;
@@ -805,7 +802,6 @@ async fn review_approval(
         .decide(DecideCodeEnrollmentRequest {
             approval_handle: handle.clone(),
             decision: Decision::Approve.into(),
-            verification_phrase: Some(phrase.expose_secret().to_owned()),
             ..Default::default()
         })
         .await
@@ -831,13 +827,13 @@ async fn review_approval(
 }
 
 trait EnrollmentTerminal {
-    fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()>;
+    fn request(&self, origin: &str, code: &SecretString) -> Result<()>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn code(&self, origin: &str) -> Result<SecretString>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
-    async fn phrase(&self) -> Result<SecretString>;
+    async fn confirm_approval(&self) -> Result<bool>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn approved(&self) -> Result<()>;
 }

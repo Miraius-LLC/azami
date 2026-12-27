@@ -36,25 +36,12 @@ const DEADLINE: Duration = Duration::from_secs(15);
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
-    Preview {
-        code: String,
-    },
-    Decide {
-        handle: String,
-        phrase: Option<String>,
-    },
-    ApprovalStatus {
-        handle: String,
-    },
-    Cancel {
-        attempt: String,
-    },
-    ListNodes {
-        after: String,
-    },
-    RevokeWorker {
-        node_id: String,
-    },
+    Preview { code: String },
+    Decide { handle: String, approve: bool },
+    ApprovalStatus { handle: String },
+    Cancel { attempt: String },
+    ListNodes { after: String },
+    RevokeWorker { node_id: String },
     Reset,
     Process(ProcessAction),
 }
@@ -544,12 +531,14 @@ async fn execute(
         Request::Process(_) => return Response::Refused(Refusal::AuthorityRejected),
         Request::Reset => return change(storage.reset_enrollment_registry(&authority).await),
         Request::Preview { code } => enrollment::Request::Preview { authority, code },
-        Request::Decide { handle, phrase } => enrollment::Request::Decide {
+        Request::Decide { handle, approve } => enrollment::Request::Decide {
             authority,
             handle,
-            decision: phrase
-                .as_deref()
-                .map_or(enrollment::Decision::Deny, enrollment::Decision::Approve),
+            decision: if *approve {
+                enrollment::Decision::Approve
+            } else {
+                enrollment::Decision::Deny
+            },
         },
         Request::ApprovalStatus { handle } => {
             enrollment::Request::ApprovalStatus { authority, handle }
@@ -807,7 +796,7 @@ mod tests {
             };
             let decide = || Request::Decide {
                 handle: preview.handle.clone(),
-                phrase: started.phrase.clone(),
+                approve: true,
             };
             fs::write(
                 &config_path,
@@ -889,7 +878,7 @@ mod tests {
             selected
                 .request(Request::Decide {
                     handle: approval_handle,
-                    phrase: None,
+                    approve: false,
                 })
                 .await,
             Err(Error::WrongInstance)

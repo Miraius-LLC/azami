@@ -82,9 +82,9 @@ SHALL keep their requester-only proof and origin checks.
 
 #### Scenario: Approve a reviewed registration once
 
-- **WHEN** the administrator reviews the requester's origin, Node, and scope and enters the matching verification phrase from the requester's live screen
-- **THEN** entry of that phrase authorizes the reviewed request in one step
-- **AND** an empty or incorrect phrase grants no authority
+- **WHEN** the administrator reviews the requester's origin, Node, and scope and types `y`
+- **THEN** that answer authorizes the reviewed request in one step
+- **AND** any other input grants no authority
 - **AND** the existing expiration, attempt limits, and five-second polling floor apply
 
 #### Scenario: Retire public administration addresses

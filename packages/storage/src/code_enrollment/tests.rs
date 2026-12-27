@@ -183,7 +183,6 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
 
 async fn approve(storage: &Storage, started: &Started) {
     let code = started.code.as_deref().unwrap();
-    let phrase = started.phrase.as_deref().unwrap();
     let preview = match call(
         storage,
         "approver",
@@ -206,8 +205,8 @@ async fn approve(storage: &Storage, started: &Started) {
             "approver",
             Request::Decide {
                 authority: OPERATOR,
-                handle: &preview.handle,
-                decision: Decision::Approve("WRONG"),
+                handle: "wrong.handle",
+                decision: Decision::Approve,
             }
         )
         .await,
@@ -220,7 +219,7 @@ async fn approve(storage: &Storage, started: &Started) {
             Request::Decide {
                 authority: OPERATOR,
                 handle: &preview.handle,
-                decision: Decision::Approve(phrase),
+                decision: Decision::Approve,
             },
         )
         .await,
@@ -282,7 +281,7 @@ async fn check_local_authority(storage: &Storage) {
             Request::Decide {
                 authority: CLIENT,
                 handle: &reference,
-                decision: Decision::Approve(pending.phrase.as_deref().unwrap()),
+                decision: Decision::Approve,
             },
             Request::CancelByOperator {
                 authority: CLIENT,
@@ -339,7 +338,7 @@ async fn check_local_authority(storage: &Storage) {
         Request::Decide {
             authority: OPERATOR,
             handle: &preview.handle,
-            decision: Decision::Approve(pending.phrase.as_deref().unwrap()),
+            decision: Decision::Approve,
         },
     )
     .await;
@@ -1027,4 +1026,24 @@ async fn sqlite_code_enrollment_registry() {
 async fn postgres_code_enrollment_registry() {
     let database = crate::PostgresDatabase::create().await.unwrap();
     check_registry(database.url()).await;
+}
+
+#[test]
+fn an_enrollment_saved_with_a_phrase_digest_still_reads() {
+    let record = Record {
+        nonce: [1; 32],
+        _phrase_digest: serde::de::IgnoredAny,
+        label: Some("fixture-machine".into()),
+        candidates: Vec::new(),
+        replacement: None,
+        predecessor: None,
+        authority: None,
+        next_poll_at: 1,
+        poll_interval: 2,
+    };
+    let mut saved = serde_json::to_value(&record).unwrap();
+    assert!(saved.get("phrase_digest").is_none());
+    saved["phrase_digest"] = serde_json::to_value([3_u8; 32]).unwrap();
+    let read: Record = serde_json::from_value(saved).unwrap();
+    assert_eq!(read.label, record.label);
 }

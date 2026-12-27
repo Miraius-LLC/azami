@@ -30,9 +30,9 @@ would leave that authority available to older clients.
 
 ### Registration and administration
 
-After reviewing the request, the administrator authorizes it by entering
-the verification phrase from the requester's screen. The protected Server
-still verifies the phrase, request identity, expiry and attempt limits.
+After entering the code and reviewing the request, the administrator
+authorizes it by typing `y`. The protected Server still verifies the
+request identity, expiry and attempt limits.
 Keep the requester's existing five-second minimum wait between polls.
 
 Use the existing Worker code enrollment and protected storage.

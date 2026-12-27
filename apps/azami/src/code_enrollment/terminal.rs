@@ -1,4 +1,4 @@
-//! Localized terminal prompts. Only the requester renders both shared values.
+//! Localized terminal prompts. Only the requester renders the code.
 
 use std::io::{self, Write as _};
 
@@ -88,16 +88,11 @@ impl Terminal {
 }
 
 impl EnrollmentTerminal for Terminal {
-    fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()> {
+    fn request(&self, origin: &str, code: &SecretString) -> Result<()> {
         let code = code.expose_secret().escape_debug().to_string();
-        let phrase = phrase.expose_secret().escape_debug().to_string();
         self.line(
             "cli-enrollment-request",
-            &[
-                ("origin", Text(origin)),
-                ("code", Text(&code)),
-                ("phrase", Text(&phrase)),
-            ],
+            &[("origin", Text(origin)), ("code", Text(&code))],
         )
     }
 
@@ -132,8 +127,9 @@ impl EnrollmentTerminal for Terminal {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
-    async fn phrase(&self) -> Result<SecretString> {
-        self.hidden("cli-enrollment-enter-phrase").await
+    async fn confirm_approval(&self) -> Result<bool> {
+        let answer = self.hidden("cli-enrollment-confirm-approval").await?;
+        Ok(answer.expose_secret().eq_ignore_ascii_case("y"))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]

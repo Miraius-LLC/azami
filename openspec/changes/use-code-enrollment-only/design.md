@@ -9,7 +9,7 @@ approval and recovery. Deleting `AZAMI_TOKEN` first would strand the first
 Operator and administrators recovering a deployment.
 
 This change uses the existing Client, Worker, and Member scopes. It
-preserves the existing enrollment proof, verification phrase, protected
+preserves the existing enrollment proof, protected
 pending record, and idempotent recovery. Code enrollment continues over
 verified HTTPS. A compatible code-enrolled Client continues to act as the
 deployment Operator for ordinary operations.
@@ -71,9 +71,9 @@ callers away from the static credential. Stage 3 removes that credential's
 ordinary API and pairing access and rejects its configuration and wire
 inputs. A former static token never grants local administrator authority.
 
-A requester starts registration and shows the code and verification phrase
-as today. The administrator locally reviews the exact origin and requested
-effects, checks the live verification phrase, and explicitly approves.
+A requester starts registration and shows the code as today.
+The administrator locally reviews the exact origin, requested
+effects, and machine name, then explicitly approves.
 Reuse the same attempt, handle, status, cancellation, repeat-confirmation
 and lost-response rules as the HTTPS enrollment flow. The bootstrap
 authority itself cannot be created, changed, or removed with an enrolled
@@ -217,7 +217,7 @@ Move CI and fixtures off manual credential transfer. In the existing
 `server-image-check` path, exercise the actual release Server image and
 disposable PostgreSQL 19. Import the private CA for the exact HTTPS origin,
 start a real Client-only request, preview it through the local admin
-entry, enter the displayed verification phrase and approve explicitly,
+entry, review the request and approve explicitly,
 then complete and save the credential. Restart the Server against the
 same Ledger and run a normal Operator read from a new CLI process with
 redirected stdin. Start a Worker-only request, approve it using the saved

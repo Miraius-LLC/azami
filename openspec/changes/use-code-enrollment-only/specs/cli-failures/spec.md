@@ -25,11 +25,11 @@ unverified Member seats. They SHALL disclose no credential values.
 
 - **WHEN** the Worker bearer or its origin cannot be saved, or completion may have run without returning its result
 - **THEN** guidance directs the requester to resume the same attempt and distinguishes that action from recovering an already stored bearer
-- **AND** it discloses no bearer, code, or verification phrase
+- **AND** it discloses no bearer or code
 
 #### Scenario: Cancel hidden enrollment input
 
-- **WHEN** a code or verification-phrase prompt is interrupted before dispatch
+- **WHEN** a code or approval prompt is interrupted before dispatch
 - **THEN** Azami restores the terminal, sends no decision, and does not expose the input
 
 #### Scenario: Read from a terminal without a seat

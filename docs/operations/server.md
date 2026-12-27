@@ -407,10 +407,9 @@ that will request or approve enrollment or connect to the Server.
    azami server node add --config server.toml
    ```
 
-   Enter the code, review the origin and each requested effect, then read
-   the verification phrase from the live screen of the verified requesting
-   terminal and enter it at the approval prompt. The matching phrase
-   approves the reviewed request and lets the requester finish registration.
+   Enter the code and review the origin, the self-reported machine name, and
+   each requested effect. Type `y` only for a registration you started on the
+   intended machine. Any other input leaves the request unapproved.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    [Open Codex for seating](../getting-started.md#open-codex-for-seating)
