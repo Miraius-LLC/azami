@@ -1,5 +1,4 @@
 use std::{
-    cell::Cell,
     fs,
     future::Future,
     io,
@@ -9,6 +8,7 @@ use std::{
     pin::Pin,
     process::Stdio,
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -116,24 +116,30 @@ impl AgentMode {
 /// add back time, and no operation can extend the wall-clock limit.
 #[derive(Clone)]
 pub struct SceneDeadline {
-    at: Rc<Cell<Instant>>,
+    budget: Arc<Mutex<SceneBudget>>,
     limit: Instant,
-    last_prompt_end: Rc<Cell<Option<Instant>>>,
+}
+
+struct SceneBudget {
+    deadline: Instant,
+    last_prompt_end: Option<Instant>,
 }
 
 impl From<Instant> for SceneDeadline {
     fn from(at: Instant) -> Self {
         Self {
-            at: Rc::new(Cell::new(at)),
+            budget: Arc::new(Mutex::new(SceneBudget {
+                deadline: at,
+                last_prompt_end: None,
+            })),
             limit: at,
-            last_prompt_end: Rc::default(),
         }
     }
 }
 
 impl SceneDeadline {
     pub fn at(&self) -> Instant {
-        self.at.get()
+        self.budget.lock().unwrap().deadline
     }
 
     pub(crate) fn limit(&self) -> Instant {
@@ -157,9 +163,11 @@ impl SceneDeadline {
 
     fn credit_prompt_time(&self, started: Instant, ended: Instant) {
         // Concurrent prompts must not both claim time in the same interval.
-        let previous = self.last_prompt_end.replace(Some(ended));
-        let elapsed = ended.saturating_duration_since(started.max(previous.unwrap_or(started)));
-        self.at.set((self.at() + elapsed).min(self.limit));
+        let mut budget = self.budget.lock().unwrap();
+        let previous = budget.last_prompt_end.unwrap_or(started);
+        let elapsed = ended.saturating_duration_since(started.max(previous));
+        budget.last_prompt_end = Some(ended.max(previous));
+        budget.deadline = (budget.deadline + elapsed).min(self.limit);
     }
 }
 
