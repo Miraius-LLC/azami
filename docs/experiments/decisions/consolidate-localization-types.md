@@ -60,4 +60,4 @@ The CLI applies Fluent descriptions, headings, and examples to the
 clap-derived tree before parsing. Executable tests exercise help in both
 languages, configuration precedence, and rejection of invalid flag
 placement. A unit test covers the argument terminator. The paired CLI help and Worker guidance timings remain in the
-[workflow measurement plan](../../../openspec/changes/measure-formation-workflow/tasks.md#1-compare-cli-and-worker-rendering).
+[workflow measurement plan](../../../openspec/changes/archive/2026-12-28-measure-formation-workflow/tasks.md#1-compare-cli-and-worker-rendering).

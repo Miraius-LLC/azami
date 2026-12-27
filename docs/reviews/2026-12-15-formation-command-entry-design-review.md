@@ -26,7 +26,7 @@ measurements were run.
    and the command decision. Cover moves away and back both before and
    after admission, with the Worker and local observation unchanged.
    A replay of unrelated Events should still be eligible. [Proof scope](../adr/0012-shared-formation-command-entry.md#lifetime-and-command-identity),
-   [spec](../../openspec/changes/share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-admit-only-current-single-use-proof),
+   [spec](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-admit-only-current-single-use-proof),
    [current binding](../../apps/server/src/worker_access.rs#L59),
    [seating updates](../../domain/formation/src/run/seating.rs#L383).
 
@@ -46,20 +46,20 @@ measurements were run.
    implicit selectors, plus recovery with the original explicit inputs.
    The test should check the new Task has gained no Report. Keep the
    same actor, authorization and canonical intent checks on replay.
-   [Prepare and recovery rules](../../openspec/changes/share-formation-command-entry/design.md#1-prepare-then-admit-and-dispatch),
-   [command guards](../../openspec/changes/share-formation-command-entry/design.md#3-admit-member-writes-inside-the-write-transaction),
-   [planned concurrency tests](../../openspec/changes/share-formation-command-entry/tasks.md#3-reads-writes-and-recovery),
+   [Prepare and recovery rules](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/design.md#1-prepare-then-admit-and-dispatch),
+   [command guards](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/design.md#3-admit-member-writes-inside-the-write-transaction),
+   [planned concurrency tests](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/tasks.md#3-reads-writes-and-recovery),
    [current Task inference](../../apps/azami/src/main.rs#L361).
 
 ## Other conditions from the need review
 
 | Condition | Judgment |
 | --- | --- |
-| Implicit selection and scoped reads | Comparing all eligible contexts for omitted selectors is concrete, including a new second match. The modes preserve explicit Team selection, target versus actor, multiple own contexts, the ended-coordinator view and Operator separation. Clarify the read authority point and which registry and live checks happen there after admission. A seat-only read can miss a Node revocation already committed by another Server. Include revocation after admission and before a read, write or initialized-reader page, with no Team Event and with the local observation still present. [Entry modes and guards](../../openspec/changes/share-formation-command-entry/design.md#1-prepare-then-admit-and-dispatch), [durable revocation](../../packages/storage/src/workers.rs#L192) |
-| Post-lock validation and commit | The same PostgreSQL transaction-scoped advisory lock, a separate post-lock statement at `READ COMMITTED`, SQLite `BEGIN IMMEDIATE`, and the Event activation check are spelled out. Task 2.1 exercises a competing writer and safe fallback. The design requires confirmed commit, or authorized reconciliation, and keeps any Rust veto before commit. With the recovery gap above resolved, this preserves the boundary. [Guards](../../openspec/changes/share-formation-command-entry/design.md#3-admit-member-writes-inside-the-write-transaction), [current writer transaction](../../packages/storage/src/ledger.rs#L120) |
-| Cancellation and delivery | The proof grants authority for the operation. Current Task and Delivery state still decides whether the operation is allowed. Create commits the reservation before dispatch, rechecks the live binding, and leaves input admission separate. Both cancellation orders, seat movement, uncertainty, replacement and crash before dispatch or notice reservation have explicit verification tasks. Include a Task cancelled between admission and the write decision in the proof-bearing test so the TTL cannot revive an operation against closed work. [Delivery spec](../../openspec/changes/share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-preserve-delivery-admission-and-cancellation-order), [task 3.3](../../openspec/changes/share-formation-command-entry/tasks.md#3-reads-writes-and-recovery), [current dispatch](../../apps/server/src/workers/registry.rs#L489) |
+| Implicit selection and scoped reads | Comparing all eligible contexts for omitted selectors is concrete, including a new second match. The modes preserve explicit Team selection, target versus actor, multiple own contexts, the ended-coordinator view and Operator separation. Clarify the read authority point and which registry and live checks happen there after admission. A seat-only read can miss a Node revocation already committed by another Server. Include revocation after admission and before a read, write or initialized-reader page, with no Team Event and with the local observation still present. [Entry modes and guards](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/design.md#1-prepare-then-admit-and-dispatch), [durable revocation](../../packages/storage/src/workers.rs#L192) |
+| Post-lock validation and commit | The same PostgreSQL transaction-scoped advisory lock, a separate post-lock statement at `READ COMMITTED`, SQLite `BEGIN IMMEDIATE`, and the Event activation check are spelled out. Task 2.1 exercises a competing writer and safe fallback. The design requires confirmed commit, or authorized reconciliation, and keeps any Rust veto before commit. With the recovery gap above resolved, this preserves the boundary. [Guards](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/design.md#3-admit-member-writes-inside-the-write-transaction), [current writer transaction](../../packages/storage/src/ledger.rs#L120) |
+| Cancellation and delivery | The proof grants authority for the operation. Current Task and Delivery state still decides whether the operation is allowed. Create commits the reservation before dispatch, rechecks the live binding, and leaves input admission separate. Both cancellation orders, seat movement, uncertainty, replacement and crash before dispatch or notice reservation have explicit verification tasks. Include a Task cancelled between admission and the write decision in the proof-bearing test so the TTL cannot revive an operation against closed work. [Delivery spec](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-preserve-delivery-admission-and-cancellation-order), [task 3.3](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/tasks.md#3-reads-writes-and-recovery), [current dispatch](../../apps/server/src/workers/registry.rs#L489) |
 | Expiry and revocation | The ADR sets a monotonic, issuer-local, single-use expiry capped at the smaller of 30 seconds and the configured Member credential TTL. Durable Node revocation and current Worker generation/revision take effect independently of expiry. Put the numerical cap in the acceptance criteria and exercise TTLs on both sides of 30 seconds. Clarify the outcome if a proof is consumed before expiry and the handler crosses expiry waiting for the command lock. The scoped report reader has its own lifetime and current-authority checks. [ADR 0012](../adr/0012-shared-formation-command-entry.md#lifetime-and-command-identity) |
-| Mixed versions and stored compatibility | Old CLI/new Server retains legacy routes. New CLI/old Server uses legacy only after confirmed feature absence before dispatch. Wrong issuer, expiry, authority rejection and uncertain execution already preclude downgrade. Tasks 2.3 and 3.4 cover the matrix and rollback with old clients and Workers. Keeping schema, Event codecs, reader gates, Command IDs and report retention under the same body handlers gives the right compatibility boundary. [Migration](../../openspec/changes/share-formation-command-entry/design.md#migration-plan), [mixed-version tasks](../../openspec/changes/share-formation-command-entry/tasks.md#2-storage-proof-and-write-boundary) |
+| Mixed versions and stored compatibility | Old CLI/new Server retains legacy routes. New CLI/old Server uses legacy only after confirmed feature absence before dispatch. Wrong issuer, expiry, authority rejection and uncertain execution already preclude downgrade. Tasks 2.3 and 3.4 cover the matrix and rollback with old clients and Workers. Keeping schema, Event codecs, reader gates, Command IDs and report retention under the same body handlers gives the right compatibility boundary. [Migration](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/design.md#migration-plan), [mixed-version tasks](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/tasks.md#2-storage-proof-and-write-boundary) |
 
 ## Count regression and maintenance
 
@@ -79,7 +79,7 @@ The remote experiment is on hold and its first A/B factor is Event
 activation batching. Its attribution rules are reusable, while a
 shared-entry latency claim requires its own preregistered comparison.
 [Current count test](../../packages/storage/src/ledger/member_discovery_tests.rs#L408),
-[count tasks](../../openspec/changes/share-formation-command-entry/tasks.md#4-mixed-versions-rollback-and-count-verification),
+[count tasks](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/tasks.md#4-mixed-versions-rollback-and-count-verification),
 [remote measurement plan](../experiments/storage/postgres-cli-round-trips.md#preregistration).
 
 Typed route policies and shared body handlers give new commands a way to
@@ -89,5 +89,5 @@ catches accidental use of independent legacy negotiation or credential
 issuance on the shared path. Command-specific rechecks and writes retain
 their own cost. Keep the named storage operations and accept an extra
 query when necessary to preserve their contract.
-[Design goals](../../openspec/changes/share-formation-command-entry/design.md#goals--non-goals),
-[policy task](../../openspec/changes/share-formation-command-entry/tasks.md#1-baseline-and-shared-policy).
+[Design goals](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/design.md#goals--non-goals),
+[policy task](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/tasks.md#1-baseline-and-shared-policy).

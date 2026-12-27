@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed for [share-formation-command-entry](../../openspec/changes/share-formation-command-entry/proposal.md).
+Proposed for [share-formation-command-entry](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/proposal.md).
 The project owner selected admission inside the command's write transaction.
 
 ## Context
@@ -88,7 +88,7 @@ authorized before withdrawal.
 Issue opaque single-use proof scoped to the origin, issuer, Worker,
 placement, binding, normalized invocation and Command ID when
 applicable. Store it only on its issuer and treat it as a secret.
-Apply the [specification's expiry](../../openspec/changes/share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-admit-only-current-single-use-proof)
+Apply the [specification's expiry](../../openspec/changes/archive/2026-12-28-share-formation-command-entry/specs/formation-command-entry/spec.md#requirement-admit-only-current-single-use-proof)
 on the issuer's monotonic clock at consumption. Keep outstanding
 state bounded. Once consumed, the proof grants no durable outcome
 and stays spent even on rollback. Record proof consumption separately

@@ -5,7 +5,7 @@ Source baseline: develop `d135a5fb`. This is source and standards research.
 ## Recommendation
 
 Build on the existing
-[private-network enrollment change](../../openspec/changes/trust-private-network-certificates/design.md).
+[private-network enrollment change](../../openspec/changes/archive/2026-12-28-trust-private-network-certificates/design.md).
 A new Client runs `azami login <server>`, and a Worker runs
 `azami worker join <server>`. Both start the same short-code request.
 Use `azami approve` in a terminal authenticated with the configured
@@ -100,7 +100,7 @@ and managed origin storage happen in the registration stage. An approval
 code alone cannot locate a Server. Registration starts with an explicit
 origin or a trusted invitation before the code is issued.
 
-The [setup spec](../../openspec/changes/trust-private-network-certificates/specs/local-machine-setup/spec.md)
+The [setup spec](../../openspec/changes/archive/2026-12-28-trust-private-network-certificates/specs/local-machine-setup/spec.md)
 owns acceptance for local installation and the optional registration handoff.
 
 ## Setup argument precedents
@@ -123,7 +123,7 @@ interface does not document a comparable option.
 | Terraform | Preview is a separate `plan` command. | — | Running `plan` without saving a file produces a speculative preview. | [Plan command](https://developer.hashicorp.com/terraform/cli/commands/plan) |
 | GitHub Actions | The runner supplies `CI=true` as environment context. Each tool decides what it means. | — | — | [Default variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables) |
 
-The [setup design](../../openspec/changes/trust-private-network-certificates/design.md#setup-arguments)
+The [setup design](../../openspec/changes/archive/2026-12-28-trust-private-network-certificates/design.md#setup-arguments)
 records which conventions Azami adopts.
 
 ## Existing boundaries and what to reuse
@@ -153,11 +153,11 @@ disambiguation and remote phishing. [RFC 8628, sections 3 and 5](https://www.rfc
 
 ## Design references
 
-The [enrollment design](../../openspec/changes/trust-private-network-certificates/design.md)
+The [enrollment design](../../openspec/changes/archive/2026-12-28-trust-private-network-certificates/design.md)
 owns budgets, deadlines and the completion transaction. Use the
 [deployment procedure](../operations/server.md#enrollment-after-server-replacement-or-restore)
 for replacement or recovery. The
-[code registration decision](../../openspec/changes/trust-private-network-certificates/design.md#use-code-registration-on-matching-builds)
+[code registration decision](../../openspec/changes/archive/2026-12-28-trust-private-network-certificates/design.md#use-code-registration-on-matching-builds)
 describes enrollment with matching builds.
 
 Verification and approval remain separate. Public HTTPS, tailnet HTTPS,

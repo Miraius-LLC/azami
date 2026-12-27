@@ -198,4 +198,4 @@ status names SHALL be rejected.
 
 - **WHEN** a caller invokes `member reconnect` or `member restart`
 - **THEN** the CLI refuses the command before contacting the Worker or Server
-- **AND** on macOS and Linux, `member move MEMBER --fresh` uses the managed fresh-conversation path
+- **AND** on macOS and Linux, `member move MEMBER --fresh` starts a fresh conversation in a managed Claude Code terminal
