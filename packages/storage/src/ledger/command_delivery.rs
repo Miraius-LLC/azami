@@ -54,7 +54,6 @@ pub(super) async fn prepare_task_delivery(
     )
     .await?;
     let reservation = if other_team_waiting
-        || super::messages::direct::earlier_message_retry(transaction, destination, None).await?
         || projection.has_earlier_window_task(destination, None, WindowTaskOrder::Capacity)
     {
         Err(DeliveryDeferralReason::WorkerQueueFull)

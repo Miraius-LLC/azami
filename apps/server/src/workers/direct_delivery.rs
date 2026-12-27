@@ -543,6 +543,17 @@ pub(super) struct DirectRetry {
     window_notices: bool,
     seating_change: Option<i64>,
     admission: Option<crate::AdmittedRequest>,
+    due: Option<tokio::time::Instant>,
+    changed: Arc<tokio::sync::Notify>,
+}
+
+impl DirectRetry {
+    fn schedule(&mut self, at: tokio::time::Instant) {
+        if self.due.is_none_or(|due| at < due) {
+            self.due = Some(at);
+            self.changed.notify_one();
+        }
+    }
 }
 
 impl DirectDispatcher {
@@ -638,29 +649,38 @@ impl DirectDispatcher {
         let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
             return;
         };
-        if !self
+        let (failed, held_until) = self
             .push_node_once(node, pane, &generation, dispatch, admission.as_ref())
-            .await
+            .await;
+        if let Some(at) = held_until
+            .into_iter()
+            .chain(failed.then(|| tokio::time::Instant::now() + FIRST_RETRY))
+            .min()
         {
-            self.retry_node(node, &generation, admission);
+            self.retry_node_at(node, &generation, admission, at);
         }
     }
 
     fn retry_node(&self, node: &str, generation: &str, admission: Option<crate::AdmittedRequest>) {
-        self.retry_node_after(node, generation, admission, FIRST_RETRY);
+        self.retry_node_at(
+            node,
+            generation,
+            admission,
+            tokio::time::Instant::now() + FIRST_RETRY,
+        );
     }
 
-    fn retry_node_after(
+    fn retry_node_at(
         &self,
         node: &str,
         generation: &str,
         admission: Option<crate::AdmittedRequest>,
-        delay: Duration,
+        at: tokio::time::Instant,
     ) {
         let Some(retry) = self.connections.direct_retry(node, generation) else {
             return;
         };
-        self.request_retry(node, generation, &retry, delay, |state| {
+        self.request_retry(node, generation, &retry, at, |state| {
             if state.admission.is_none() {
                 state.admission = admission;
             }
@@ -679,29 +699,39 @@ impl DirectDispatcher {
         node: &str,
         generation: &str,
         retry: &Arc<Mutex<DirectRetry>>,
-        delay: Duration,
+        at: tokio::time::Instant,
         request: impl FnOnce(&mut DirectRetry),
     ) {
         if !self.current_retry(node, generation, retry) {
             return;
         }
         // A single runner handles ordinary dispatch and pending notices.
-        {
+        let changed = {
             let mut state = retry.lock().expect("direct subscription retry");
             request(&mut state);
+            state.schedule(at);
             if state.running {
                 return;
             }
             state.running = true;
-        }
+            Arc::clone(&state.changed)
+        };
         let retry = Arc::clone(retry);
         let dispatcher = self.clone();
         let node = node.to_owned();
         let generation = generation.to_owned();
         tokio::spawn(async move {
-            let mut delay = delay;
+            let mut delay = FIRST_RETRY;
             loop {
-                tokio::time::sleep(delay).await;
+                let due = retry
+                    .lock()
+                    .expect("direct subscription retry")
+                    .due
+                    .expect("scheduled retry");
+                tokio::select! {
+                    () = tokio::time::sleep_until(due) => {}
+                    () = changed.notified() => continue,
+                }
                 let Some((current, dispatch)) = dispatcher.connections.direct_gate(&node) else {
                     break;
                 };
@@ -710,22 +740,26 @@ impl DirectDispatcher {
                 }
                 let (requested, address, admission) = {
                     let mut state = retry.lock().expect("direct subscription retry");
+                    state.due = None;
                     (
                         std::mem::take(&mut state.requested),
                         state.window_notices,
                         state.admission.clone(),
                     )
                 };
-                let dispatch_failed = requested
-                    && !dispatcher
+                let (dispatch_failed, held_until) = if requested {
+                    dispatcher
                         .push_node_once(&node, None, &generation, dispatch, admission.as_ref())
-                        .await;
+                        .await
+                } else {
+                    (false, None)
+                };
                 let notice_failed = address
                     && dispatcher
                         .address_window_notices(&node, &generation, &retry, None)
                         .await;
                 let mut state = retry.lock().expect("direct subscription retry");
-                state.requested |= dispatch_failed;
+                state.requested |= dispatch_failed || held_until.is_some();
                 if address {
                     state.window_notices = notice_failed;
                 }
@@ -738,6 +772,12 @@ impl DirectDispatcher {
                 } else {
                     FIRST_RETRY
                 };
+                if let Some(at) = held_until {
+                    state.schedule(at);
+                }
+                if dispatch_failed || notice_failed || state.due.is_none() {
+                    state.schedule(tokio::time::Instant::now() + delay);
+                }
             }
             *retry.lock().expect("direct subscription retry") = DirectRetry::default();
         });
@@ -750,7 +790,7 @@ impl DirectDispatcher {
         generation: &str,
         dispatch: Arc<tokio::sync::Mutex<()>>,
         admission: Option<&crate::AdmittedRequest>,
-    ) -> bool {
+    ) -> (bool, Option<tokio::time::Instant>) {
         #[cfg(test)]
         self.state.node_dispatches.fetch_add(1, Ordering::Relaxed);
         let guard = dispatch.lock().await;
@@ -758,7 +798,7 @@ impl DirectDispatcher {
             self.connections
                 .direct_retry_for_dispatch(node, generation, Some(&dispatch))
         else {
-            return true;
+            return (false, None);
         };
         let seating_change = retry
             .lock()
@@ -777,7 +817,7 @@ impl DirectDispatcher {
                     .withdraw_retired_direct_placements(node, generation, &dispatch, &retired),
                 Err(error) => {
                     tracing::warn!(%error, "Could not withdraw retired direct placements");
-                    return false;
+                    return (true, None);
                 }
             }
             let mut state = retry.lock().expect("direct subscription retry");
@@ -813,9 +853,13 @@ impl DirectDispatcher {
             .address_window_notices(node, generation, retry, pane)
             .await
         {
-            self.request_retry(node, generation, retry, FIRST_RETRY, |state| {
-                state.window_notices = true
-            });
+            self.request_retry(
+                node,
+                generation,
+                retry,
+                tokio::time::Instant::now() + FIRST_RETRY,
+                |state| state.window_notices = true,
+            );
         }
     }
 
@@ -905,10 +949,10 @@ impl DirectDispatcher {
         generation: &str,
         guard: tokio::sync::MutexGuard<'_, ()>,
         admission: Option<&crate::AdmittedRequest>,
-    ) -> bool {
+    ) -> (bool, Option<tokio::time::Instant>) {
         let Some(windows) = self.connections.direct_windows(node) else {
             // The first current observation after reconnect will wake dispatch.
-            return true;
+            return (false, None);
         };
         let windows_by_id = index_windows(&windows);
         let mut failed = false;
@@ -945,11 +989,12 @@ impl DirectDispatcher {
             Ok(messages) => messages,
             Err(error) => {
                 tracing::debug!(%error, "Could not read waiting direct deliveries");
-                return false;
+                return (true, None);
             }
         };
         // Start the remaining time after the read so query time cannot shorten it.
         let sampled_at = Instant::now();
+        let retry_sample = tokio::time::Instant::now();
         if self.connections.supports_first_input(node, generation) {
             for (&window, candidate) in &windows_by_id {
                 if let Some((target, observation)) = *candidate
@@ -991,15 +1036,16 @@ impl DirectDispatcher {
             waiting.as_of_ms,
         );
         if waiting.ready.is_empty() {
-            return !failed;
+            return (failed, None);
         }
         // An attachment can commit while reading the waiting rows.
         let Some(windows) = self.connections.direct_windows(node) else {
-            return !failed;
+            return (failed, None);
         };
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
         let mut held_windows = std::collections::HashSet::new();
+        let mut held_until = None;
         let retry_as_of_ms = waiting.as_of_ms;
         #[cfg(test)]
         let retry_as_of_ms = self
@@ -1067,13 +1113,18 @@ impl DirectDispatcher {
                     &message.placement_event_id,
                 );
                 if released != Some(true)
-                    && message.agent_unavailable_ms.is_some_and(|refused_at| {
-                        retry_as_of_ms
-                            < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
-                    })
+                    && let Some(remaining_ms) = message
+                        .agent_unavailable_ms
+                        .and_then(|refused_at| {
+                            refused_at
+                                .saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
+                                .checked_sub(retry_as_of_ms)
+                        })
+                        .filter(|&remaining_ms| remaining_ms > 0)
                 {
                     held_windows.insert(window.to_owned());
-                    failed = true;
+                    let at = retry_sample + Duration::from_millis(remaining_ms.unsigned_abs());
+                    held_until = Some(held_until.map_or(at, |previous| at.min(previous)));
                     continue;
                 }
                 if released.is_none() {
@@ -1238,7 +1289,7 @@ impl DirectDispatcher {
         for recipient in notices {
             self.push_to(&recipient, admission.cloned()).await;
         }
-        !failed
+        (failed, held_until)
     }
 
     async fn offer_first_input(
@@ -1789,11 +1840,12 @@ impl DirectDeliveryService for WorkerTransport {
             ) {
                 let dispatcher = self.direct_dispatcher();
                 if agent_unavailable {
-                    dispatcher.retry_node_after(
+                    dispatcher.retry_node_at(
                         &node,
                         generation,
                         None,
-                        Duration::from_millis(u64::from(AGENT_UNAVAILABLE_RETRY_MS)),
+                        tokio::time::Instant::now()
+                            + Duration::from_millis(u64::from(AGENT_UNAVAILABLE_RETRY_MS)),
                     );
                 } else {
                     dispatcher.retry_node(&node, generation, None);

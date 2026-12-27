@@ -2674,6 +2674,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 azami_storage::messages::DirectMessageOutcome::InputUnknown(
                     azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED,
                 ),
+                azami_storage::messages::DirectMessageOutcome::InputUnknown("Pickup not confirmed"),
             ] {
                 let (_, notice, _) = storage.record_direct_message_outcome(
                     &queued_offer.delivery_id, "node", ("recipient-window", None), source.credential, outcome,
@@ -7179,7 +7180,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
 #[tokio::test]
 async fn heartbeat_reoffers_the_message_backlog_in_ledger_order() {
     assert_eq!(
-        recover_message_backlog(true, false).await,
+        recover_message_backlog(BacklogRetry::Heartbeat).await,
         (
             vec![],
             vec!["Older Message".to_owned(), "Newer Message".to_owned()]
@@ -7190,7 +7191,7 @@ async fn heartbeat_reoffers_the_message_backlog_in_ledger_order() {
 #[tokio::test]
 async fn a_new_message_does_not_overtake_the_initial_agent_retry() {
     assert_eq!(
-        recover_message_backlog(false, false).await,
+        recover_message_backlog(BacklogRetry::Initial).await,
         (
             vec![],
             vec!["Older Message".to_owned(), "Newer Message".to_owned()]
@@ -7201,7 +7202,7 @@ async fn a_new_message_does_not_overtake_the_initial_agent_retry() {
 #[tokio::test]
 async fn a_new_message_does_not_overtake_the_second_agent_refusal() {
     assert_eq!(
-        recover_message_backlog(false, true).await,
+        recover_message_backlog(BacklogRetry::SecondRefusal).await,
         (
             vec![],
             vec!["Older Message".to_owned(), "Newer Message".to_owned()]
@@ -7209,10 +7210,26 @@ async fn a_new_message_does_not_overtake_the_second_agent_refusal() {
     );
 }
 
-async fn recover_message_backlog(
-    heartbeat: bool,
-    second_refusal: bool,
-) -> (Vec<String>, Vec<String>) {
+#[tokio::test]
+async fn direct_stream_rechecks_a_held_message_at_the_remaining_deadline() {
+    assert_eq!(
+        recover_message_backlog(BacklogRetry::Deadline).await,
+        (
+            vec![],
+            vec!["Older Message".to_owned(), "Newer Message".to_owned()]
+        ),
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BacklogRetry {
+    Heartbeat,
+    Initial,
+    SecondRefusal,
+    Deadline,
+}
+
+async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String>) {
     use azami_formation::message::MessageRoute;
     use azami_storage::messages::MessageScope;
     use futures_util::FutureExt as _;
@@ -7247,7 +7264,7 @@ async fn recover_message_backlog(
             .connections
             .direct_retry("node", generation)
             .unwrap();
-        retry.lock().unwrap().running = true;
+        retry.lock().unwrap().running = mode != BacklogRetry::Deadline;
 
         let credential = digest("directory-worker");
         let scope = MessageScope {
@@ -7263,7 +7280,7 @@ async fn recover_message_backlog(
             confirm_live: &|_| Ok(()),
             commit_gate: None,
         };
-        let send = async |body: &str| {
+        let send = async |body: &str, dispatch: bool| {
             let prepared = storage
                 .prepare_message(
                     scope,
@@ -7282,7 +7299,9 @@ async fn recover_message_backlog(
                 )
                 .await
                 .unwrap();
-            transport.push_direct_to(&prepared.recipient).await;
+            if dispatch {
+                transport.push_direct_to(&prepared.recipient).await;
+            }
             format!("delivery:{}", recorded.receipt.id)
         };
         let refuse = async |offer: &Delivery| {
@@ -7336,10 +7355,48 @@ async fn recover_message_backlog(
             bodies
         };
 
-        let older = send("Older Message").await;
+        let older = send("Older Message", true).await;
         let older_first = next_for(&mut stream, &older).await;
-        if heartbeat {
-            let newer = send("Newer Message").await;
+        if mode == BacklogRetry::Deadline {
+            let next_scan = || {
+                let (pause, reached) = tokio::sync::oneshot::channel();
+                *transport
+                    .direct_dispatch
+                    .before_waiting_direct_read
+                    .lock()
+                    .unwrap() = Some(pause);
+                async move {
+                    tokio::time::timeout(Duration::from_secs(2), reached)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+            };
+            let first = next_scan();
+            refuse(&older_first).await;
+            let newer = send("Newer Message", false).await;
+            let first = first.await;
+            freeze_retry_clock(&older, 200).await;
+            let second = next_scan();
+            let before = tokio::time::Instant::now();
+            first.send(()).unwrap();
+            let second = second.await;
+            let elapsed = before.elapsed();
+            freeze_retry_clock(&older, 250).await;
+            second.send(()).unwrap();
+            assert!(
+                elapsed >= Duration::from_millis(50) && elapsed < Duration::from_millis(250),
+                "50 ms of the short hold remained, but the stream waited {elapsed:?}"
+            );
+            for delivery in [&older, &newer] {
+                let offer = next(&mut stream).await;
+                assert_eq!(&offer.delivery_id, delivery);
+                observed.1.push(offer.message.body.clone());
+            }
+            return;
+        }
+        if mode == BacklogRetry::Heartbeat {
+            let newer = send("Newer Message", true).await;
             let newer_first = next_for(&mut stream, &newer).await;
             refuse(&older_first).await;
             refuse(&newer_first).await;
@@ -7357,16 +7414,16 @@ async fn recover_message_backlog(
             transport.maintain_direct_offers("node", generation).await;
         } else {
             refuse(&older_first).await;
-            if second_refusal {
+            if mode == BacklogRetry::SecondRefusal {
                 freeze_retry_clock(&older, 250).await;
                 transport.push_direct_node("node", None).await;
                 refuse(&next_for(&mut stream, &older).await).await;
             }
             freeze_retry_clock(&older, 0).await;
-            send("Newer Message").await;
+            send("Newer Message", true).await;
             observed.0 = drain(&mut stream);
             freeze_retry_clock(&older, 250).await;
-            if second_refusal {
+            if mode == BacklogRetry::SecondRefusal {
                 transport.maintain_direct_offers("node", generation).await;
             }
         }
@@ -7375,351 +7432,4 @@ async fn recover_message_backlog(
     })
     .await;
     observed
-}
-
-#[tokio::test]
-async fn mixed_delivery_order_preserves_an_earlier_message_known_to_be_unsubmitted() {
-    mixed_delivery_order(MixedLead::Refused).await;
-}
-
-#[tokio::test]
-async fn mixed_delivery_order_allows_a_task_after_an_unknown_message_without_replaying_it() {
-    mixed_delivery_order(MixedLead::Unknown).await;
-}
-
-#[tokio::test]
-async fn mixed_delivery_order_allows_a_task_when_the_short_retry_elapsed() {
-    mixed_delivery_order(MixedLead::Elapsed).await;
-}
-
-#[tokio::test]
-async fn mixed_delivery_order_keeps_acceptance_after_unknown_pickup() {
-    mixed_delivery_order(MixedLead::Accepted).await;
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MixedLead {
-    Refused,
-    Unknown,
-    Elapsed,
-    Accepted,
-}
-
-async fn mixed_delivery_order(lead: MixedLead) {
-    use azami_formation::message::MessageRoute;
-    use azami_protocol::azami::v1::{CreateAssignmentRequest, DirectDeliveryRoute};
-    use azami_storage::messages::MessageScope;
-    use futures_util::FutureExt as _;
-
-    Fixture::sqlite(async |fixture| {
-        let sender = RunId("run:mixed-order-sender".into());
-        let receiver = RunId("run:mixed-order-receiver".into());
-        for team in [&sender, &receiver] {
-            fixture.seed(&team.0, "owner").await;
-        }
-        let transport = &fixture.transport;
-        let storage = &transport.storage;
-        let generation = "mixed-order-generation";
-        transport.connections.connect(
-            "node",
-            generation,
-            WorkerResources::default(),
-            [
-                WORKER_OBSERVATIONS_CAPABILITY,
-                WORKER_DIRECT_DELIVERY_CAPABILITY,
-                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY,
-                azami_protocol::WORKER_CODEX_AWAITING_PICKUP_CAPABILITY,
-                WORKER_DELIVERY_OFFERS_CAPABILITY,
-                WORKER_DELIVERY_INPUT_CAPABILITY,
-                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-                WORKER_DELIVERY_REOFFER_CAPABILITY,
-                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-        );
-        let mut stream = transport.connections.subscribe("node", generation).unwrap();
-        observe_closure_window(fixture, &receiver.0, generation).await;
-        // Keep the actual retry transitions, but drive dispatch and the retry clock
-        // explicitly so a timer cannot release the older Message during Task creation.
-        transport
-            .connections
-            .direct_retry("node", generation)
-            .unwrap()
-            .lock()
-            .unwrap()
-            .running = true;
-
-        let credential = digest("directory-worker");
-        let scope = MessageScope {
-            team: &sender,
-            member: &MemberId("leader".into()),
-            binding: &SeatBinding {
-                node_id: "node".into(),
-                pane_id: sender.0.clone(),
-                session_id: sender.0.clone(),
-                window_id: None,
-            },
-            credential: (&fixture.origin, &credential),
-            confirm_live: &|_| Ok(()),
-            commit_gate: None,
-        };
-        let task_delivery = "delivery:mixed-order-task";
-        let create_task = async || {
-            crate::run_commands::create_task_with_authority(
-                &transport.lifecycle,
-                &transport.connections,
-                RunPrincipal::Member {
-                    placement_event: None,
-                    run: receiver.clone(),
-                    member: MemberId("leader".into()),
-                    role: RoleId("lead".into()),
-                    binding: SeatBinding {
-                        node_id: "node".into(),
-                        pane_id: receiver.0.clone(),
-                        session_id: receiver.0.clone(),
-                        window_id: None,
-                    },
-                },
-                CreateAssignmentRequest {
-                    run_id: receiver.0.clone(),
-                    command_id: "mixed-order-task".into(),
-                    member_id: "leader".into(),
-                    summary: "Task B".into(),
-                    acceptance_criteria: vec!["One Task".into()],
-                    ..Default::default()
-                },
-                None,
-                Some(transport),
-            )
-            .await
-            .unwrap()
-        };
-
-        let send = async || {
-            let body = b"Message A";
-            let prepared = storage
-                .prepare_message(
-                    scope,
-                    MessageRoute::TeamCoordinator(receiver.clone()),
-                    Sha256::digest(body).into(),
-                )
-                .await
-                .unwrap();
-            let recorded = storage
-                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
-                .await
-                .unwrap();
-            let message_delivery = format!("delivery:{}", recorded.receipt.id);
-            transport.push_direct_to(&prepared.recipient).await;
-            (message_delivery, recorded.receipt.id)
-        };
-
-        let (message_delivery, message_id) = send().await;
-        let first = next_for(&mut stream, &message_delivery).await;
-
-        let (outcome, reason) = if lead == MixedLead::Unknown {
-            (DirectDeliveryOutcome::InputUnknown, "Input outcome unknown")
-        } else {
-            (
-                DirectDeliveryOutcome::NotHandedOff,
-                azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
-            )
-        };
-        let report = async |offer: &Delivery,
-                            outcome: DirectDeliveryOutcome,
-                            route: DirectDeliveryRoute,
-                            reason: &str| {
-            fixture
-                .rpc(
-                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                    "directory-worker",
-                )
-                .body(
-                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                        connection_generation: generation.into(),
-                        delivery_id: message_delivery.clone(),
-                        window_id: offer.window_id.clone(),
-                        direct_offer_reference: offer.direct_offer_reference.clone(),
-                        outcome: outcome.into(),
-                        route: route.into(),
-                        reason: reason.into(),
-                        reconciliation_pending: Some(false),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-        };
-        if lead == MixedLead::Accepted {
-            report(
-                &first,
-                DirectDeliveryOutcome::CodexAwaitingPickup,
-                DirectDeliveryRoute::CodexQueued,
-                "",
-            )
-            .await;
-            report(
-                &first,
-                DirectDeliveryOutcome::InputUnknown,
-                DirectDeliveryRoute::SessionQueue,
-                "Pickup not confirmed",
-            )
-            .await;
-            let row = storage
-                .sent_messages(scope, false)
-                .await
-                .unwrap()
-                .messages
-                .into_iter()
-                .find(|row| row.message_id == message_id)
-                .unwrap();
-            assert_eq!(row.stage, "waiting");
-            assert_eq!(row.reason.as_deref(), Some("codex_queued"));
-            assert_eq!(
-                azami_storage::test_fixtures::fixture_direct_message_notice_count(
-                    storage,
-                    &message_delivery
-                )
-                .await
-                .unwrap(),
-                0
-            );
-            create_task().await;
-            assert_eq!(next(&mut stream).await.delivery_id, task_delivery);
-            return;
-        }
-        report(&first, outcome, DirectDeliveryRoute::SessionSocket, reason).await;
-        if lead == MixedLead::Elapsed {
-            *transport
-                .direct_dispatch
-                .agent_retry_as_of_ms
-                .lock()
-                .unwrap() = Some(i64::MAX);
-            transport.push_direct_node("node", None).await;
-            let second = next_for(&mut stream, &message_delivery).await;
-            report(&second, outcome, DirectDeliveryRoute::SessionSocket, reason).await;
-            azami_storage::test_fixtures::age_fixture_direct_outcome(storage, &message_delivery)
-                .await
-                .unwrap();
-            create_task().await;
-            assert_eq!(next(&mut stream).await.delivery_id, task_delivery);
-            assert!(stream.next().now_or_never().is_none());
-            return;
-        }
-
-        let mut refused_at = None;
-        if lead == MixedLead::Unknown {
-            assert_eq!(
-                azami_storage::test_fixtures::direct_input_evidence(storage, &message_delivery)
-                    .await
-                    .unwrap()
-                    .0,
-                1,
-                "the original Message is uncertain before the new Task is created"
-            );
-        } else {
-            let waiting = storage
-                .waiting_direct_messages_for_window("node", None, None)
-                .await
-                .unwrap();
-            refused_at = waiting
-                .ready
-                .iter()
-                .find(|row| row.delivery_id == message_delivery)
-                .and_then(|row| row.agent_unavailable_ms);
-            assert!(
-                refused_at.is_some(),
-                "A must be waiting after a confirmed refusal"
-            );
-            *transport
-                .direct_dispatch
-                .agent_retry_as_of_ms
-                .lock()
-                .unwrap() = refused_at;
-        }
-
-        let response = create_task().await;
-        assert_eq!(response.body.assignment_id, "task:mixed-order-task");
-
-        let sender_notice = format!("non-delivery:{message_delivery}");
-        let next_input = async |stream: &mut ServiceStream<Delivery>| {
-            loop {
-                let offer = next(stream).await;
-                if offer.delivery_id != sender_notice {
-                    assert_eq!(offer.pane_id, first.pane_id);
-                    assert_eq!(offer.expected_session_id, first.expected_session_id);
-                    return offer;
-                }
-            }
-        };
-        if lead == MixedLead::Unknown {
-            transport.push_direct_node("node", None).await;
-            let task = next_input(&mut stream).await;
-            assert_eq!(task.delivery_id, task_delivery);
-            assert!(!task.retransmission);
-            while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
-                assert_eq!(offer.delivery_id, sender_notice, "unexpected second body");
-            }
-            assert_eq!(
-                azami_storage::test_fixtures::direct_input_evidence(storage, &message_delivery)
-                    .await
-                    .unwrap()
-                    .0,
-                1,
-                "the new Task does not reopen input for the original Message"
-            );
-        } else {
-            // Read any Task already available to the Worker while the older
-            // Message is still held. Once both are ready the stream favors
-            // direct Messages, which can hide the earlier Task offer.
-            let early = next_input(&mut stream).now_or_never();
-            *transport
-                .direct_dispatch
-                .agent_retry_as_of_ms
-                .lock()
-                .unwrap() = refused_at.map(|ms| ms + 250);
-            transport.push_direct_node("node", None).await;
-            let first = match early {
-                Some(offer) => offer,
-                None => next_input(&mut stream).await,
-            };
-            assert_eq!(
-                first.delivery_id, message_delivery,
-                "a Task must not overtake a Message known to be unsubmitted"
-            );
-            report(&first, outcome, DirectDeliveryRoute::SessionSocket, reason).await;
-            azami_storage::test_fixtures::age_fixture_direct_outcome(storage, &message_delivery)
-                .await
-                .unwrap();
-            let (_, candidates) = storage
-                .deferred_delivery_candidates("node", generation, None, 0, &mut Default::default())
-                .await
-                .unwrap();
-            let task = candidates
-                .iter()
-                .find(|task| task.delivery.0 == task_delivery)
-                .unwrap();
-            let (offer, _) = storage
-                .recover_deferred_delivery(
-                    task,
-                    azami_formation::DeliveryRecoveryOutcome::Ready,
-                    generation,
-                    (&fixture.origin, &credential),
-                    None,
-                    |_| Ok(()),
-                )
-                .await
-                .unwrap();
-            assert!(
-                offer.is_some(),
-                "the parked Message must not keep this Task deferred"
-            );
-        }
-    })
-    .await;
 }

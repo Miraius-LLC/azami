@@ -14,49 +14,8 @@ mod window_notices;
 pub(in crate::ledger) use window_notices::read_window_notice_status;
 pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeRenderer};
 
-/// The same short pre-input retry interval for Message and Task reservation.
+/// The short retry after a Message was refused before input.
 pub const AGENT_UNAVAILABLE_RETRY_MS: u32 = 250;
-
-pub(in crate::ledger) async fn earlier_message_retry(
-    tx: &mut LedgerWriteTx,
-    seat: &SeatBinding,
-    before: Option<&DeliveryId>,
-) -> Result<bool, LedgerError> {
-    if seat.session_id.is_empty() {
-        return Ok(false);
-    }
-    let now = database_time_ms(tx).await?;
-    let retry_ms = i64::from(AGENT_UNAVAILABLE_RETRY_MS);
-    query!(tx, |conn| {
-        sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM azami_delivery_seats s
-                JOIN azami_direct_deliveries d USING (team_id, member_id)
-                JOIN azami_messages m ON m.sequence = d.message_sequence
-                JOIN azami_delivery_references r USING (delivery_id)
-                WHERE s.node_id = $1 AND s.session_id = $4
-                  AND ((CAST($2 AS TEXT) IS NOT NULL AND s.window_id = $2)
-                       OR ($2 IS NULL AND s.pane_id = $3))
-                  AND r.direct_node = s.node_id AND r.direct_window = s.window_id
-                  AND r.direct_session = s.session_id AND r.direct_reference IS NOT NULL
-                  AND d.kind = 'message' AND d.state = 'waiting' AND d.offer_route = 'direct'
-                  AND d.input_unknown = 2 AND d.reason = $5 AND d.outcome_ms > $6
-                  AND m.source_team <> '' AND m.expires_ms > $7
-                  AND (CAST($8 AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM azami_ledger_events e
-                       WHERE e.event_id = $8 AND e.sequence > m.sequence AND e.occurred_at > $6)))",
-        )
-        .bind(&seat.node_id)
-        .bind(&seat.window_id)
-        .bind(&seat.pane_id)
-        .bind(&seat.session_id)
-        .bind(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
-        .bind(now - retry_ms)
-        .bind(now)
-        .bind(before.map(|id| &id.0))
-        .fetch_one(conn)
-    })
-    .map_err(|_| LedgerError::Read)
-}
 
 #[derive(sqlx::FromRow)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
