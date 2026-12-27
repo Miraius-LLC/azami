@@ -76,6 +76,9 @@ pub struct WorkerConnections {
     pub(super) recovery_due_scan_finished: tokio::sync::Notify,
     #[cfg(test)]
     pub(super) recovery_scan_idle: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) recovery_selection_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -226,7 +229,6 @@ struct Connection {
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
-    recovery_refresh: bool,
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
@@ -430,6 +432,8 @@ impl WorkerConnections {
             recovery_due_scan_finished: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_scan_idle: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            recovery_selection_pause: Mutex::default(),
         }
     }
 
@@ -532,7 +536,6 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
-            recovery_refresh: false,
             capacity_reoffer: None,
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
@@ -712,6 +715,38 @@ impl WorkerConnections {
         ))
     }
 
+    #[cfg(test)]
+    pub(super) fn step_deferred_recovery(
+        self: &Arc<Self>,
+        storage: Arc<Storage>,
+        lifecycle: Arc<RunLifecycle>,
+        generation: &str,
+    ) -> impl AsyncFnMut() -> Result<Option<Delivery>, ConnectError> + use<> {
+        let now = Instant::now();
+        let mut recovery = DeliveryRecovery {
+            connections: Arc::clone(self),
+            storage,
+            lifecycle,
+            node: "node".into(),
+            generation: generation.into(),
+            credential: (String::new(), [0; 32]),
+            observations_changed: self.recovery_observations("node", generation).unwrap(),
+            admission_wait: Duration::from_secs(5),
+            gate_retry: None,
+            candidates: VecDeque::new(),
+            scanned_through: 0,
+            unreadable_teams: HashSet::new(),
+            next_scan: now,
+            in_flight: None,
+            publication: None,
+            deferred: DeferredRecovery::default(),
+            cancellation_cursor: 0,
+            next_cancellation_scan: now,
+            next_message_scan: now,
+        };
+        async move || recovery.next_deferred_offer().await
+    }
+
     pub(crate) fn wake_delivery_recovery(&self, node: &str, generation: Option<&str>) {
         if let Some(connection) = self
             .nodes()
@@ -831,7 +866,7 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Result<(), LedgerError> {
-        self.input_binding(destination, generation, true)
+        self.input_binding(destination, generation, true, None)
             .map(|_| ())
     }
 
@@ -896,7 +931,7 @@ impl WorkerConnections {
     ) -> Result<(), LedgerError> {
         use sha2::{Digest as _, Sha256};
 
-        let revision = self.input_binding(destination, generation, true)?;
+        let revision = self.input_binding(destination, generation, true, None)?;
         let token = owned_offer_revision(destination, &revision)
             .ok_or(LedgerError::TargetSessionIneligible)?;
         let digest: [u8; 32] = Sha256::digest(token).into();
@@ -913,7 +948,7 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Option<BindingRevision> {
-        self.input_binding(destination, generation, true).ok()
+        self.input_binding(destination, generation, true, None).ok()
     }
 
     #[cfg(test)]
@@ -931,7 +966,8 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Option<BindingRevision> {
-        self.input_binding(destination, generation, false).ok()
+        self.input_binding(destination, generation, false, None)
+            .ok()
     }
 
     fn input_binding(
@@ -939,6 +975,7 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
         task_delivery: bool,
+        window: Option<&str>,
     ) -> Result<BindingRevision, LedgerError> {
         let changed = || {
             LedgerError::DeliveryTransition(
@@ -954,6 +991,11 @@ impl WorkerConnections {
             .is_some_and(|pause| pause.active(Instant::now()));
         let node = nodes.get(&destination.node_id).ok_or_else(changed)?;
         let projection = &node.projection;
+        if window.is_some_and(|window| {
+            unique_seating_window(projection, &destination.pane_id).as_deref() != Some(window)
+        }) {
+            return Err(changed());
+        }
         if !projection.is_current()
             || (ExternalSession::classify(&destination.session_id).is_native()
                 && projection.input_observation_pending(&destination.pane_id))
@@ -2249,8 +2291,7 @@ impl WorkerConnections {
                 ));
             }
         };
-        if let Some(connection) = &mut node.connection {
-            connection.recovery_refresh |= matches!(outcome, Outcome::AcceptedSequence(_));
+        if let Some(connection) = &node.connection {
             connection.observations_changed.send_replace(());
         }
         Ok(ReportObservationsResponse {

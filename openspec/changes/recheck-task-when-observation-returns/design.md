@@ -1,8 +1,9 @@
 ## Decisions
 
-Retain the binding revision of the most recent recovery check. An
-accepted observation wakes the existing recovery stream and lets it
-revisit deferred candidates. Only the original window and conversation
-with newer binding evidence can advance a check after an observation
-failure. The same check, successor reservation, and input admission
-continue to control whether the Task can be delivered.
+Retain the revision from the last scheduled check. Observations wake
+the existing recovery stream without changing its page order. When
+the stream reaches a Task waiting for observation, it reads the original
+window, conversation, and revision together. An early check consumes
+that opportunity while preserving the scheduled deadline. The same
+check, successor reservation, and input admission continue to control
+whether the Task can be delivered.

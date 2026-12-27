@@ -314,9 +314,6 @@ impl DeliveryRecovery {
         let (subscription_has_room, worker_released, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
-            if std::mem::take(&mut connection.recovery_refresh) && !self.deferred.due.is_empty() {
-                self.deferred.cursor = 0;
-            }
             let room = connection
                 .deliveries
                 .as_ref()
@@ -454,21 +451,16 @@ impl DeliveryRecovery {
                             .unwrap_or(i64::MAX),
                 );
             }
+            let early = !capacity_triggered && now < due.0;
             let binding = &candidate.destination;
-            let returned = now < due.0
-                && candidate.last_outcome == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
-                && binding.window_id.is_some()
-                && self
-                    .connections
-                    .with_active_projection(&self.node, |_, projection| {
-                        unique_seating_window(projection, &binding.pane_id) == binding.window_id
-                            && projection
-                                .current_seating_binding_revision(binding)
-                                .is_some_and(|new| due.2.as_ref().is_some_and(|old| new != old))
-                    })
-                    .unwrap_or(false);
-            if waits_for_order || (!capacity_triggered && now < due.0 && !returned) {
-                if first_check && !capacity_triggered && now < due.0 {
+            let window = binding.window_id.as_deref().filter(|_| {
+                early
+                    && due.2.is_some()
+                    && candidate.last_outcome
+                        == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
+            });
+            if waits_for_order || (early && window.is_none()) {
+                if first_check && early {
                     let wake = self.deferred.next_first_check;
                     self.deferred.next_first_check =
                         Some(wake.map_or(due.0, |wake| wake.min(due.0)));
@@ -477,10 +469,25 @@ impl DeliveryRecovery {
             }
             let Some(revision) = self
                 .connections
-                .recovery_binding(&candidate.destination, &self.generation)
+                .input_binding(binding, &self.generation, true, window)
+                .ok()
+                .filter(|revision| !early || Some(revision) != due.2.as_ref())
             else {
                 continue;
             };
+            #[cfg(test)]
+            if early {
+                let pause = self
+                    .connections
+                    .recovery_selection_pause
+                    .lock()
+                    .unwrap()
+                    .take();
+                if let Some((selected, resume)) = pause {
+                    selected.notify_one();
+                    resume.notified().await;
+                }
+            }
             if ExternalSession::classify(&candidate.destination.session_id).is_owned_codex()
                 && !self
                     .connections
@@ -514,9 +521,13 @@ impl DeliveryRecovery {
                 .map_or_else(String::new, |reference| reference.to_string());
             offer.action = DeliveryAction::CheckRecovery.into();
             offer.recovery_check_id = id.clone();
-            due.1 = due.1.saturating_add(1);
-            due.0 = now + Duration::from_secs(1_u64 << due.1.min(6)).min(Duration::from_secs(60));
-            due.2 = Some(revision.clone());
+            if !early {
+                due.1 = due.1.saturating_add(1);
+                due.0 =
+                    now + Duration::from_secs(1_u64 << due.1.min(6)).min(Duration::from_secs(60));
+            }
+            // An early check cannot renew its opportunity before the scheduled check.
+            due.2 = (!early).then(|| revision.clone());
             let capacity_destination = is_capacity_wait.then(|| candidate.destination.clone());
             if let Some(destination) = &capacity_destination {
                 current(&mut self.connections.nodes(), &self.node, &self.generation)?

@@ -550,13 +550,31 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
 
 #[tokio::test]
 async fn a_returned_codex_observation_reopens_a_deferred_task_without_waiting_for_the_timer() {
-    for restore_at_due in [false, true] {
-        task_recovery_after_returned_observation(restore_at_due).await;
-    }
+    task_recovery_after_returned_observation(Restoration::Early).await;
+    task_recovery_after_returned_observation(Restoration::AtDeadline).await;
 }
 
-async fn task_recovery_after_returned_observation(restore_at_due: bool) {
+#[tokio::test]
+async fn a_flapping_window_advances_recovery_only_once_before_the_deadline() {
+    task_recovery_after_returned_observation(Restoration::Flapping).await;
+}
+
+#[tokio::test]
+async fn an_early_check_cannot_adopt_a_window_that_changed_after_selection() {
+    task_recovery_after_returned_observation(Restoration::Replaced).await;
+}
+
+#[derive(Clone, Copy)]
+enum Restoration {
+    Early,
+    AtDeadline,
+    Flapping,
+    Replaced,
+}
+
+async fn task_recovery_after_returned_observation(restoration: Restoration) {
     Fixture::sqlite(async |fixture| {
+        let restore_at_due = matches!(restoration, Restoration::AtDeadline);
         let run = RunId("a".into());
         let window = "recipient-window";
         fixture.seed_team(&run.0, "owner", "a", "node", Some(window), None).await;
@@ -635,9 +653,8 @@ async fn task_recovery_after_returned_observation(restore_at_due: bool) {
                     (&fixture.origin, &credential),
                 )
                 .await
-                .unwrap();
         };
-        report(&before, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable).await;
+        report(&before, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable).await.unwrap();
 
         // Poll the stream to its next idle boundary without advancing its clock.
         let scan = async |stream: &mut ServiceStream<Delivery>| {
@@ -664,15 +681,33 @@ async fn task_recovery_after_returned_observation(restore_at_due: bool) {
             observe(5, window, Some("different-session")).await;
             assert!(scan(&mut stream).await.is_none(), "a different conversation accelerated recovery");
         }
+        let replacement = matches!(restoration, Restoration::Replaced).then(|| {
+            let selected = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *connections.recovery_selection_pause.lock().unwrap() = Some((Arc::clone(&selected), Arc::clone(&resume)));
+            (selected, resume)
+        });
         let returned = std::time::Instant::now();
         observe(if restore_at_due { 4 } else { 6 }, window, Some("a")).await;
-        let immediate = timeout(Duration::from_millis(500), stream.next())
+        if let Some((selected, resume)) = replacement {
+            timeout(NORMAL_WAIT, selected.notified()).await.unwrap();
+            observe(7, "different-window-at-offer", Some("a")).await;
+            resume.notify_one();
+            let changed = read(&mut stream).await;
+            assert_eq!(changed.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            let result = report(&changed, azami_formation::DeliveryRecoveryOutcome::Ready).await;
+            assert!(result.is_err(), "a read-only check adopted the replacement window");
+            assert!(!transport.storage.read_run_events(&run).await.unwrap().iter().any(|event|
+                matches!(&event.entry.event.transition, RunTransition::RegisterDeliverySuccessor { .. })));
+            return;
+        }
+        let immediate = timeout(NORMAL_WAIT, stream.next())
             .await
             .ok()
             .map(|offer| offer.unwrap().unwrap());
         let immediate_retry = immediate.is_some();
 
-        let after = match immediate {
+        let mut after = match immediate {
             Some(check) => check,
             None => {
                 assert!(connections.recovery_next_retry(&before.delivery_id).is_some());
@@ -682,7 +717,22 @@ async fn task_recovery_after_returned_observation(restore_at_due: bool) {
             }
         };
         assert_ne!(after.recovery_check_id, before.recovery_check_id);
-        report(&after, azami_formation::DeliveryRecoveryOutcome::Ready).await;
+        if matches!(restoration, Restoration::Flapping) {
+            assert!(immediate_retry);
+            report(&after, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable).await.unwrap();
+            observe(7, window, None).await;
+            assert!(scan(&mut stream).await.is_none());
+            observe(8, window, Some("a")).await;
+            for _ in 0..2 {
+                connections.wake_delivery_recovery("node", Some(generation));
+                assert!(scan(&mut stream).await.is_none(), "the same Delivery advanced twice before its deadline");
+            }
+            assert!(timeout(Duration::from_millis(500), stream.next()).await.is_err(), "the same Delivery advanced twice before its deadline");
+            set_clock(3);
+            connections.wake_delivery_recovery("node", Some(generation));
+            after = read(&mut stream).await;
+        }
+        report(&after, azami_formation::DeliveryRecoveryOutcome::Ready).await.unwrap();
         let handoff = read(&mut stream).await;
         assert_eq!(handoff.action.as_known(), Some(DeliveryAction::FencedHandOff));
         assert_eq!(handoff.expected_session_id, "a");
@@ -698,4 +748,134 @@ async fn task_recovery_after_returned_observation(restore_at_due: bool) {
             handoff.delivery_id, returned.elapsed().as_millis(), if immediate_retry { 0 } else { 2000 });
         assert!(immediate_retry, "returning observation woke the stream, but the Task waited for the existing retry timer");
     }).await;
+}
+
+#[tokio::test]
+async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
+    Fixture::sqlite(async |fixture| {
+        let generation = "task-recovery-pages";
+        let credential = digest("directory-worker");
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        let a = RunId("a".into());
+        let b = RunId("b".into());
+        fixture.seed(&a.0, "owner").await;
+        fixture.seed(&b.0, "owner").await;
+        connect(
+            fixture,
+            generation,
+            &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+        )
+        .await;
+        let observe = async |sequence| {
+            let pane = |id: &str, window: String| ObservedPane {
+                pane_id: id.into(),
+                window_id: Some(window),
+                session: ObservedSession {
+                    session_id: id.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(
+                    encode_proto(&ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![
+                                    pane("a", "a-window".into()),
+                                    pane("b", "b-window".into()),
+                                    pane("unrelated", format!("unrelated-{sequence}")),
+                                ],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        observe(2).await;
+        for index in 1..=33 {
+            let (run, deferral) = if index == 33 {
+                (&b, DeliveryDeferralReason::WorkerQueueFull)
+            } else {
+                (&a, DeliveryDeferralReason::ObservationUnavailable)
+            };
+            let mut source = principal(run);
+            if let RunPrincipal::Member { binding, .. } = &mut source {
+                binding.pane_id.clone_from(&run.0);
+                binding.session_id.clone_from(&run.0);
+            }
+            let command = format!("page-{index}");
+            transport
+                .lifecycle
+                .create_task_with_fenced_delivery(
+                    &RunCommand {
+                        run,
+                        command_id: &command,
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    &source,
+                    Task {
+                        id: TaskId(format!("task:{command}")),
+                        member: MemberId("leader".into()),
+                        summary: command.clone(),
+                        touching: vec![],
+                        acceptance: vec![],
+                    },
+                    |_, _| Err(deferral),
+                )
+                .await
+                .unwrap();
+        }
+        let _subscription = connections.subscribe("node", generation).unwrap();
+        *connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        let mut step = connections.step_deferred_recovery(
+            Arc::clone(&transport.storage),
+            Arc::clone(&transport.lifecycle),
+            generation,
+        );
+        assert!(
+            step().await.unwrap().is_none(),
+            "the first page only schedules its Tasks"
+        );
+        let mut next = None;
+        for sequence in 3..=5 {
+            observe(sequence).await;
+            next = step().await.unwrap();
+            if next.is_some() {
+                break;
+            }
+        }
+        let check = next.expect("unrelated observations starved the 33rd Task");
+        assert_eq!(check.delivery_id, "delivery:page-33");
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (generation, &check.recovery_check_id, &check.delivery_id),
+                azami_formation::DeliveryRecoveryOutcome::Ready,
+                (&fixture.origin, &credential),
+            )
+            .await
+            .unwrap();
+        let handoff = step().await.unwrap().unwrap();
+        assert_eq!(
+            handoff.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(handoff.message.body, "page-33");
+    })
+    .await;
 }
