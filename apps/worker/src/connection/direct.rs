@@ -353,12 +353,19 @@ async fn report_attempt(
         outcome => (route, outcome),
     };
     let rechecking = message && (offer.retransmission || tracking.retransmission);
-    let disposition =
-        if message && !rechecking && matches!(outcome, Err(DirectFailure::AgentUnavailable)) {
-            AttemptOutcome::Complete
-        } else {
-            disposition(&outcome)
-        };
+    // A closure notice addresses a frozen destination rather than a current seat.
+    let closure_notice = offer
+        .delivery_id
+        .starts_with("delivery:message:team-close-notice:");
+    let disposition = if message
+        && !closure_notice
+        && !rechecking
+        && matches!(outcome, Err(DirectFailure::AgentUnavailable))
+    {
+        AttemptOutcome::Complete
+    } else {
+        disposition(&outcome)
+    };
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -462,6 +469,12 @@ async fn report_attempt(
         Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() || rechecking => {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
         }
+        Err(DirectFailure::AgentUnavailable) if closure_notice && retrying => (
+            // The existing local retry already used the attempt for this observation.
+            DirectDeliveryOutcome::NotHandedOff,
+            "The Worker still could not identify the agent in the recipient's window after retrying."
+                .into(),
+        ),
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
     };
     let reconciliation_pending = (outcome == DirectDeliveryOutcome::InputUnknown
@@ -2384,11 +2397,20 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn closure_notice_reaches_the_original_conversation_after_the_endpoint_returns() {
+        assert_closure_notice_endpoint(true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closure_notice_reports_a_final_refusal_when_the_endpoint_stays_unavailable() {
+        assert_closure_notice_endpoint(false).await;
+    }
+
+    async fn assert_closure_notice_endpoint(restore: bool) {
         use crate::delivery::tests::{
             FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
         };
         use buffa::Message as _;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let (worker, server) = connect_fixture_worker_with_capabilities(
             vec![(
@@ -2408,19 +2430,21 @@ mod tests {
         let mut deliveries =
             DirectDeliveries::with_heartbeat(Arc::default(), heartbeat, Some(worker.clone()));
         let restored = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(AtomicUsize::new(0));
         let (submitted, mut inputs) = mpsc::unbounded_channel();
         let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
             let worker = worker.clone();
             let restored = restored.clone();
+            let attempts = attempts.clone();
             let submitted = submitted.clone();
             async move {
+                assert_eq!(retrying, attempts.fetch_add(1, Ordering::Relaxed) == 1);
                 let attempt = if restored.load(Ordering::Relaxed) {
                     assert!(retrying);
                     assert!(!offer.retransmission);
                     submitted.send(offer.clone()).unwrap();
                     (DirectDeliveryRoute::SessionSocket, Ok(()))
                 } else {
-                    assert!(!retrying);
                     (
                         DirectDeliveryRoute::Unspecified,
                         Err(DirectFailure::AgentUnavailable),
@@ -2446,27 +2470,41 @@ mod tests {
         assert!(inputs.try_recv().is_err());
         // Only the socket returns. The window and its reported conversation
         // do not change, so the Server sends no new offer.
-        restored.store(true, Ordering::Relaxed);
+        restored.store(restore, Ordering::Relaxed);
         while deliveries.has_work() {
             deliveries.advance(&submit).await.unwrap();
         }
 
-        assert_eq!(
-            inputs
-                .try_recv()
-                .expect("closure notice after endpoint restoration"),
-            offer
-        );
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        if restore {
+            assert_eq!(
+                inputs
+                    .try_recv()
+                    .expect("closure notice after endpoint restoration"),
+                offer
+            );
+        }
         assert!(inputs.try_recv().is_err());
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
         let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&requests[0]).unwrap();
         assert_eq!(report.delivery_id, offer.delivery_id);
         assert_eq!(report.direct_offer_reference, offer.direct_offer_reference);
-        assert_eq!(
-            report.outcome.as_known(),
-            Some(DirectDeliveryOutcome::HandedOff)
-        );
+        if restore {
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(DirectDeliveryOutcome::HandedOff)
+            );
+        } else {
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(DirectDeliveryOutcome::NotHandedOff)
+            );
+            assert_ne!(
+                report.reason,
+                azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+            );
+        }
     }
 
     #[tokio::test]

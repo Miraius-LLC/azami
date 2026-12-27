@@ -119,7 +119,7 @@ recovery rules.
 
 #### Scenario: The Worker cannot observe an agent before any input
 
-- **WHEN** the Worker cannot identify the agent on a fresh Message offer and has made no input
+- **WHEN** the Worker cannot identify the agent on a fresh offer to a current seat and has made no input
 - **THEN** it ends the offer and reports the refusal to the Server
 - **AND** a later observation allows the Server to offer the Message once to the current eligible seat
 - **AND** a removed seat receives no further offer
@@ -427,6 +427,12 @@ told once with the reason.
 - **WHEN** a Team's closure notice is held before input and its original Codex conversation becomes available before the notice expires
 - **THEN** the Server SHALL check the frozen destination on the existing Worker heartbeat and reoffer the original notice only to that Node, window, conversation, and placement
 - **AND** ordinary Messages to the retired seat SHALL remain ineligible for input
+
+#### Scenario: A closure notice cannot identify the agent before input
+
+- **WHEN** a fresh closure notice cannot identify the agent at its frozen destination
+- **THEN** the Worker SHALL use the existing local retry for the same offer and verify the original window and conversation again before input
+- **AND** if the agent is still unavailable on that retry, the Worker SHALL report definitive non-submission without triggering another retry for the unchanged observation
 
 ### Requirement: Show how far each item got
 
