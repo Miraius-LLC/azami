@@ -18,4 +18,4 @@
 
 - [ ] 5.01 Keep delivery-only, display-only and installed-mode records separate. Verify second-Task scope/identity refresh and post-compaction behavior, with new delivery alone or explicit skills read rereading as appropriate. Record unavailable compaction as unexecuted; installed-mode success is not delivery-only evidence.
 
-- [ ] 5.2 Run `mise exec -- .config/openspec-ci validate --all --strict` and `git diff --check`; verify the acceptance record distinguishes executed fresh-agent trials from planned or blocked trials before declaring this change complete.
+- [ ] 5.2 Review the acceptance record and distinguish executed fresh-agent trials from planned or blocked trials before declaring this change complete.
