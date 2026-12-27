@@ -276,9 +276,10 @@ async fn exercise(
         ));
         check_inputs(lead, reviewer, verifier, &pending_message, &pending_task, PENDING_TASK).await?;
         let message_ids = [pending_message_id];
+        let (mut message_deadline, mut task_deadline) = (delivery_deadline, delivery_deadline);
         tokio::try_join!(
-            wait_for_message_receipts(verifier, &team.id, &message_ids, delivery_deadline, true, |_| Ok(())),
-            wait_for_task_receipt(lead, &team.id, &pending_task, delivery_deadline, TaskReceipt::STARTED),
+            wait_for_message_receipts(verifier, &team.id, &message_ids, &mut message_deadline, true, |_| Ok(())),
+            wait_for_task_receipt(lead, &team.id, &pending_task, &mut task_deadline, TaskReceipt::STARTED),
         )?;
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     }).await.map_err(|_| io::Error::other(format!(

@@ -370,8 +370,8 @@ pub(crate) async fn confirm_delivery(
     recipient: &str,
     id: &str,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    wait_for_message_receipts(member, team, &[id], deadline, false, |row| {
+    let mut deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_message_receipts(member, team, &[id], &mut deadline, false, |row| {
         assert_eq!(row["recipient_team_id"], team, "{row}");
         assert_eq!(row["recipient_member_id"], recipient, "{row}");
         Ok(())

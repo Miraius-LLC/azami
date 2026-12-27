@@ -24,13 +24,13 @@ async fn sent(member: &mut Member, team: &str, undelivered: bool) -> Result<serd
 }
 
 pub(super) async fn delivered_batch(sender: &mut Member, team: &str, ids: &[&str]) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    wait_for_message_receipts(sender, team, ids, deadline, false, |_| Ok(())).await
+    let mut deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_message_receipts(sender, team, ids, &mut deadline, false, |_| Ok(())).await
 }
 
 pub(super) async fn started(sender: &mut Member, team: &str, ids: &[&str]) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(8);
-    wait_for_message_receipts(sender, team, ids, deadline, true, |_| Ok(())).await
+    let mut deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_message_receipts(sender, team, ids, &mut deadline, true, |_| Ok(())).await
 }
 
 pub(super) async fn awaiting_pickup(sender: &mut Member, team: &str, id: &str) -> Result<()> {
