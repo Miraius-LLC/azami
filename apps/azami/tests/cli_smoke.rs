@@ -5199,6 +5199,16 @@ mod worker_connection {
                 [Some(2), Some(2)],
                 "{number_add:?}\n{number_create:?}"
             );
+            for failure in [number_add, number_create] {
+                let report: serde_json::Value = serde_json::from_slice(&failure.stderr).unwrap();
+                assert_eq!(report["code"], "invalid_arguments");
+                assert!(
+                    report["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("For a window on another Node, use its name.")
+                );
+            }
             assert!(history("by-number").await.is_empty());
             let named_add = add("by-name", "Remote add").await.unwrap();
             assert!(named_add.status.success(), "{named_add:?}");

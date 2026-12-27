@@ -34,3 +34,5 @@ confirmation, including when a conversation begins during confirmation.
 - **THEN** the selector SHALL resolve to the window's existing public identity and binding revision
 - **AND** a selector that matches distinct windows SHALL be rejected as ambiguous
 - **AND** an alternate address without a conversation SHALL require proof of the same live window
+- **AND** public and alternate IDs SHALL match only on the caller's Node
+- **AND** a window on another Node SHALL be selected by its unique name

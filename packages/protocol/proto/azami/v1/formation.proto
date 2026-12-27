@@ -1622,6 +1622,8 @@ message ReadPickerViewResponse {
   EnrolledTeamSummary enrolled_team_status = 6;
   // Confirms the request used the enrolled inventory view.
   bool enrolled_current_panes = 7;
+  // The authenticated caller's Node for interpreting explicit target IDs.
+  string caller_node_id = 8;
 }
 
 message EnrolledTeamSummary {

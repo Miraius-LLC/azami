@@ -26075,6 +26075,10 @@ pub struct ReadPickerViewResponse {
     ///
     /// Field 7: `enrolled_current_panes`
     pub enrolled_current_panes: bool,
+    /// The authenticated caller's Node for interpreting explicit target IDs.
+    ///
+    /// Field 8: `caller_node_id`
+    pub caller_node_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -26088,6 +26092,7 @@ impl ::core::fmt::Debug for ReadPickerViewResponse {
             .field("enrolled_team_directory", &self.enrolled_team_directory)
             .field("enrolled_team_status", &self.enrolled_team_status)
             .field("enrolled_current_panes", &self.enrolled_current_panes)
+            .field("caller_node_id", &self.caller_node_id)
             .finish()
     }
 }
@@ -26176,6 +26181,11 @@ impl ::buffa::Message for ReadPickerViewResponse {
         if self.enrolled_current_panes {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if !self.caller_node_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.caller_node_id) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -26231,6 +26241,9 @@ impl ::buffa::Message for ReadPickerViewResponse {
         }
         if self.enrolled_current_panes {
             ::buffa::types::put_bool_field(7u32, self.enrolled_current_panes, buf);
+        }
+        if !self.caller_node_id.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.caller_node_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -26320,6 +26333,13 @@ impl ::buffa::Message for ReadPickerViewResponse {
                 )?;
                 self.enrolled_current_panes = ::buffa::types::decode_bool(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.caller_node_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -26335,6 +26355,7 @@ impl ::buffa::Message for ReadPickerViewResponse {
         self.enrolled_team_directory = ::buffa::MessageField::none();
         self.enrolled_team_status = ::buffa::MessageField::none();
         self.enrolled_current_panes = false;
+        self.caller_node_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -81136,6 +81157,10 @@ pub mod __buffa {
             ///
             /// Field 7: `enrolled_current_panes`
             pub enrolled_current_panes: bool,
+            /// The authenticated caller's Node for interpreting explicit target IDs.
+            ///
+            /// Field 8: `caller_node_id`
+            pub caller_node_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewResponseView<'a> {
@@ -81292,6 +81317,13 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.caller_node_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -81392,6 +81424,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     enrolled_current_panes: self.enrolled_current_panes,
+                    caller_node_id: self.caller_node_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -81451,6 +81484,12 @@ pub mod __buffa {
                 }
                 if self.enrolled_current_panes {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if !self.caller_node_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.caller_node_id)
+                                as u64;
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
@@ -81512,6 +81551,9 @@ pub mod __buffa {
                         self.enrolled_current_panes,
                         buf,
                     );
+                }
+                if !self.caller_node_id.is_empty() {
+                    ::buffa::types::put_string_field(8u32, &self.caller_node_id, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -81674,6 +81716,13 @@ pub mod __buffa {
             #[must_use]
             pub fn enrolled_current_panes(&self) -> bool {
                 self.0.reborrow().enrolled_current_panes
+            }
+            /// The authenticated caller's Node for interpreting explicit target IDs.
+            ///
+            /// Field 8: `caller_node_id`
+            #[must_use]
+            pub fn caller_node_id(&self) -> &'_ str {
+                self.0.reborrow().caller_node_id
             }
         }
         impl ::core::convert::From<

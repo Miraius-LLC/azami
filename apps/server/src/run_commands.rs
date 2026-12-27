@@ -733,7 +733,7 @@ async fn read_picker_view(
                 ..Default::default()
             }));
         }
-        let mut panes = workers.picker_observations_for_caller(Some(&identity.node_id));
+        let mut panes = workers.picker_panes_for(Some(&identity.node_id));
         let observation_unavailable =
             || ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE);
         let current = panes
@@ -812,6 +812,7 @@ async fn read_picker_view(
         }
         return Ok(Response::new(ReadPickerViewResponse {
             panes,
+            caller_node_id: identity.node_id,
             enrolled_current_panes: request.enrolled_current_panes,
             ..Default::default()
         }));
@@ -904,7 +905,8 @@ async fn read_picker_view(
         _ => None,
     };
     Ok(Response::new(ReadPickerViewResponse {
-        panes: workers.picker_observations_for_caller(caller),
+        panes: workers.picker_panes_for(caller),
+        caller_node_id: caller.unwrap_or_default().into(),
         seating: seating.into(),
         ..Default::default()
     }))

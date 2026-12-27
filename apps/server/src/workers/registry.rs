@@ -1543,7 +1543,7 @@ impl WorkerConnections {
     }
 
     pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_caller(None)
+        self.picker_panes_for(None)
     }
 
     pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
@@ -1569,10 +1569,7 @@ impl WorkerConnections {
         .flatten()
     }
 
-    pub(crate) fn picker_observations_for_caller(
-        &self,
-        caller: Option<&str>,
-    ) -> Vec<PickerPaneObservation> {
+    pub(crate) fn picker_panes_for(&self, caller: Option<&str>) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
@@ -2328,21 +2325,17 @@ fn projectable_pane(
         .target_kind
         .as_known()
         .ok_or_else(|| ConnectError::invalid_argument("Invalid Worker target kind"))?;
+    let window_id = pane.window_id.filter(|id| !id.is_empty());
+    let alternate = pane.alternate_target_id.filter(|id| {
+        id != &pane.pane_id
+            && !id.is_empty()
+            && id.len() <= 512
+            && !id.chars().any(char::is_control)
+    });
     let mut projection = PaneObservation {
-        alternate_target_id: pane
-            .alternate_target_id
-            .filter(|id| {
-                pane.window_id
-                    .as_ref()
-                    .is_some_and(|window| !window.is_empty())
-                    && id != &pane.pane_id
-                    && !id.is_empty()
-                    && id.len() <= 512
-                    && !id.chars().any(char::is_control)
-            })
-            .map(Arc::new),
+        alternate_target_id: window_id.as_ref().and(alternate).map(Arc::new),
         target_kind,
-        window_id: pane.window_id.filter(|id| !id.is_empty()),
+        window_id,
         workspace_id: pane
             .workspace_id
             .filter(|id| !id.is_empty() && id.len() <= 256)
@@ -3129,14 +3122,14 @@ mod tests {
             .report("node", "generation", 1, report);
 
         assert_eq!(
-            connections.picker_observations_for_caller(Some("node"))[0]
+            connections.picker_panes_for(Some("node"))[0]
                 .pane
                 .alternate_target_id
                 .as_deref(),
             Some("alternate"),
         );
         assert_eq!(
-            connections.picker_observations_for_caller(Some("different-node"))[0]
+            connections.picker_panes_for(Some("different-node"))[0]
                 .pane
                 .alternate_target_id,
             None
@@ -3157,7 +3150,7 @@ mod tests {
             connections.check_seating_bindings(&targets),
             Err(SeatingBindingRejection::ObservationStale)
         );
-        let retained = connections.picker_observations_for_caller(Some("node"));
+        let retained = connections.picker_panes_for(Some("node"));
         assert_eq!(
             retained[0].freshness.as_known(),
             Some(ObservationFreshness::Stale)

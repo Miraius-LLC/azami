@@ -612,6 +612,19 @@ fn ledger_connection_reports_preserve_classification_in_both_languages() {
 }
 
 #[test]
+fn invalid_seating_selectors_explain_how_to_select_a_remote_window_in_japanese() {
+    for subcommand in ["start", "member-add"] {
+        let failure = Failure::InvalidSeatingSelection { subcommand };
+        let report = failure.terminal_report(Language::Japanese);
+        assert!(
+            report
+                .message
+                .contains("別の機械の窓は名前で指定してください。")
+        );
+    }
+}
+
+#[test]
 fn catalogs_require_the_messages_used_by_cli_failures() {
     use azami_client::RunRejection;
     use azami_i18n::{CatalogCheckError, check_catalogs};

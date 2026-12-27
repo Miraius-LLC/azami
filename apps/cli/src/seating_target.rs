@@ -53,8 +53,9 @@ pub(crate) fn target_by_label(
     let mut matches = view.panes.iter().filter(|observation| {
         observation.pane.as_option().is_some_and(|pane| {
             pane.label.as_deref() == Some(label)
-                || pane.pane_id == label
-                || pane.alternate_target_id.as_deref() == Some(label)
+                || (observation.node_id == view.caller_node_id
+                    && (pane.pane_id == label
+                        || pane.alternate_target_id.as_deref() == Some(label)))
         })
     });
     let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
@@ -163,6 +164,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = ReadPickerViewResponse {
+            caller_node_id: "first".into(),
             panes: vec![
                 observed("first", "violet", "Review"),
                 observed("first", "amber", "Review"),
@@ -180,10 +182,14 @@ mod tests {
         );
 
         view.panes.push(observed("second", "violet", "Other"));
-        assert!(matches!(
-            target_by_label(&view, "violet", false),
-            Err(TargetSelectionError::Invalid)
-        ));
+        assert_eq!(
+            target_by_label(&view, "violet", false).unwrap().node_id,
+            "first"
+        );
+        assert_eq!(
+            target_by_label(&view, "Other", false).unwrap().node_id,
+            "second"
+        );
         view.panes.pop();
         view.panes.push(observed("second", "jade", "violet"));
         assert!(matches!(
@@ -209,6 +215,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = ReadPickerViewResponse {
+            caller_node_id: "node".into(),
             panes: vec![pane("public", "Working window", Some("alternate"))],
             ..Default::default()
         };
@@ -235,6 +242,7 @@ mod tests {
     #[test]
     fn unlabeled_owned_launch_can_be_selected_by_its_exact_target() {
         let view = ReadPickerViewResponse {
+            caller_node_id: "node".into(),
             panes: vec![PickerPaneObservation {
                 node_id: "node".into(),
                 pane: ObservedPane {
