@@ -381,9 +381,10 @@ pub(crate) async fn create_from_shell(
     herdr: &Path,
     providers: &[&Provider],
 ) -> Result<()> {
-    let provider = providers
+    let lead = providers
         .first()
         .ok_or_else(|| io::Error::other("missing Picker provider"))?;
+    let member = providers.get(1).unwrap_or(lead);
     let mut world = World::start(binary, peer).await?;
     init_repository(&world).await?;
     let host = Session::start(herdr, &world).await?;
@@ -394,11 +395,14 @@ pub(crate) async fn create_from_shell(
         .await?;
     let ready = split(&host, &shell).await?;
     let late = split(&host, &ready).await?;
+    let earlier = split(&host, &late).await?;
     host.invoke(&["pane", "rename", &late, "formation-late"])
         .await?;
     let mut coordinator =
-        Window::start(&world, &host, provider, "formation-coordinator", &ready).await?;
+        Window::start(&world, &host, lead, "formation-coordinator", &ready).await?;
     coordinator.member.await_seating_target(&ready).await?;
+    let mut earlier = Window::start(&world, &host, member, "formation-member", &earlier).await?;
+    earlier.member.await_seating_target(&earlier.pane).await?;
 
     let result = async {
         let picker = open_picker(&world, &host, &shell).await?;
@@ -436,7 +440,7 @@ pub(crate) async fn create_from_shell(
         .await?;
 
         // Publish the agent only after Picker has displayed the window as a shell.
-        let mut late = Window::start(&world, &host, provider, "formation-late", &late).await?;
+        let mut late = Window::start(&world, &host, member, "formation-late", &late).await?;
         late.member.await_seating_target(&late.pane).await?;
         visible(
             &host,
@@ -459,6 +463,18 @@ pub(crate) async fn create_from_shell(
             "{frame}"
         );
 
+        for window in [&earlier, &late] {
+            select_candidate(&host, &picker, &window.label).await?;
+            keys(&host, &picker, &["space"]).await?;
+            visible(
+                &host,
+                &picker,
+                "--regex",
+                &format!(r"❯[^\n]*{}[^\n]*→ Member", window.label),
+            )
+            .await?;
+        }
+
         keys(&host, &picker, &["n"]).await?;
         visible(&host, &picker, "--match", "↵ apply").await?;
         host.invoke(&["pane", "send-text", &picker, "created-from-shell"])
@@ -468,7 +484,7 @@ pub(crate) async fn create_from_shell(
         visible(&host, &picker, "--match", "Review initial seating").await?;
         keys(&host, &picker, &["enter"]).await?;
         visible(&host, &picker, "--match", "Team created").await?;
-        let (team, _, role) = identity(&mut coordinator.member).await?;
+        let (team, coordinator_id, role) = identity(&mut coordinator.member).await?;
         assert_eq!(role, "lead");
         let history = coordinator
             .member
@@ -492,12 +508,24 @@ pub(crate) async fn create_from_shell(
         visible(&host, &picker, "--match", "Active Teams").await?;
         visible(&host, &picker, "--match", "created-from-shell").await?;
 
+        let (_, earlier_id, earlier_role) = identity(&mut earlier.member).await?;
+        let (_, late_id, late_role) = identity(&mut late.member).await?;
+        assert_team_alive(
+            TeamCheck::new(&team),
+            [
+                Seat::new(&coordinator_id, &role, &mut coordinator.member),
+                Seat::new(&earlier_id, &earlier_role, &mut earlier.member),
+                Seat::new(&late_id, &late_role, &mut late.member),
+            ],
+        )
+        .await?;
+
         coordinator
             .member
             .invoke(&["team", "close", &team], None)
             .await?;
         assert!(screen(&host, &picker).await?.contains("created-from-shell"));
-        let mut origin = Window::start(&world, &host, provider, "formation-shell", &shell).await?;
+        let mut origin = Window::start(&world, &host, lead, "formation-shell", &shell).await?;
         origin.member.await_seating_target(&shell).await?;
 
         // Teams was opened as a shell. Keep this tab open and wait for the
