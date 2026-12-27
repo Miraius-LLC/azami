@@ -381,7 +381,6 @@ pub trait Backend: Send + Sync + 'static {
 pub struct Copy<'a> {
     pub label: &'a dyn Fn(&str) -> String,
     pub count: &'a dyn Fn(&str, usize, usize) -> String,
-    pub more: &'a dyn Fn(usize) -> String,
     pub language: &'static str,
     pub colors: u16,
     pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,

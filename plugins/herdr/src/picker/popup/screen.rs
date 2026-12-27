@@ -245,7 +245,6 @@ pub(super) fn draw(
         &view::Display {
             label: t,
             count: copy.count,
-            more: copy.more,
             language: copy.language,
             colors: copy.colors,
             logo: copy.logo,

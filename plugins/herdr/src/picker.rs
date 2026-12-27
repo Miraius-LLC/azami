@@ -21,6 +21,16 @@ pub fn catalog_source(language: &str) -> &'static str {
     }
 }
 
+/// Localized label for the popup's selected display language.
+#[doc(hidden)]
+pub fn language_label(language: &str) -> &'static str {
+    if language == "ja" {
+        "herdr-picker-language-ja"
+    } else {
+        "herdr-picker-language-en"
+    }
+}
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,

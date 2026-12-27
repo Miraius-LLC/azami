@@ -941,23 +941,7 @@ pub(in crate::composition) async fn run(language: Language, json: bool) -> Resul
                     )
                     .unwrap_or_default()
             },
-            more: &|number| {
-                catalog
-                    .render(
-                        "herdr-picker-seats-more",
-                        &[(
-                            "n",
-                            MessageValue::Number(f64::from(
-                                u32::try_from(number).unwrap_or(u32::MAX),
-                            )),
-                        )],
-                    )
-                    .unwrap_or_default()
-            },
-            language: match language {
-                Language::English => "herdr-picker-language-en",
-                Language::Japanese => "herdr-picker-language-ja",
-            },
+            language: picker::language_label(language.tag()),
             colors: style.color_count(),
             logo: &|width, height| logo.render(width, height, style),
             clip,
