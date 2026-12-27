@@ -4636,20 +4636,23 @@ mod worker_connection {
                     "tty:verify",
                     "verify-window",
                     Some(r#"["fixture","codex","verify-session"]"#),
+                    false,
                 ),
-                ("w1:p3", "tty:first-turn", "first-turn-window", None),
-                ("w1:p4", "w1:p4", "shell-window", None),
+                ("w1:p3", "tty:first-turn", "first-turn-window", None, true),
+                ("w1:p4", "w1:p4", "shell-window", None, false),
                 (
                     "tty:public",
                     "tty:public",
                     "public-window",
                     Some(r#"["fixture","codex","public-session"]"#),
+                    false,
                 ),
                 (
                     "tty:named",
                     "tty:named",
                     "named-window",
                     Some(r#"["fixture","codex","named-session"]"#),
+                    false,
                 ),
             ]
         });
@@ -4768,15 +4771,14 @@ mod worker_connection {
                             .into(),
                         ..Default::default()
                     })
-                    .chain(
-                        aliases
-                            .into_iter()
-                            .flatten()
-                            .map(|(source, pane, window, session)| ObservedPane {
+                    .chain(aliases.into_iter().flatten().map(
+                        |(source, pane, window, session, window_seatable)| {
+                            ObservedPane {
                                 alternate_target_id: (source != pane).then(|| source.into()),
                                 pane_id: pane.into(),
                                 label: Some(window.into()),
                                 window_id: Some(window.into()),
+                                window_seatable,
                                 session: session
                                     .map(|session_id| ObservedSession {
                                         session_id: session_id.into(),
@@ -4784,8 +4786,9 @@ mod worker_connection {
                                     })
                                     .into(),
                                 ..Default::default()
-                            }),
-                    )
+                            }
+                        },
+                    ))
                     .collect();
                     worker
                         .report_observations(
@@ -5110,6 +5113,12 @@ mod worker_connection {
                         .await
                         .unwrap()
                 };
+                if role == "shell" {
+                    assert_eq!(result.status.code(), Some(5), "{result:?}");
+                    let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+                    assert_eq!(error["code"], "seat_identity_pending");
+                    continue;
+                }
                 if !result.status.success() {
                     failures.push((
                         role,
