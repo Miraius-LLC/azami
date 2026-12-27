@@ -3251,6 +3251,38 @@ mod tests {
                 activity: None,
             }),
         };
+        let observe = async |panes: &mut Panes,
+                             claude: &mut ClaudeReconciliation,
+                             sessions: &mut DedicatedSessions| {
+            verify_window_rebinds(
+                WindowRead {
+                    socket: Path::new("unused"),
+                    recheck: false,
+                    processes: None,
+                },
+                panes,
+                claude,
+                Instant::now() + Duration::from_secs(1),
+                None,
+                Some(|_, _, _| None),
+                sessions,
+            )
+            .await;
+        };
+        let evidence = |id: &str, binding: &SessionId, generation| ClaudeReconciliation {
+            evidence: BTreeMap::from([(
+                id.into(),
+                ClaudeEvidence {
+                    owner: ProcessConversation {
+                        pid,
+                        generation,
+                        session_id: parse_claude_binding(binding).unwrap(),
+                    },
+                    continuity_only: false,
+                },
+            )]),
+            ..Default::default()
+        };
         for (ended, verified, duplicate, matches, expected) in [
             (false, true, false, true, false),
             (true, false, false, true, false),
@@ -3264,51 +3296,25 @@ mod tests {
                 generation
             };
             let mut sessions = DedicatedSessions::default();
-            follow_window(
-                &mut sessions.history,
-                original.0.clone(),
-                (pid, old_generation),
-                || EndedWindow {
-                    pane_id: "A".into(),
-                    session_id: original.0.clone(),
-                    window_id: "window-A".into(),
-                },
-                true,
-                uid,
+            let mut old = Panes::from([("A".into(), pane("A", &original, false))]);
+            let mut claude = evidence("A", &original, old_generation);
+            observe(&mut old, &mut claude, &mut sessions).await;
+            assert!(
+                old["A"]
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .ended_predecessor
+                    .is_none()
             );
+
             let binding = if matches { &original } else { &other };
             let mut panes = Panes::from([("B".into(), pane("B", binding, verified))]);
             if duplicate {
                 panes.insert("C".into(), pane("C", &original, false));
             }
-            let mut claude = ClaudeReconciliation {
-                evidence: BTreeMap::from([(
-                    "B".into(),
-                    ClaudeEvidence {
-                        owner: ProcessConversation {
-                            pid,
-                            generation,
-                            session_id: parse_claude_binding(binding).unwrap(),
-                        },
-                        continuity_only: false,
-                    },
-                )]),
-                ..Default::default()
-            };
-            verify_window_rebinds(
-                WindowRead {
-                    socket: Path::new("unused"),
-                    recheck: false,
-                    processes: None,
-                },
-                &mut panes,
-                &mut claude,
-                Instant::now() + Duration::from_secs(1),
-                None,
-                Some(|_, _, _| None),
-                &mut sessions,
-            )
-            .await;
+            let mut claude = evidence("B", binding, generation);
+            observe(&mut panes, &mut claude, &mut sessions).await;
             let source = panes["B"]
                 .session
                 .as_ref()
