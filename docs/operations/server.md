@@ -631,7 +631,19 @@ evidence for work after the backup cutoff before reconnecting Workers. If
 evidence is missing, keep the restored Ledger for inspection and start a
 fresh deployment for work known to be needed. Avoid replaying unresolved
 Commands or Deliveries.
-After restoring a backup, wait until five minutes have elapsed since its cutoff before resuming Workers so previously displayed private Message notices cannot be sent again.
+
+If the original deployment could have delivered after the backup cutoff, wait
+until five minutes have elapsed **since the cutoff** before reconnecting
+Workers. The restored Ledger can show a previously displayed private
+Message notice as pending. Waiting lets those notices expire. Reconcile
+other deliveries after the cutoff separately.
+
+For a planned restore, pause new work and settle any in-flight deliveries.
+Stop the Workers, then stop all Server writers before taking the backup.
+If the original deployment remains stopped and no delivery outcome is
+unresolved, verify the restored copy and reconnect its Workers without
+waiting. Restarting with the same Ledger also preserves the delivery
+records and requires no wait.
 
 ### Local enrollment administration
 

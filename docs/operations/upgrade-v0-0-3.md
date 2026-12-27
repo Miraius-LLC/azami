@@ -44,8 +44,9 @@ fresh Ledger has independent command and delivery history.
 
 ## 3. Stop clients, then back up the server
 
-On each client host, pause the agents and stop its Worker. On the server
-host, stop the server and confirm exit before taking a consistent backup.
+Pause new work, finish writes, and settle in-flight deliveries before stopping the
+Workers. On the server host, stop the server and confirm exit before
+taking a consistent backup.
 For foreground processes, use Ctrl+C and wait for exit. For managed
 services, use the existing manager and suspend automatic restart for the
 replacement. Keep old deployment settings and backups private.
@@ -128,6 +129,10 @@ repair it before installing.
 
 Keep Workers disconnected from the disposable restore. For an actual
 recovery, follow [the restore procedure](server.md#restore-a-ledger-backup).
+A backup taken in the order above can reconnect Workers as soon as the
+restored copy passes verification and the original deployment remains
+stopped. The five-minute rule applies to older backups if the original
+deployment could still deliver after their cutoff.
 
 For a full rehearsal, first create a Team, Task, and Result on a disposable
 source using the [CLI walkthrough](../getting-started.md#create-a-team-and-finish-a-task).
