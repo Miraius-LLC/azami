@@ -1671,6 +1671,69 @@ mod tests {
     }
 
     #[test]
+    fn picker_keeps_seat_names_out_of_roles_at_both_widths() {
+        let mut popup = empty_view();
+        popup.panes = vec![
+            pane("source", None),
+            pane("other", None),
+            pane("free", None),
+        ];
+        popup.panes[0].source = true;
+        popup.can_close = true;
+        popup.seats.push(Seat {
+            run_id: "team",
+            member_id: "lead",
+            role: "lead",
+            team_name: None,
+        });
+        popup.team = Some(Team {
+            run_id: "team",
+            team_name: None,
+            seated_roles: 2,
+            activity_visible: true,
+            members: Some(vec![Member {
+                role_id: "reviewer",
+                member_id: "member-2",
+                is_coordinator: false,
+                seat: Some(MemberPlace {
+                    node_id: "",
+                    pane_id: "other",
+                    node_display_name: None,
+                }),
+                activity: MemberActivity::Available(Activity::Idle),
+            }]),
+            vacant_roles: &[],
+        });
+        let copy = |key: &str| {
+            crate::picker::catalog_source("en")
+                .lines()
+                .filter_map(|line| line.split_once(" = "))
+                .find_map(|(name, value)| (name == key).then_some(value))
+                .unwrap_or("")
+                .to_owned()
+        };
+        for (width, show_seats) in [(100, true), (80, false)] {
+            let frame = panel_frame(&|_| String::new(), (width - 4, 18), |canvas, area| {
+                picker(canvas, area, &popup, &copy)
+            });
+            assert!(frame.contains("★ Coordinator"), "{frame:?}");
+            assert!(
+                frame.contains("Member") && frame.contains("Unselected"),
+                "{frame:?}"
+            );
+            assert!(!frame.contains("★ lead"), "{frame:?}");
+            assert_eq!(frame.contains("reviewer"), show_seats, "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn japanese_picker_uses_one_name_for_coordinator() {
+        let catalog = crate::picker::catalog_source("ja");
+        assert!(catalog.contains("herdr-picker-coordinator = 司令塔"));
+        assert!(!catalog.contains("コーディネーター"));
+    }
+
+    #[test]
     fn ready_is_shown_only_when_the_role_keys_are_enabled() {
         let mut popup = empty_view();
         popup.panes.push(pane("candidate", None));
