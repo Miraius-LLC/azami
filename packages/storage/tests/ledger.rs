@@ -3027,6 +3027,26 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_cancellation_notice_and_seating_commit_in_either_order() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let storage = Storage::open_ledger(database.url(), MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let fixture = Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await;
+    let mut reader = PgConnection::connect(database.url()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
+         VALUES ('old-reader', 9223372036854775807, $1)",
+    )
+    .bind(r#"[["assignment_canceled",1]]"#)
+    .execute(&mut reader)
+    .await
+    .unwrap();
+    assert_cancellation_reader_rollback(&fixture).await;
+    sqlx::query("DELETE FROM azami_ledger_readers WHERE id = 'old-reader'")
+        .execute(&mut reader)
+        .await
+        .unwrap();
+
     for operation in ["leave", "move", "transfer-coordinator"] {
         for admit_first in [false, true] {
             let database = azami_storage::PostgresDatabase::create().await.unwrap();
@@ -3066,6 +3086,40 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
             reason: "Withdraw fixture work".into(),
         },
     );
+    let assignee = if std::ptr::eq(destination, &f.lead_binding) {
+        &f.lead
+    } else {
+        &f.worker
+    };
+    let role = if assignee == &f.lead {
+        "coordinator"
+    } else {
+        "worker"
+    };
+    let report = f.event(
+        "cancel-order-result",
+        "cancel-order-result",
+        member_actor(assignee, role, destination),
+        RunTransition::RecordReport {
+            task: TaskId("assignment".into()),
+            report: Report {
+                id: ReportId("cancel-order-result".into()),
+                kind: ReportKind::Result,
+                by: assignee.clone(),
+            },
+        },
+    );
+    let submit_result = || {
+        f.storage.append_bound_member_report(
+            &report,
+            destination,
+            "Result at the cancellation boundary",
+        )
+    };
+    let result_first = seating.is_some_and(|(operation, admit)| operation == "move" && admit);
+    if result_first {
+        submit_result().await.unwrap();
+    }
     let first = f
         .storage
         .append_task_cancellation(&cancel, &f.operator, None)
@@ -3090,6 +3144,27 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
             .count(),
         1
     );
+    if !result_first {
+        assert!(
+            submit_result().await.is_err(),
+            "canceled Task recorded a Result"
+        );
+        assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), events);
+    } else {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| {
+                    event.entry.command_id.as_deref() == Some("cancel-order-result")
+                        && matches!(
+                            event.entry.event.transition,
+                            RunTransition::RecordReport { .. }
+                        )
+                })
+                .count(),
+            1
+        );
+    }
     let origin = "https://fixture.invalid";
     seed_worker(url, origin, &[2; 32]).await;
     // Discard all in-memory scheduling state at boundary 1. Reopen the same
@@ -3276,6 +3351,10 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
 #[tokio::test]
 async fn cancellation_notice_reader_gate_rolls_back_the_whole_command() {
     let f = Fixture::with_reader_support(Some(&[("assignment_canceled", 1)])).await;
+    assert_cancellation_reader_rollback(&f).await;
+}
+
+async fn assert_cancellation_reader_rollback(f: &Fixture) {
     f.storage
         .append_bound_member_command(&f.create_task(), &f.lead_binding)
         .await

@@ -898,6 +898,7 @@ const PATHS: &[&str] = &[
     PREPARE_ENTRY,
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
+    MOVE_COORDINATOR,
     "WorkerService/RecordDeliveryReceipt",
     REPORT_OBSERVATIONS,
     REPORT_DEFERRAL,
@@ -926,6 +927,7 @@ const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
 const EXCHANGE_CREDENTIAL: &str = "WorkerService/ExchangeMemberCredential";
 const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
+const MOVE_COORDINATOR: &str = "WorkerService/MoveCoordinator";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const BASELINE_TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
 const APPLY_SEATING_PLAN: &str = "FormationService/ApplySeatingPlan";
@@ -9789,7 +9791,7 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     assert!(old_client.move_coordinator(request.clone()).await.is_err());
     assert_eq!(history(&storage).await, before);
 
-    let (status, result) = if let Some((next, _)) = &recovery {
+    let result = if let Some((next, _)) = &recovery {
         let mut shell = fixture.member_command(Path::new("/bin/sh"), PANE);
         let script =
             format!("binary=$1\nazami() {{ \"$binary\" --lang en --json \"$@\"; }}\n{next}");
@@ -9810,22 +9812,45 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        (
-            output.status,
-            serde_json::from_slice(&output.stdout).unwrap(),
-        )
+        Some(serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap())
     } else {
-        invoke().await
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.refuse_after(MOVE_COORDINATOR, RpcFault::LostCommittedReply, false, 0);
+        assert!(
+            destination_client
+                .move_coordinator(request.clone())
+                .await
+                .is_err()
+        );
+        None
     };
-    assert!(status.success(), "{result}");
-    assert_eq!(result["result"]["restored"]["member"], coordinator);
     let stored = history(&storage).await;
     assert!(stored.iter().any(|row| matches!(
         &row.entry.event.transition,
         RunTransition::MemberRebound { destination, administrator_recovery: true, .. }
             if destination.node_id != source_node && destination.pane_id == PANE && row.schema_version == 3
     )));
-    let command_id = result["result"]["command_id"].as_str().unwrap();
+    let command_id = result
+        .as_ref()
+        .map_or(request.command_id.as_str(), |result| {
+            result["result"]["command_id"].as_str().unwrap()
+        });
+    assert_eq!(
+        stored[before.len()..]
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some(command_id)
+                    && matches!(
+                        row.entry.event.transition,
+                        RunTransition::MemberRebound {
+                            administrator_recovery: true,
+                            ..
+                        }
+                    )
+            })
+            .count(),
+        1
+    );
     let lookup = [
         "member",
         "move",
@@ -9840,7 +9865,19 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
         .invoke_from(binary, PANE, &lookup, None, false)
         .await;
     assert!(status.success(), "{recorded}");
-    assert_eq!(recorded["result"], result["result"]);
+    assert_eq!(recorded["result"]["restored"]["member"], coordinator);
+    if let Some(result) = result {
+        assert_eq!(recorded["result"], result["result"]);
+    }
+    assert!(
+        old_client
+            .move_coordinator(MoveCoordinatorRequest {
+                command_id: "old-authority-after-recovery".into(),
+                ..request.clone()
+            })
+            .await
+            .is_err()
+    );
     assert!(
         destination_client
             .move_coordinator(MoveCoordinatorRequest {
@@ -10283,6 +10320,25 @@ async fn check_member_rebind(database: Option<&str>) {
     let (status, refused) = fixture.invoke_from(binary, PANE, &wrong, None, false).await;
     assert_eq!(status.code(), Some(5), "{refused}");
     assert_eq!(refused["code"], "ledger_command_conflict");
+    assert_eq!(history(&storage).await, settled);
+    assert_eq!(
+        settled[before.len()..]
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some(command_id)
+                    && matches!(
+                        row.entry.event.transition,
+                        RunTransition::MemberRebound { .. }
+                    )
+            })
+            .count(),
+        1,
+        "the lost reply must identify exactly one recorded placement"
+    );
+    let old_window = fixture
+        .invoke_from(binary, REVIEW_PANE, &lookup, None, false)
+        .await;
+    assert!(!old_window.0.success(), "{}", old_window.1);
     assert_eq!(history(&storage).await, settled);
     let inspect = inspect_for(command_id);
     let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;

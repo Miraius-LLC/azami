@@ -10486,6 +10486,15 @@ mod worker_connection {
             !denied_add.status.success() && denied_add.stdout.is_empty(),
             "{denied_add:?}"
         );
+        if addition == Addition::New {
+            assert!(
+                source_history()
+                    .await
+                    .iter()
+                    .all(|event| { event.entry.command_id.as_deref() != Some("add-four") }),
+                "the ordinary Member's first use of add-four must write no Event"
+            );
+        }
         let before_add: serde_json::Value =
             serde_json::from_str(&coordinator_status().await).unwrap();
         // Frozen pre-fold wire intent and IDs, deliberately not produced by

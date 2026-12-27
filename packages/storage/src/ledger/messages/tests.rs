@@ -2443,11 +2443,33 @@ async fn contract(storage: Storage) {
             .await,
         Err(MessageError::DestinationUnavailable)
     );
+    let replacement = match &storage.pool {
+        Pool::Sqlite(pool) => Storage::from_pool(Pool::Sqlite(
+            sqlx::SqlitePool::connect_with(pool.connect_options().as_ref().clone())
+                .await
+                .unwrap(),
+        )),
+        Pool::Postgres(pool) => Storage::from_pool(Pool::Postgres(
+            sqlx::PgPool::connect_with(pool.connect_options().as_ref().clone())
+                .await
+                .unwrap(),
+        )),
+    };
+    let before = replacement.read_run_events(&lead.team()).await.unwrap();
+    let destination_before = replacement.read_run_events(&closing.team()).await.unwrap();
     assert_eq!(
-        storage
+        replacement
             .submit_message(lead.scope(), &pending.command_id, "Before close")
             .await,
         Err(MessageError::DestinationUnavailable)
+    );
+    assert_eq!(
+        replacement.read_run_events(&lead.team()).await.unwrap(),
+        before
+    );
+    assert_eq!(
+        replacement.read_run_events(&closing.team()).await.unwrap(),
+        destination_before,
     );
     assert_eq!(
         storage
