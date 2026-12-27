@@ -708,7 +708,9 @@ Each row shows when the delivery last changed and whether it is waiting,
 awaiting confirmation, handed off to the window, started, not delivered, or unknown.
 If a seat is removed before a Message is offered, the sent list shows
 `not_delivered`. An offered Message reaches the same status when the Worker
-confirms that it never entered the original conversation. While the Worker
+confirms that it never entered the original conversation. A lookup of the
+original write with `azami message write -c COMMAND_ID` from the sender's
+seat also shows the Message as not delivered. While the Worker
 checks the offer, the list and lookup show `awaiting_confirmation`. Waiting
 Messages can still reach their existing seat after a temporary window
 absence. If the Worker disconnects and its connection lease lapses, the next
