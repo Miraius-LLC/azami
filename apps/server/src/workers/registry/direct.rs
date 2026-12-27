@@ -337,7 +337,11 @@ impl WorkerConnections {
                     && offer.pane == pane
                     && (matches!(
                         offer.outcome,
-                        Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
+                        Some(
+                            DirectOfferOutcome::Failed
+                                | DirectOfferOutcome::AwaitingAvailableAgent
+                                | DirectOfferOutcome::ReconcilingCodex
+                        )
                     ) || (offer.outcome.is_none()
                         && !offer.retransmission
                         && delivery.starts_with("delivery:message:")))
@@ -619,11 +623,15 @@ impl WorkerConnections {
             && offer.outcome != Some(DirectOfferOutcome::HandedOff)
         {
             let resume_following = offer.codex_waiting && !codex_waiting;
-            offer.outcome = Some(outcome);
             offer.codex_waiting = codex_waiting;
             // A transient input probe can fail without changing the published view.
             let retry_unavailable = agent_unavailable && !offer.retried_unavailable;
             offer.retried_unavailable |= retry_unavailable;
+            offer.outcome = Some(if agent_unavailable && !retry_unavailable {
+                DirectOfferOutcome::AwaitingAvailableAgent
+            } else {
+                outcome
+            });
             if retry_unavailable
                 || observed_session.is_some_and(|observed| {
                     observed != offer.session || (agent_unavailable && offer.retry_ready)
@@ -635,6 +643,41 @@ impl WorkerConnections {
             return resume_following;
         }
         false
+    }
+
+    pub(in crate::workers) fn retry_unavailable_agents(
+        &self,
+        node: &str,
+        generation: &str,
+        now: Instant,
+    ) -> bool {
+        let Some(windows) = self.direct_windows(node) else {
+            return false;
+        };
+        let mut nodes = self.nodes();
+        let Some(direct) = current(&mut nodes, node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_mut())
+        else {
+            return false;
+        };
+        let mut ready = false;
+        for offer in direct.offered.values_mut() {
+            if offer.outcome == Some(DirectOfferOutcome::AwaitingAvailableAgent)
+                && !offer.withdrawn
+                && offer.expiry.is_some_and(|expiry| {
+                    now.saturating_duration_since(expiry.sampled_at) < expiry.remaining
+                })
+                && windows.get(&offer.pane).is_some_and(|observed| {
+                    observed.window_id == offer.window_id
+                        && observed.session.as_deref() == Some(offer.session.as_str())
+                })
+            {
+                offer.retry_ready = true;
+                ready = true;
+            }
+        }
+        ready
     }
 
     /// A new subscription starts a read-only check before claiming a held body.
@@ -845,7 +888,11 @@ impl WorkerConnections {
                     && (offer.withdrawn
                         || matches!(
                             offer.outcome,
-                            Some(DirectOfferOutcome::Failed | DirectOfferOutcome::HandedOff)
+                            Some(
+                                DirectOfferOutcome::Failed
+                                    | DirectOfferOutcome::AwaitingAvailableAgent
+                                    | DirectOfferOutcome::HandedOff
+                            )
                         ))
                 {
                     offer.withdraw(id, &direct.sender);

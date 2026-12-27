@@ -429,12 +429,13 @@ told once with the reason.
 - **THEN** the Server SHALL check the frozen destination on the existing Worker heartbeat and reoffer the original notice only to that Node, window, conversation, and placement
 - **AND** ordinary Messages to the retired seat SHALL remain ineligible for input
 
-#### Scenario: A closure notice cannot identify the agent before input
+#### Scenario: A Message or closure notice cannot identify the agent before input
 
-- **WHEN** a fresh closure notice cannot identify the agent at its frozen destination
+- **WHEN** a fresh Message or closure notice cannot identify the agent at its destination
 - **THEN** the Worker SHALL report definitive non-submission for the original offer
-- **AND** the Server SHALL wait at least 250 ms before its retry and revalidate the frozen window and conversation before the new offer
-- **AND** another definitive refusal SHALL NOT trigger an additional retry for the unchanged observation
+- **AND** the Server SHALL wait at least 250 ms before its first retry and revalidate the current seat or frozen closure destination before offering the original delivery
+- **AND** after another such refusal, the existing Worker heartbeat SHALL allow another offer if the delivery has not expired and its destination still matches
+- **AND** an accepted or uncertain input SHALL NOT be submitted again by this recovery
 
 ### Requirement: Show how far each item got
 
