@@ -296,7 +296,8 @@ impl Window {
     ) -> Result<Self> {
         host.invoke(&["pane", "rename", pane, name]).await?;
         let member = if world.agents() == azami_e2e::world::AgentMode::Real {
-            host.start_real_member(world, provider, name, pane, direct)
+            let shared_codex = direct && provider.terminal_agent() == "codex";
+            host.start_real_member_using(world, provider, name, pane, direct, shared_codex)
                 .await?
         } else {
             host.start_member(world, provider, name, pane).await?

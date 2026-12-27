@@ -92,7 +92,7 @@ pub(super) async fn first_real_task(
     let mut failures = Vec::new();
     for (direct, events) in [true, false].into_iter().zip(REAL_EVENTS) {
         let launch = if direct {
-            "direct (private, no daemon)"
+            "direct (shared profile, no daemon)"
         } else {
             "agent create"
         };
@@ -100,7 +100,9 @@ pub(super) async fn first_real_task(
         println!("EVENT BEGIN {}", events[0]);
         let signal = Signal::begin(format!("first Task preparation via {launch}"));
         let mut world = World::start_real(binary, peer).await?;
-        let host = Session::start(herdr, &world).await?;
+        let host = Session::start_with_agent_detection(herdr, &world)
+            .await
+            .inspect_err(|error| signal.tool_failed(&error.to_string()))?;
         host.enable_worker(&world)?;
         world.start_worker().await?;
         let result = real_trial(&world, &host, first, second, direct, events, &signal).await;
