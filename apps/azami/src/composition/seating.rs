@@ -34,7 +34,7 @@ use tokio::{
 
 use crate::{
     MemberCaller, MemberConfiguration, MemberConnectionBinding, TeamStatusRead,
-    brand_logo::{Background, Layout, Logo, Style, Surface},
+    brand_logo::{Background, Logo, Style},
     formation_entry::ContextViews,
     terminal_screen::{Screen, clip, plain, wrap},
 };
@@ -919,7 +919,7 @@ pub(in crate::composition) async fn run(language: Language, json: bool) -> Resul
         .map_err(|_| Failure::InvalidArguments)?;
     let mut screen = Screen::open(io::stdout()).map_err(Failure::OutputFailed)?;
     let style = Style::detect(io::stdout().is_terminal(), Background::Terminal);
-    let logo = Logo::new(Layout::Horizontal, Surface::Picker);
+    let logo = Logo::new(picker::LOGO_ARTWORK);
     picker::run(
         screen.output(),
         PopupBackend {

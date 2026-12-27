@@ -1,4 +1,4 @@
-//! Shared terminal artwork for the Herdr popup and interactive setup.
+//! Render Azami artwork from a terminal asset.
 
 use crossterm::style::{Colored, available_color_count};
 use unicode_width::UnicodeWidthStr;
@@ -14,18 +14,6 @@ const PETAL_STOPS: [[Rgb; 3]; 3] = [
     [[0xbd, 0x15, 0x9e], [0xe8, 0x3f, 0xca], [0xf3, 0x97, 0xe6]],
 ];
 const CENTER: Rgb = [0xd9, 0x2b, 0xb7];
-
-#[derive(Clone, Copy)]
-pub enum Layout {
-    Horizontal,
-    Stacked,
-}
-
-#[derive(Clone, Copy)]
-pub enum Surface {
-    Setup,
-    Picker,
-}
 
 #[derive(Clone, Copy)]
 pub enum Background {
@@ -113,21 +101,7 @@ pub struct Logo {
 }
 
 impl Logo {
-    pub const fn new(layout: Layout, surface: Surface) -> Self {
-        let asset = match (layout, surface) {
-            (Layout::Horizontal, Surface::Setup) => {
-                include_str!("../../../assets/brand/terminal-horizontal-setup.txt")
-            }
-            (Layout::Horizontal, Surface::Picker) => {
-                include_str!("../../../assets/brand/terminal-horizontal-picker.txt")
-            }
-            (Layout::Stacked, Surface::Setup) => {
-                include_str!("../../../assets/brand/terminal-stacked-setup.txt")
-            }
-            (Layout::Stacked, Surface::Picker) => {
-                include_str!("../../../assets/brand/terminal-stacked-picker.txt")
-            }
-        };
+    pub const fn new(asset: &'static str) -> Self {
         Self { asset }
     }
 
@@ -263,6 +237,9 @@ mod tests {
 
     use super::*;
 
+    const SETUP: &str = include_str!("../../../assets/brand/terminal-horizontal-setup.txt");
+    const PICKER: &str = include_str!("../../../assets/brand/terminal-horizontal-picker.txt");
+
     fn plain_text(line: &str) -> String {
         let mut parts = line.split("\x1b[");
         let mut text = parts.next().unwrap().to_owned();
@@ -280,13 +257,21 @@ mod tests {
 
     #[test]
     fn both_layouts_preserve_braille_columns_at_every_color_depth() {
-        for (layout, surface, width, height) in [
-            (Layout::Horizontal, Surface::Setup, 24, 8),
-            (Layout::Stacked, Surface::Setup, 24, 14),
-            (Layout::Horizontal, Surface::Picker, 13, 3),
-            (Layout::Stacked, Surface::Picker, 5, 3),
+        for (asset, width, height) in [
+            (SETUP, 24, 8),
+            (
+                include_str!("../../../assets/brand/terminal-stacked-setup.txt"),
+                24,
+                14,
+            ),
+            (PICKER, 13, 3),
+            (
+                include_str!("../../../assets/brand/terminal-stacked-picker.txt"),
+                5,
+                3,
+            ),
         ] {
-            let logo = Logo::new(layout, surface);
+            let logo = Logo::new(asset);
             let plain = logo.render(width, height, Style::PLAIN);
             assert_eq!(logo.width(), width);
             assert_eq!(plain.len(), height);
@@ -329,7 +314,7 @@ mod tests {
 
     #[test]
     fn truecolor_uses_the_wordmark_from_the_matching_svg() {
-        let logo = Logo::new(Layout::Horizontal, Surface::Picker);
+        let logo = Logo::new(PICKER);
         for (background, wordmark) in [
             (Background::Light, "\x1b[38;2;31;36;48mAzami"),
             (Background::Dark, "\x1b[38;2;240;246;252mAzami"),
@@ -350,7 +335,7 @@ mod tests {
 
     #[test]
     fn narrow_or_short_surfaces_fall_back_to_the_wordmark() {
-        let logo = Logo::new(Layout::Horizontal, Surface::Picker);
+        let logo = Logo::new(PICKER);
         let style = Style::with_colors(u16::MAX, Background::Dark);
         assert_eq!(logo.render(12, 3, style), ["Azami"]);
         assert_eq!(logo.render(80, 2, style), ["Azami"]);
@@ -360,7 +345,7 @@ mod tests {
 
     #[test]
     fn color_policy_uses_crossterm_and_requires_a_terminal() {
-        let logo = Logo::new(Layout::Horizontal, Surface::Setup);
+        let logo = Logo::new(SETUP);
         let plain = logo.render(80, 8, Style::PLAIN);
         assert_eq!(
             logo.render(80, 8, Style::detect(false, Background::Dark)),

@@ -240,19 +240,19 @@ without waiting for A2 or changing what existing installations do.
 ## 4. Move bundled integration behavior behind public contracts
 
 - [ ] **4.1 Finish moving picker presentation while preserving command authority.**
-  Move popup rendering, interaction and terminal context into
-  `plugins/herdr`. Supply only the reviewed inventory, preview,
-  apply and Command ID lookup operations through a scoped host handle.
-  The renderer and event loop have moved. Finish the controller,
-  shortcuts, configuration and popup strings. Route the existing
-  manifest invocation through the enabled plugin and remove the
-  host-specific clap entry. Keep managed Claude on the existing
-  core launch entry.
-  - **Files** `apps/azami/src/herdr_picker.rs`,
-    `apps/azami/src/herdr_picker/`, `apps/cli/src/formation_picker/`,
-    `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
-    `plugins/herdr/popup/herdr-plugin.toml`,
-    `apps/azami/tests/worker_connection/picker.rs`.
+  Render, handle keys, select the origin and read shortcuts in
+  `plugins/herdr`. These pieces and the private manifest entry have moved.
+  Keep the manifest command and its arguments. Composition dispatches it
+  before clap, after the existing plugin activation check.
+  Finish moving the display-specific screen and settings presentation.
+  Keep authorization, scoped inventory and preview, writes, and lookup by
+  the original Command ID in the product. Managed Claude keeps its native
+  launch entry. Shared display helpers and wiring may stay in the executable
+  when moving them would duplicate code or create a broader interface.
+  - **Files** `apps/azami/src/composition.rs`, `composition/picker_entry.rs`,
+    `composition/seating.rs` and `composition/seating/` under `apps/azami/src/`,
+    `plugins/herdr/src/picker/`, `plugins/herdr/popup/herdr-plugin.toml`,
+    and `apps/azami/tests/worker_connection/picker.rs`.
   - **Needs** Integrated A2, terminal fixes and 1.2 for shared
     registration. Reuse the current command authority and preserve it until 3.3 introduces the CLI-only
     source.

@@ -48,6 +48,10 @@ const CONFIG_LIMIT: u64 = 256 * 1024;
 /// The private executable entry used by the Herdr popup manifest.
 pub const POPUP_ENTRY: &str = "herdr-picker-popup";
 
+/// Artwork selected for the popup's terminal layout.
+#[doc(hidden)]
+pub const LOGO_ARTWORK: &str = include_str!("../../../assets/brand/terminal-horizontal-picker.txt");
+
 /// Read the configured keys for opening this plugin's picker.
 pub fn open_shortcuts() -> Option<Vec<String>> {
     let path = env::var_os("HERDR_CONFIG_PATH")

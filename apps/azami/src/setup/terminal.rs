@@ -19,11 +19,13 @@ use super::{
     preferences::{self, Preference},
 };
 use crate::{
-    brand_logo::{Background, Layout, Logo, Style, Surface},
+    brand_logo::{Background, Logo, Style},
     terminal_screen::{Screen, clip, wrap},
 };
 
-const SETUP_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Setup);
+const SETUP_LOGO: Logo = Logo::new(include_str!(
+    "../../../../assets/brand/terminal-horizontal-setup.txt"
+));
 
 enum Row {
     Gap,
