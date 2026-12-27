@@ -2727,6 +2727,65 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn dedicated_discovery_gap_preserves_only_conversation_continuity() {
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let process = (pid, generation);
+        let previous = session_binding("herdr:codex", "codex", "previous");
+        let replacement = session_binding("herdr:codex", "codex", "replacement");
+        let mut ended = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let ended_pid = ended.id();
+        let (ended_generation, _) =
+            process_stamp(ended_pid, worker_effective_uid().unwrap()).unwrap();
+        ended.kill().unwrap();
+        ended.wait().unwrap();
+
+        for (known_process, window, reported, keep) in [
+            (process, "window", None, true),
+            (process, "window", Some(&previous), true),
+            ((ended_pid, ended_generation), "window", None, false),
+            (
+                (pid, generation.checked_add(1).unwrap()),
+                "window",
+                None,
+                false,
+            ),
+            (process, "other-window", None, false),
+            (process, "window", Some(&replacement), false),
+        ] {
+            let mut sessions = BTreeMap::new();
+            let mut continuity = BTreeSet::new();
+            update_dedicated_session(
+                sessions.entry("pane".into()),
+                "window",
+                None,
+                Some((known_process, previous.clone())),
+                None,
+                &mut continuity,
+            );
+            assert!(!continuity.contains("pane"));
+
+            // A failed discovery reaches this boundary without a verified endpoint
+            // or a pending App Server reply.
+            let observed = update_dedicated_session(
+                sessions.entry("pane".into()),
+                window,
+                reported,
+                None,
+                None,
+                &mut continuity,
+            );
+            assert_eq!(observed.as_ref(), keep.then_some(&previous));
+            assert_eq!(sessions.contains_key("pane"), keep);
+            assert_eq!(continuity.contains("pane"), keep);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_probe_deadline_keeps_the_verified_conversation() {
         let pid = std::process::id();
