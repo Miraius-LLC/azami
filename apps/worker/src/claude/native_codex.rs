@@ -21,7 +21,7 @@ use super::terminal::TerminalWindow;
 const RECORD: &str = "launch.json";
 
 fn uid() -> u32 {
-    nix::unistd::geteuid().as_raw()
+    rustix::process::geteuid().as_raw()
 }
 
 fn private_directory(path: &Path) -> bool {

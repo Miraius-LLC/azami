@@ -24,7 +24,7 @@ pub(super) fn protected_socket_path(alias: &Path) -> std::io::Result<std::path::
     let name = alias.file_name().ok_or(ErrorKind::InvalidInput)?;
     let alias = directory.canonicalize()?.join(name);
     let hash = Sha256::digest(alias.as_os_str().as_bytes());
-    let uid = nix::unistd::geteuid().as_raw();
+    let uid = rustix::process::geteuid().as_raw();
     Ok(Path::new("/tmp")
         .canonicalize()?
         .join(format!("codex-daemon-{uid}/{}", hex::encode(hash))))
@@ -52,7 +52,7 @@ pub(super) async fn resolve_protected_alias(
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let uid = nix::unistd::geteuid().as_raw();
+    let uid = rustix::process::geteuid().as_raw();
     if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o700 {
         return Err(ErrorKind::PermissionDenied.into());
     }
@@ -73,7 +73,7 @@ pub(super) async fn verify_window_socket_path(
         io::ErrorKind,
         os::unix::fs::{FileTypeExt as _, MetadataExt as _},
     };
-    let uid = nix::unistd::geteuid().as_raw();
+    let uid = rustix::process::geteuid().as_raw();
     let parent = window.path.parent().ok_or(ErrorKind::InvalidInput)?;
     let directory = tokio::fs::symlink_metadata(parent).await?;
     if !window.path.is_absolute()
@@ -103,7 +103,7 @@ pub(super) fn verify_window_peer(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use azami_plugin::claude_process::{process_stamp, verify_claude_peer};
-        let uid = nix::unistd::geteuid().as_raw();
+        let uid = rustix::process::geteuid().as_raw();
         if verify_claude_peer(stream, window.process_id, uid).is_ok()
             && process_stamp(window.process_id, uid)
                 .is_some_and(|(stamp, _)| stamp == window.process_generation)
@@ -140,7 +140,7 @@ pub(super) async fn check_thread(
 
 async fn read_thread(socket: &Path, session: &str) -> Option<Result<(), NativeRouteRejection>> {
     let stream = UnixStream::connect(socket).await.ok()?;
-    if stream.peer_cred().ok()?.uid() != nix::unistd::Uid::current().as_raw() {
+    if stream.peer_cred().ok()?.uid() != rustix::process::getuid().as_raw() {
         return None;
     }
     let limit = Some(512 * 1024);
@@ -754,7 +754,7 @@ mod tests {
         use std::{os::unix::fs::PermissionsExt as _, process::Stdio};
         use tokio::io::{AsyncBufReadExt as _, BufReader};
 
-        let uid = nix::unistd::geteuid().as_raw();
+        let uid = rustix::process::geteuid().as_raw();
 
         for (case, requests) in [
             (
@@ -1069,7 +1069,7 @@ mod tests {
         let before_input_log = directory.path().join("before-input.log");
         let shared_log = directory.path().join("shared.log");
         let process_id = std::process::id();
-        let uid = nix::unistd::geteuid().as_raw();
+        let uid = rustix::process::geteuid().as_raw();
         let host = DedicatedCodexHost {
             socket: NativeSocket {
                 path: dedicated_path.clone(),

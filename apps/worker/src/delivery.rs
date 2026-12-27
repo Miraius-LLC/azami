@@ -3421,7 +3421,7 @@ pub mod native_input {
                 None => std::borrow::Cow::Borrowed(path),
             };
             let stream = tokio::net::UnixStream::connect(path.as_ref()).await?;
-            if stream.peer_cred()?.uid() != nix::unistd::geteuid().as_raw() {
+            if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             if let Some(window) = window {
@@ -4132,7 +4132,7 @@ pub mod native_input {
         write_verified_macos_claude(
             offer,
             stream,
-            nix::unistd::geteuid().as_raw(),
+            rustix::process::geteuid().as_raw(),
             expected,
             Some(&observed),
             payload.as_bytes(),
@@ -4182,7 +4182,7 @@ pub mod native_input {
         stream: &tokio::net::UnixStream,
         process_id: u32,
     ) -> Result<(), NativeRouteRejection> {
-        macos_claude_peer(stream, nix::unistd::geteuid().as_raw(), process_id)
+        macos_claude_peer(stream, rustix::process::geteuid().as_raw(), process_id)
     }
 
     #[cfg(target_os = "macos")]
@@ -4339,7 +4339,7 @@ pub mod native_input {
                 process_id: std::process::id(),
                 process_generation: NonZeroU64::MIN,
             };
-            let uid = nix::unistd::geteuid().as_raw();
+            let uid = rustix::process::geteuid().as_raw();
             let mut cases = vec![("matched", uid, expected.clone(), Some(expected.clone()))];
             cases.push(("uid", uid ^ 1, expected.clone(), Some(expected.clone())));
             let mut wrong_pid = expected.clone();
@@ -8118,7 +8118,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 let listener =
                     tokio::net::UnixListener::bind(directory.path().join("app.sock")).unwrap();
                 let process_id = std::process::id();
-                let uid = nix::unistd::geteuid().as_raw();
+                let uid = rustix::process::geteuid().as_raw();
                 let endpoint = NativeSocket {
                     path: listener.local_addr().unwrap().as_pathname().unwrap().into(),
                     process_id,
@@ -10104,7 +10104,7 @@ pub mod hook_receipts {
     }
 
     fn local_uid() -> u32 {
-        nix::unistd::geteuid().as_raw()
+        rustix::process::geteuid().as_raw()
     }
 
     /// A serialization boundary that carries neither the prompt nor a credential.
