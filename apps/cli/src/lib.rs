@@ -511,8 +511,9 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
         .clone()
         .any(|arg| arg == "--lang" || arg.as_encoded_bytes().starts_with(b"--lang="));
     let parsed = (flag.is_ok() && !misplaced).then(|| {
-        help::command(language)
+        command_definition()
             .try_get_matches_from(&args)
+            .or_else(|_| help::command(language).try_get_matches_from(&args))
             .and_then(|matches| Cli::from_arg_matches(&matches).map(|cli| (cli, matches)))
     });
     let (json, command) = match parsed {
