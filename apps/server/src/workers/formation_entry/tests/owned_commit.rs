@@ -14,6 +14,228 @@ enum Loss {
 }
 
 #[tokio::test]
+async fn member_add_accepts_owned_caller_after_delivery_capability_changes() {
+    check_member_add_after_owned_observation("capability").await;
+}
+
+#[tokio::test]
+async fn member_add_refuses_replaced_caller_target_or_worker() {
+    check_member_add_after_owned_observation("launch").await;
+    check_member_add_after_owned_observation("generation").await;
+    check_member_add_after_owned_observation("candidate").await;
+}
+
+#[tokio::test]
+async fn member_add_accepts_activity_change_in_the_candidate_window() {
+    check_member_add_after_owned_observation("activity").await;
+}
+
+async fn check_member_add_after_owned_observation(scenario: &str) {
+    use azami_protocol::{
+        SeatingIntentVersion,
+        azami::v1::{ApplySeatingPlanRequest, SeatAdd, SeatTarget},
+    };
+
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    {
+        let OwnedTaskFixture {
+            transport,
+            ctx,
+            binding,
+            credential,
+            subscription: _subscription,
+            ..
+        } = owned_task_fixture(&storage, scenario).await;
+        let team = RunId(format!("run:{scenario}-lead"));
+        let target = ObservedPane {
+            pane_id: "candidate".into(),
+            label: Some("candidate".into()),
+            window_id: Some("claude-window".into()),
+            session: ObservedSession {
+                session_id: "claude-session".into(),
+                agent_runtime_id: Some("claude-code".into()),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let caller = observed_owner(&binding.pane_id, OLD_LAUNCH);
+        observe(
+            &transport,
+            &ctx,
+            snapshot(GENERATION, 2, vec![caller.clone(), target.clone()]),
+        )
+        .await;
+        let intent = serde_json::json!([
+            SeatingIntentVersion::NewRoles as u8,
+            "member-add",
+            team.0,
+            [{"role": "second", "label": "candidate"}]
+        ])
+        .to_string()
+        .into_bytes();
+        let route = Intent::MemberSeating(&intent);
+        let prepared = transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(route.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    owned_generation: GENERATION.into(),
+                    payload_digest: route.payload_digest().to_vec(),
+                    command_id: scenario.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap();
+        let pending = transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .inspect(proof, Instant::now())
+            .unwrap();
+        let view = &prepared.body.seating_view;
+        let target_row = view
+            .panes
+            .iter()
+            .find(|row| row.pane.pane_id == "candidate")
+            .unwrap();
+        let mut refreshed_target = target;
+        if scenario == "activity" {
+            refreshed_target.session.get_or_insert_default().activity = Some("working".into());
+        }
+        if scenario == "candidate" {
+            refreshed_target.window_id = Some("replacement-window".into());
+            refreshed_target.session.get_or_insert_default().session_id =
+                "replacement-session".into();
+        }
+        let mut refreshed_caller = if scenario == "launch" {
+            observed_owner(&binding.pane_id, NEW_LAUNCH)
+        } else {
+            caller
+        };
+        if scenario == "capability" {
+            refreshed_caller
+                .session
+                .get_or_insert_default()
+                .owned_launch
+                .get_or_insert_default()
+                .message_delivery_supported = true;
+        }
+        // Prepare has returned its proof. Await acceptance of the new report before Execute.
+        let (generation, sequence) = if scenario == "generation" {
+            let new_generation = "replacement-generation";
+            connect(&transport, &binding.node_id, new_generation);
+            (new_generation, 1)
+        } else {
+            (GENERATION, 3)
+        };
+        observe(
+            &transport,
+            &ctx,
+            snapshot(
+                generation,
+                sequence,
+                vec![refreshed_caller, refreshed_target],
+            ),
+        )
+        .await;
+        if matches!(scenario, "activity" | "capability") {
+            assert_eq!(
+                transport
+                    .connections
+                    .picker_observations()
+                    .iter()
+                    .find(|row| row.pane.pane_id == "candidate")
+                    .unwrap()
+                    .binding_revision,
+                target_row.binding_revision,
+            );
+            let current = transport.connections.owned_revision(&binding).unwrap();
+            let prepared_revision = pending.observation.as_ref().unwrap();
+            assert_eq!(current.0, prepared_revision.0, "{scenario}");
+            if scenario == "activity" {
+                assert_eq!(current.1, prepared_revision.1, "{scenario}");
+            }
+        }
+        let before = storage.read_run_events(&team).await.unwrap();
+        let outcome = transport
+            .execute_prepared_write(
+                WireCommand::from(ApplySeatingPlanRequest {
+                    run_id: team.0.clone(),
+                    command_id: scenario.into(),
+                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                    seating_intent: Some(intent),
+                    changes: vec![azami_protocol::azami::v1::SeatingChange {
+                        action: SeatAdd {
+                            role_id: "second".into(),
+                            member_id: "candidate-member".into(),
+                            target: SeatTarget {
+                                node_id: binding.node_id.clone(),
+                                pane_id: target_row.pane.pane_id.clone(),
+                                session_id: target_row.pane.session.session_id.clone(),
+                                binding_revision: target_row.binding_revision.clone().unwrap(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                &pending,
+                proof,
+                NAMED_ORIGIN,
+                &credential,
+                &axum::http::Extensions::new(),
+            )
+            .await;
+        let after = storage.read_run_events(&team).await.unwrap();
+        if scenario == "candidate" {
+            let error = outcome.unwrap_err();
+            assert_eq!(error.message.as_deref(), Some("target_selection_changed"));
+            assert_eq!(after, before);
+        } else if matches!(scenario, "launch" | "generation") {
+            let error = outcome.unwrap_err();
+            assert_eq!(error.message.as_deref(), Some("seat_binding_changed"));
+            assert_eq!(after, before);
+        } else {
+            assert!(
+                outcome.is_ok(),
+                "{scenario}: same owned caller and target; new_events={}; {outcome:?}",
+                after.len() - before.len(),
+            );
+            assert_eq!(
+                after[before.len()..]
+                    .iter()
+                    .filter(|row| matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::SeatingPlanApplied { entries: 1 }
+                    ))
+                    .count(),
+                1,
+            );
+        }
+    }
+    drop(reader);
+    azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
+#[tokio::test]
 async fn sqlite_owned_formation_entry_loss_boundaries() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
