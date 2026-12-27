@@ -7,6 +7,18 @@ use azami_storage::{
 };
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
+const LEGACY_READER_EVENTS: &[(&str, i64)] = &[
+    ("run_started_with_name", 1),
+    ("run_started_with_communication", 1),
+    ("seating_plan_applied", 1),
+    ("member_seated_with_actor", 1),
+    ("delivery_registered", 1),
+    ("delivery_deferred", 1),
+    ("delivery_offer_reserved", 1),
+    ("delivery_session_bound", 1),
+    ("delivery_receipt_recorded", 1),
+];
+
 struct Fixture {
     _directory: tempfile::TempDir,
     storage: Storage,
@@ -34,17 +46,7 @@ impl Fixture {
             let mut connection = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
                 .await
                 .unwrap();
-            let mut supported = vec![
-                ("run_started_with_name", 1),
-                ("run_started_with_communication", 1),
-                ("seating_plan_applied", 1),
-                ("member_seated_with_actor", 1),
-                ("delivery_registered", 1),
-                ("delivery_deferred", 1),
-                ("delivery_offer_reserved", 1),
-                ("delivery_session_bound", 1),
-                ("delivery_receipt_recorded", 1),
-            ];
+            let mut supported = LEGACY_READER_EVENTS.to_vec();
             supported.extend_from_slice(additional);
             sqlx::query(
                 "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
@@ -3031,16 +3033,19 @@ async fn postgres_cancellation_notice_and_seating_commit_in_either_order() {
     let storage = Storage::open_ledger(database.url(), MigrationMode::Explicit)
         .await
         .unwrap();
-    let fixture = Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await;
     let mut reader = PgConnection::connect(database.url()).await.unwrap();
     sqlx::query(
         "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
          VALUES ('old-reader', 9223372036854775807, $1::jsonb)",
     )
-    .bind(r#"[["assignment_canceled",1]]"#)
+    .bind(
+        serde_json::to_string(&[LEGACY_READER_EVENTS, &[("assignment_canceled", 1)]].concat())
+            .unwrap(),
+    )
     .execute(&mut reader)
     .await
     .unwrap();
+    let fixture = Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await;
     assert_cancellation_reader_rollback(&fixture).await;
     sqlx::query("DELETE FROM azami_ledger_readers WHERE id = 'old-reader'")
         .execute(&mut reader)
