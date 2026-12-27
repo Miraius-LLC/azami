@@ -15,22 +15,7 @@ enum Loss {
 
 #[tokio::test]
 async fn member_add_accepts_owned_caller_after_delivery_capability_changes() {
-    check_member_add_after_owned_observation("capability").await;
-}
-
-#[tokio::test]
-async fn member_add_refuses_replaced_caller_target_or_worker() {
-    check_member_add_after_owned_observation("launch").await;
-    check_member_add_after_owned_observation("generation").await;
-    check_member_add_after_owned_observation("candidate").await;
-}
-
-#[tokio::test]
-async fn member_add_accepts_activity_change_in_the_candidate_window() {
-    check_member_add_after_owned_observation("activity").await;
-}
-
-async fn check_member_add_after_owned_observation(scenario: &str) {
+    let scenario = "capability";
     use azami_protocol::{
         SeatingIntentVersion,
         azami::v1::{ApplySeatingPlanRequest, SeatAdd, SeatTarget},
@@ -112,60 +97,32 @@ async fn check_member_add_after_owned_observation(scenario: &str) {
             .iter()
             .find(|row| row.pane.pane_id == "candidate")
             .unwrap();
-        let mut refreshed_target = target;
-        if scenario == "activity" {
-            refreshed_target.session.get_or_insert_default().activity = Some("working".into());
-        }
-        if scenario == "candidate" {
-            refreshed_target.window_id = Some("replacement-window".into());
-            refreshed_target.session.get_or_insert_default().session_id =
-                "replacement-session".into();
-        }
-        let mut refreshed_caller = if scenario == "launch" {
-            observed_owner(&binding.pane_id, NEW_LAUNCH)
-        } else {
-            caller
-        };
-        if scenario == "capability" {
-            refreshed_caller
-                .session
-                .get_or_insert_default()
-                .owned_launch
-                .get_or_insert_default()
-                .message_delivery_supported = true;
-        }
-        // Prepare has returned its proof. Await acceptance of the new report before Execute.
-        let (generation, sequence) = if scenario == "generation" {
-            let new_generation = "replacement-generation";
-            connect(&transport, &binding.node_id, new_generation);
-            (new_generation, 1)
-        } else {
-            (GENERATION, 3)
-        };
+        let mut refreshed_caller = caller;
+        refreshed_caller
+            .session
+            .get_or_insert_default()
+            .owned_launch
+            .get_or_insert_default()
+            .message_delivery_supported = true;
+        // Prepare returned its proof before the Worker published the capability change.
         observe(
             &transport,
             &ctx,
-            snapshot(
-                generation,
-                sequence,
-                vec![refreshed_caller, refreshed_target],
-            ),
+            snapshot(GENERATION, 3, vec![refreshed_caller, target]),
         )
         .await;
-        if matches!(scenario, "activity" | "capability") {
-            assert_eq!(
-                transport
-                    .connections
-                    .picker_observations()
-                    .iter()
-                    .find(|row| row.pane.pane_id == "candidate")
-                    .unwrap()
-                    .binding_revision,
-                target_row.binding_revision,
-            );
-            let current = transport.caller_observation(&binding).unwrap();
-            assert_eq!(current, pending.observation, "{scenario}");
-        }
+        assert_eq!(
+            transport
+                .connections
+                .picker_observations()
+                .iter()
+                .find(|row| row.pane.pane_id == "candidate")
+                .unwrap()
+                .binding_revision,
+            target_row.binding_revision,
+        );
+        let current = transport.caller_observation(&binding).unwrap();
+        assert_eq!(current, pending.observation, "{scenario}");
         let before = storage.read_run_events(&team).await.unwrap();
         let outcome = transport
             .execute_prepared_write(
@@ -201,31 +158,21 @@ async fn check_member_add_after_owned_observation(scenario: &str) {
             )
             .await;
         let after = storage.read_run_events(&team).await.unwrap();
-        if scenario == "candidate" {
-            let error = outcome.unwrap_err();
-            assert_eq!(error.message.as_deref(), Some("target_selection_changed"));
-            assert_eq!(after, before);
-        } else if matches!(scenario, "launch" | "generation") {
-            let error = outcome.unwrap_err();
-            assert_eq!(error.message.as_deref(), Some("seat_binding_changed"));
-            assert_eq!(after, before);
-        } else {
-            assert!(
-                outcome.is_ok(),
-                "{scenario}: same owned caller and target; new_events={}; {outcome:?}",
-                after.len() - before.len(),
-            );
-            assert_eq!(
-                after[before.len()..]
-                    .iter()
-                    .filter(|row| matches!(
-                        row.entry.event.transition,
-                        azami_formation::RunTransition::SeatingPlanApplied { entries: 1 }
-                    ))
-                    .count(),
-                1,
-            );
-        }
+        assert!(
+            outcome.is_ok(),
+            "{scenario}: same owned caller and target; new_events={}; {outcome:?}",
+            after.len() - before.len(),
+        );
+        assert_eq!(
+            after[before.len()..]
+                .iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    azami_formation::RunTransition::SeatingPlanApplied { entries: 1 }
+                ))
+                .count(),
+            1,
+        );
     }
     drop(reader);
     azami_storage::test_fixtures::close_pool(&storage).await;

@@ -1,20 +1,20 @@
 ## ADDED Requirements
 
-### Requirement: Keep the verified caller fixed through Formation entry
+### Requirement: Verify caller continuity through Formation entry
 
-Prepare and Execute SHALL bind caller authority to the same window, launch, conversation, and Worker generation. Delivery capability changes SHALL NOT invalidate the caller's identity.
+Azami SHALL identify a seated caller by the verified conversation and its Ledger placement. A seating change SHALL confirm at execution that the caller's window, launch, conversation, and Worker generation match the evidence from Prepare. Delivery capability changes SHALL NOT invalidate the caller's identity. Recoverable Message and Task operations SHALL allow the same caller and placement to complete across a Worker reconnect.
 
 #### Scenario: Only the caller's Message delivery capability changes
 
-- **WHEN** an authorized Member prepares a seating change and the caller's delivery capability changes before execution
-- **THEN** the capability change does not prevent execution under the same caller and placement
+- **WHEN** an authorized Member prepares a seating change and only the caller's delivery capability changes before execution
+- **THEN** the seating change executes under the same caller and placement
 
-#### Scenario: A post-Prepare adapter check cannot read the conversation
+#### Scenario: The caller returns to the same conversation after a Worker reconnect
 
-- **WHEN** an initially verified caller is temporarily unreadable after Prepare
-- **THEN** the existing operation may execute only if current Worker evidence still confirms the prepared window, launch, conversation, and generation
+- **WHEN** the Worker reconnects between Prepare and Execute for a recoverable Message or Task operation and the caller returns to the same conversation
+- **THEN** the operation can complete with the original placement and authority
 
-#### Scenario: The adapter observes a changed or ambiguous caller
+#### Scenario: The window now hosts a different conversation
 
-- **WHEN** the live check observes a different identity, observes multiple candidates, or cannot establish the initial identity
-- **THEN** the operation is refused with the existing diagnostic and does not change the Ledger
+- **WHEN** a current observation identifies a different conversation in the caller's window before execution
+- **THEN** the prepared authority cannot be used to execute the operation

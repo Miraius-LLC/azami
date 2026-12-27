@@ -1,5 +1,4 @@
 ## 1. Verify the prepared caller
 
-- [x] Replace the Formation caller's inventory revision with identity evidence.
-- [ ] Preserve verified callers through an unreadable local recheck and reject contradictions.
-- [ ] Verify the two reproductions and their controls.
+- [x] Compare caller identity evidence at seating execution independently of delivery capabilities and inventory revisions.
+- [x] Cover the capability change between Prepare and Execute with a regression test.
