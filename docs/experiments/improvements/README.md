@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-27 | cli | Keep Picker Settings reads out of the first list | Adopted | Deferred Settings details stayed within the registered first-list timing tolerance. | [Record](../cli/pane/picker-settings-opening.md) |
+| 2026-12-27 | worker | Wait for managed Worker window lookup capacity | Adopted | One deadline-bounded admission queue eliminated both reproduced silent drops without a measured single-command regression on the test host. | [Record](../worker/managed-window-lookups.md) |
 | 2026-12-25 | storage | Bound held Team closure notice checks by delivery ID | Adopted | The existing delivery-ID indexes bounded notice lookups by the current Worker offer list on both backends and preserved the ordered eligible deliveries. | [Record](../storage/held-closure-notice-lookups.md) |
 | 2026-12-24 | check | Replace shell startup in the Windows provider shutdown fixture | Adopted | Approval arrived sooner in all three paired Windows trials and the same disconnect and job reaping checks passed. | [Record](../check/windows-provider-fixture.md) |
 | 2026-12-24 | cli | Reuse the Formation connection for seated Member changes | Adopted | Seated changes used one connection and two RPCs, and median PostgreSQL exchanges fell from 108 to 47 for add and from 86 to 34 for move and delete. | [Record](../cli/member/seated-seating-entry.md#results) |
