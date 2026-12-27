@@ -125,6 +125,7 @@ impl Failure {
             }
             Self::TaskWaitContext { .. }
             | Self::CoordinatorRecoveryNeedsMove(_)
+            | Self::PendingPaneList(_)
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
             Self::OpenTaskWaitCoordinator => {
