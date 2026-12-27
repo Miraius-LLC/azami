@@ -4597,7 +4597,7 @@ mod worker_connection {
         feature = "bundled-herdr",
         any(target_os = "macos", target_os = "linux")
     ))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
     async fn postgres_enrolled_team_create_uses_saved_origin() {
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
@@ -4607,14 +4607,28 @@ mod worker_connection {
             None,
         )
         .await;
-        for language in ["ja", "fr-CA"] {
-            let database = azami_storage::PostgresDatabase::create().await.unwrap();
-            enrolled_team_create_fixture(
-                ServerFixture::with_database_url("postgres-picker-language", Some(database.url())),
-                Some(picker::Scenario::LegacyLanguage(Some(language))),
-            )
-            .await;
-        }
+        tokio::task::spawn_blocking(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    for language in ["ja", "fr-CA"] {
+                        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+                        enrolled_team_create_fixture(
+                            ServerFixture::with_database_url(
+                                "postgres-picker-language",
+                                Some(database.url()),
+                            ),
+                            Some(picker::Scenario::LegacyLanguage(Some(language))),
+                        )
+                        .await;
+                    }
+                });
+        })
+        .await
+        .unwrap();
     }
 
     #[cfg(all(

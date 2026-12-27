@@ -2273,7 +2273,7 @@ pub(super) async fn exercise_legacy_language(
         output.stdout
     };
     let guidance = if recorded_language == Some("ja") {
-        "チーム「demo」"
+        "チーム「demo」に席を追加しました"
     } else {
         "Seats added to Team \"demo\"."
     };
@@ -2282,6 +2282,10 @@ pub(super) async fn exercise_legacy_language(
     let inbox = invoke(&["read", "--history", "--json"]).await;
     let result: serde_json::Value = serde_json::from_slice(&inbox).unwrap();
     let messages = result["result"]["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 1, "{result}");
+    assert_eq!(
+        messages.len(),
+        1 + usize::from(recorded_language.is_some()),
+        "{result}"
+    );
     assert_eq!(messages[0]["message_id"], lead.message.message_id);
 }

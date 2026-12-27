@@ -147,6 +147,7 @@ jobs:
 
           docker run -d --name azami-smoke-api --network azami-smoke \
             --env AZAMI_CONFIG=/fixture/server.toml --env PORT=8320 \
+            --env AZAMI_HEALTH_PORT=8322 \
             --mount "type=bind,source=$fixture,target=/fixture,readonly" \
             --tmpfs /run/azami-enrollment-smoke:uid=10001,gid=10001,mode=0700 \
             --mount "type=bind,source=$fixture/state,target=/fixture/state" \
@@ -159,6 +160,10 @@ jobs:
             if [[ $attempt = 30 ]]; then exit 1; fi
             sleep 1
           done
+
+          probe_status=0
+          docker exec --env AZAMI_HEALTH_PORT=8321 azami-smoke-api azami server show || probe_status=$?
+          test "$probe_status" = 4
 
           address=$(docker port azami-smoke-api 8320/tcp)
           endpoint="https://localhost:${address##*:}/azami.v1.HandshakeService/Handshake"
