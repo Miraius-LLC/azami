@@ -148,49 +148,35 @@ Do not edit the unit or manifest to bypass ownership checks. Retired files, rece
 
 ## Return to a foreground Worker
 
-Run the following block **before uninstalling**, in the logged-in session
-where `azami node show` works. It requires Python 3 and uses the saved
-executable, socket, environment, working directory and optional configuration
-file, so there are no example paths to replace. It stops on any CLI failure
-or uncertain stop state and starts no second Worker in that case.
+Run these commands in the same logged-in session as the service. First run
+`azami --json node show` and save the values in `result.plan`, including the
+executable, working directory, environment, provider socket, and optional
+configuration file.
+
+Stop the service and inspect it again:
 
 ```sh
-python3 <<'PYTHON'
-import json
-import os
-import shutil
-import subprocess
-
-cli = shutil.which("azami")
-if cli is None:
-    raise SystemExit("azami is not on PATH")
-
-def status():
-    return json.loads(subprocess.check_output(
-        [cli, "--json", "node", "show"], text=True))["result"]
-
-saved = status()
-plan = saved.get("plan")
-if not saved["installed"] or plan is None:
-    raise SystemExit("No installed Worker plan; leave the current state unchanged")
-subprocess.run([cli, "node", "delete"], check=True)
-stopped = status()
-if stopped["installed"] or stopped["loaded"] or stopped["pid"] is not None:
-    raise SystemExit("Worker stop/removal is not confirmed; do not start another Worker")
-args = [plan["executable"], "worker", "start"]
-if plan["config"] is not None:
-    args.extend(["--config", plan["config"]])
-environment = dict(plan["environment"])
-environment["AZAMI_WORKER_PROVIDER_SOCKET"] = plan["provider_socket"]
-os.chdir(plan["working_directory"])
-os.execve(plan["executable"], args, environment)
-PYTHON
+azami worker stop && azami --json node show
 ```
 
-Keep that terminal open; Ctrl+C stops the foreground Worker. No re-enrollment
-is necessary. Uninstall prints the retained unit, enable-link and ownership
-record paths. Those files are never inspected and then deleted. Enrollment,
-receipts, configuration, build evidence and journal remain available.
+Continue only if both commands succeed and the result shows
+`"state": "stopped"` and `"pid": null`. If stopping cannot be confirmed,
+leave the foreground Worker off and check the service journal.
+
+In the command below, replace the example values with the saved ones.
+Include each entry from `plan.environment`. Omit the socket assignment or
+the `--config` option if the corresponding saved value is null.
+
+```sh
+cd '/saved/working-directory' &&
+  /usr/bin/env -i 'HOME=/saved/home' 'PATH=/saved/path' \
+    'AZAMI_WORKER_PROVIDER_SOCKET=/saved/provider.sock' \
+    '/saved/bin/azami' worker start --config '/saved/worker.toml'
+```
+
+Keep this terminal open. Ctrl+C stops the foreground Worker. The local
+registration and login startup setting are retained. Stop the foreground
+Worker before restarting the service or ending the login session.
 
 <a id="disposable-linux-acceptance-procedure-not-executed-on-macos"></a>
 
