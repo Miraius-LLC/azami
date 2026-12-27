@@ -372,7 +372,7 @@ fn automatic_install_with_no_disabled_roles_installs_both_providers_without_warn
 
 #[test]
 fn canonical_metadata_and_budgets() {
-    for b in &BUNDLES {
+    for (b, guide) in BUNDLES.iter().zip(ROLE_GUIDES) {
         let front = b
             .markdown
             .strip_prefix("---\n")
@@ -388,13 +388,10 @@ fn canonical_metadata_and_budgets() {
             policy["policy"]["allow_implicit_invocation"].as_bool(),
             Some(false)
         );
-        assert!(
-            (350..=550).contains(&front.1.split_whitespace().count()),
-            "{} {}",
-            b.name,
-            front.1.split_whitespace().count()
-        );
-        assert!(b.markdown.lines().count() <= 90);
+        let (_, guide_body) = guide.split_once("\n---\n").unwrap();
+        let words = front.1.split_whitespace().count() + guide_body.split_whitespace().count();
+        assert!((350..=550).contains(&words), "{} {words}", b.name);
+        assert!(b.markdown.lines().count() + guide.lines().count() <= 90);
     }
     assert!(
         serde_saphyr::from_str::<serde_json::Value>(

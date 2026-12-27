@@ -89,10 +89,11 @@ Delivery Receipt hooks. From the v0.0.3 cutover, `azami hooks install` and
 [Delivery Receipt hooks](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 The plugin manager and its lifecycle below are planned.
 
-Azami-owned role skills use the concrete `azami skills install/status/uninstall/show`
+Azami-owned role skills use the concrete `azami skills install/show/read/uninstall`
 flow described in the [agent integration guide](../architecture/agent-and-shell-integration.md#bundled-role-skills).
-`skills install` explicitly updates unchanged owned files to the bundled revision;
-starting a new binary does not automatically modify skills. This specific flow
+`skills install` updates unchanged owned entry points, including the one-time
+replacement of unchanged full role files. Each entry point directs its agent to
+`skills read` for the current executable's instructions. This flow
 supersedes the generic planned update/reconciliation policy below for Azami-owned
 skills. Third-party plugin lifecycle remains planned.
 

@@ -200,8 +200,8 @@ To move the Worker socket, run `azami hooks uninstall` with the original
 environment, then run `azami hooks install` with the new environment and
 review the Codex hook.
 
-Use `azami skills install` separately to refresh managed skills. It retains
-locally edited skills and reports conflicts.
+Manage role skill installation separately with `azami skills install`. It
+preserves locally edited skills and reports conflicts.
 
 Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
@@ -567,9 +567,10 @@ for the receiving conversation's steps.
 ## Bundled role skills
 
 `azami skills read member` or `azami skills read coordinator` prints the bundled
-English instructions offline. Omit the role to read both. The same source assets
-are installed by `azami skills install`; `azami skills show` compares installed
-and bundled content revisions, even when their version strings match.
+English instructions offline. Omit the role to read both. `azami skills install`
+installs short entry points that direct each agent to read its role instructions
+from the current executable. `azami skills show` compares revisions of the
+installed entry points and their metadata, even when version strings match.
 
 Install detects Codex or Claude Code from an executable on PATH or its personal
 configuration directory. Select explicitly with `--agent codex` or `--agent claude`
@@ -585,9 +586,11 @@ Create an initial Team from a verified window on a registered Node.
 Never look for, request, display or transfer credentials. Reinvoke the role
 or reread `skills read` after losing context or conversation compaction.
 
-Run `azami skills install` again to update unchanged owned files. Keep local edits
-by leaving them installed without updating; to update, move the edited directory
-to a backup location first. `azami skills uninstall` moves only verified owned
+If you previously installed the full role files, run `azami skills install` once
+to replace unchanged owned copies with entry points. Later binary updates supply
+new instructions the next time the agent reads them. The installer preserves
+local edits. To switch an edited copy to the entry point, move the edited
+directory to a backup location before installing. `azami skills uninstall` moves only verified owned
 entries to retained backups and preserves foreign or edited files. A fresh session is needed to clear
 already loaded conversation guidance. Default removal includes owned installations
 even if the provider executable is no longer present.
