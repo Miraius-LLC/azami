@@ -31,7 +31,11 @@ pub async fn verify_reopened_member(
     }
     let (message, body) = delivery;
     reopened.await_input_line(body).await?;
-    confirm_delivery(coordinator, team, member, message).await
+    confirm_delivery(coordinator, team, member, message).await?;
+    let summary = format!("Task for the reopened Member after {message}");
+    let target = format!("id={member}");
+    let task = crate::scenarios::task::create::issue(coordinator, &target, &summary).await?;
+    crate::team::await_task_delivery(coordinator, reopened, team, &task, &summary).await
 }
 
 pub(crate) async fn close_window(
@@ -164,7 +168,19 @@ async fn resume(
         }
         target = resumed_target;
         println!("OBSERVED reopening {round}: saved conversation is public at {target}");
-        delivery = observe_waiting(&mut lead, &subject, &team, &message, &body).await;
+        delivery = if same_window {
+            observe_waiting(&mut lead, &subject, &team, &message, &body).await
+        } else {
+            verify_reopened_member(
+                &mut lead,
+                &mut subject,
+                &team.id,
+                &team.reviewer_id,
+                &target,
+                (&message, &body),
+            )
+            .await
+        };
         if let Err(error) = &delivery {
             eprintln!("After reopening {round}: {error}");
             break;

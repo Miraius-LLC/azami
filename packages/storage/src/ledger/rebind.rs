@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::MemberPlacement;
-use azami_formation::DeliveryRecoveryProof;
+use azami_formation::{DeliveryRecoveryProof, PlainClaudeSession};
 use sha2::{Digest, Sha256};
 
 async fn set_rebind_window(
@@ -38,9 +38,7 @@ async fn set_rebind_window(
 }
 
 fn same_window_agent(old: &str, new: &str) -> bool {
-    if let Some((old, new)) = azami_formation::PlainClaudeSession::parse(old)
-        .zip(azami_formation::PlainClaudeSession::parse(new))
-    {
+    if let Some((old, new)) = PlainClaudeSession::parse(old).zip(PlainClaudeSession::parse(new)) {
         return new.continues(old);
     }
 
@@ -138,8 +136,8 @@ pub enum ObservedRebindSource<'a> {
 }
 
 impl Storage {
-    /// Restore the window marker of a verified conversation or carry a placement
-    /// to a replacement conversation in the same verified window.
+    /// Restore a verified conversation's placement or carry it to a replacement
+    /// conversation in the same verified window.
     ///
     /// The observation guard is acquired after the writer and keeps the verified
     /// generation and revision current until the Ledger decides the transaction.
@@ -161,25 +159,33 @@ impl Storage {
             ObservedRebindSource::Owned { .. } => None,
         };
         let replacement_window = current_windows.and(window);
+        // Plain Claude includes its process in the binding. A hosted conversation
+        // keeps the full qualified session ID when it changes panes.
+        let claude = matches!(source, ObservedRebindSource::Native { verified: true, .. })
+            .then(|| PlainClaudeSession::parse(&destination.session_id))
+            .flatten();
+        let suffix = claude.map(|session| format!(":{}", session.conversation));
         let restores_window = |seat: &enrolled_seats::CurrentSeat| {
             current_windows.is_some_and(|windows| {
                 seat.window_id.as_ref().is_some_and(|old| {
                     replacement_window.is_some_and(|new| new != old) && !windows.contains(old)
                 })
-            })
+            }) && (seat.session_id == destination.session_id
+                || claude
+                    .zip(PlainClaudeSession::parse(&seat.session_id))
+                    .is_some_and(|(new, old)| new.conversation == old.conversation))
         };
         let seats = enrolled_seats::seats_before_window_change(
             &mut read.0,
             destination,
             replacement_window,
+            suffix.as_deref(),
         )
         .await;
-        if !read
-            .finish(seats)
-            .await?
-            .iter()
-            .any(|seat| seat.session_id != destination.session_id || restores_window(seat))
-        {
+        if !read.finish(seats).await?.iter().any(|seat| {
+            (seat.pane_id == destination.pane_id && seat.session_id != destination.session_id)
+                || restores_window(seat)
+        }) {
             return Ok(ObservedWindowRebind::default());
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -191,14 +197,17 @@ impl Storage {
                 &mut tx.0,
                 destination,
                 replacement_window,
+                suffix.as_deref(),
             )
             .await?;
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
             let mut restored_window = false;
             for seat in seats {
-                if seat.session_id == destination.session_id {
-                    if let Some(window) = replacement_window.filter(|_| restores_window(&seat)) {
+                let resumed = restores_window(&seat);
+                let same_pane = seat.pane_id == destination.pane_id;
+                if same_pane && seat.session_id == destination.session_id {
+                    if let Some(window) = replacement_window.filter(|_| resumed) {
                         // The existing placement and its delivery evidence still apply.
                         set_rebind_window(
                             tx.connection(),
@@ -219,6 +228,9 @@ impl Storage {
                         );
                         restored_window = true;
                     }
+                    continue;
+                }
+                if !same_pane && !resumed {
                     continue;
                 }
                 let (matches_launch, delivery) = match source {
@@ -248,9 +260,8 @@ impl Storage {
                 {
                     continue;
                 }
-                if !matches_launch
+                if (!resumed && (!matches_launch || window != seat.window_id.as_deref()))
                     || window.is_none()
-                    || window != seat.window_id.as_deref()
                     || !run.rebind_target_is_vacant(&member, destination)
                 {
                     for task in &run.delivery_recovery_summaries() {
@@ -300,6 +311,7 @@ impl Storage {
                     (delivery, true, window),
                 )
                 .await?;
+                restored_window |= resumed;
                 messages::direct::record_moved_message_notices(
                     &mut tx,
                     &team,
