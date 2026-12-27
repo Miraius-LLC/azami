@@ -635,6 +635,27 @@ async fn follow_fixture_with_window(remember: bool, case: impl for<'a> AsyncFn(W
 
 #[tokio::test]
 async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
+    exercise_observed_conversation(InvalidAlias::DifferentConversation).await;
+}
+
+#[tokio::test]
+async fn sqlite_observed_seat_waits_when_the_alias_source_is_unreadable() {
+    exercise_observed_conversation(InvalidAlias::UnreadableSource).await;
+}
+
+#[tokio::test]
+async fn sqlite_observed_seat_waits_when_its_unreadable_source_has_a_new_pane_number() {
+    exercise_observed_conversation(InvalidAlias::RenumberedSource).await;
+}
+
+#[derive(Clone, Copy)]
+enum InvalidAlias {
+    DifferentConversation,
+    UnreadableSource,
+    RenumberedSource,
+}
+
+async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
@@ -866,8 +887,25 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 "claude:tty:59:233:mixed-a",
             ));
             check(12, duplicated, &earlier).await;
+            check(13, with_alias(None), &earlier).await;
+            let mut candidate = with_alias(Some(old_binding));
+            if matches!(invalid_alias, InvalidAlias::DifferentConversation) {
+                candidate[4].session.as_option_mut().unwrap().session_id = cases[4].3.into();
+            } else {
+                let mut old = original[4].clone();
+                old.session = Default::default();
+                if matches!(invalid_alias, InvalidAlias::RenumberedSource) {
+                    old.pane_id = "renumbered-source".into();
+                } else {
+                    old.window_id = None;
+                }
+                candidate[4].alternate_target_id = Some(old_pane.into());
+                candidate.push(old);
+            }
+            check(14, candidate, &earlier).await;
+            check(15, with_alias(None), &earlier).await;
             check(
-                13,
+                16,
                 with_alias(Some(old_binding)),
                 &["plain", "native-codex", "codex", "claude", "mixed"],
             )

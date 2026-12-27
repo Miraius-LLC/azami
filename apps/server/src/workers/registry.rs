@@ -1950,16 +1950,28 @@ impl WorkerConnections {
 
     pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
         self.with_active_projection(&destination.node_id, |_, view| {
-            let crate::observations::PaneView::Current(pane) = view.pane(&destination.pane_id)
-            else {
+            let PaneView::Current(pane) = view.pane(&destination.pane_id) else {
                 return None;
             };
             let session = pane.observation.session.as_ref()?;
             let ended = session.ended_predecessor.as_deref()?;
             let alias = ended.destination_alias.as_ref();
+            if let Some(alias) = alias {
+                let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(alias).ok()?;
+                let matches = agent == "claude"
+                    && PlainClaudeSession::parse(&destination.session_id)?.conversation
+                        == conversation;
+                matches.then_some(())?;
+            }
             let binding = alias.unwrap_or(&destination.session_id);
             let same_conversation = if &ended.session_id == binding {
                 !view.panes().any(|candidate| {
+                    let old = &candidate.observation;
+                    let window = old.window_id.as_ref();
+                    let unreadable_source = alias.is_some()
+                        && !old.can_seat_or_deliver()
+                        && (window == Some(&ended.window_id)
+                            || window.is_none() && old.pane_id == ended.pane_id);
                     candidate.observation.pane_id != destination.pane_id
                         && candidate.observation.session.as_ref().is_some_and(|seen| {
                             &seen.session_id == binding
@@ -1970,6 +1982,7 @@ impl WorkerConnections {
                                             other.conversation == current.conversation
                                         })
                         })
+                        || unreadable_source
                 })
             } else {
                 alias.is_none()
