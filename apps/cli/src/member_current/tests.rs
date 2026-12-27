@@ -212,13 +212,11 @@ fn only_a_member_show_seat_mismatch_gets_the_recovery_hint() {
             window_read: read,
         };
         for language in [Language::English, Language::Japanese] {
-            assert_eq!(
-                failure
-                    .terminal_report(language)
-                    .to_string()
-                    .contains("azami member move"),
-                hint
-            );
+            let message = failure.terminal_report(language).to_string();
+            assert_eq!(message.contains("azami member move"), hint);
+            assert_eq!(message.contains("#restore-the-coordinators-seat"), hint);
+            assert!(!message.contains("ask your coordinator to run"));
+            assert!(!message.contains("司令塔に azami member move"));
         }
         assert!(
             !serde_json::to_string(&failure.report())
