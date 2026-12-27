@@ -14,6 +14,8 @@
 - **Create a named Team from an eligible window.** Seat Members from the CLI or Herdr Picker. Use window IDs for duplicate labels on your machine and a unique label on another machine. Use short references for supported Team operations and omit selectors when the CLI can resolve them uniquely.
 - **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
 - **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a resumed conversation. The [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations) covers supported window and coordinator recovery.
+- **Resume a Herdr Claude seat in another window.** After the old window closes, the verified continuation keeps its seat and pending deliveries.
+- **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
 - **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
 
 ### Tasks and Messages
@@ -26,6 +28,8 @@
 
 - On Linux and macOS, Azami creates missing enrollment and configuration directories with owner-only permissions and preserves existing directory permissions.
 - **Set up integrations and manage local services.** Choose a display language, machine name, and agent integrations. Review hook and skill changes while keeping unrelated files and user edits. Check the [running build](docs/operations/server.md#identify-a-running-server-or-worker) when replacing a service. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
+- **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install` to migrate a registration from a versioned keg.
+- **Remove a failed Linux login Worker.** Service removal clears the failed unit state so the Worker can be installed again.
 
 ## 2026-12
 
