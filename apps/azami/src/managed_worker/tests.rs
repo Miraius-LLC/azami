@@ -9,8 +9,6 @@ use std::os::unix::process::CommandExt as _;
 
 const ORIGIN: &str = "http://127.0.0.1:1234";
 const RECEIPT_SENDER_PATH: &str = "AZAMI_TEST_RECEIPT_SENDER_PATH";
-#[cfg(feature = "bundled-herdr")]
-const LOOKUP_RUNTIME: &str = "AZAMI_TEST_LOOKUP_RUNTIME";
 
 #[test]
 fn interrupted_fingerprint_read_keeps_hashing_the_same_image() {
@@ -127,26 +125,6 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
     }
 }
 
-#[cfg(feature = "bundled-herdr")]
-#[tokio::test]
-async fn resolve_fixture_target() {
-    if std::env::var_os(LOOKUP_RUNTIME).is_none() {
-        return;
-    }
-    match crate::composition::adapter_targets(vec!["fixture-pane".into()]).await {
-        Ok(targets) => {
-            assert_eq!(targets.len(), 1);
-            assert_eq!(targets[0].target, "fixture-target");
-        }
-        Err(failure) => {
-            let report = failure.report();
-            serde_json::to_writer(io::stderr(), &report).unwrap();
-            std::process::exit(i32::from(report.exit_code));
-        }
-    }
-}
-
-#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
     let fixture = Fixture::new();
@@ -218,18 +196,7 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
             pending.push((result, reply(recv(&mut peer).await.unwrap())));
         }
         // Eight requests reached the live child, and no reply has been released.
-        let runtime = fixture.plan.state.clone();
-        let mut ninth = tokio::spawn(async move {
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "managed_worker::tests::resolve_fixture_target"])
-                .env_clear()
-                .env(LOOKUP_RUNTIME, "1")
-                .env("XDG_RUNTIME_DIR", runtime)
-                .kill_on_drop(true)
-                .output()
-                .await
-                .unwrap()
-        });
+        let mut ninth = lookup();
         intake_events.recv().await.unwrap();
         assert_eq!(lookups.slots.available_permits(), 0);
         let evidence = serde_json::from_value(serde_json::json!({
@@ -298,11 +265,9 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
         send(&mut peer, &response).await.unwrap();
         assert_eq!(control.await.unwrap().unwrap(), [target.clone()]);
         fixture.stop.send_replace(true);
-        assert!(
-            overflow.status.success(),
-            "eight admitted lookups and the next lookup after draining all succeeded, but the ninth returned {}: {}",
-            overflow.status,
-            String::from_utf8_lossy(&overflow.stderr),
+        assert_eq!(
+            overflow.expect("the ninth lookup must receive the child's reply"),
+            [target],
         );
     };
     timeout(Duration::from_secs(4), async {
