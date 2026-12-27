@@ -40,7 +40,7 @@ impl WorkerTransport {
                     return None;
                 };
                 let session = pane.observation.session.as_ref()?;
-                let (pane_id, session_id) = session.ended_predecessor.as_ref()?;
+                let (pane_id, session_id) = session.ended_predecessor.as_deref()?;
                 let old = PlainClaudeSession::parse(session_id)?;
                 (session.window_rebind_verified
                     && pane.observation.target_kind

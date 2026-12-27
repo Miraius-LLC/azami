@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
-    pub ended_predecessor: Option<(String, String)>,
+    pub ended_predecessor: Option<Box<(String, String)>>,
     pub window_rebind_verified: bool,
     pub session_id: String,
     pub agent_runtime_id: Option<String>,

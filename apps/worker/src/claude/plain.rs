@@ -354,9 +354,8 @@ impl PlainClaude {
         let duplicates = candidates
             .values()
             .filter(|route| route.claude.is_some())
-            .filter_map(|route| {
-                (!seen.insert(route.identity.id.clone())).then(|| route.identity.id.clone())
-            })
+            .filter(|route| !seen.insert(&route.identity.id))
+            .map(|route| route.identity.id.clone())
             .collect();
         let mut verified = HashMap::with_capacity(candidates.len());
         for (target, mut route) in candidates {

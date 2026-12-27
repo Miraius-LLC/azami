@@ -2376,7 +2376,7 @@ fn projectable_pane(
             ended_predecessor: session
                 .ended_predecessor
                 .into_option()
-                .map(|old| (old.pane_id, old.session_id)),
+                .map(|old| Box::new((old.pane_id, old.session_id))),
             window_rebind_verified: session.window_rebind_verified,
             session_id: session.session_id,
             agent_runtime_id: session.agent_runtime_id,
