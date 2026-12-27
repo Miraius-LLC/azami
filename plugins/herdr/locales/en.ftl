@@ -215,5 +215,6 @@ herdr-picker-skill-current = Up to date
 herdr-picker-integration-update = Update needed
 herdr-picker-integration-missing = Missing
 herdr-picker-settings-overrides = Delivery settings override defaults. See azami config show.
+herdr-picker-settings-unset = Not set
 herdr-picker-settings-unavailable = Cannot verify
 herdr-picker-settings-loading = Reading…

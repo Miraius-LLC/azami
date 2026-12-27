@@ -1326,7 +1326,7 @@ fn settings(
     popup: &View<'_>,
     t: &impl Fn(&str) -> String,
 ) -> io::Result<()> {
-    use super::bundled::{IntegrationState, WorkerState};
+    use super::bundled::{IntegrationState, NodeName, WorkerState};
 
     let details = popup.settings;
     let config = details.and_then(|details| details.config.as_ref());
@@ -1407,9 +1407,13 @@ fn settings(
             "herdr-picker-machine",
             popup
                 .settings_node
+                .filter(|name| !name.is_empty())
                 .map(str::to_owned)
-                .or_else(|| details.and_then(|details| details.node.clone()))
-                .unwrap_or_else(unknown),
+                .unwrap_or_else(|| match details.map(|details| &details.node) {
+                    Some(NodeName::Named(name)) => name.clone(),
+                    Some(NodeName::Unset) => t("herdr-picker-settings-unset"),
+                    Some(NodeName::Unavailable) | None => unknown(),
+                }),
         ),
     ];
     if let Some(message) = details
@@ -1785,7 +1789,7 @@ mod tests {
 
     #[test]
     fn settings_distinguishes_unset_node_name_from_unavailable() {
-        use super::super::bundled::SettingsDetails;
+        use super::super::bundled::{NodeName, SettingsDetails};
 
         let render = |details: &SettingsDetails| {
             let mut view = empty_view();
@@ -1795,15 +1799,15 @@ mod tests {
             })
         };
         let mut details = SettingsDetails {
-            registration: Some(Ok(())),
+            node: NodeName::Unset,
             ..SettingsDetails::default()
         };
         assert!(render(&details).contains("herdr-picker-machine: herdr-picker-settings-unset"));
-        details.registration = Some(Err("herdr-picker-node-unreadable"));
+        details.node = NodeName::Unavailable;
         assert!(
             render(&details).contains("herdr-picker-machine: herdr-picker-settings-unavailable")
         );
-        details.node = Some("Example workstation".into());
+        details.node = NodeName::Named("Example workstation".into());
         assert!(render(&details).contains("herdr-picker-machine: Example workstation"));
     }
 

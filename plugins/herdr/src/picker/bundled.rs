@@ -39,9 +39,17 @@ pub struct Settings {
 pub struct SettingsDetails {
     pub config: Option<Settings>,
     pub registration: Option<Result<(), &'static str>>,
-    pub node: Option<String>,
+    pub node: NodeName,
     pub worker: Option<WorkerSettings>,
     pub agents: Vec<AgentSettings>,
+}
+
+#[derive(Default)]
+pub enum NodeName {
+    Named(String),
+    Unset,
+    #[default]
+    Unavailable,
 }
 
 pub struct WorkerSettings {

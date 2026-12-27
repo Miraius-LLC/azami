@@ -8,7 +8,7 @@ The Settings tab SHALL show the local Node display name, Worker state, Worker lo
 - **THEN** Picker shows Worker readiness and login start even in a narrow panel
 - **AND** it distinguishes the running and selected builds if a restart would switch them
 - **AND** it recommends `azami worker restart` when the Worker does not restart automatically after a crash
-- **AND** it marks unreadable information as unavailable
+- **AND** it marks an unset Node name separately from unreadable information
 
 #### Scenario: Inspect agent integrations
 - **WHEN** Settings receives the Hook and skill checks

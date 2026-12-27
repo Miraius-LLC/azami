@@ -2474,21 +2474,25 @@ impl Status {
         self.selected_build.as_deref().and_then(short_build)
     }
 
-    pub(super) fn configured_display_name(&self) -> Option<String> {
-        let plan = self.plan.as_ref()?;
-        let deployment = plan
-            .config
-            .as_deref()
+    pub(super) fn configured_display_name(
+        &self,
+    ) -> Result<Option<String>, azami_config::WorkerDisplayNameError> {
+        use azami_config::WorkerDisplayNameError;
+
+        let deployment = self
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.config.as_deref())
             .map(load_worker_deployment)
             .transpose()
-            .ok()?;
-        azami_config::worker_display_name(
-            deployment.as_ref(),
-            plan.environment.get("XDG_CONFIG_HOME").map(Path::new),
-            Some(&service_paths().ok()?.home),
-        )
-        .ok()
-        .flatten()
+            .map_err(|_| WorkerDisplayNameError)?;
+        let xdg = match &self.plan {
+            Some(plan) => plan.environment.get("XDG_CONFIG_HOME").map(PathBuf::from),
+            None => std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        };
+        let paths = service_paths().map_err(|_| WorkerDisplayNameError)?;
+        azami_config::worker_display_name(deployment.as_ref(), xdg.as_deref(), Some(&paths.home))
+            .map(|name| name.filter(|name| !name.is_empty()))
     }
 }
 

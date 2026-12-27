@@ -3,7 +3,8 @@
 use azami_cli::{Failure, skills::Agent};
 use azami_config::{Environment, Invocation, PublicValue, ResolveInputs, resolve};
 use azami_plugin_herdr::picker::bundled::{
-    AgentSettings, IntegrationState, Settings, SettingsDetails, WorkerSettings, WorkerState,
+    AgentSettings, IntegrationState, NodeName, Settings, SettingsDetails, WorkerSettings,
+    WorkerState,
 };
 
 pub(super) fn public_settings() -> Result<Settings, Failure> {
@@ -71,9 +72,14 @@ pub(super) async fn details(registration: Result<(), &'static str>) -> SettingsD
     .await
     .ok()
     .flatten();
-    let node = status
+    let node = match status
         .as_ref()
-        .and_then(|status| status.configured_display_name());
+        .map(|status| status.configured_display_name())
+    {
+        Some(Ok(Some(name))) => NodeName::Named(name),
+        Some(Ok(None)) => NodeName::Unset,
+        Some(Err(_)) | None => NodeName::Unavailable,
+    };
     let worker = status.map(|status| {
         let running = status.running_version();
         let selected = status.selected_version();

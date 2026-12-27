@@ -211,5 +211,6 @@ herdr-picker-skill-current = 最新
 herdr-picker-integration-update = 更新が必要
 herdr-picker-integration-missing = 未設定
 herdr-picker-settings-overrides = 既定から変えた配送設定があります。azami config show で確認できます。
+herdr-picker-settings-unset = 未設定
 herdr-picker-settings-unavailable = 確認できません
 herdr-picker-settings-loading = 読み取り中…
