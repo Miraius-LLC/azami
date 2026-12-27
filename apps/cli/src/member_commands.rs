@@ -45,10 +45,7 @@ pub struct Move {
     /// Destination Role. Repeat once per Member, in the same order.
     #[arg(long, value_name = "ROLE")]
     role: Vec<String>,
-    /// Open and seat a fresh conversation in a supported Azami-managed pane.
-    ///
-    /// Codex keeps its explicit profile and model. It starts without the
-    /// previous conversation selection, prompt, or attachments.
+    /// Open and seat a fresh Claude conversation in an Azami-managed pane.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[arg(long, conflicts_with = "role")]
     fresh: bool,

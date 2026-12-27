@@ -179,12 +179,7 @@ struct ThreadInventory {
 }
 
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
-    let mut session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
-    match std::fs::read_to_string(variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("next-thread")) {
-        Ok(next) => session = next,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
     let busy = env::var_os("AZAMI_E2E_ACTIVE_TURN").is_some();
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
     let listener = UnixListener::bind(path)?;

@@ -345,6 +345,25 @@ async fn reopen_member(
     reviewer.await_terminal_exit().await?;
     wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
     println!("MEMBER CLOSED {old_target} {session} {:?}", terminal.tty()?);
+    if recipient.terminal_agent() == "codex" {
+        let args = [
+            "member",
+            "move",
+            &team.reviewer,
+            "--fresh",
+            "--team",
+            &team.id,
+        ];
+        let refusal = lead
+            .expect_failure(&args, "managed_parent_unavailable")
+            .await?;
+        let text = refusal.to_string();
+        assert!(
+            text.contains("azami member delete") && text.contains("azami member add"),
+            "{refusal}"
+        );
+        println!("CODEX FRESH REFUSED {refusal}");
+    }
     let message = send(&mut lead, &team.id, &team.reviewer, BODY).await?;
     println!("MEMBER MESSAGE RECORDED {message}");
     let mut reviewer = recipient

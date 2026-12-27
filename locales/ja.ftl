@@ -1055,7 +1055,7 @@ cli-service-managed-restart-closed = 新しい会話が始まる前に予約を�
 cli-service-managed-restart-missing = この Member と Team に一致する再起動の記録はありません。
 cli-service-managed-restart-no_start = 親プロセスが Claude Code を起動しなかったことを確認しました。
 cli-error-managed-child-running = この Member の端末で Claude Code が動いています。作業を保存するか終えてから Claude Code を終了し、再起動を頼んでください。
-cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami node show を確認してください。
+cli-error-managed-parent-unavailable = 終了後に待機している管理端末を確認できません。端末と azami node show を確認してください。別の会話に席を渡す場合は、その会話を開き、azami member delete で元の Member を外してから、azami member add で新しい窓を席に着けてください。
 cli-error-managed-restart-work-unresolved = この席には未完了の仕事、確認できていない入力、または行方の決まっていない便りが残っています。Team を確認し、残っているものを解決してから再起動してください。
 cli-details-agent = 対象と権限: agent create は今の端末で Claude Code を起動します。Team の席は不要です。
 

@@ -438,38 +438,6 @@ async fn parent_disconnected(stream: &UnixStream) -> io::Result<()> {
     }
 }
 
-async fn dedicated_codex_binding(
-    host: &dyn azami_plugin::WorkerHost,
-    target: TargetId,
-    child: Process,
-) -> Option<String> {
-    let window = host.window_id_at(&target).await.ok()??;
-    let binding = host.member_binding_at(&target, None).await.ok()??;
-    let id = serde_json::from_str::<[String; 3]>(&binding.0)
-        .ok()
-        .filter(|[_, agent, _]| agent == "codex")
-        .map_or_else(|| binding.0.clone(), |[_, _, id]| id);
-    let identity = azami_plugin::worker::NativeSessionIdentity {
-        target,
-        binding,
-        agent_label: "codex".into(),
-        id,
-    };
-    let socket = host
-        .native_socket_for_window(&identity, &window)
-        .await
-        .ok()??;
-    if i32::try_from(socket.process_id).ok()? != child.pid
-        || socket.process_generation.get() != child.birth
-    {
-        return None;
-    }
-    let thread =
-        azami_worker::native_input::codex_loaded_conversation(&socket, Some(&identity.id), None)
-            .await?;
-    (thread == identity.id).then_some(identity.binding.0)
-}
-
 async fn relay_parent(
     mut stream: UnixStream,
     client: Client,
@@ -511,8 +479,7 @@ async fn relay_parent(
                 if previous.is_some_and(|(uuid, binding, child)| {
                     uuid == &request.session_id
                         && child.has_exited()
-                        && (!(request.pane_id.starts_with("tty:")
-                            || azami_formation::PlainClaudeSession::parse(binding).is_some())
+                        && (azami_formation::PlainClaudeSession::parse(binding).is_none()
                             || u32::try_from(parent.pid)
                                 .ok()
                                 .and_then(azami_worker::claude::native_foreground)
@@ -556,19 +523,13 @@ async fn relay_parent(
                             return Some(unobserved());
                         }
                         let target = azami_plugin::TargetId(request.pane_id.clone());
-                        let codex = azami_plugin::claude_process::process_arguments(child_pid)
-                            .is_some_and(|args| args.get(1).is_some_and(|arg| arg == "app-server"));
-                        let binding = if codex {
-                            timeout(FRAME_BUDGET, dedicated_codex_binding(host, target, child)).await.ok().flatten()
-                        } else {
-                            timeout(FRAME_BUDGET, async {
-                                let identities = host.native_sessions_at(&target).await.ok()?;
-                                let identity = identities.into_iter().find(|identity| identity.target == target
-                                    && identity.id == request.session_id && identity.agent_label == "claude-code")?;
-                                host.is_foreground_process(&target, child_pid).await.ok()?
-                                    .then_some(identity.binding.0)
-                            }).await.ok().flatten()
-                        };
+                        let binding = timeout(FRAME_BUDGET, async {
+                            let identities = host.native_sessions_at(&target).await.ok()?;
+                            let identity = identities.into_iter().find(|identity| identity.target == target
+                                && identity.id == request.session_id && identity.agent_label == "claude-code")?;
+                            host.is_foreground_process(&target, child_pid).await.ok()?
+                                .then_some(identity.binding.0)
+                        }).await.ok().flatten();
                         let Some(binding) = binding.filter(|binding| owns_child(parent, child)
                             && previous.is_none_or(|(_, old, process)| *process != child || old == binding))
                         else {
@@ -663,14 +624,14 @@ fn unobserved() -> ManagedRestartStatus {
     }
 }
 
-pub(crate) struct ManagedTerminal {
+struct ManagedTerminal {
     stream: Mutex<Option<UnixStream>>,
     pane: TargetId,
     parent_id: String,
 }
 
 impl ManagedTerminal {
-    pub(crate) async fn connect(pane: TargetId) -> Option<Self> {
+    async fn connect(pane: TargetId) -> Option<Self> {
         let receipt = azami_worker::hook_receipts::socket_path().ok()?;
         let stream = UnixStream::connect(relay_socket(&receipt)).await.ok()?;
         if !stream
@@ -717,7 +678,7 @@ impl ManagedTerminal {
         Some(response)
     }
 
-    pub(crate) async fn register_running(
+    async fn register_running(
         &self,
         uuid: Uuid,
         claim: Option<&Claim>,
@@ -757,7 +718,7 @@ impl ManagedTerminal {
         .await
     }
 
-    pub(crate) async fn await_claim(&self, exited: Uuid) -> Option<Claim> {
+    async fn await_claim(&self, exited: Uuid) -> Option<Claim> {
         loop {
             let response = self
                 .report(exited, ManagedClaudePhase::Exited, None, 0)
@@ -778,15 +739,13 @@ impl ManagedTerminal {
         }
     }
 
-    pub(crate) async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) -> bool {
-        self.report(claim.successor, phase, Some(claim), 0)
-            .await
-            .is_some_and(|status| status.phase == "seated")
+    async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) {
+        self.report(claim.successor, phase, Some(claim), 0).await;
     }
 }
 
-pub(crate) struct Claim {
-    pub(crate) successor: Uuid,
+struct Claim {
+    successor: Uuid,
     command: String,
 }
 

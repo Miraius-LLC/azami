@@ -173,109 +173,6 @@ fn default_codex_passes_terminal_input_to_the_tui_and_restores_termios() {
     assert!(terminal.finish(supervisor).status.success());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fresh_codex_reports_unseated_when_replacement_cannot_register() {
-    check_unseated_restart(false).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fresh_codex_reports_unseated_when_launch_directory_cannot_be_created() {
-    check_unseated_restart(true).await;
-}
-
-async fn check_unseated_restart(block_directory: bool) {
-    use azami_client::{ManagedClaudePhase, ManagedRestartStatus, ReportManagedClaudeRequest};
-    use buffa::Message as _;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let directory = FixtureDirectory::new();
-    let home = directory.path();
-    let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(home)).unwrap();
-    fs::create_dir_all(receipt.parent().unwrap()).unwrap();
-    let relay = tokio::net::UnixListener::bind(receipt.with_file_name("claude.sock")).unwrap();
-    let launch_path = home.join("listener");
-    let command = uuid::Uuid::new_v4().to_string();
-    let successor = uuid::Uuid::new_v4().to_string();
-    let mut worker = tokio::spawn(async move {
-        let (mut socket, _) = relay.accept().await.unwrap();
-        let mut started = false;
-        loop {
-            let Ok(child) = socket.read_u32().await else {
-                return false;
-            };
-            let mut bytes = vec![0; socket.read_u32().await.unwrap() as usize];
-            socket.read_exact(&mut bytes).await.unwrap();
-            let report = ReportManagedClaudeRequest::decode_from_slice(&bytes).unwrap();
-            let phase = match report.phase.as_known().unwrap() {
-                ManagedClaudePhase::Running => "running",
-                ManagedClaudePhase::Exited => {
-                    if block_directory {
-                        let listener = fs::read_to_string(&launch_path).unwrap();
-                        let launch = Path::new(&listener).parent().unwrap();
-                        assert!(!launch.exists());
-                        fs::write(launch, []).unwrap();
-                    }
-                    "claimed"
-                }
-                ManagedClaudePhase::Started => {
-                    assert_ne!(child, 0);
-                    started = true;
-                    "unobserved"
-                }
-                ManagedClaudePhase::Unseated => {
-                    assert_eq!(started, !block_directory);
-                    assert_eq!(child, 0);
-                    assert_eq!(report.command_id, command);
-                    assert_eq!(report.session_id, successor);
-                    "unseated"
-                }
-                phase => panic!("unexpected relay phase: {phase:?}"),
-            };
-            let response = ManagedRestartStatus {
-                phase: phase.into(),
-                command_id: command.clone(),
-                successor_session_id: successor.clone(),
-                ..Default::default()
-            }
-            .encode_to_vec();
-            socket
-                .write_u32(u32::try_from(response.len()).unwrap())
-                .await
-                .unwrap();
-            socket.write_all(&response).await.unwrap();
-            if phase == "unseated" {
-                return true;
-            }
-        }
-    });
-
-    let mut terminal = pairing_terminal::Terminal::new();
-    let mode = if block_directory {
-        "blocked-directory"
-    } else {
-        "unverified"
-    };
-    let mut supervisor = start_fixture(home, &terminal, "FIXTURE_RESTART", mode, "en");
-    terminal.wait_output(&mut supervisor, "Fixture restart TUI ready");
-    terminal.send(b"x");
-    let observed = tokio::time::timeout(Duration::from_secs(20), &mut worker).await;
-    if !block_directory {
-        terminal.send(b"x");
-    }
-    let (output, screen) = terminal.finish_capturing(supervisor);
-    if block_directory {
-        let listener = fs::read_to_string(home.join("listener")).unwrap();
-        fs::remove_file(Path::new(&listener).parent().unwrap()).unwrap();
-    }
-    worker.abort();
-    assert!(
-        matches!(observed, Ok(Ok(true))),
-        "the claimed restart did not report unseated before leaving its TUI: {observed:?}\n{screen}"
-    );
-    assert!(output.status.success(), "{screen}");
-    assert!(screen.contains("could not verify a new seat"), "{screen}");
-}
-
 #[test]
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for stop in ["group", "cooperative", "tui"] {
@@ -570,9 +467,7 @@ async fn codex_fixture_supervisor() {
         (false, false, Some("resume")) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
         }
-        _ => {
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex -- fixture"#
-        }
+        _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
     };
     let tty = io::stdin();
     let shell = setsid().unwrap();
@@ -635,14 +530,6 @@ async fn codex_fixture_supervisor() {
         assert_eq!(tcgetpgrp(&tty).unwrap(), job.launcher);
         assert_eq!(modes(), original);
         println!("Fixture launcher exited");
-        return;
-    }
-    if let Ok(restart) = std::env::var("FIXTURE_RESTART") {
-        println!("Fixture restart TUI ready");
-        let status = job.child.wait().unwrap();
-        job.exited = true;
-        assert_eq!(status.success(), restart == "unverified");
-        assert_eq!(modes(), original);
         return;
     }
     let stop = std::env::var("FIXTURE_STOP").unwrap();

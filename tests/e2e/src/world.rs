@@ -906,7 +906,6 @@ impl World {
                 directory,
                 terminal,
                 cli: BufReader::new(stream),
-                readiness,
                 input,
                 transcript,
             }),
@@ -1239,7 +1238,6 @@ struct SubstituteWindow {
     directory: PathBuf,
     terminal: Option<Terminal>,
     cli: BufReader<UnixStream>,
-    readiness: UnixListener,
     input: UnixListener,
     transcript: PathBuf,
 }
@@ -1791,49 +1789,6 @@ impl Member {
         window.await_exit(self.deadline.at()).await
     }
 
-    pub(crate) async fn exit_substitute(&mut self) -> Result<()> {
-        let (_, listener) = self.provider_socket()?;
-        let MemberWindow::Substitute(window) = &mut self.window else {
-            return Err(io::Error::other("expected a substitute terminal").into());
-        };
-        window.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
-        let mut buffer = [0];
-        let read = timeout_at(self.deadline.at(), window.cli.read(&mut buffer)).await??;
-        if read != 0 {
-            return Err(io::Error::other("exiting substitute sent unexpected output").into());
-        }
-        timeout_at(self.deadline.at(), async {
-            while listener.exists() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        Ok(())
-    }
-
-    pub(crate) fn prepare_substitute_successor(&self) -> Result<String> {
-        let directory = &self.substitute()?.directory;
-        fs::remove_file(directory.join("turn.sock"))?;
-        let session = uuid::Uuid::new_v4().to_string();
-        fs::write(directory.join("next-thread"), &session)?;
-        Ok(session)
-    }
-
-    pub(crate) async fn reconnect_substitute(&mut self, session: String) -> Result<()> {
-        let MemberWindow::Substitute(window) = &mut self.window else {
-            return Err(io::Error::other("expected a substitute terminal").into());
-        };
-        let (stream, _) = timeout_at(self.deadline.at(), window.readiness.accept()).await??;
-        self.pid = stream
-            .peer_cred()?
-            .pid()
-            .and_then(|pid| u32::try_from(pid).ok())
-            .ok_or_else(|| io::Error::other("terminal peer PID is unavailable"))?;
-        self.session_id = Some(session);
-        window.cli = BufReader::new(stream);
-        Ok(())
-    }
-
     pub async fn close_terminal(self) -> Result<()> {
         let terminal = match self.window {
             MemberWindow::Substitute(window) => window.terminal,
@@ -1929,14 +1884,6 @@ impl Member {
                     .hold_model_response(prompt, marker)
                     .await
             }
-            MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
-        }
-    }
-
-    pub(crate) async fn submit_real_terminal_input(&self, text: &str) -> Result<()> {
-        match &self.window {
-            MemberWindow::Real(window) => window.conversation.submit_terminal_input(text).await,
-            MemberWindow::ExternalReal(window, _) => window.submit_terminal_input(text).await,
             MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
         }
     }
@@ -2269,7 +2216,6 @@ mod seat_recovery_tests {
                 directory: directory.path().to_owned(),
                 terminal: None,
                 cli: BufReader::new(control),
-                readiness: UnixListener::bind(directory.path().join("cli.sock"))?,
                 input: UnixListener::bind(directory.path().join("input.sock"))?,
                 transcript: directory.path().join("conversation.jsonl"),
             }),

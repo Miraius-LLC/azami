@@ -15,7 +15,3 @@
 
 - [ ] Verify on both supported Ledgers that only known unsubmitted work follows the committed placement, while accepted input, uncertain input, and late Receipts stay with their original attempt. Cover cancellation or removal racing the change, preserve delivery identity and deadlines, and ensure no second input, including a partial old input during a clear.
 - [ ] Run the installed-build seat recovery cases for ordinary terminals and Herdr, including an existing conversation reopening in another window and a verified successor resuming pending work without a user prompt.
-
-## 4. Replace a dedicated Codex conversation
-
-- [x] Transfer the Role to a new Member after a verified dedicated Codex exit. Exercise refusal for a different window or conversation and for a seat with unresolved work.

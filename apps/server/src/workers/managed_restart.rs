@@ -161,10 +161,7 @@ impl WorkerTransport {
                     &pane.revision
                 };
                 (session.session_id == binding.session_id
-                    && matches!(
-                        session.agent_runtime_id.as_deref(),
-                        Some("claude-code" | "codex")
-                    ))
+                    && session.agent_runtime_id.as_deref() == Some("claude-code"))
                 .then(|| (generation.to_owned(), revision.opaque_token()))
             })
             .flatten()
@@ -275,8 +272,7 @@ impl WorkerTransport {
             session: binding.session_id.clone(),
         };
         let native_exit = request.phase.as_known() == Some(ManagedClaudePhase::Exited)
-            && (azami_formation::PlainClaudeSession::parse(&key.session).is_some()
-                || (binding.pane_id.starts_with("tty:") && Uuid::parse_str(&key.session).is_ok()));
+            && azami_formation::PlainClaudeSession::parse(&key.session).is_some();
         let exit_generation = if native_exit {
             let Some(generation) = self
                 .connections

@@ -36,33 +36,15 @@ SHALL remain associated with the original attempt.
 - **THEN** the replacement receives no repeated input
 - **AND** later evidence is reconciled with the original attempt and its recorded destination
 
-### Requirement: Replace an exited dedicated Codex conversation on request
+### Requirement: Preserve managed Claude Code seats during a restart
 
-After a dedicated Codex child exits successfully, its terminal guardian
-SHALL remain available for an explicit fresh restart. The existing managed
-reservation SHALL require a verified coordinator, the same terminal and
-previous conversation, and a seat without unresolved work.
-
-#### Scenario: A coordinator requests a fresh Codex Member
-
-- **WHEN** a verified coordinator runs `member move MEMBER --fresh` after the dedicated Codex child exits
-- **THEN** the same terminal guardian starts a new conversation and the existing seating writer transfers the Role to a new Member only after verifying that launch
-- **AND** the new conversation keeps the explicit profile, model, and supported runtime settings without replaying the previous conversation selection or initial input
-
-#### Scenario: A different window or conversation attempts to claim the restart
-
-- **WHEN** exit evidence comes from a different window or previous conversation
-- **THEN** the restart remains unclaimed
+The seating writer SHALL preserve the recorded seat when work remains
+unresolved or when the managed restart cannot be confirmed.
 
 #### Scenario: A Message is still waiting for the outgoing Member
 
 - **WHEN** a Message remains pending at reservation, claim, or settlement
 - **THEN** the managed restart SHALL leave the outgoing seat unchanged
-
-#### Scenario: The claimed Codex restart cannot establish the new seat
-
-- **WHEN** the launch directory cannot be prepared or startup verification ends without a new seat
-- **THEN** the guardian SHALL report the restart as unseated and explain the outcome in the terminal
 
 #### Scenario: A claimed restart expires without final confirmation
 
