@@ -14,6 +14,14 @@ confirmation, including when a conversation begins during confirmation.
 - **AND** Team creation sends its notice only to the coordinator
 - **AND** the Picker uses the same role controls and observed activity for the window
 
+#### Scenario: Select a window from the Picker or CLI
+
+- **WHEN** a person selects a Member's window in the Picker, including when adding to an existing Team
+- **THEN** an eligible window without a conversation SHALL use the same list and controls as a window with a conversation
+- **AND** `member add` and `team create --seat` SHALL accept a unique, explicitly named Member window without a conversation
+- **AND** the coordinator SHALL use a verified conversation
+- **AND** automatic CLI selection SHALL still require a verified conversation
+
 #### Scenario: A conversation starts during confirmation
 
 - **WHEN** a window-only choice gains a conversation before the seating write commits
