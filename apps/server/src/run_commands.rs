@@ -1189,6 +1189,15 @@ pub(super) async fn create_task_with_authority(
         )
     } else {
         let reason = projection.current_task_delivery_deferral(&delivery);
+        if reason == Some(DeliveryDeferralReason::AwaitingFirstTurn)
+            && let Some(dispatcher) = dispatcher
+            && let Some(task) = projection.task(&TaskId(id.clone()))
+        {
+            dispatcher.wake_direct(azami_formation::message::MessageEndpoint {
+                team: run.clone(),
+                member: task.task().member.clone(),
+            });
+        }
         if reason == Some(DeliveryDeferralReason::WorkerQueueFull)
             && let Some(destination) = projection.delivery_destination(&delivery)
         {

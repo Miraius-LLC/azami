@@ -75,6 +75,12 @@ impl Session {
             for name in ["claude.toml", "codex.toml"] {
                 fs::copy(Path::new(&source).join(name), destination.join(name))?;
             }
+            let config = root.join("config/herdr");
+            fs::create_dir_all(&config)?;
+            fs::write(
+                config.join("config.toml"),
+                "[update]\nversion_check = false\nmanifest_check = false\n",
+            )?;
         }
         write_codex_first_input_hook(&root, &executable)?;
         Self::start_server(executable, root, fixture, deadline).await
@@ -884,10 +890,15 @@ impl Session {
                 .await?
         };
         self.launch(pane, launch.command).await?;
-        let screen = timeout_at(self.deadline, async {
+        let readiness_deadline = if direct && env::var_os("AZAMI_E2E_COLD_WINDOW_MODAL").is_some() {
+            self.deadline.min(Instant::now() + Duration::from_secs(8))
+        } else {
+            self.deadline
+        };
+        let screen = timeout_at(readiness_deadline, async {
             loop {
                 let output = self
-                    .output(&["pane", "read", pane, "--lines", "20"])
+                    .output(&["pane", "read", pane, "--source", "visible"])
                     .await?;
                 let visible = String::from_utf8_lossy(&output.stdout);
                 if launch.ready.iter().any(|text| visible.contains(text)) {
@@ -905,7 +916,7 @@ impl Session {
         .await;
         if !matches!(screen, Ok(Ok(()))) {
             let latest = self
-                .output(&["pane", "read", pane, "--lines", "20"])
+                .output(&["pane", "read", pane, "--source", "visible"])
                 .await
                 .ok();
             return Err(io::Error::other(format!(

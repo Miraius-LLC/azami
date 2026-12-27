@@ -7,7 +7,6 @@ pub(super) struct DirectSubscription {
     sender: mpsc::UnboundedSender<Delivery>,
     // Each entry identifies an offer the current connection actually received.
     offered: HashMap<String, DirectOffer>,
-    seating_notices: HashMap<String, (i64, Delivery)>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
     retry: Arc<Mutex<DirectRetry>>,
 }
@@ -107,7 +106,6 @@ impl Connection {
         self.direct = Some(DirectSubscription {
             sender,
             offered: HashMap::new(),
-            seating_notices: HashMap::new(),
             dispatch: Arc::new(tokio::sync::Mutex::new(())),
             retry: Arc::default(),
         });
@@ -134,68 +132,6 @@ impl WorkerConnections {
                 None | Some(DirectOfferOutcome::ReconcilingCodex) => Some("awaiting_confirmation"),
                 _ => None,
             })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn send_seating_notice(&self, node_id: &str, sequence: i64, offer: Delivery) {
-        let mut nodes = self.nodes();
-        let Some(node) = nodes.get_mut(node_id) else {
-            return;
-        };
-        let Some(connection) = node.connection.as_mut().filter(|connection| {
-            connection.is_live(Instant::now())
-                && connection
-                    .capabilities
-                    .iter()
-                    .any(|cap| cap == azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY)
-        }) else {
-            return;
-        };
-        let (Some(direct), Some(window)) = (&mut connection.direct, offer.window_id.as_ref())
-        else {
-            return;
-        };
-        if !matches!(node.projection.pane(&offer.pane_id), PaneView::Current(pane)
-            if pane.observation.window_id == offer.window_id && pane.observation.session.is_none())
-        {
-            return;
-        }
-        if let Some((previous_sequence, previous)) = direct.seating_notices.get(window) {
-            if *previous_sequence >= sequence {
-                return;
-            }
-            let _ = direct.sender.send(seating_withdrawal(previous));
-        }
-        // Keep the placement only for withdrawal. Seating notices are never reoffered.
-        if direct.sender.send(offer.clone()).is_ok() {
-            direct
-                .seating_notices
-                .insert(window.clone(), (sequence, offer));
-        }
-    }
-
-    pub(in crate::workers) fn withdraw_seating_notices(
-        &self,
-        team: &RunId,
-        mut is_current: impl FnMut(&str, &Delivery) -> bool,
-    ) {
-        for (node, entry) in self.nodes().iter_mut() {
-            let Some(direct) = entry
-                .connection
-                .as_mut()
-                .and_then(|conn| conn.direct.as_mut())
-            else {
-                continue;
-            };
-            let sender = &direct.sender;
-            direct.seating_notices.retain(|_, (_, notice)| {
-                if notice.run_id != team.0 || is_current(node, notice) {
-                    return true;
-                }
-                let _ = sender.send(seating_withdrawal(notice));
-                false
-            });
-        }
     }
 
     pub(in crate::workers) fn uses_legacy_message_notice(&self, node: &str) -> bool {
@@ -282,6 +218,51 @@ impl WorkerConnections {
         let connection = nodes.get(node)?.connection.as_ref()?;
         let direct = connection.direct.as_ref()?;
         Some((connection.generation.clone(), Arc::clone(&direct.dispatch)))
+    }
+
+    pub(in crate::workers) fn supports_first_input(&self, node: &str, generation: &str) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection.direct.is_some()
+                && connection
+                    .capabilities
+                    .iter()
+                    .any(|value| value == azami_protocol::WORKER_FIRST_INPUT_CAPABILITY)
+        })
+    }
+
+    pub(in crate::workers) fn first_input_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        window: &str,
+        reference: Option<&str>,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection
+                .direct
+                .as_ref()
+                .and_then(|direct| direct.offered.get(delivery))
+                .is_some_and(|offer| {
+                    offer.session.is_empty()
+                        && offer.window_id.as_deref() == Some(window)
+                        && reference.is_some()
+                        && offer.reference.as_deref() == reference
+                })
+        })
+    }
+
+    pub(in crate::workers) fn forget_first_input(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            direct.offered.remove(delivery);
+        }
     }
 
     pub(in crate::workers) fn direct_retry(
@@ -408,7 +389,7 @@ impl WorkerConnections {
         placement: String,
         mut offer: Delivery,
         expiry: Option<DirectOfferExpiry>,
-    ) {
+    ) -> bool {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
             && (!offer.retransmission || connection.supports_direct_reconciliation())
@@ -462,8 +443,10 @@ impl WorkerConnections {
                 current.owned_message = owned_message;
                 current.expiry = expiry;
                 current.withdrawn = false;
+                return true;
             }
         }
+        false
     }
 
     pub(in crate::workers) fn tracked_direct_placements(
@@ -482,12 +465,6 @@ impl WorkerConnections {
                         !offer.withdrawn && offer.outcome != Some(DirectOfferOutcome::HandedOff)
                     })
                     .map(|offer| offer.placement.clone())
-                    .chain(
-                        direct
-                            .seating_notices
-                            .values()
-                            .map(|(_, notice)| notice.delivery_id.clone()),
-                    )
                     .collect()
             })
             .unwrap_or_default()
@@ -511,13 +488,6 @@ impl WorkerConnections {
                     offer.withdraw(id, &direct.sender);
                 }
             }
-            direct.seating_notices.retain(|_, (_, notice)| {
-                if !placements.contains(&notice.delivery_id) {
-                    return true;
-                }
-                let _ = direct.sender.send(seating_withdrawal(notice));
-                false
-            });
         }
     }
 
@@ -885,16 +855,6 @@ impl WorkerConnections {
                     || !offer.superseded_windows.is_empty()
             });
         }
-    }
-}
-
-fn seating_withdrawal(notice: &Delivery) -> Delivery {
-    Delivery {
-        delivery_id: notice.delivery_id.clone(),
-        pane_id: notice.pane_id.clone(),
-        window_id: notice.window_id.clone(),
-        action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
-        ..Default::default()
     }
 }
 

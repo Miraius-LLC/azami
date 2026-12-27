@@ -114,7 +114,7 @@ pub(crate) fn is_task_failure_notice(offer: &Delivery) -> bool {
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
     match offer.action.as_known() {
         Some(DeliveryAction::Reconcile) => return Ok(()),
-        Some(DeliveryAction::SeatingNotice) => {
+        Some(DeliveryAction::FirstInput) => {
             if offer.delivery_id.is_empty()
                 || offer.pane_id.is_empty()
                 || !offer.expected_session_id.is_empty()
@@ -125,10 +125,7 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
             {
                 return Err(OfferRejection::Binding);
             }
-            if offer.seating_notice.as_option().is_none()
-                || offer.message.as_option().is_some()
-                || !offer.assignment_id.is_empty()
-            {
+            if offer.message.as_option().is_none() || offer.short_reference.is_empty() {
                 return Err(OfferRejection::Payload);
             }
             return Ok(());
@@ -141,9 +138,6 @@ pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejec
         }
         Some(DeliveryAction::FencedHandOff | DeliveryAction::CheckRecovery) => {}
         _ => return Err(OfferRejection::Action),
-    }
-    if offer.seating_notice.as_option().is_some() {
-        return Err(OfferRejection::Payload);
     }
     if offer.delivery_id.is_empty()
         || offer.pane_id.is_empty()
@@ -2539,6 +2533,14 @@ pub mod native_input {
         render_native_delivery_text(offer, token, catalog, None, None)
     }
 
+    pub(crate) fn render_first_task(offer: &Delivery) -> Result<String, ClientError> {
+        let mut task = offer.clone();
+        task.short_reference.clear();
+        let catalog = crate::product_catalog(Language::English)
+            .map_err(|_| ClientError::InvalidConfiguration)?;
+        render_native_delivery_text(&task, "", &catalog, Some(&offer.short_reference), None)
+    }
+
     fn render_native_delivery_text(
         offer: &Delivery,
         token: &str,
@@ -2551,11 +2553,17 @@ pub mod native_input {
             .message
             .as_option()
             .ok_or(ClientError::ProtocolIncompatible)?;
-        let frame = DeliveryFrame::new(&offer.delivery_id, token)
-            .ok_or(ClientError::ProtocolIncompatible)?;
+        let frame = if reference.is_none() {
+            Some(
+                DeliveryFrame::new(&offer.delivery_id, token)
+                    .ok_or(ClientError::ProtocolIncompatible)?,
+            )
+        } else {
+            None
+        };
         let append_frame = |text: &str| match reference {
             Some(reference) => DeliveryFrame::append_reference(text, reference),
-            None => frame.append_to(text),
+            None => frame.as_ref().expect("token frame").append_to(text),
         };
         let short = (offer.short_reference.len() == 8
             && offer

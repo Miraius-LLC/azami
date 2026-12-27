@@ -677,7 +677,7 @@ fn worker_peer(
         capabilities.push(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CODEX_AWAITING_PICKUP_CAPABILITY.to_owned());
-        capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY.to_owned());
         capabilities.push(MEMBER_CREDENTIAL_CAPABILITY.to_owned());
         capabilities.push(MEMBER_IDENTITY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::FORMATION_ENTRY_CAPABILITY.to_owned());
@@ -998,6 +998,21 @@ impl WorkerService for WorkerTransport {
         self.retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
         self.maintain_direct_offers(&node, &generation).await;
+        if self.connections.supports_first_input(&node, &generation)
+            && self
+                .connections
+                .direct_windows(&node)
+                .is_some_and(|windows| {
+                    windows.values().any(|window| {
+                        window.window_id.is_some()
+                            && window.session.is_none()
+                            && window.target_kind
+                                == azami_protocol::azami::v1::ObservedTargetKind::Adapter
+                    })
+                })
+        {
+            self.push_direct_node(&node, None).await;
+        }
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
@@ -2100,6 +2115,11 @@ impl WorkerService for WorkerTransport {
                     });
                 }
                 Ok(None) => {}
+                Err(azami_storage::messages::MessageError::OutcomeUnavailable) => {
+                    return Err(ConnectError::failed_precondition(
+                        "delivery_observation_unavailable",
+                    ));
+                }
                 Err(azami_storage::messages::MessageError::Source) => {
                     return Err(ConnectError::failed_precondition(
                         "delivery_receipt_evidence_invalid",

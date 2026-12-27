@@ -4507,7 +4507,7 @@ mod worker_connection {
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
             let client = if localized_pending || disband {
-                client.with_direct_delivery().with_seating_notices()
+                client.with_direct_delivery()
             } else {
                 client
             };

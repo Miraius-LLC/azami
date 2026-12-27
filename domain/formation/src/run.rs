@@ -1256,6 +1256,15 @@ impl Run {
         }
     }
 
+    /// An open Task still waiting for the first input at its window-only seat.
+    pub fn first_input_task(&self, delivery: &DeliveryId, task: &TaskId) -> Option<&str> {
+        let state = self.deliveries.get(delivery)?;
+        if state.task.as_ref() != Some(task) || !state.destination.awaiting_session() {
+            return None;
+        }
+        Some(&self.eligible_delivery_task(delivery).ok()?.task().summary)
+    }
+
     /// The open Tasks whose first offer waited for this seat's conversation.
     pub fn first_turn_deliveries(&self, member: &MemberId) -> Vec<(DeliveryId, Task)> {
         let mut ready: Vec<_> = self

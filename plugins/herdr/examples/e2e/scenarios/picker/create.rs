@@ -11,7 +11,7 @@ use super::{
     seats::{create_from_shell, identity, keys},
     select_candidate, split, visible,
 };
-use std::{io, path::Path};
+use std::{fs, io, path::Path, time::Duration};
 
 const LEAD: &str = "ready-lead";
 const ORIGIN: &str = "cold-origin";
@@ -105,8 +105,15 @@ async fn exercise(
                 member
             }
             AgentMode::Real => {
-                host.start_real_member_using(world, cold, label, &pane, true, true)
-                    .await?
+                host.start_real_member_using(
+                    world,
+                    cold,
+                    label,
+                    &pane,
+                    true,
+                    std::env::var_os("AZAMI_E2E_COLD_WINDOW_MODAL").is_none(),
+                )
+                .await?
             }
         };
         let pane_state = host.invoke(&["pane", "get", &pane]).await?;
@@ -241,6 +248,191 @@ async fn exercise(
         confirmed_at.elapsed().as_secs_f64()
     );
 
+    if world.agents() == AgentMode::Real
+        && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some()
+    {
+        let task_target = format!("id={}", identities[0].0);
+        let message_target = format!("id={}", identities[1].0);
+        let task_body = "First cold-window Task. Reply with OK only.";
+        let message_body = "First cold-window Message. Reply with OK only.\n最初の便りです。";
+        let modal = std::env::var("AZAMI_E2E_COLD_WINDOW_MODAL").ok();
+        if modal.is_none() {
+            host.invoke(&["pane", "send-text", &members[1].1, "Existing draft: "])
+                .await?;
+        }
+        let settings = |label: &str| {
+            ["config.toml", "fixture.config.toml", "auth.json"]
+                .map(|name| fs::read(world.root().join(label).join("profile").join(name)).ok())
+        };
+        let before = [settings(members[0].0), settings(members[1].0)];
+        let task_at = tokio::time::Instant::now();
+        let task = lead
+            .member
+            .invoke(
+                &[
+                    "task",
+                    "create",
+                    &task_target,
+                    "--team",
+                    &team,
+                    "--summary",
+                    task_body,
+                ],
+                None,
+            )
+            .await?;
+        println!("Cold Task queued: {task}");
+        let message_at = tokio::time::Instant::now();
+        let message = lead
+            .member
+            .invoke(
+                &[
+                    "message",
+                    "write",
+                    "member",
+                    &message_target,
+                    "--team",
+                    &team,
+                ],
+                Some(message_body),
+            )
+            .await?;
+        println!("Cold Message queued: {message}");
+        let (task_at, message_at) = if let Some(modal) = &modal {
+            // Exercise the existing five-second heartbeat while both confirmations are open.
+            tokio::time::sleep(Duration::from_millis(5_300)).await;
+            for ((label, pane, member), before) in members.iter().zip(before) {
+                let explain = host.invoke(&["agent", "explain", pane, "--json"]).await?;
+                assert_eq!(explain["visible_idle"], false, "{explain}");
+                assert!(
+                    settings(label) == before,
+                    "{modal} settings changed before the fixture answered"
+                );
+                member.verify_unprompted()?;
+            }
+            println!(
+                "{modal}: both confirmations remained open for one heartbeat, with zero inputs or settings changes"
+            );
+            let task_at = answer_confirmation(host, &members[0].1, modal).await?;
+            let message_at = answer_confirmation(host, &members[1].1, modal).await?;
+            (task_at, message_at)
+        } else {
+            (task_at, message_at)
+        };
+        let sample = async |pane: &str,
+                            member: &mut azami_e2e::Member,
+                            body: &str,
+                            sent: tokio::time::Instant| {
+            let mut poll = tokio::time::interval(Duration::from_millis(20));
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let evidence = host.invoke(&["pane", "get", pane]).await?;
+                    if let Some(session) =
+                        evidence["result"]["pane"]["agent_session"]["value"].as_str()
+                    {
+                        member.use_codex_session(session)?;
+                        return member.conversation_shows_once(body).await;
+                    }
+                    poll.tick().await;
+                }
+            })
+            .await
+            .map_err(|_| {
+                io::Error::other(format!("cold conversation did not receive {body:?}"))
+            })??;
+            println!(
+                "Cold conversation received {body:?} once in {:.3}s",
+                sent.elapsed().as_secs_f64()
+            );
+            Result::Ok(())
+        };
+        let (task_member, message_member) = members.split_at_mut(1);
+        let (_, task_pane, task_member) = &mut task_member[0];
+        let (_, message_pane, message_member) = &mut message_member[0];
+        let (first_task, first_message) = tokio::join!(
+            sample(task_pane, task_member, task_body, task_at),
+            sample(message_pane, message_member, message_body, message_at),
+        );
+        first_task.and(first_message)?;
+        let task_id = &task["result"]["task_id"];
+        let message_id = &message["result"]["message_id"];
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            let mut poll = tokio::time::interval(std::time::Duration::from_millis(100));
+            loop {
+                let tasks = lead
+                    .member
+                    .invoke(&["task", "list", "--all", "--team", &team], None)
+                    .await?;
+                let messages = lead
+                    .member
+                    .invoke(&["message", "list", "--team", &team], None)
+                    .await?;
+                let task_started = tasks["result"]["contexts"][0]["result"]["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| {
+                        row["task_id"] == *task_id
+                            && row["delivery_receipts"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .any(|receipt| receipt["stage_code"] == "turn_started")
+                    });
+                let rows = messages["messages"]
+                    .as_array()
+                    .or_else(|| messages["result"]["messages"].as_array())
+                    .or_else(|| messages["result"]["contexts"][0]["result"]["messages"].as_array());
+                let message_started = rows.into_iter().flatten().any(|row| {
+                    row["message_id"] == *message_id && row["delivery_stage"] == "started"
+                });
+                if task_started && message_started {
+                    return Result::Ok(());
+                }
+                poll.tick().await;
+            }
+        })
+        .await
+        .map_err(|_| io::Error::other("first input receipts did not reach the sender"))??;
+        if std::env::var_os("AZAMI_E2E_COLD_WINDOW_SECOND").is_some() {
+            let followup = "Second Message to the established conversation. Reply with OK only.";
+            let sent = tokio::time::Instant::now();
+            lead.member
+                .invoke(
+                    &[
+                        "message",
+                        "write",
+                        "member",
+                        &message_target,
+                        "--team",
+                        &team,
+                    ],
+                    Some(followup),
+                )
+                .await?;
+            tokio::time::timeout(std::time::Duration::from_secs(16), async {
+                let mut poll = tokio::time::interval(std::time::Duration::from_millis(100));
+                loop {
+                    if members[1].2.check_input_count(followup)? {
+                        return Result::Ok(());
+                    }
+                    poll.tick().await;
+                }
+            })
+            .await
+            .map_err(|_| {
+                io::Error::other("second Message did not reach the established conversation")
+            })??;
+            println!(
+                "Second Message received once in {:.3}s",
+                sent.elapsed().as_secs_f64()
+            );
+        }
+        assert!(members[0].2.check_input_count(task_body)?);
+        assert!(members[1].2.check_input_count(message_body)?);
+        return Ok(());
+    }
+
     for (_, pane, member) in &mut members {
         match world.agents() {
             AgentMode::Substitute => assert_eq!(
@@ -340,4 +532,27 @@ async fn exercise(
     }
     println!("CHECK picker_pending_origin PASS");
     Ok(())
+}
+
+async fn answer_confirmation(
+    host: &Session,
+    pane: &str,
+    modal: &str,
+) -> Result<tokio::time::Instant> {
+    match modal {
+        "trust" => keys(host, pane, &["Enter"]).await?,
+        "hooks" => keys(host, pane, &["Down", "Enter"]).await?,
+        "update" => keys(host, pane, &["Escape"]).await?,
+        "login" => {
+            keys(host, pane, &["Down", "Down", "Enter"]).await?;
+            visible(host, pane, "--regex", "(?i)use an API key").await?;
+            keys(host, pane, &["Enter"]).await?;
+            visible(host, pane, "--regex", "(?i)enter.*API key|paste.*API key").await?;
+            host.invoke(&["pane", "send-text", pane, "sk-local-fixture-only"])
+                .await?;
+            keys(host, pane, &["Enter"]).await?;
+        }
+        _ => return Err(io::Error::other(format!("unknown confirmation {modal}")).into()),
+    }
+    Ok(tokio::time::Instant::now())
 }

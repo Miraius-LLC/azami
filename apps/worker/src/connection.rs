@@ -507,9 +507,9 @@ async fn run_connections(
     let direct_windows = Arc::new(direct::DirectWindows::default());
     #[cfg(unix)]
     let worker_receipt = Arc::new(WorkerReceiptSlot::default());
-    let seating_notices = host
+    let first_input = host
         .as_deref()
-        .is_some_and(WorkerHost::supports_seating_notice);
+        .is_some_and(WorkerHost::supports_first_input);
     loop {
         let mut lifecycle_loss = false;
         let mut early_probe = false;
@@ -538,8 +538,8 @@ async fn run_connections(
                 } else {
                     client
                 };
-                let client = if seating_notices {
-                    client.with_seating_notices()
+                let client = if first_input {
+                    client.with_first_input()
                 } else {
                     client
                 };
@@ -1341,7 +1341,10 @@ pub(crate) fn classify_receipt_submission(
     match outcome {
         Ok(()) => Ok(ReceiptSubmission::Accepted),
         Err(error @ ClientError::RunRejected(_))
-            if error.code() == "ledger_event_kind_unavailable" =>
+            if matches!(
+                error.code(),
+                "ledger_event_kind_unavailable" | "delivery_observation_unavailable"
+            ) =>
         {
             Ok(ReceiptSubmission::Retry)
         }
@@ -1542,7 +1545,7 @@ async fn receive_for_delivery<
                 match offer? {
                     Some(offer) if matches!(
                         offer.action.as_known(),
-                        Some(DeliveryAction::DirectHandOff | DeliveryAction::SeatingNotice)
+                        Some(DeliveryAction::DirectHandOff | DeliveryAction::FirstInput)
                     ) || crate::delivery::is_codex_delivery_check(&offer)
                         || (offer.action.as_known() == Some(DeliveryAction::Reconcile)
                             && crate::delivery::is_task_failure_notice(&offer)) => {

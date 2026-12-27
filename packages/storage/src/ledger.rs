@@ -4538,6 +4538,19 @@ async fn append_in_transaction(
             intent,
         )
         .await?;
+        if let RunTransition::IssueTask { task, .. } = &entry.event.transition
+            && let Some([registration, _]) = &delivery_events
+            && let RunTransition::RegisterDelivery {
+                delivery,
+                destination,
+                ..
+            } = &registration.event.transition
+            && destination.awaiting_session()
+        {
+            messages::direct::first_input::register(transaction, run, task, delivery, sequence)
+                .await
+                .map_err(|_| LedgerError::Write)?;
+        }
         if let Some(window) = seating_windows.remove(&entry.event_id)
             && let RunTransition::ChangeSeat(change) = &entry.event.transition
             && let Some((_, member, _)) = change.placement()

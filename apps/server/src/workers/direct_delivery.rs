@@ -175,16 +175,6 @@ impl WorkerTransport {
                             ))
                     },
                 );
-                self.connections
-                    .withdraw_seating_notices(team, |node, notice| {
-                        seats.get(&notice.member_id).is_some_and(
-                            |(current_node, pane, _, placement)| {
-                                current_node == node
-                                    && pane == &notice.pane_id
-                                    && placement == &notice.delivery_id
-                            },
-                        )
-                    });
             }
             (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, "Could not withdraw direct offers for changed seats")
@@ -936,6 +926,28 @@ impl DirectDispatcher {
         };
         // Start the remaining time after the read so query time cannot shorten it.
         let sampled_at = Instant::now();
+        if self.connections.supports_first_input(node, generation) {
+            for (&window, candidate) in &windows_by_id {
+                if let Some((target, observation)) = *candidate
+                    && observation.session.is_none()
+                    && observation.target_kind
+                        == azami_protocol::azami::v1::ObservedTargetKind::Adapter
+                    && pane.is_none_or(|pane| pane == target)
+                    && let Err(error) = self
+                        .offer_first_input(
+                            node,
+                            generation,
+                            target,
+                            window,
+                            (waiting.as_of_ms, sampled_at),
+                        )
+                        .await
+                {
+                    tracing::debug!(%error, "Could not reserve first input");
+                    failed = true;
+                }
+            }
+        }
         if let Some(row) = waiting.malformed.first()
             && !self.state.logged_malformed.swap(true, Ordering::Relaxed)
         {
@@ -1185,6 +1197,60 @@ impl DirectDispatcher {
         }
         !failed
     }
+
+    async fn offer_first_input(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: &str,
+        window: &str,
+        (as_of_ms, sampled_at): (i64, Instant),
+    ) -> Result<(), MessageError> {
+        let Some(first) = self.storage.claim_first_input(node, pane, window).await? else {
+            return Ok(());
+        };
+        let operator_sender = first.source_team.is_empty() && first.task.is_none();
+        let purpose = if first.task.is_some() {
+            DeliveryPurpose::Work
+        } else {
+            DeliveryPurpose::TeamMessage
+        };
+        let offer = Delivery {
+            delivery_id: first.delivery,
+            run_id: first.recipient.team.0,
+            member_id: first.recipient.member.0,
+            assignment_id: first.task.map_or_else(String::new, |task| task.0),
+            pane_id: pane.to_owned(),
+            window_id: Some(window.to_owned()),
+            purpose: purpose.into(),
+            action: DeliveryAction::FirstInput.into(),
+            body_expires_at_unix_ms: first.expires_ms,
+            short_reference: first.reference,
+            message: Message {
+                message_id: "first-input".into(),
+                body: first.body,
+                source_team_id: first.source_team,
+                source_member_id: first.source_member,
+                operator_sender,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let delivery = offer.delivery_id.clone();
+        let expiry = first
+            .expires_ms
+            .map(|deadline| DirectOfferExpiry::new(deadline, as_of_ms, sampled_at));
+        if !self
+            .connections
+            .send_direct(node, generation, first.placement, offer, expiry)
+        {
+            self.storage
+                .release_first_input(&delivery, node, window)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 fn index_windows(
@@ -1367,6 +1433,45 @@ impl DirectDeliveryService for WorkerTransport {
             .ok_or_else(|| ConnectError::invalid_argument("direct_delivery_window_unavailable"))?;
         let generation = &request.connection_generation;
         let delivery = &request.delivery_id;
+        if reported_route == Some(DirectDeliveryRoute::FirstInput) {
+            let Some((_, gate)) = self.connections.direct_gate(&node) else {
+                return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+            };
+            let _dispatch = gate.lock().await;
+            if self.connections.first_input_offer(
+                &node,
+                generation,
+                delivery,
+                window,
+                request.direct_offer_reference.as_deref(),
+            ) {
+                if request.outcome.as_known() == Some(DirectDeliveryOutcome::NotHandedOff) {
+                    self.storage
+                        .release_first_input(delivery, &node, window)
+                        .await
+                        .map_err(team_messages::message_error)?;
+                    if let Some(windows) = self.connections.direct_windows(&node)
+                        && let Some((pane, observation)) = windows
+                            .iter()
+                            .find(|(_, item)| item.window_id.as_deref() == Some(window))
+                        && observation.session.is_some()
+                    {
+                        self.complete_observed_window(
+                            &node,
+                            generation,
+                            pane,
+                            observation,
+                            (origin, &digest),
+                        )
+                        .await;
+                        self.direct_dispatcher().retry_node(&node, generation, None);
+                    }
+                }
+                self.connections
+                    .forget_first_input(&node, generation, delivery);
+            }
+            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        }
         if let Some(check) = check {
             match state {
                 Some(State::Loaded) => {

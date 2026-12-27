@@ -710,21 +710,21 @@ impl WorkerHost for ClaudeHost {
         }
     }
 
-    fn supports_seating_notice(&self) -> bool {
+    fn supports_first_input(&self) -> bool {
         self.terminal
             .as_deref()
-            .is_some_and(WorkerHost::supports_seating_notice)
+            .is_some_and(WorkerHost::supports_first_input)
     }
 
-    fn submit_seating_notice<'a>(
+    fn submit_first_input<'a>(
         &'a self,
         target: &'a TargetId,
         window_id: &'a str,
-        notice: &'a str,
+        body: &'a str,
         deadline: Instant,
     ) -> HostFuture<'a, SubmissionOutcome> {
         match self.plugin_target(target) {
-            Some(terminal) => terminal.submit_seating_notice(target, window_id, notice, deadline),
+            Some(terminal) => terminal.submit_first_input(target, window_id, body, deadline),
             None => Box::pin(std::future::ready(SubmissionOutcome::Unavailable)),
         }
     }

@@ -346,22 +346,65 @@ pub(crate) async fn prepare_host_with_profile(
             .args(["--lang", "en", "agent", "create", "codex"]);
         command
     };
+    let cold_delivery = direct && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some();
     let project = if shared { world.root().canonicalize()? } else { directory.to_path_buf() };
     if !shared || !profile.join("config.toml").exists() {
         codex::configure(&mut command, &profile, &project, model.address)?;
-        use std::io::Write as _;
-        // Keep Herdr’s typed text separate from the Enter that submits it.
-        writeln!(
-            fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
-            "\n[tui]\ndisable_paste_burst = true"
-        )?;
+        if cold_delivery {
+            fs::write(profile.join("fixture.config.toml"), "model = \"fixture\"\n")?;
+        } else {
+            // Keep the fixture's typed text separate from the Enter that submits it.
+            writeln!(
+                fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
+                "\n[tui]\ndisable_paste_burst = true"
+            )?;
+        }
         install_hooks(world, &project, &profile, &policy, &command, Some(setup)).await?;
     } else {
         codex::configure_launch(&mut command, &profile, &project);
     }
+    if cold_delivery {
+        command.args(["--profile", "fixture"]);
+    }
     if shared {
-        // Each test terminal still sends its fixture tool prompts to its own model.
         command.args(["-c", &format!("model_providers.fixture.base_url=\"http://{}/v1\"", model.address)]);
+    }
+    let mut ready = &[
+        "Codex conversation ready",
+        "OpenAI Codex",
+        "Ask Codex to do anything",
+    ][..];
+    if direct && let Ok(modal) = std::env::var("AZAMI_E2E_COLD_WINDOW_MODAL") {
+        let path = profile.join("config.toml");
+        let mut config = fs::read_to_string(&path)?;
+        ready = match modal.as_str() {
+            "trust" => {
+                config = config.replace(
+                    &format!("[projects.{}]\ntrust_level = \"trusted\"\n", serde_json::json!(directory)),
+                    "",
+                );
+                &["Trust this folder?"]
+            }
+            "hooks" => {
+                config.truncate(config.find("\n[hooks.state.").ok_or_else(|| io::Error::other("fixture has no trusted hooks"))?);
+                &["Hooks need review"]
+            }
+            "update" => {
+                config = config.replace("check_for_update_on_startup = false", "check_for_update_on_startup = true");
+                fs::write(profile.join("version.json"), r#"{"latest_version":"0.181.0","last_checked_at":"2099-01-01T00:00:00Z"}"#)?;
+                command.env("CODEX_MANAGED_BY_NPM", "1");
+                &["Update available"]
+            }
+            "login" => {
+                config = config.replace("model_provider = \"fixture\"", "model_provider = \"openai\"");
+                fs::remove_file(profile.join("auth.json"))?;
+                command.env_remove("OPENAI_API_KEY")
+                    .env("OPENAI_BASE_URL", format!("http://{}/v1", model.address));
+                &["Welcome to Codex"]
+            }
+            _ => return Err(io::Error::other(format!("unknown cold-window fixture {modal}")).into()),
+        };
+        fs::write(path, config)?;
     }
     Ok(crate::real::HostConversation {
         command,
@@ -370,10 +413,6 @@ pub(crate) async fn prepare_host_with_profile(
         model,
         control,
         finish_turn: codex::turn_finished,
-        ready: &[
-            "Codex conversation ready",
-            "OpenAI Codex",
-            "Ask Codex to do anything",
-        ],
+        ready,
     })
 }

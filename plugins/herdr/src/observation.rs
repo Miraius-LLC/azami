@@ -1884,245 +1884,20 @@ impl Pane {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Debug, Eq, PartialEq, thiserror::Error)]
-pub(crate) enum SeatingNoticeWait {
-    #[error("window_or_conversation_changed")]
-    WindowOrConversationChanged,
-    #[error("screen_unavailable")]
-    ScreenUnavailable,
-    #[error("draft_visible")]
-    DraftVisible,
-    #[error("unrecognized_codex_screen")]
-    UnrecognizedScreen,
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn check_seating_screen(
-    socket: &Path,
-    target: &TargetId,
-) -> Result<(), SeatingNoticeWait> {
-    let unavailable = |_| SeatingNoticeWait::ScreenUnavailable;
-    let mut wire = Wire::request(
-        socket,
-        "seating-screen",
-        "pane.read",
-        json!({"pane_id": target.0, "source": "visible", "format": "ansi"}),
-        None,
-    )
-    .await
-    .map_err(unavailable)?;
-    let reply = wire
-        .response("seating-screen", "pane_read")
-        .await
-        .map_err(|_| SeatingNoticeWait::ScreenUnavailable)?;
-    let read = &reply["read"];
-    if read["pane_id"].as_str() != Some(target.0.as_str())
-        || read["source"].as_str() != Some("visible")
-        || read["format"].as_str() != Some("ansi")
-        || read["truncated"].as_bool() != Some(false)
-    {
-        return Err(SeatingNoticeWait::ScreenUnavailable);
-    }
-    check_fresh_codex_screen(
-        read["text"]
-            .as_str()
-            .ok_or(SeatingNoticeWait::ScreenUnavailable)?,
-    )
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
-    use SeatingNoticeWait::{DraftVisible, UnrecognizedScreen};
-
-    let rows: Vec<_> = screen
-        .lines()
-        .map(|row| sgr_text(row).map(|text| (row, text)))
-        .collect::<Option<_>>()
-        .ok_or(UnrecognizedScreen)?;
-    let mut rows = rows.iter().filter(|(_, text)| !text.trim().is_empty());
-    let (_, header) = rows.next().ok_or(UnrecognizedScreen)?;
-    let version = header
-        .trim()
-        .strip_prefix(">_ OpenAI Codex (v")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .ok_or(UnrecognizedScreen)?;
-    let parts: Vec<_> = version.split('.').collect();
-    if parts.len() != 3
-        || !parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return Err(UnrecognizedScreen);
-    }
-    let (_, directory) = rows.next().ok_or(UnrecognizedScreen)?;
-    let directory = directory.trim();
-    if !directory.starts_with(['/', '~']) {
-        return Err(UnrecognizedScreen);
-    }
-
-    // The startup space contains either artwork or the welcome menu.
-    // Require their observed shapes so transcript output is refused.
-    let border = |text: &str| text.chars().count() >= 3 && text.chars().all(|ch| ch == '─');
-    let mut welcome_menu = false;
-    let open = loop {
-        let (_, text) = rows.next().ok_or(UnrecognizedScreen)?;
-        if border(text) {
-            break text;
-        }
-        let text = text.trim();
-        if text == "To get started, describe a task or try one of these commands:" {
-            welcome_menu = true;
-        } else if welcome_menu {
-            let (command, description) = text.split_once(" - ").ok_or(UnrecognizedScreen)?;
-            if !command.strip_prefix('/').is_some_and(|name| {
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
-            }) || description.is_empty()
-            {
-                return Err(UnrecognizedScreen);
-            }
-        } else if !text
-            .chars()
-            .all(|ch| ch == ' ' || ('⠀'..='⣿').contains(&ch))
-        {
-            return Err(UnrecognizedScreen);
-        }
+pub(crate) async fn first_input_is_ready(socket: &Path, target: &TargetId) -> bool {
+    let method = "agent.explain";
+    let Ok(mut wire) =
+        Wire::request(socket, method, method, json!({"target": target.0}), None).await
+    else {
+        return false;
     };
-    let (ansi, input) = rows.next().ok_or(UnrecognizedScreen)?;
-    let prompt = input.strip_prefix('›').ok_or(UnrecognizedScreen)?;
-    let (_, close) = rows.next().ok_or(UnrecognizedScreen)?;
-    if close != open {
-        return Err(DraftVisible);
-    }
-
-    // Herdr's ANSI renderer resets each style run. The placeholder alone is
-    // dim; typing the same words yields an ordinary text run.
-    if ansi
-        .strip_suffix("\x1b[0m")
-        .and_then(|row| row.rsplit_once("\x1b[2m"))
-        .is_some_and(|(prefix, placeholder)| {
-            placeholder == "Ask Codex to do anything"
-                && sgr_text(prefix).is_some_and(|text| text == "› ")
-        })
-    {
-        // The shortcut hint can be visible before the model status row.
-        let mut shortcuts = rows.next();
-        if let Some((ansi_status, status)) = shortcuts
-            && shortcut_hint_suffix(status).is_none()
-        {
-            let (model, cwd) = status.trim().split_once(" · ").ok_or(UnrecognizedScreen)?;
-            let (ansi_model, ansi_cwd) = ansi_status.split_once(" · ").ok_or(UnrecognizedScreen)?;
-            if !ansi_model.contains("\x1b[38;")
-                || !ansi_cwd.contains("\x1b[38;")
-                || model.is_empty()
-                || !model
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
-            {
-                return Err(UnrecognizedScreen);
-            }
-            if !status_directory_matches(directory, cwd) {
-                // A narrow pane can wrap the path into a second row in the same style.
-                let mismatch = UnrecognizedScreen;
-                let (continuation, _) = rows.next().ok_or(mismatch)?;
-                let continuation = status_directory_continuation(ansi_cwd, continuation)
-                    .ok_or(UnrecognizedScreen)?;
-                if !status_directory_matches(directory, &format!("{cwd}{continuation}")) {
-                    return Err(UnrecognizedScreen);
-                }
-            }
-            shortcuts = rows.next();
-        }
-        if let Some((_, shortcuts)) = shortcuts {
-            let invalid = UnrecognizedScreen;
-            let rest = shortcut_hint_suffix(shortcuts).ok_or(invalid)?;
-            if !rest.is_empty() {
-                let (count, label) = rest
-                    .strip_prefix("⚠ ")
-                    .and_then(|warning| warning.split_once(' '))
-                    .ok_or(UnrecognizedScreen)?;
-                if count.parse::<u32>().is_err()
-                    || !matches!(label, "warning · f2 to view" | "warnings · f2 to view")
-                {
-                    return Err(UnrecognizedScreen);
-                }
-            }
-        }
-        if rows.next().is_some() {
-            return Err(UnrecognizedScreen);
-        }
-        return Ok(());
-    }
-    if prompt.trim().is_empty() {
-        Err(UnrecognizedScreen)
-    } else {
-        Err(DraftVisible)
-    }
+    wire.response(method, "agent_explain")
+        .await
+        .is_ok_and(|reply| reply["explain"]["visible_idle"] == true)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn shortcut_hint_suffix(text: &str) -> Option<&str> {
-    let text = text.trim();
-    text.strip_prefix("← for agents · ")
-        .unwrap_or(text)
-        .strip_prefix("? for shortcuts")
-        .map(str::trim)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn status_directory_matches(header: &str, status: &str) -> bool {
-    if header == status {
-        return true;
-    }
-    // Codex elides whole components in the short header, with the full path
-    // still present below the input frame.
-    header.split_once("/…/").is_some_and(|(prefix, suffix)| {
-        status
-            .strip_prefix(prefix)
-            .and_then(|path| path.strip_prefix('/'))
-            .and_then(|path| path.strip_suffix(suffix))
-            .and_then(|path| path.strip_suffix('/'))
-            .is_some_and(|omitted| omitted.split('/').all(|component| !component.is_empty()))
-    })
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn status_directory_continuation<'a>(styled_path: &str, row: &'a str) -> Option<&'a str> {
-    let start = "\x1b[0m\x1b[38;";
-    let (color, _) = styled_path
-        .trim_start()
-        .strip_prefix(start)?
-        .split_once('m')?;
-    let continuation = row
-        .trim_start()
-        .strip_prefix(start)?
-        .strip_prefix(color)?
-        .strip_prefix('m')?
-        .strip_suffix("\x1b[0m")?;
-    (!continuation.is_empty() && !continuation.contains('\x1b')).then_some(continuation)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn sgr_text(row: &str) -> Option<String> {
-    let mut runs = row.split("\x1b[");
-    let mut text = runs.next()?.to_owned();
-    for run in runs {
-        let (style, visible) = run.split_once('m')?;
-        if !style
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b';')
-        {
-            return None;
-        }
-        text.push_str(visible);
-    }
-    (!text.chars().any(char::is_control)).then_some(text)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn seating_prompt_before(
+pub(crate) async fn prompt_before(
     socket: &Path,
     deadline: Instant,
     params: Value,
@@ -2328,176 +2103,19 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn seating_screen_requires_a_known_header_and_checks_the_entire_footer() {
-        let empty = concat!(
-            ">_ OpenAI Codex (v0.179.0)\n     ~/project\n────\n",
-            "› \x1b[2mAsk Codex to do anything\x1b[0m\n────\n",
-            "  \x1b[38;2;246;226;183mGPT-6-Sol default\x1b[0m · \x1b[38;2;171;223;167m~/project\x1b[0m\n",
-            "  ← for agents · ? for shortcuts     ⚠ 1 warning · f2 to view\n",
-        );
-        assert_eq!(check_fresh_codex_screen(empty), Ok(()));
-        for unknown in [
-            format!("{empty}────\n› A draft in a second box\n────"),
-            empty.replace("(v0.179.0)", "(version unavailable)"),
-            empty.replace("(v0.179.0)", "(vunknown)"),
-            empty.replace("\x1b[2m", ""),
-            empty.replace("\x1b[38;2;246;226;183m", ""),
-        ] {
-            assert!(check_fresh_codex_screen(&unknown).is_err(), "{unknown:?}");
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn seating_screen_accepts_the_stock_codex_shortcut_footer() {
-        // Codex 0.179.0 in Herdr 0.9.5, from pane.read (visible, ansi).
-        // The working directory is the only redaction.
-        let empty: String = serde_json::from_str(include_str!(
-            "../tests/fixtures/codex-fresh-shortcut-footer.json"
-        ))
-        .unwrap();
-        assert_eq!(check_fresh_codex_screen(&empty), Ok(()));
-
-        let draft = empty.replace(
-            "\x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m",
-            "Draft text only",
-        );
-        assert_ne!(draft, empty);
-        assert_eq!(
-            check_fresh_codex_screen(&draft),
-            Err(SeatingNoticeWait::DraftVisible)
-        );
-        let transcript = format!("{empty}\nUnexpected transcript");
-        assert_eq!(
-            check_fresh_codex_screen(&transcript),
-            Err(SeatingNoticeWait::UnrecognizedScreen)
-        );
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn seating_screen_accepts_the_wrapped_codex_status_directory() {
-        // Stock Codex 0.179.0 in a 42-column pane, with the directory redacted.
-        let narrow: String = serde_json::from_str(include_str!(
-            "../tests/fixtures/codex-fresh-wrapped-status.json"
-        ))
-        .unwrap();
-        assert_eq!(check_fresh_codex_screen(&narrow), Ok(()));
-        for mismatch in [
-            narrow.replace("screen.sample/project", "screen.sample/other"),
-            narrow.replace(
-                "\x1b[38;2;171;223;167mscreen.sample",
-                "\x1b[38;2;255;255;255mscreen.sample",
-            ),
-        ] {
-            assert_ne!(mismatch, narrow);
-            assert_eq!(
-                check_fresh_codex_screen(&mismatch),
-                Err(SeatingNoticeWait::UnrecognizedScreen)
-            );
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn seating_notice_writes_once_only_to_fresh_foreground_codex() {
+    async fn first_input_requires_the_original_cold_foreground_and_visible_idle() {
         use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
         use std::num::NonZeroU64;
 
-        let fresh = ">_ OpenAI Codex (v0.179.0)\n     ~/project\n\n  ⣀⣤⣤⣤⣀\n";
-        let prompt = "\x1b[0m\x1b[1m›\x1b[0m ";
-        let empty =
-            format!("{fresh}────\n{prompt}\x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n────");
-        let draft = |text| format!("{fresh}────\n{prompt}{text}\n────");
-        let menu = empty.replace(
-            "  ⣀⣤⣤⣤⣀",
-            "  To get started, describe a task or try one of these commands:\n\n  /init - create instructions",
-        );
-        let one = draft("A draft");
-        let multi = draft("first line\n  second line");
-        let japanese = draft("日本語の書きかけ");
-        let looks_empty = draft("Ask Codex to do anything");
-        let established = empty.replacen("  ⣀⣤⣤⣤⣀", "• Earlier reply", 1);
-        for (foreground, terminal, has_session, screen, window_after_read, reply, should_submit) in [
-            (
-                "codex",
-                "original",
-                false,
-                Some(empty.as_str()),
-                Some(("original", false)),
-                true,
-                true,
-            ),
-            (
-                "codex",
-                "original",
-                false,
-                Some(menu.as_str()),
-                Some(("original", false)),
-                true,
-                true,
-            ),
-            (
-                "codex",
-                "original",
-                false,
-                Some(empty.as_str()),
-                Some(("original", false)),
-                false,
-                true,
-            ),
-            (
-                "codex",
-                "original",
-                false,
-                Some(empty.as_str()),
-                Some(("replacement", false)),
-                true,
-                false,
-            ),
-            (
-                "codex",
-                "original",
-                false,
-                Some(empty.as_str()),
-                Some(("original", true)),
-                true,
-                false,
-            ),
-            ("zsh", "original", false, None, None, true, false),
-            ("codex", "replacement", false, None, None, true, false),
-            ("codex", "original", true, None, None, true, false),
-            ("codex", "original", false, None, None, true, false),
-            ("codex", "original", false, Some(&one), None, true, false),
-            ("codex", "original", false, Some(&multi), None, true, false),
-            (
-                "codex",
-                "original",
-                false,
-                Some(&japanese),
-                None,
-                true,
-                false,
-            ),
-            (
-                "codex",
-                "original",
-                false,
-                Some(&looks_empty),
-                None,
-                true,
-                false,
-            ),
-            (
-                "codex",
-                "original",
-                false,
-                Some(&established),
-                None,
-                true,
-                false,
-            ),
+        for (foreground, terminal, has_session, visible_idle, reply, should_submit) in [
+            ("codex", "original", false, Some(true), true, true),
+            ("codex", "original", false, Some(true), false, true),
+            ("codex", "original", false, Some(false), true, false),
+            ("codex", "original", false, None, true, false),
+            ("zsh", "original", false, None, true, false),
+            ("codex", "replacement", false, None, true, false),
+            ("codex", "original", true, None, true, false),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = directory.path().join("notice.sock");
@@ -2507,7 +2125,7 @@ mod tests {
                 .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
                 .unwrap();
             let target = TargetId("pane".into());
-            let notice = "azami: You joined team test.";
+            let body = "First Task.\n\n[azami-delivery:v3 1234abcd]";
             let snapshot_response = async |terminal, has_session: bool| {
                 let mut wire = accept(&listener).await;
                 let request = wire.frame().await.unwrap();
@@ -2549,32 +2167,24 @@ mod tests {
                 if foreground == "codex" && terminal == "original" && !has_session {
                     let mut wire = accept(&listener).await;
                     let request = wire.frame().await.unwrap();
-                    assert_eq!(request["method"], "pane.read");
-                    assert_eq!(
-                        request["params"],
-                        json!({"pane_id": "pane", "source": "visible", "format": "ansi"})
-                    );
-                    if let Some(screen) = screen {
+                    assert_eq!(request["method"], "agent.explain");
+                    assert_eq!(request["params"], json!({"target": "pane"}));
+                    if let Some(visible_idle) = visible_idle {
                         send(
-                            &mut wire,
-                            json!({
-                                "id": request["id"], "result": {"type": "pane_read", "read": {
-                                    "pane_id": "pane", "source": "visible", "format": "ansi",
-                                    "truncated": false, "text": screen
-                                }}
-                            }),
-                        )
-                        .await;
+                                &mut wire,
+                                json!({
+                                    "id": request["id"],
+                                    "result": {"type": "agent_explain", "explain": {"visible_idle": visible_idle}}
+                                }),
+                            )
+                            .await;
                     }
-                }
-                if let Some((terminal, has_session)) = window_after_read {
-                    snapshot_response(terminal, has_session).await;
                 }
                 if should_submit {
                     let mut wire = accept(&listener).await;
                     let request = wire.frame().await.unwrap();
                     assert_eq!(request["method"], "agent.prompt");
-                    assert_eq!(request["params"], json!({"target": "pane", "text": notice}));
+                    assert_eq!(request["params"], json!({"target": "pane", "text": body}));
                     if reply {
                         send(
                             &mut wire,
@@ -2588,10 +2198,10 @@ mod tests {
             };
             let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    host.submit_seating_notice(
+                    host.submit_first_input(
                         &target,
                         &window,
-                        notice,
+                        body,
                         std::time::Instant::now() + Duration::from_secs(2),
                     ),
                     serve,
@@ -3503,7 +3113,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
-    async fn stale_seating_notices_coalesce_into_one_immediate_observation() {
+    async fn stale_first_input_coalesces_into_one_immediate_observation() {
         use azami_plugin::{SubmissionOutcome, WorkerHost};
 
         async fn reply_empty_foreground(wire: &mut Wire, request: Value) {
@@ -3576,10 +3186,10 @@ mod tests {
             let worker = async {
                 for _ in 0..3 {
                     assert_eq!(
-                        host.submit_seating_notice(
+                        host.submit_first_input(
                             &pane.target,
                             pane.window_id.as_deref().unwrap(),
-                            "You joined the Team.",
+                            "First Task.",
                             std::time::Instant::now() + Duration::from_secs(1),
                         )
                         .await,

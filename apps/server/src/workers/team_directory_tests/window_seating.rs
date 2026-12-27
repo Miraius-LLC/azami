@@ -1,8 +1,8 @@
 use super::*;
+use azami_application::RunCommand;
 use azami_formation::{DeliveryId, RunTransition};
 use azami_protocol::{
     FORMATION_PREPARATION_HEADER, WORKER_DIRECT_DELIVERY_CAPABILITY,
-    WORKER_SEATING_NOTICE_CAPABILITY,
     azami::v1::{
         ApplySeatingPlanRequest, CreateAssignmentRequest, DeliveryAction,
         DeliveryDeferralReason as WireDeferralReason, ExecuteFormationEntryRequest,
@@ -24,6 +24,33 @@ async fn sqlite_window_seating_waits_and_attaches_once() {
     sqlite_fixture
         .close()
         .expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+async fn sqlite_first_input_disconnect_keeps_task_receipt_only() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(fixture.url(), Arrival::FirstInputDisconnected).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(database.url(), Arrival::FirstInputDisconnected).await;
+}
+
+#[tokio::test]
+async fn sqlite_first_input_reformed_team_gets_new_work() {
+    for confirmed in [true, false] {
+        let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(fixture.url(), Arrival::FirstInputReformed { confirmed }).await;
+        fixture.close().unwrap();
+    }
 }
 
 #[tokio::test]
@@ -2999,6 +3026,8 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Immediate,
+    FirstInputDisconnected,
+    FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
     ReplacedBeforeCommit,
     SeatAfterObservation,
@@ -3009,44 +3038,36 @@ enum Arrival {
 
 async fn exercise(url: &str, arrival: Arrival) {
     use crate::observations::PaneView;
+    use futures_util::{FutureExt as _, StreamExt as _};
     const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'late'\n";
     Fixture::with_database(url)
         .await
         .run(async |fixture| {
             let connections = &fixture.transport.connections;
-            let with_seating_notices = arrival == Arrival::Immediate;
-            connections.connect(
-                "node",
-                "fresh",
-                WorkerResources::default(),
-                [
+            let connect = |generation| {
+                let mut capabilities = vec![
                     WORKER_OBSERVATIONS_CAPABILITY,
                     WORKER_DIRECT_DELIVERY_CAPABILITY,
                     WORKER_DELIVERY_OFFERS_CAPABILITY,
                     WORKER_DELIVERY_INPUT_CAPABILITY,
                     azami_protocol::WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                     azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY,
-                ]
-                .into_iter()
-                .chain(with_seating_notices.then_some(WORKER_SEATING_NOTICE_CAPABILITY))
-                .map(str::to_owned)
-                .collect(),
-            );
-            let mut subscription = connections.subscribe("node", "fresh").unwrap();
-            let expect_notice = |offer: Delivery, pane: &str, role: &str| {
-                assert_eq!(offer.action.as_known(), Some(DeliveryAction::SeatingNotice));
-                assert_eq!(offer.pane_id, pane);
-                assert_eq!(
-                    offer.window_id.as_deref(),
-                    Some(format!("w-{pane}").as_str())
+                ];
+                if matches!(
+                    arrival,
+                    Arrival::FirstInputDisconnected | Arrival::FirstInputReformed { .. }
+                ) {
+                    capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
+                }
+                connections.connect(
+                    "node",
+                    generation,
+                    WorkerResources::default(),
+                    capabilities.into_iter().map(str::to_owned).collect(),
                 );
-                assert!(offer.message.as_option().is_none());
-                assert!(offer.expected_session_id.is_empty());
-                let notice = offer.seating_notice.into_option().unwrap();
-                assert_eq!(notice.team_name, "window-first");
-                assert_eq!(notice.role_name, role);
-                assert_eq!(notice.coordinator_name, "lead");
             };
+            connect("fresh");
+            let mut subscription = connections.subscribe("node", "fresh").unwrap();
             let pane = |pane: &str, window: &str, session: Option<&str>| ObservedPane {
                 pane_id: pane.into(),
                 window_id: Some(window.into()),
@@ -3307,6 +3328,78 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .unwrap()
                     .awaiting_session()
             );
+            if let Arrival::FirstInputReformed { confirmed } = arrival {
+                let old = waiting_message(fixture, &run, &original_reader).await;
+                let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                    .await
+                    .expect("the old first Message")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
+                assert_eq!(offer.delivery_id, format!("delivery:{old}"));
+                if confirmed {
+                    let mut panes = fresh();
+                    panes[1] = pane("reader", "w-reader", Some("old-conversation"));
+                    observe(2, snapshot(panes)).await;
+                    use sha2::{Digest as _, Sha256};
+                    let reference = Sha256::digest(offer.short_reference.as_bytes()).into();
+                    assert_eq!(
+                        store
+                            .record_direct_start(
+                                &reference,
+                                "node",
+                                "old-conversation",
+                                (&fixture.origin, &digest("directory-worker")),
+                                |_| Some("old-conversation".to_owned()),
+                            )
+                            .await
+                            .unwrap(),
+                        Some((offer.delivery_id.clone(), true))
+                    );
+                }
+                lifecycle
+                    .end(
+                        &RunCommand {
+                            run: &run,
+                            command_id: "close-first-team",
+                            occurred_at: now_ms().unwrap(),
+                        },
+                        &RunPrincipal::Operator {
+                            operator_id: "operator".into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                observe(if confirmed { 3 } else { 2 }, snapshot(fresh())).await;
+                create("reformed-window-team", "reformed-window")
+                    .await
+                    .error_for_status()
+                    .unwrap();
+                let reformed = RunId(azami_protocol::start_run_id("reformed-window-team"));
+                let body = "First work for the new Team";
+                let new = write_window_message(
+                    fixture,
+                    &reformed,
+                    &original_reader,
+                    ("lead", "lead-session"),
+                    body,
+                )
+                .await;
+                let next = tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        let next = subscription.next().await.unwrap().unwrap();
+                        if next.action.as_known() == Some(DeliveryAction::FirstInput) {
+                            return next;
+                        }
+                    }
+                })
+                .await
+                .expect("the new Team's first input");
+                assert_eq!(next.delivery_id, format!("delivery:{}", new.message_id));
+                assert_eq!(next.message.body, body);
+                assert_ne!(next.delivery_id, offer.delivery_id);
+                return;
+            }
 
             let apply = async |command: &str, change: SeatingChange, action| {
                 let selection = match &change {
@@ -3365,7 +3458,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     *placed = member.clone();
                 }
                 let changes = [change];
-                let outcome = lifecycle
+                lifecycle
                     .apply_seating_plan(
                         &SeatingCommand {
                             run: &run,
@@ -3383,44 +3476,8 @@ async fn exercise(url: &str, arrival: Arrival) {
                     )
                     .await
                     .unwrap();
-                if with_seating_notices {
-                    connections.send_seating_notice(
-                        "node",
-                        outcome.sequences[1],
-                        Delivery {
-                            action: DeliveryAction::SeatingNotice.into(),
-                            delivery_id: azami_storage::seating_event_id(command, 1),
-                            run_id: run.0.clone(),
-                            member_id: member.0,
-                            pane_id: "reviewer".into(),
-                            window_id: Some("w-reviewer".into()),
-                            seating_notice: azami_protocol::azami::v1::SeatingNotice {
-                                team_name: "window-first".into(),
-                                role_name: "reviewer".into(),
-                                coordinator_name: "lead".into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        },
-                    );
-                }
             };
             seed_reviewer("seat-reviewer-window", MemberId("reviewer-member".into())).await;
-            if with_seating_notices {
-                expect_notice(
-                    tokio::time::timeout(
-                        Duration::from_secs(1),
-                        futures_util::StreamExt::next(&mut subscription),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap(),
-                    "reviewer",
-                    "reviewer",
-                );
-            }
             assert!(
                 read()
                     .await
@@ -3434,48 +3491,6 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .status()
                     .is_client_error()
             );
-            if with_seating_notices {
-                let outgoing = MemberId("reviewer-member".into());
-                let successor = MemberId("replacement-member".into());
-                let role = RoleId("reviewer".into());
-                apply(
-                    "vacate-reviewer-window",
-                    SeatingChange::Vacate {
-                        role: role.clone(),
-                        member: outgoing.clone(),
-                    },
-                    SeatVacate {
-                        role_id: role.0,
-                        member_id: outgoing.0,
-                        ..Default::default()
-                    }
-                    .into(),
-                )
-                .await
-                .error_for_status()
-                .unwrap();
-                seed_reviewer("replace-reviewer-window", successor).await;
-                let mut next_notice = async || {
-                    tokio::time::timeout(
-                        Duration::from_secs(1),
-                        futures_util::StreamExt::next(&mut subscription),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap()
-                };
-                let withdrawal = next_notice().await;
-                assert_eq!(
-                    withdrawal.action.as_known(),
-                    Some(DeliveryAction::WithdrawDirect)
-                );
-                assert_eq!(withdrawal.delivery_id, "seating:seat-reviewer-window:1");
-                let replacement = next_notice().await;
-                assert_eq!(replacement.delivery_id, "seating:replace-reviewer-window:1");
-                assert_eq!(replacement.member_id, "replacement-member");
-                expect_notice(replacement, "reviewer", "reviewer");
-            }
 
             observe(
                 2,
@@ -3562,6 +3577,97 @@ async fn exercise(url: &str, arrival: Arrival) {
                 task.delivery_deferral_reason.as_known(),
                 Some(WireDeferralReason::AwaitingFirstTurn)
             );
+            if arrival == Arrival::FirstInputDisconnected {
+                let offered = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                    .await
+                    .expect("first Task")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(offered.action.as_known(), Some(DeliveryAction::FirstInput));
+                assert_eq!(offered.delivery_id, "delivery:waiting-task");
+                assert_eq!(offered.message.body, request.summary);
+                let message = waiting_message(fixture, &run, &original_reader).await;
+                assert!(
+                    subscription.next().now_or_never().is_none(),
+                    "the first reservation is shared"
+                );
+                let mut panes = fresh();
+                panes[1] = pane("reader", "w-reader", Some("first-conversation"));
+                observe(6, snapshot(panes.clone())).await;
+                let next = tokio::time::timeout(Duration::from_secs(2), async {
+                    loop {
+                        let next = subscription.next().await.unwrap().unwrap();
+                        assert_ne!(next.delivery_id, offered.delivery_id);
+                        if next.delivery_id == format!("delivery:{message}") {
+                            return next;
+                        }
+                    }
+                })
+                .await
+                .expect("the next Message is offered on the established conversation");
+                assert_eq!(next.action.as_known(), Some(DeliveryAction::DirectHandOff));
+                assert_eq!(next.expected_session_id, "first-conversation");
+                connect("replacement");
+                let mut replacement = connections.subscribe("node", "replacement").unwrap();
+                fixture
+                    .rpc("WorkerService/ReportObservations", "directory-worker")
+                    .body(
+                        encode_proto(&ReportObservationsRequest {
+                            connection_generation: "replacement".into(),
+                            sequence: 1,
+                            report: Some(snapshot(panes)),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                while let Some(Some(Ok(next))) = replacement.next().now_or_never() {
+                    assert_ne!(next.delivery_id, offered.delivery_id);
+                }
+                use azami_protocol::azami::v1::{
+                    DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+                    RecordDeliveryReceiptRequest,
+                };
+                use sha2::{Digest as _, Sha256};
+                let receipt = RecordDeliveryReceiptRequest {
+                    command_id: "first-hook-receipt".into(),
+                    connection_generation: Some("replacement".into()),
+                    receipt: DeliveryReceipt {
+                        delivery_id: offered.short_reference.clone(),
+                        stage: ReceiptStage::TurnStarted.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: DeliveryHookEvidence {
+                        session_id: "first-conversation".into(),
+                        token_digest: Sha256::digest(offered.short_reference.as_bytes()).to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                };
+                fixture
+                    .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+                    .body(encode_proto(&receipt).unwrap())
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                assert_eq!(
+                    read()
+                        .await
+                        .delivery_receipts(&DeliveryId(offered.delivery_id))
+                        .len(),
+                    1
+                );
+                return;
+            }
             let message = waiting_message(fixture, &run, &original_reader).await;
             let delivery = DeliveryId("delivery:waiting-task".into());
             assert!(read().await.delivery_receipts(&delivery).is_empty());
