@@ -670,13 +670,18 @@ fn ledger_connection_reports_preserve_classification_in_both_languages() {
 
 #[test]
 fn invalid_seating_selectors_explain_how_to_select_a_remote_window_in_japanese() {
-    for subcommand in ["start", "member-add"] {
+    for subcommand in ["member-add", "member-rebind"] {
         let failure = Failure::InvalidSeatingSelection { subcommand };
-        let report = failure.terminal_report(Language::Japanese);
+        let japanese = failure.terminal_report(Language::Japanese);
+        let english = failure.report();
+        assert!(japanese.message.contains("その機械で名前を変えてください"));
+        assert!(english.message.contains("rename the window on that Node"));
+        assert_eq!(english.exit_code, 2);
         assert!(
-            report
-                .message
-                .contains("別の機械の窓は名前で指定してください。")
+            english
+                .next_commands
+                .iter()
+                .all(|command| !command.contains("--command-id"))
         );
     }
 }

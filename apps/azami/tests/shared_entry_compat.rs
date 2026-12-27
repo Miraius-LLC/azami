@@ -1537,13 +1537,14 @@ fn start_fake_herdr_with_process_gate(
                         let mut panes = vec![
                             serde_json::json!({"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"workspace_id":"team-workspace","agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))}),
                             serde_json::json!({"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":review_workspace,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
-                            serde_json::json!({"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"workspace_id":"other-workspace","label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":successor_session}}),
+                            serde_json::json!({"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"workspace_id":"other-workspace","label":if review_session == REVIEW_SESSION || rebind_fixture {"successor"} else {"duplicate"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":successor_session}}),
                         ];
                         if rebind_fixture {
                             panes.push(serde_json::json!({
                                 "pane_id":"zz-team-workspace",
                                 "terminal_id":"terminal-team-workspace",
                                 "workspace_id":"team-workspace",
+                                "label":"duplicate",
                                 "agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"same-workspace-session"}
                             }));
                             panes.push(serde_json::json!({
@@ -9976,6 +9977,10 @@ async fn check_member_rebind(database: Option<&str>) {
         .await;
     assert!(!status.success(), "{live}");
     assert_eq!(live["code"], "target_session_ineligible");
+    let named = ["member", "move", "review", "successor", "--team", TEAM];
+    let (status, live) = fixture.invoke_from(binary, PANE, &named, None, false).await;
+    assert_eq!(status.code(), Some(5), "{live}");
+    assert_eq!(live["code"], "target_session_ineligible");
     assert_eq!(history(&storage).await, before);
     resume.send(()).unwrap();
     let (_, missing) = fixture
@@ -10152,17 +10157,30 @@ async fn check_member_rebind(database: Option<&str>) {
     );
     seed_rebind_admission(&storage, "fixture-non-submission", true).await;
     seed_rebind_admission(&storage, "fixture-unresolved", false).await;
-    let apply = ["member", "move", "review", SUCCESSOR_PANE, "--team", TEAM];
+    let apply = ["member", "move", "review", "successor", "--team", TEAM];
     stop(&mut worker).await;
     let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
     let before = history(&storage).await;
-    let mut noncanonical = apply;
-    noncanonical[3] = "absent-pane";
-    let refused = fixture
-        .invoke_from(binary, PANE, &noncanonical, None, false)
-        .await;
-    assert!(!refused.0.success());
-    assert_eq!(refused.1["code"], "target_session_ineligible");
+    for selector in ["absent-pane", "duplicate"] {
+        let mut command = apply;
+        command[3] = selector;
+        let (status, refused) = fixture
+            .invoke_from(binary, PANE, &command, None, false)
+            .await;
+        assert_eq!(status.code(), Some(2), "{refused}");
+        assert_eq!(refused["code"], "invalid_arguments");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("azami pane list")
+        );
+        assert!(
+            !refused["next_commands"]
+                .to_string()
+                .contains("--command-id")
+        );
+    }
     assert_eq!(history(&storage).await, before);
 
     let trace = fixture.trace.as_ref().unwrap();
@@ -10215,6 +10233,57 @@ async fn check_member_rebind(database: Option<&str>) {
         "{guidance}"
     );
     assert!(!guidance.contains("--reconcile"), "{guidance}");
+    let lookup = [
+        "member",
+        "move",
+        "reviewer",
+        "--team",
+        TEAM,
+        "--command-id",
+        command_id,
+    ];
+    let by_command = successful_member(&fixture, binary, PANE, &lookup, None).await;
+    assert_eq!(
+        by_command["result"]["restored"]["target_id"],
+        SUCCESSOR_PANE
+    );
+    let by_command_without_team = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "move", "reviewer", "--command-id", command_id],
+        None,
+    )
+    .await;
+    assert_eq!(
+        by_command_without_team["result"]["restored"],
+        by_command["result"]["restored"]
+    );
+    let (wrong_member, _) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "member",
+                "move",
+                "leader",
+                "--team",
+                TEAM,
+                "--command-id",
+                command_id,
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert!(!wrong_member.success());
+    assert!(!guidance.contains("successor"), "{guidance}");
+    let mut wrong = inspect_for(command_id);
+    wrong[3] = REVIEW_PANE;
+    let (status, refused) = fixture.invoke_from(binary, PANE, &wrong, None, false).await;
+    assert_eq!(status.code(), Some(5), "{refused}");
+    assert_eq!(refused["code"], "ledger_command_conflict");
+    assert_eq!(history(&storage).await, settled);
     let inspect = inspect_for(command_id);
     let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;
     assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");

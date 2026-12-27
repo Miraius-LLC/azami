@@ -389,6 +389,7 @@ impl RunRejection {
         (ErrorCode::NotFound, "run_not_found", 5),
         (ErrorCode::PermissionDenied, "run_actor_required", 6),
         (ErrorCode::InvalidArgument, "invalid_arguments", 2),
+        (ErrorCode::InvalidArgument, "invalid_window_selection", 2),
         (ErrorCode::InvalidArgument, "team_target_id_required", 2),
         (ErrorCode::InvalidArgument, "reserved_member_id", 2),
         (ErrorCode::InvalidArgument, "ledger_contains_secret", 2),

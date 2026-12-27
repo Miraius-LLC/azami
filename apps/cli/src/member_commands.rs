@@ -51,13 +51,9 @@ pub struct Move {
     fresh: bool,
 }
 
-pub struct MoveHere {
-    pub team: String,
-    pub member: String,
-    pub command_id: String,
-    pub reconcile: bool,
-}
+pub type MoveHere = MoveSeat;
 
+#[derive(Clone)]
 pub struct MoveSeat {
     pub team: String,
     pub member: String,
@@ -186,6 +182,7 @@ impl Move {
         Ok(MoveHere {
             team,
             member,
+            pane: String::new(),
             reconcile: self.context.command_id.is_some(),
             command_id,
         })

@@ -759,7 +759,17 @@ async fn run_with_context(
         Command::Member(azami_cli::member_current::MemberCommand::Move(args))
             if args.moves_here() =>
         {
-            return move_to_calling_window(args.into_here()?, &mut binding, json, language).await;
+            let args = args.into_here()?;
+            let lookup = args.reconcile.then(|| args.clone());
+            let result = move_to_calling_window(args, &mut binding, json, language).await;
+            return match (result, lookup) {
+                (Err(error), Some(lookup)) => {
+                    formation_entry::move_member(lookup, &mut binding, json, language)
+                        .await
+                        .or(Err(error))
+                }
+                (result, _) => result,
+            };
         }
         #[cfg(any(unix, windows))]
         Command::Member(azami_cli::member_current::MemberCommand::Move(args)) => {
@@ -1150,6 +1160,7 @@ async fn windows_move_here_with_team_name_explains_both_recovery_routes() {
         azami_cli::MoveHere {
             team: "fixture".into(),
             member: "lead".into(),
+            pane: String::new(),
             command_id: "recovery-fixture".into(),
             reconcile: false,
         },

@@ -1611,27 +1611,48 @@ impl WorkerConnections {
         self.picker_panes_for(None)
     }
 
-    pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
+    pub(super) fn current_move_target(
+        &self,
+        node: &str,
+        pane: &str,
+    ) -> Result<(SeatBinding, String), ConnectError> {
+        let ineligible =
+            || ConnectError::failed_precondition(LedgerError::TargetSessionIneligible.code());
         self.with_active_projection(node, |_, projection| {
-            let PaneView::Current(current) = projection.pane(pane) else {
-                return None;
+            let current = match projection.pane(pane) {
+                PaneView::Current(current) => current,
+                PaneView::Unavailable if !pane.is_empty() => {
+                    let names = projection
+                        .panes()
+                        .map(|row| (row, row.observation.label.as_deref(), false));
+                    azami_formation::unique_window(pane, names)
+                        .ok_or_else(|| ConnectError::invalid_argument("invalid_window_selection"))?
+                }
+                _ => return Err(ineligible()),
             };
             let observation = &current.observation;
             let session = if let Some(owned) = observation.owned_codex() {
                 owned.session()
             } else {
-                observation.session.as_ref()?.session_id.clone()
+                observation
+                    .session
+                    .as_ref()
+                    .ok_or_else(ineligible)?
+                    .session_id
+                    .clone()
             };
             let binding = SeatBinding {
                 node_id: node.into(),
-                pane_id: pane.into(),
+                pane_id: observation.pane_id.clone(),
                 session_id: session,
                 window_id: None,
             };
-            let revision = projection.current_seating_binding_revision(&binding)?;
-            Some((binding.session_id, revision.opaque_token()))
+            let revision = projection
+                .current_seating_binding_revision(&binding)
+                .ok_or_else(ineligible)?;
+            Ok((binding, revision.opaque_token()))
         })
-        .flatten()
+        .ok_or_else(ineligible)?
     }
 
     pub(crate) fn picker_panes_for(&self, caller: Option<&str>) -> Vec<PickerPaneObservation> {
@@ -3388,6 +3409,71 @@ mod tests {
         );
         assert_eq!(retained[0].binding_revision, None);
         assert_eq!(retained[0].pane.alternate_target_id, None);
+    }
+
+    #[tokio::test]
+    async fn move_target_accepts_unique_names_on_the_members_node() {
+        let connections = WorkerConnections::new(Duration::from_secs(30));
+        for (node, targets) in [
+            ("caller", vec![("local", "Review"), ("local-only", "Local")]),
+            (
+                "member",
+                vec![
+                    ("remote", "Review"),
+                    ("first", "Shared"),
+                    ("second", "Shared"),
+                ],
+            ),
+        ] {
+            connections.connect(node, "generation", WorkerResources::default(), vec![]);
+            connections
+                .nodes()
+                .get_mut(node)
+                .unwrap()
+                .projection
+                .report(
+                    node,
+                    "generation",
+                    1,
+                    ObservationReport::Snapshot(
+                        targets
+                            .into_iter()
+                            .map(|(id, name)| PaneObservation {
+                                alternate_target_id: None,
+                                target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
+                                pane_id: id.into(),
+                                window_id: None,
+                                workspace_id: None,
+                                label: Some(name.into()),
+                                session: Some(SessionObservation {
+                                    ended_predecessor: None,
+                                    window_rebind_verified: false,
+                                    session_id: format!("session-{id}"),
+                                    agent_runtime_id: None,
+                                    activity: None,
+                                    continuity_only: false,
+                                    foreground_launch: None,
+                                }),
+                                window_seatable: false,
+                                owned_launch: None,
+                            })
+                            .collect(),
+                    ),
+                );
+        }
+        for (node, id) in [("caller", "local"), ("member", "remote")] {
+            let exact = connections.current_move_target(node, id).unwrap();
+            assert_eq!(
+                connections.current_move_target(node, "Review").unwrap(),
+                exact
+            );
+        }
+        for selection in ["Shared", "missing", "Local", "local-only"] {
+            let error = connections
+                .current_move_target("member", selection)
+                .unwrap_err();
+            assert_eq!(error.message.as_deref(), Some("invalid_window_selection"));
+        }
     }
 
     #[tokio::test]

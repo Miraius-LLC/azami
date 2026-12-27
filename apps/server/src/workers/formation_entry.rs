@@ -1108,7 +1108,13 @@ fn validate_recorded_intent(
                 member: &member.0,
                 target: &target,
             };
-            if scope.payload_digest == intent.payload_digest() {
+            let lookup = Intent::MemberRebind {
+                member: &member.0,
+                target: "",
+            };
+            if scope.payload_digest == intent.payload_digest()
+                || scope.reconcile_only && scope.payload_digest == lookup.payload_digest()
+            {
                 return Ok(WireResult::MemberRebound(Box::new(
                     super::rebind::rebind_result(*outcome, &member)?,
                 )));

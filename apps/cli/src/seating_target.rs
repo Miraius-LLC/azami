@@ -50,18 +50,16 @@ pub(crate) fn target_by_label(
     label: &str,
     allow_window_only: bool,
 ) -> Result<PaneTarget, TargetSelectionError> {
-    let mut matches = view.panes.iter().filter(|observation| {
-        observation.pane.as_option().is_some_and(|pane| {
-            pane.label.as_deref() == Some(label)
-                || (observation.node_id == view.caller_node_id
-                    && (pane.pane_id == label
-                        || pane.alternate_target_id.as_deref() == Some(label)))
-        })
-    });
-    let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
-    if matches.next().is_some() {
-        return Err(TargetSelectionError::Invalid);
-    }
+    let observation = azami_formation::unique_window(
+        label,
+        view.panes.iter().filter_map(|item| {
+            let pane = item.pane.as_option()?;
+            let id = item.node_id == view.caller_node_id
+                && (pane.pane_id == label || pane.alternate_target_id.as_deref() == Some(label));
+            Some((item, pane.label.as_deref(), id))
+        }),
+    )
+    .ok_or(TargetSelectionError::Invalid)?;
     verified_target(observation, allow_window_only)
 }
 

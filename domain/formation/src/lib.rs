@@ -80,6 +80,16 @@ pub fn select_member<'a, T>(
     candidate.filter(|_| matches == 1)
 }
 
+/// Select one window by exact name or by an ID in the operation's scope.
+pub fn unique_window<'a, T>(
+    name: &str,
+    windows: impl Iterator<Item = (T, Option<&'a str>, bool)>,
+) -> Option<T> {
+    let mut matching = windows.filter(|(_, label, id)| *label == Some(name) || *id);
+    let (window, _, _) = matching.next()?;
+    matching.next().is_none().then_some(window)
+}
+
 /// Whether a new Member ID would conflict with a built-in selector.
 #[must_use]
 pub fn is_reserved_member_id(value: &str) -> bool {

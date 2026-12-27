@@ -336,7 +336,8 @@ cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-team-create-seats-without-formation = Use --formation with --seat, or create the Team first and add seats with member add --new-role.
 cli-error-team-create-window-seated = This window is already seated on { $seats }. Open a new, unseated window and use the command below.
-cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal. For a window on another Node, use its name.
+cli-error-invalid-seating-selection = The window name or ID was not found, or several windows have that name. Use azami pane list (with --node for another Node). If names overlap, rename the window on that Node.
+cli-error-invalid-window-selection = { cli-error-invalid-seating-selection }
 cli-error-member-delete-target-not-found = No seated Member in this Team matches { $target }. Use the suggested azami team show command and choose a current Member ID.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. Use azami pane list from a registered Node to check labels. For a window on another Node, use its name.
 cli-error-seat-write-outcome-unknown = The result of command { $command } is unknown. Check the Team and its seats with the suggested read command. If the change is absent, verify the windows before running the operation again.
@@ -671,7 +672,7 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs. Success confirms removal while withdrawal of old deliveries continues.
 
-cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
+cli-command-member-move = Move a Member with MEMBER [PANE], where PANE is a name or ID, or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
 cli-option-member-move-command-id = For a seat move or fresh launch, use the original Command ID only to look up the result. For a Role move, use the same ID and inputs to reconcile the batch.
 cli-option-member-move-role = Destination Role. Repeat once per Member, in the same order.
 cli-option-member-move-operator = Use explicit Operator authority for a Role move.

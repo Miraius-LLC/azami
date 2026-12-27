@@ -13,21 +13,8 @@ use super::{WorkerTransport, registry::same_window_continuation};
 
 struct Target {
     previous: String,
-    node: String,
-    target: String,
-    session: String,
+    binding: SeatBinding,
     revision: String,
-}
-
-impl Target {
-    fn binding(&self) -> SeatBinding {
-        SeatBinding {
-            window_id: None,
-            node_id: self.node.clone(),
-            pane_id: self.target.clone(),
-            session_id: self.session.clone(),
-        }
-    }
 }
 
 impl WorkerTransport {
@@ -232,15 +219,12 @@ impl WorkerTransport {
         let old = run
             .seat_binding(&member)
             .ok_or_else(|| rebind_error(LedgerError::SeatBindingChanged))?;
-        let (session, revision) = self
+        let (destination, revision) = self
             .connections
-            .current_move_target(&old.node_id, &request.target)
-            .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
+            .current_move_target(&old.node_id, &request.target)?;
         let target = Target {
             previous,
-            node: old.node_id.clone(),
-            target: request.target,
-            session,
+            binding: destination,
             revision,
         };
         self.commit_rebind(&team, &member, &request.command_id, authority, target)
@@ -256,7 +240,7 @@ impl WorkerTransport {
         target: Target,
     ) -> Result<MemberRebindResult, ConnectError> {
         let relocate = authority.relocates_coordinator();
-        let destination = target.binding();
+        let destination = target.binding;
         let delivery = match ExternalSession::classify(&destination.session_id) {
             ExternalSession::Native => RebindDelivery::Native,
             ExternalSession::Owned { .. } if authority.relocates_coordinator() => {
@@ -406,9 +390,7 @@ impl WorkerTransport {
             .map_err(rebind_error)?;
         let target = Target {
             previous,
-            node: destination.node_id,
-            target: destination.pane_id,
-            session: destination.session_id,
+            binding: destination,
             revision: observation.1,
         };
         self.commit_rebind(&team, &member, &request.command_id, authority, target)

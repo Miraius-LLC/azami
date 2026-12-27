@@ -336,7 +336,8 @@ cli-run-seated = Team { $run } の配席を更新しました（コマンド { $
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
 cli-error-team-create-seats-without-formation = --seat には --formation を指定してください。名前だけで Team を作り、後から member add --new-role で席を追加することもできます。
 cli-error-team-create-window-seated = この窓にはすでに Team の席があります（{ $seats }）。まだ席のない新しい窓で、下のコマンドを実行してください。
-cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。別の機械の窓は名前で指定してください。
+cli-error-invalid-seating-selection = その名前か ID の窓が無いか、同じ名前が複数あります。azami pane list（別の機械なら --node）で確かめ、重なっていればその機械で名前を変えてください。
+cli-error-invalid-window-selection = { cli-error-invalid-seating-selection }
 cli-error-member-delete-target-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Member ID を選んでください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。登録済みの Node で azami pane list を実行するとラベルを確認できます。別の機械の窓は名前で指定してください。
 cli-error-seat-write-outcome-unknown = コマンド { $command } の結果を確認できません。案内された読み取りコマンドでチームと席を確認してください。変更が載っていなければ、窓を確かめてからもう一度実行できます。
@@ -671,7 +672,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。成功は離席の確定を示します。古い配送の取り下げはその後も続きます。
 
-cli-command-member-move = MEMBER [窓] で席を移し、MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
+cli-command-member-move = MEMBER [窓] で席を移します。窓は名前か ID です。MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
 cli-option-member-move-command-id = 窓への席移動や新規起動では、元の Command ID を結果の照会にだけ使います。Role の移動を照合するには同じ ID と入力を指定します。
 cli-option-member-move-role = 移動先の Role です。Member ごとに同じ順番で指定します。
 cli-option-member-move-operator = Role の移動に明示的な Operator 権限を使います。

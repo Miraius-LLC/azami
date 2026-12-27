@@ -158,10 +158,10 @@ The move SHALL take one invocation without a preview or confirmation code.
 - **WHEN** the original session is still observed or its end cannot be established, the Member is not the coordinator, or the destination is unavailable, occupied, or no longer current
 - **THEN** the Server records no change in placement
 
-### Requirement: Move another Member by pane ID
+### Requirement: Move another Member by pane name or ID
 
 A seated coordinator SHALL be able to move another Member in one
-`member move` invocation with an explicit destination pane. The
+`member move` invocation with a unique pane name or the full pane ID. The
 destination SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
 SHALL use the same command and argument rules.
 
@@ -169,7 +169,7 @@ SHALL use the same command and argument rules.
 
 - **WHEN** a seated coordinator names another Member and an eligible destination pane
 - **THEN** the Server records the move without issuing a preview or confirmation code
-- **AND** a lookup by the original Command ID and pane is read-only
+- **AND** a lookup by the Member and original Command ID is read-only, and rejects a supplied pane ID that differs from the recorded destination
 
 ### Requirement: Move Members between Roles in one batch
 
