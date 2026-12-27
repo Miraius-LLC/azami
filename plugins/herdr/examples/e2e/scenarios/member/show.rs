@@ -432,7 +432,7 @@ pub(super) async fn resume_coordinator(
             match timeout_at(world.deadline.at(), async {
                 tokio::join!(
                     lead.cli_response(&seat, None),
-                    worker.invoke(&panes, None),
+                    worker.cli_response(&panes, None),
                     host.invoke(&process),
                 )
             })
