@@ -3159,23 +3159,60 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_waits_for_a_reopened_source_with_an_unreadable_conversation() {
-        assert_dedicated_follow_keeps_source(false, false).await;
+        assert_dedicated_follow(false, false, None).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_rereads_the_source_after_probing_a_destination() {
-        assert_dedicated_follow_keeps_source(true, false).await;
+        assert_dedicated_follow(true, false, None).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_discards_source_proof_invalidated_by_a_lifecycle_event() {
-        assert_dedicated_follow_keeps_source(true, true).await;
+        assert_dedicated_follow(true, true, None).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn assert_dedicated_follow_keeps_source(source_readable: bool, invalidated: bool) {
+    #[tokio::test]
+    async fn dedicated_follow_reaches_destination_after_an_earlier_stalled_window() {
+        assert_dedicated_follow(true, false, Some(FollowContrast::EarlierStall)).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_observation_keeps_the_budget_without_a_follow_candidate() {
+        assert_dedicated_follow(true, false, Some(FollowContrast::NoCandidate)).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_follow_waits_when_an_earlier_window_exhausts_the_budget() {
+        assert_dedicated_follow(true, false, Some(FollowContrast::Exhausted)).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_follow_moves_when_the_source_keeps_its_other_conversation() {
+        assert_dedicated_follow(true, false, Some(FollowContrast::Immediate)).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FollowContrast {
+        Immediate,
+        EarlierStall,
+        NoCandidate,
+        Exhausted,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn assert_dedicated_follow(
+        source_readable: bool,
+        invalidated: bool,
+        contrast: Option<FollowContrast>,
+    ) {
         use azami_plugin::worker::{NativeSocket, TargetKind};
         let fixture = tempfile::tempdir_in("/tmp").unwrap();
         let window = |target: &str| {
@@ -3185,7 +3222,9 @@ mod tests {
         };
         let old_window = window("A");
         let new_window = window("B");
-        let directories = [&old_window, &new_window].map(|id| codex_launch_directory(id).unwrap());
+        let unrelated = window("C");
+        let directories =
+            [&old_window, &new_window, &unrelated].map(|id| codex_launch_directory(id).unwrap());
         for directory in &directories {
             std::fs::create_dir(directory).unwrap();
         }
@@ -3231,11 +3270,29 @@ mod tests {
             process: (pid, generation),
             resume: Some("original".into()),
         };
-        let b = || Some((endpoint("B"), Some(foreground.clone())));
+        let b = || {
+            let mut foreground = foreground.clone();
+            if contrast == Some(FollowContrast::NoCandidate) {
+                foreground.resume = None;
+            }
+            Some((endpoint("B"), Some(foreground)))
+        };
         let mut current = BTreeMap::from([
             ("A".into(), make_pane("A", &old_window)),
             ("B".into(), make_pane("B", &new_window)),
         ]);
+        let stalled = matches!(
+            contrast,
+            Some(
+                FollowContrast::EarlierStall
+                    | FollowContrast::NoCandidate
+                    | FollowContrast::Exhausted
+            )
+        );
+        if stalled {
+            // Same priority as B before the fix, and ordered before it by ID.
+            current.insert("A0".into(), make_pane("A0", &unrelated));
+        }
         let scope = fixture.path().join("herdr.sock");
         let a = |label| {
             Some((
@@ -3250,12 +3307,18 @@ mod tests {
         let mut server = None;
         let event = Arc::new(tokio::sync::Notify::new());
         if source_readable {
-            let later = if invalidated {
+            let later = if contrast.is_some() {
+                "A-stable"
+            } else if invalidated {
                 "A-changed"
             } else {
                 "A-resumed"
             };
-            replies.extend([a("A"), b(), b()]);
+            replies.push_back(a("A"));
+            if stalled {
+                replies.push_back(a("C"));
+            }
+            replies.extend([b(), b()]);
             replies.extend([a(later), a(later)]);
             let listener = UnixListener::bind(&scope).unwrap();
             let event = event.clone();
@@ -3286,16 +3349,26 @@ mod tests {
                         },
                         &mut current,
                         &mut ClaudeReconciliation::default(),
-                        Instant::now() + Duration::from_secs(2),
+                        Instant::now()
+                            + match contrast {
+                                Some(
+                                    FollowContrast::EarlierStall | FollowContrast::NoCandidate,
+                                ) => Duration::from_millis(250),
+                                Some(FollowContrast::Exhausted) => Duration::from_millis(125),
+                                _ => Duration::from_secs(2),
+                            },
                         Some(if source_readable {
                             |endpoint, _| {
                                 Box::pin(async move {
+                                    if endpoint.path == Path::new("C") {
+                                        std::future::pending::<()>().await;
+                                    }
                                     if endpoint.path == Path::new("A-changed") {
                                         SOURCE_PROOF_EVENT.with(Arc::clone).notified().await;
                                     }
                                     Some(
                                         match endpoint.path.to_str().unwrap() {
-                                            "A" | "A-changed" => "different",
+                                            "A" | "A-changed" | "A-stable" => "different",
                                             _ => "original",
                                         }
                                         .into(),
@@ -3330,12 +3403,32 @@ mod tests {
                 .then(|| session_binding("herdr:codex", "codex", "different"))
                 .as_ref(),
         );
-        let b = current["B"].session.as_ref().unwrap();
+        if contrast == Some(FollowContrast::Exhausted) {
+            assert!(current["B"].session.is_none());
+            return;
+        }
+        let b = current["B"]
+            .session
+            .as_ref()
+            .expect("B is published within the original deadline");
         assert_eq!(b.id, conversation);
-        assert!(
-            b.ended_predecessor.is_none(),
-            "B cannot take the seat on an unreadable or stale source"
-        );
+        if matches!(
+            contrast,
+            Some(FollowContrast::Immediate | FollowContrast::EarlierStall)
+        ) {
+            assert_eq!(
+                b.ended_predecessor
+                    .as_ref()
+                    .map(|source| source.pane_id.as_str()),
+                Some("A"),
+                "B must follow once A is verified in its other conversation"
+            );
+        } else {
+            assert!(
+                b.ended_predecessor.is_none(),
+                "B cannot take the seat on an unreadable or stale source"
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
