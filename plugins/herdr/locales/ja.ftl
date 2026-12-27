@@ -1,5 +1,7 @@
 herdr-picker-tab-picker = 席の選択
 herdr-picker-tab-teams = チーム
+herdr-picker-teams-unnamed-node = 名前のない機械
+herdr-picker-teams-no-coordinator = 司令塔なし
 herdr-picker-tab-settings = 設定
 herdr-picker-tab-controls = ←→ タブ
 herdr-picker-tabs-help = q 閉じる

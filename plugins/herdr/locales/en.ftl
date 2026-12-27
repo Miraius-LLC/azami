@@ -1,5 +1,7 @@
 herdr-picker-tab-picker = Picker
 herdr-picker-tab-teams = Teams
+herdr-picker-teams-unnamed-node = Unnamed machine
+herdr-picker-teams-no-coordinator = No coordinator
 herdr-picker-tab-settings = Settings
 herdr-picker-tab-controls = ←→ tabs
 herdr-picker-tabs-help = q close
