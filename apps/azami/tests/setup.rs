@@ -44,6 +44,76 @@ fn env(root: &Path, agents: &[&str]) -> Command {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn unattended_full_setup_saves_only_a_missing_machine_name() {
+    let root = setup_root();
+    let config = root.path().join("home/.config");
+    let worker = config.join("azami/worker.toml");
+    fs::create_dir_all(worker.parent().unwrap()).unwrap();
+    let original = "# keep this comment\n[worker]\nheartbeat_interval_ms = 500 # keep this too\n";
+    fs::write(&worker, original).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o640)).unwrap();
+    #[cfg(unix)]
+    let hostname = sysinfo::System::host_name().unwrap();
+    #[cfg(windows)]
+    let hostname = std::env::var("COMPUTERNAME").unwrap();
+    let expected = hostname.strip_suffix(".local").unwrap_or(&hostname);
+    let run = || {
+        let report = env(root.path(), &[])
+            .env("COMPUTERNAME", &hostname)
+            .args(["setup", "--yes", "--json"])
+            .output()
+            .unwrap();
+        result(&report);
+    };
+    run();
+    assert_eq!(
+        azami_config::worker_display_name(None, Some(&config), None)
+            .unwrap()
+            .as_deref(),
+        Some(expected),
+    );
+    let saved = fs::read_to_string(&worker).unwrap();
+    assert!(saved.starts_with(original), "{saved}");
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&worker).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    for existing in ["", "Chosen name"] {
+        let unchanged = format!("{original}display_name = '{existing}' # existing name\n");
+        fs::write(&worker, &unchanged).unwrap();
+        run();
+        assert_eq!(fs::read_to_string(&worker).unwrap(), unchanged);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn interactive_full_setup_offers_a_name_before_saving() {
+    let root = setup_root();
+    let config = root.path().join("home/.config");
+    let worker = config.join("azami/worker.toml");
+    let (mut terminal, mut child) =
+        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Name of this machine");
+    assert!(!worker.exists());
+    terminal.send(b"Build room\r");
+    let output = terminal.finish(child);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        azami_config::worker_display_name(None, Some(&config), None)
+            .unwrap()
+            .as_deref(),
+        Some("Build room"),
+    );
+}
+
+#[test]
 #[cfg(not(windows))]
 fn config_show_reports_hook_status_and_source_without_changes() {
     let root = setup_root();
