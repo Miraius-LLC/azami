@@ -535,7 +535,11 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
             };
             check(1, original.iter().chain(&resumed).cloned().collect(), false).await;
             check(2, unrelated, false).await;
-            resumed[0].session.as_mut().unwrap().ended_predecessor = Some(ContinuationBinding {
+            resumed[0]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ContinuationBinding {
                 pane_id: cases[0].0.into(),
                 session_id: cases[0].1.into(),
                 ..Default::default()
