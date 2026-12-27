@@ -46,8 +46,8 @@ pub(super) async fn run(
     let remote_team = starts_team(&mut remote, remote_name).await?;
 
     let checked = async {
-        local.member.await_seating_target(&member_pane).await?;
-        let target = format!("reviewer@{member_pane}");
+        let target = local.member.await_adapter_seating_target(&member_pane).await?;
+        let target = format!("reviewer@{target}");
         let added = local.member.invoke(&["member", "add", "--new-role", &target], None).await?;
         let member = added["result"]["added"][0]["member_id"]
             .as_str()
