@@ -3911,7 +3911,8 @@ async fn member_add_settles_a_lost_response_and_records_once() {
             .collect::<Vec<_>>(),
         [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY],
     );
-    let events = history_after_formation_notice(&storage).await;
+    let events = history(&storage).await;
+    assert_no_formation_notices(&events);
     assert_eq!(
         events
             .iter()
@@ -3937,7 +3938,7 @@ async fn member_add_settles_a_lost_response_and_records_once() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() {
+async fn unresolved_member_add_guidance_distinguishes_named_and_inferred_windows() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     successful_member(
@@ -3965,17 +3966,16 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     assert_eq!(status.code(), Some(9), "{error}");
     assert_eq!(error["code"], "client_outcome_unknown");
     assert_eq!(error["retry_safe"], false);
+    assert!(error["retry_same_command"].is_null(), "{error}");
     assert_eq!(
-        error["retry_same_command"],
-        format!(
-            "azami member add --team='{TEAM}' --command-id='add-review-once' 'review@successor'"
-        ),
+        error["next_commands"],
+        serde_json::json!([format!("azami team show '{TEAM}'")])
     );
-    assert_ne!(error["next_commands"][0], error["retry_same_command"]);
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let before = history_after_formation_notice(&storage).await;
+    let before = history(&storage).await;
+    assert_no_formation_notices(&before);
     assert_eq!(
         before
             .iter()
@@ -3992,6 +3992,26 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     let recorded = successful_member(&fixture, binary, PANE, &args, None).await;
     assert_eq!(recorded["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
     assert_eq!(history(&storage).await, before);
+
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    trace.refuse(PREPARE_ENTRY, PERMISSION_DENIED, false);
+    let args = ["member", "add", "--team", TEAM, "--new-role", "docs"];
+    let (status, error) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+    assert_eq!(status.code(), Some(9), "{error}");
+    assert_eq!(error["code"], "client_outcome_unknown");
+    let prefix = format!("azami member add --team='{TEAM}' --command-id='");
+    let command_id = error["retry_same_command"]
+        .as_str()
+        .and_then(|command| command.strip_prefix(&prefix))
+        .and_then(|command| command.strip_suffix("' --new-role='docs'"))
+        .unwrap_or_else(|| panic!("missing Command ID in retry guidance: {error}"));
+    let recorded_events = history(&storage).await;
+    assert_no_formation_notices(&recorded_events);
+    let mut repeat = args.to_vec();
+    repeat.extend(["--command-id", command_id]);
+    let recorded = successful_member(&fixture, binary, PANE, &repeat, None).await;
+    assert_eq!(recorded["result"]["added"][0]["pane_id"], REVIEW_PANE);
+    assert_eq!(history(&storage).await, recorded_events);
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
@@ -8601,26 +8621,20 @@ async fn history_after(
 }
 
 #[cfg(feature = "bundled-herdr")]
-async fn history_after_formation_notice(
-    storage: &azami_storage::Storage,
-) -> Vec<azami_storage::LedgerEvent> {
-    history_after(storage, "formation notice deferred", |events| {
-        let notice = events.iter().find(|row| {
-            row.entry
-                .event_id
-                .starts_with("delivery:message:formation-notice:")
-        });
-        notice.is_some_and(|notice| {
-            events.iter().any(|row| {
-                matches!(
-                    &row.entry.event.transition,
-                    azami_formation::RunTransition::DeferDelivery { delivery, .. }
-                        if delivery.0 == notice.entry.event_id
-                )
-            })
+fn assert_no_formation_notices(events: &[azami_storage::LedgerEvent]) {
+    let recipients: Vec<_> = events
+        .iter()
+        .filter_map(|row| match &row.entry.event.transition {
+            azami_formation::RunTransition::RegisterMessageNotice {
+                member, delivery, ..
+            } if delivery.0.starts_with("delivery:message:formation-notice:") => Some(member),
+            _ => None,
         })
-    })
-    .await
+        .collect();
+    assert!(
+        recipients.is_empty(),
+        "Direct CLI add queued notices for {recipients:?}"
+    );
 }
 
 #[tokio::test]
