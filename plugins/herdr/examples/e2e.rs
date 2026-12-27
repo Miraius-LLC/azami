@@ -136,9 +136,7 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
                 PICKER_ADD => picker_add::run(binary, &peer, &herdr, &providers).await,
-                PICKER_CREATE => {
-                    picker_add::create_from_shell(binary, &peer, &herdr, &providers).await
-                }
+                PICKER_CREATE => picker_add::create(binary, &peer, &herdr, &providers).await,
                 PICKER_LIST => {
                     picker_list::run(binary, &peer, &herdr, [providers[0], providers[1]]).await
                 }

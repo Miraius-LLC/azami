@@ -106,6 +106,25 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
                         return Err(invalid());
                     }
                 }
+                let thread = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
+                return crate::peer::cli_control_with(configure_child_process, async |event| {
+                    if event != "first-input" {
+                        return Err(invalid());
+                    }
+                    for request in [
+                        json!({"id":3,"method":"thread/queue/add","params":{"threadId":thread,"clientUserMessageId":"picker-first-input","input":[{"type":"text","text":"Begin the first conversation."}]}}),
+                        json!({"id":4,"method":"thread/read","params":{"threadId":thread}}),
+                        json!({"id":5,"method":"thread/read","params":{"threadId":thread}}),
+                    ] {
+                        socket.send(Message::Text(request.to_string().into())).await.map_err(io::Error::other)?;
+                        let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
+                        let reply: Value = serde_json::from_str(reply.to_text().map_err(io::Error::other)?)?;
+                        if reply["id"] != request["id"] || reply.get("result").is_none() {
+                            return Err(invalid());
+                        }
+                    }
+                    Ok(json!({"accepted":true}))
+                }).await;
             }
             crate::peer::cli_control_with(configure_child_process, async |_| Err(invalid())).await
         })),
