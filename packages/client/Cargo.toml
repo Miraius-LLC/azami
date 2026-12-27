@@ -36,7 +36,7 @@ axum.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-rcgen = "0.14"
+rcgen.workspace = true
 
 [lints]
 workspace = true
