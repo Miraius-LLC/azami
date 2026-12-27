@@ -358,6 +358,9 @@ pub(crate) async fn create_from_shell(
     host.invoke(&["pane", "rename", &shell, "formation-shell"])
         .await?;
     let ready = split(&host, &shell).await?;
+    let late = split(&host, &ready).await?;
+    host.invoke(&["pane", "rename", &late, "formation-late"])
+        .await?;
     let mut coordinator =
         Window::start(&world, &host, provider, "formation-coordinator", &ready).await?;
     coordinator.member.await_seating_target(&ready).await?;
@@ -380,7 +383,41 @@ pub(crate) async fn create_from_shell(
         )
         .await?;
         select_candidate(&host, &picker, "formation-coordinator").await?;
-        keys(&host, &picker, &["c", "n"]).await?;
+        keys(&host, &picker, &["c"]).await?;
+        select_candidate(&host, &picker, "formation-late").await?;
+        visible(
+            &host,
+            &picker,
+            "--regex",
+            r"❯[^\n]*formation-late[^\n]*No agent",
+        )
+        .await?;
+
+        // Publish the agent only after Picker has displayed the window as a shell.
+        let mut late = Window::start(&world, &host, provider, "formation-late", &late).await?;
+        late.member.await_seating_target(&late.pane).await?;
+        visible(
+            &host,
+            &picker,
+            "--regex",
+            r"❯[^\n]*formation-late[^\n]*Unselected",
+        )
+        .await?;
+        let frame = screen(&host, &picker).await?;
+        assert!(
+            frame
+                .lines()
+                .any(|line| line.contains("formation-shell") && line.contains("No agent")),
+            "{frame}"
+        );
+        assert!(
+            frame.lines().any(
+                |line| line.contains("formation-coordinator") && line.contains("→ Coordinator")
+            ),
+            "{frame}"
+        );
+
+        keys(&host, &picker, &["n"]).await?;
         visible(&host, &picker, "--match", "↵ apply").await?;
         host.invoke(&["pane", "send-text", &picker, "created-from-shell"])
             .await?;

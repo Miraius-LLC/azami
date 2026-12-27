@@ -65,7 +65,14 @@ Picker SHALL list eligible windows on the enrolled Node even when the opening wi
 - **WHEN** a local agent is running without a conversation
 - **THEN** its window is not selectable and Picker explains that sending the first input makes it eligible once verified
 
+#### Scenario: Herdr detects an agent after Picker opens
+
+- **WHEN** a window has no agent observation when Picker opens and Herdr later detects an agent and publishes a verifiable conversation
+- **THEN** Picker updates that row and makes it selectable without a refresh key
+- **AND** a window that still has no agent remains unavailable, and unchanged Role choices and the focused window are preserved
+
 #### Scenario: A window is remote or cannot be verified
+
 
 - **WHEN** a window belongs to a different Node or lacks a verified seating binding
 - **THEN** Picker does not allow that window to be assigned to an initial seat

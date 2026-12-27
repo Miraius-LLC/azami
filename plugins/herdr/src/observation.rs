@@ -2145,7 +2145,7 @@ impl Wire {
         Ok(frame["result"].take())
     }
 
-    async fn event(&mut self) -> Result<(), ContinuityLost> {
+    pub(crate) async fn event(&mut self) -> Result<(), ContinuityLost> {
         self.lifecycle_frame().await.map(|_| ())
     }
 
