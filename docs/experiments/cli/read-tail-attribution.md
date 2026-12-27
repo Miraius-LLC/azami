@@ -38,6 +38,16 @@ status = "On hold"
 reason = "Local caller verification dominated 54 of 80 live tails. Connection setup and post-connect response also dominated some calls, and client timing cannot identify a single cause."
 revisit_when = "Repeat in the earlier load range and distinguish local Worker reply time from caller scheduling before changing verification."
 anchor = "live-read-phase-timing"
+
+[[trials]]
+date = "2026-12-27"
+topic = "cli"
+trial_kind = "diagnosis"
+title = "Separate Worker window lookup waits and CPU"
+status = "On hold"
+reason = "Verified 72 local lookups with two fresh foreground reads apiece. Overlapping requests repeated host reads, but the longest lookup was 14.445 ms and lock waits did not explain the operational tail."
+revisit_when = "Correlate repeated foreground reads and background scans with slow requests at a matching load before changing the verification path."
+anchor = "isolated-worker-window-lookups"
 +++
 
 ## Preregistration
@@ -471,3 +481,109 @@ counters, and the CLI-only instrumentation. Its timing journals
 | Member 1 | `30275ca8aba163157d37678e4a629ee4face1feb30aa23614dd798c3be593bca` | `26680bc2f6eab7f1c91652f61f9195797a0c3ed91282ca613d08ff8fa35bde58` |
 | Coordinator | `486d14e79d78f6308e300152b3529d6816ab9e90069a914e2a2220efda027dfa` | `149ba29307332f18dc48a899ca29d1c889dd2ab5f04a107d95e597b6761ad6d5` |
 | Member 2 | `7fc28fb2fd46803e64aa9e45bd574b26ec40b45a7da4ce0ebe9cbda2e04a679d` | `4aabd84e086a6fa5bdf638d261996dd0f13af70aff4c4d5f6a4e37afdca03946` |
+
+## Isolated Worker window lookups
+
+### Protocol
+
+Use the `fc0c5f28d` code with a disposable timing overlay, a managed
+Worker parent and child, an isolated TLS Server with SQLite, and Herdr
+0.9.5 with 13 substitute Claude panes. Run the same successful Member
+show from a verified seat, alternating one invocation and two concurrent
+invocations of the same read from the same pane. Rely on background host
+activity. Keep the measured window under a minute and exclude setup.
+
+Join the native socket, parent, and child spans by caller PID and the
+parent's lookup sequence. Measure intake until the parent finishes
+reading, then parent/child dispatch delays, mutex acquisition and
+blocking pool admission, foreground process RPCs, other conversation
+and terminal checks, and reply from the child result to the caller.
+Use the thread CPU clock only while polling the child lookup and while
+running each of its two blocking verification closures. The remaining
+elapsed time includes external work and scheduling. Count foreground
+RPCs independently from the Worker's full PID enumeration. Foreground
+RPC intervals overlapping in flight record overlapping requests; they
+do not imply parallel process enumeration inside the host.
+
+### Source boundaries
+
+The timer separates the full PID enumeration in
+`packages/plugin/src/claude_process.rs` from the managed child's
+`pane.process_info` requests. On macOS, the pinned Herdr handler reads
+the pane shell's foreground group and enumerates that group. The list
+call can retry with a larger buffer. The endpoint also reads each
+foreground process's argument buffer separately for `argv` and `argv0`.
+This follows the [Herdr 0.9.5 handler and macOS code](https://github.com/herdrdev/herdr/blob/v0.9.5/src/platform/macos.rs#L430).
+The trace times socket round trips and counts endpoint calls. It does
+not count kernel calls or isolate the process enumeration inside each RPC.
+
+The request's `Windows::resolve` mutex protects a copy of published
+candidates, then releases before fresh terminal verification. Background
+`Windows::merge` holds that same mutex across the merge. Its window-pin
+branches can open and read files and can persist changed pins with
+file and directory synchronization. The experiment records those
+intervals separately from foreground RPC work.
+
+### Results
+
+The managed parent and child ran from a temporary profile with 13 visible
+substitute panes. The commands alternated in 24 batches, approximately
+1.5 seconds apart. The measured window took 34.54 seconds. One-minute
+host load moved from 11.24 to 12.80, below the earlier high-load live
+trial. Both Herdr and the Worker used the normal timing and verification
+paths with the diagnostic overlay. The Azami CLI was a debug build.
+All 36 commands exited 0. Each command made two lookups, for 72 complete
+traces. The first setup attempt measured no commands because the fixture
+omitted the managed parent's explicit provider socket. Its original
+output was retained. The measured fixture exited 0 and stopped its
+isolated processes.
+
+| Phase | Serial n | Serial p50 / p95 (ms) | Paired n | Paired p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Complete socket lookup | 24 | 4.071 / 5.177 | 48 | 4.319 / 13.783 |
+| Client start through request read | 24 | 0.175 / 0.388 | 48 | 0.185 / 0.818 |
+| Dispatch, lock and blocking pool wait | 24 | 0.334 / 0.471 | 48 | 0.328 / 1.000 |
+| Foreground-process RPC | 24 | 0.678 / 0.877 | 48 | 0.832 / 2.658 |
+| Remaining conversation and terminal verification | 24 | 2.577 / 3.114 | 48 | 2.672 / 7.598 |
+| Child result to client receipt | 24 | 0.298 / 0.361 | 48 | 0.303 / 0.433 |
+| Child request CPU, including blocking verification | 24 | 1.577 / 1.878 | 48 | 1.456 / 1.792 |
+| Elapsed minus measured child request CPU | 24 | 2.426 / 3.409 | 48 | 2.919 / 12.120 |
+
+The CPU fraction by sum of lookup duration was 38.4% serial and 28.1%
+paired. The remaining 61.6% and 71.9% include work elsewhere in the
+parent, caller and Herdr, as well as time spent waiting. Herdr's
+process-wide CPU counter increased by 0.59 seconds during the window,
+including its background work on all panes. The longest local lookup
+was 14.445 ms, of which 1.978 ms was measured child CPU.
+
+Each lookup sent two foreground RPCs, for 144 total. The current Claude
+qualification reads the foreground before and after its registration
+and socket checks. Among the 48 paired lookups from the same pane, 46
+had a foreground RPC in flight at the same time as another lookup's
+RPC. They still sent both reads per lookup. This establishes repeated
+RPCs with no sharing at this boundary. It does not establish parallel
+execution inside Herdr or that either validation read can be dropped.
+
+There were no request-scoped full PID enumerations. The Worker parent
+and child each performed 78 unscoped enumerations during the window.
+Across both processes, 78 of those 156 intervals overlapped an
+enumeration in the other process. Their p50 / p95 was 6.359 / 7.732 ms.
+None was nested inside a tracked window-map merge. The 28 background
+merge holds had p50 / p95 0.057 / 0.094 ms. The pin read and persist
+branches did not run in this steady-state sample. The foreground request
+waited for the map mutex at p95 0.007 ms serial and 0.038 ms paired,
+with a maximum of 0.045 ms. No measured lock wait overlapped a tracked
+background merge.
+
+### Decision and revisit conditions
+
+The controlled run shows where the reads repeat while keeping seat
+verification intact. It does not reproduce the operational tail or
+isolate one fix. Leave the decision on hold. Revisit if a same-load
+sample connects a slow request to either a foreground RPC, overlap with
+background enumeration, or pin I/O under the map mutex.
+
+Original trace SHA-256
+`6a8bea159ba6d82ff63adeef56c1544e5519147a21f667ff5625ac8236fa0555`.
+Joined lookup table SHA-256
+`477b976e8f43572bdb827c3a2d054189d1c73af9a58d4765b7d04ac2185bd954`.
