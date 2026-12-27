@@ -419,13 +419,14 @@ async fn run_connection_inner(
 
 #[derive(serde::Serialize)]
 #[serde(tag = "event")]
+#[rustfmt::skip]
 enum ConnectionEvent {
     #[serde(rename = "worker_connection_lost")]
     Lost { reason: &'static str },
     #[serde(rename = "worker_reconnect_attempt")]
-    Attempt { attempt: u64, backoff_ms: u128 },
+    Attempt { attempt: u64, backoff_ms: u128, prior_reason: &'static str },
     #[serde(rename = "worker_reconnected")]
-    Recovered { disconnected_ms: u128 },
+    Recovered { disconnected_ms: u128, stages_ms: [Option<u128>; 4], prior_reason: Option<&'static str> },
 }
 
 fn log_connection_event(event: ConnectionEvent) {
@@ -489,6 +490,7 @@ async fn run_connections(
     let mut reports: Option<ObservationReports> = None;
     let mut delay = timing.reconnect_initial_delay;
     let mut outage: Option<Outage> = None;
+    let mut prior_reason = None;
     let mut regular_retry: Option<(Instant, Duration)> = None;
     let report = WorkerHandshake {
         heartbeat_interval_ms: timing.heartbeat_interval_ms.get(),
@@ -513,6 +515,7 @@ async fn run_connections(
     loop {
         let mut lifecycle_loss = false;
         let mut early_probe = false;
+        let (started, mut stages_ms) = (Instant::now(), [None; 4]);
         let attempt = async {
             let reports_observations = host.is_some() || independent.is_some() || reports.is_some();
             let mut report = report.clone();
@@ -554,6 +557,7 @@ async fn run_connections(
             } else {
                 client.connect_worker(report.clone()).await?
             };
+            stages_ms[0] = Some(started.elapsed().as_millis());
             let subscription = worker.subscribe_deliveries().await?;
             Ok::<_, ClientError>((worker, Some(subscription)))
         };
@@ -576,7 +580,9 @@ async fn run_connections(
         let failure = match connected {
             Ok((worker, subscription)) => {
                 regular_retry = None;
+                stages_ms[0].get_or_insert_with(|| started.elapsed().as_millis());
                 if subscription.is_some() {
+                    stages_ms[1] = Some(started.elapsed().as_millis());
                     observe(WorkerLifecycle::Subscribed);
                 }
                 #[cfg(unix)]
@@ -620,13 +626,14 @@ async fn run_connections(
                             control.report(AdmissionProgress::ObservationSetupFailed);
                         }
                         result?;
+                        stages_ms[2] = Some(started.elapsed().as_millis());
                         observe(WorkerLifecycle::SnapshotAccepted);
                         control.allow_input(&worker).await
                     };
                     let ready = tokio::select! {
                         biased;
                         () = &mut shutdown => return Ok(()),
-                        result = initialize => result,
+                        result = initialize => result.inspect_err(|error| prior_reason = Some(error.code())),
                     };
                     if let Err(error) = ready {
                         if !should_reconnect(error) {
@@ -641,8 +648,11 @@ async fn run_connections(
                     }
                 }
                 if let Some(outage) = outage.take() {
+                    stages_ms[3] = stages_ms[2].map(|_| started.elapsed().as_millis());
                     log_connection_event(ConnectionEvent::Recovered {
                         disconnected_ms: outage.started_at.elapsed().as_millis(),
+                        stages_ms,
+                        prior_reason,
                     });
                 }
                 observe(if connected_once {
@@ -758,11 +768,13 @@ async fn run_connections(
             () = sleep(backoff) => {}
         }
         if let Some(outage) = &mut outage {
+            prior_reason = Some(failure.code());
             outage.attempts = outage.attempts.saturating_add(1);
             if outage.attempts.is_power_of_two() {
                 log_connection_event(ConnectionEvent::Attempt {
                     attempt: outage.attempts,
                     backoff_ms: backoff.as_millis(),
+                    prior_reason: failure.code(),
                 });
             }
         }
