@@ -3386,6 +3386,70 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn codex_conversation_publication_waits_for_event_or_quiet_refresh() {
+        for with_event in [false, true] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (mut observation, mut host) =
+                observe_fixture(path, &listener, "new conversation").await;
+            let pane = &observation.initial.panes[0];
+            assert!(pane.session.is_none());
+            let target = pane.target.clone();
+            let start = Instant::now();
+            let (ready, published) = tokio::sync::oneshot::channel();
+            let provider = async {
+                ready.send(()).unwrap();
+                if with_event {
+                    send(
+                        &mut host,
+                        json!({"event":"pane_agent_detected","data":{"pane_id":"w1:p1"}}),
+                    )
+                    .await;
+                }
+                let (mut wire, request) = accept_snapshot(&listener).await;
+                let elapsed = start.elapsed();
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({
+                        "pane_id": "w1:p1",
+                        "label": "new conversation",
+                        "agent_session": {
+                            "kind": "id", "source": "herdr:codex",
+                            "agent": "codex", "value": "session"
+                        }
+                    })],
+                )
+                .await;
+                elapsed
+            };
+            let worker = async {
+                published.await.unwrap();
+                observation.updates.next().await.unwrap()
+            };
+            let (change, elapsed) = tokio::join!(worker, provider);
+            let ObservationChange::PaneUpdated(pane) = change else {
+                panic!("expected the first conversation on the same target");
+            };
+            assert_eq!(pane.target, target);
+            assert_eq!(
+                pane.session.unwrap().id,
+                session_binding("herdr:codex", "codex", "session")
+            );
+            println!(
+                "lifecycle_event={with_event} virtual_ms={}",
+                elapsed.as_millis()
+            );
+            if with_event {
+                assert!(elapsed < QUIET_RECONCILIATION_INTERVAL);
+            } else {
+                assert_eq!(elapsed, QUIET_RECONCILIATION_INTERVAL);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn quiet_reconciliation_reports_only_differences() {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = Arc::new(directory.path().join("herdr.sock"));

@@ -130,6 +130,37 @@ stopped the Server, Worker and provider tasks, removed their temporary
 Ledgers, and left no survey process. The test appendix was removed from
 the source tree after the run.
 
+### Follow-up on an isolated real Codex restart run
+
+On December 25, the observer waited 5,097 ms for the list to include a
+newly opened Herdr window in one of ten real Codex restart scenes on
+`94188e1b44537dea3d7f4e1ee02d4b3c6d34f953`. The arm used a clean build,
+macOS arm64, SQLite, and a dedicated Codex App Server. Before the first
+Worker replacement, 55 `pane list` invocations returned exit 15 in
+4–6 ms each (median 5 ms). The next returned exit 0 with the expected
+window. The archived scene transcript's SHA-256 is
+`02b7f8c2b4ea106c7dbbd369662deb51cd21ce56d882a67ee011bc0586de74ce`.
+This is one observation. A/A variation and a real product candidate
+comparison for window publication were not measured.
+
+The existing notification and quiet cohorts above reproduce the time
+scale without relying on the Worker heartbeat. A paused-clock provider
+test on `90d3bec23bcf83ced51e0e1ed3220c05c8e74b65` compares the
+same window gaining a Codex session in a snapshot, with and without
+a lifecycle notification. The test starts from a published window
+without a session and checks the request time and the first adopted
+session. One run per condition requested the snapshot at 5,000 ms
+without the event and at 0 ms with the event in virtual time. Both
+returned the same session. The test exited 0. This probe isolates the
+observation stream. The real run did not record the lifecycle event, the first valid Codex thread response,
+or the applied Server observation. It is consistent with the quiet
+refresh fallback, but cannot identify which signal was absent or late.
+The separate [idle registration survey](../herdr/idle-agent-session-registration.md)
+observed that Herdr exposed no idle Codex ID through roughly 20 seconds.
+A dedicated App Server returned a loaded thread with no user input in
+that survey. These are separate signals. A launch or first-input notice
+does not establish when an idle thread first becomes readable.
+
 ## Decision
 
 On hold. Test a post-commit Message wake first, preserving periodic
