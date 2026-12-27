@@ -14,8 +14,9 @@ topic = "server"
 trial_kind = "io"
 title = "Measure the heartbeat recovery cutoff and concurrent Message input"
 anchor = "five-minute-cutoff"
-status = "Adopted"
-reason = "Recorded 1,240 committed writes for ten distinct destinations in five minutes. No writes were recorded for those deliveries after their recovery cutoffs."
+status = "Declined"
+reason = "The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes."
+revisit_when = "Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes."
 +++
 
 # Direct Message writes during a prolonged endpoint outage
@@ -171,11 +172,11 @@ project maintainers by checksum.
 
 ### Decision
 
-Use the existing five-minute notice interval to bound heartbeat recovery
-from the first confirmed refusal of the current offer series. Pending
-Messages remain eligible through the ordinary observation or Worker
-connection recovery path. Closing notices also retain their existing
-delivery deadline.
+The original decision bounded heartbeat recovery from the first confirmed
+refusal. That policy was withdrawn because the recipient socket can return
+after five minutes without a new observation or Worker connection.
+Ordinary Messages remain eligible on heartbeat until their body expires.
+Closing notices retain their existing five-minute delivery deadline.
 
 ### Revisit conditions
 

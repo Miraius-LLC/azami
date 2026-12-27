@@ -25,7 +25,6 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-27 | I/O | Measure direct Message writes during a prolonged endpoint outage | Adopted | Recorded 120 and 1200 committed writes in five minutes with one and ten pending destinations, using the existing Server claim and refusal paths. | [Record](../server/direct-message-heartbeat-write-cost.md#preregistration) |
-| 2026-12-27 | I/O | Measure the heartbeat recovery cutoff and concurrent Message input | Adopted | Recorded 1,240 committed writes for ten distinct destinations in five minutes. No writes were recorded for those deliveries after their recovery cutoffs. | [Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff) |
 | 2026-12-24 | Latency | Diagnose the PostgreSQL reoffer query plan switch | Adopted | ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one, with no new index or setting. | [Record](../server/current-recovery-contention.md#reoffer-plan) |
 | 2026-12-24 | Latency | Resolve Node directory Team starts once | Adopted | On the analyzed copy, the median for the enrolled Team directory fell from 1,798.360 to 0.312 ms. The separate local Node inventory and revocation queries fell from about 9 ms to about 1 ms. | [Record](../server/current-recovery-contention.md#node-directory) |
 | 2026-12-24 | Latency | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |
@@ -47,6 +46,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | I/O | Measure the heartbeat recovery cutoff and concurrent Message input | Declined | The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes. | [Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff) |
 | 2026-12-24 | Latency | Separate reoffer discovery from other recovery offers | Declined | The cold read exceeded 20 ms, but the lead declined scheduling separation. Ordinary delivery uses another path, and the measured delay does not yet justify roughly 50 added lines of concurrency in recovery. | [Record](../server/current-recovery-contention.md#scheduling) |
 | 2026-12-24 | Latency | Index the current cancellation discovery query | Declined | At 65,000 Events PostgreSQL 19 discovery p95 improved from 4.700 to 0.226 ms, below the threshold that justifies adding migration policy and write overhead. | [Record](../server/current-recovery-contention.md#index) |
 | 2026-12-24 | Latency | Measure unpaused reoffer history on PostgreSQL 19 | Declined | The cold read exceeded 20 ms but the lead declined scheduling separation after the query-plan correction. Ordinary delivery uses another path. | [Record](../server/current-recovery-contention.md#unpaused-reoffer) |
@@ -123,6 +123,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Measure the heartbeat recovery cutoff and concurrent Message input** — Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes. ([Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff))
 - **Separate reoffer discovery from other recovery offers** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#scheduling))
 - **Index the current cancellation discovery query** — Reopen if the same cancellation discovery query exceeds 20 ms p95 on a representative Ledger. Recheck write overhead and rehearse an additive migration. ([Record](../server/current-recovery-contention.md#index))
 - **Start a local PostgreSQL cancellation-index cohort** — Use a complete local PostgreSQL 19 distribution and repeat the exact fixture if a macOS PostgreSQL result is needed. ([Record](../server/current-recovery-contention.md#stopped))

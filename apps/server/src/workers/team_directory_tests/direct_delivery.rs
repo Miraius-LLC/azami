@@ -6477,13 +6477,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
     use futures_util::FutureExt as _;
     use sha2::Digest as _;
 
-    for recovery in [
-        "unchanged",
-        "before-refusal",
-        "after-refusal",
-        "parked",
-        "past-heartbeat-window",
-    ] {
+    for recovery in ["unchanged", "before-refusal", "after-refusal", "parked"] {
         Fixture::sqlite(async |fixture| {
             let team = RunId("a".into());
             let target = RunId("run:receiver".into());
@@ -6623,7 +6617,6 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
             )
             .await;
-            let first_refusal = Instant::now();
             if recovery == "unchanged" {
                 // A separate dispatch must not spend the short retry before
                 // the recipient has had time to restore the same window.
@@ -6642,7 +6635,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                     .unwrap(),
                     0
                 );
-                if matches!(recovery, "unchanged" | "parked" | "past-heartbeat-window") {
+                if matches!(recovery, "unchanged" | "parked") {
                     observe(2, true).await;
                 } else {
                     observe(2, false).await;
@@ -6657,7 +6650,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
             );
             assert_eq!(replacement.expected_session_id, target.0);
             assert_eq!(replacement.message.body.as_bytes(), body);
-            if matches!(recovery, "parked" | "past-heartbeat-window") {
+            if recovery == "parked" {
                 // The second offer is on the stream, but the fixture has not
                 // released its definitive pre-input outcome.
                 let row = sender_row().await;
@@ -6684,35 +6677,8 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                     azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
                 )
                 .await;
-                let resumed = if recovery == "past-heartbeat-window" {
-                    transport
-                        .maintain_direct_offers_at(
-                            "node",
-                            generation,
-                            first_refusal + Duration::from_secs(300),
-                        )
-                        .await;
-                    let retry = transport
-                        .connections
-                        .direct_retry("node", generation)
-                        .unwrap();
-                    assert!(
-                        !retry.lock().unwrap().running,
-                        "heartbeat must not schedule dispatch five minutes after the first refusal"
-                    );
-                    let row = sender_row().await;
-                    assert_eq!(row.stage, "waiting");
-                    assert_eq!(
-                        row.reason.as_deref(),
-                        Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
-                    );
-                    observe(3, false).await;
-                    observe(4, true).await;
-                    next_for(&mut stream, &delivery_id).await
-                } else {
-                    transport.maintain_direct_offers("node", generation).await;
-                    next_for(&mut stream, &delivery_id).await
-                };
+                transport.maintain_direct_offers("node", generation).await;
+                let resumed = next_for(&mut stream, &delivery_id).await;
                 assert!(!resumed.retransmission);
                 assert_ne!(
                     resumed.direct_offer_reference,
@@ -6725,7 +6691,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
             } else {
                 report(&replacement, DirectDeliveryOutcome::HandedOff, "").await;
             }
-            observe(5, true).await;
+            observe(4, true).await;
             transport.push_direct_to(&prepared.recipient).await;
             while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
                 assert_ne!(

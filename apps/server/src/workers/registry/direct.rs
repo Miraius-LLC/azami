@@ -24,7 +24,7 @@ struct DirectOffer {
     retransmission: bool,
     outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
-    first_unavailable_at: Option<Instant>,
+    retried_unavailable: bool,
     codex_waiting: bool,
     owned_message: bool,
     expiry: Option<DirectOfferExpiry>,
@@ -53,14 +53,8 @@ impl DirectOfferExpiry {
 
 impl DirectOffer {
     fn heartbeat_retry_due(&self, now: Instant) -> bool {
-        let recovery_window = Duration::from_millis(
-            azami_storage::messages::NOTICE_DELIVERY_DEADLINE_MS.unsigned_abs(),
-        );
         self.outcome == Some(DirectOfferOutcome::AwaitingAvailableAgent)
             && !self.withdrawn
-            && self
-                .first_unavailable_at
-                .is_some_and(|first| now.saturating_duration_since(first) < recovery_window)
             && self.expiry.is_some_and(|expiry| {
                 now.saturating_duration_since(expiry.sampled_at) < expiry.remaining
             })
@@ -447,7 +441,7 @@ impl WorkerConnections {
                     || current.window_id != window_id
                     || current.session != session
                 {
-                    current.first_unavailable_at = None;
+                    current.retried_unavailable = false;
                 }
                 current.placement = placement;
                 if current.window_id != window_id
@@ -645,10 +639,8 @@ impl WorkerConnections {
             let resume_following = offer.codex_waiting && !codex_waiting;
             offer.codex_waiting = codex_waiting;
             // A transient input probe can fail without changing the published view.
-            let retry_unavailable = agent_unavailable && offer.first_unavailable_at.is_none();
-            if retry_unavailable {
-                offer.first_unavailable_at = Some(Instant::now());
-            }
+            let retry_unavailable = agent_unavailable && !offer.retried_unavailable;
+            offer.retried_unavailable |= retry_unavailable;
             offer.outcome = Some(if agent_unavailable && !retry_unavailable {
                 DirectOfferOutcome::AwaitingAvailableAgent
             } else {

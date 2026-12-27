@@ -9,10 +9,7 @@ use sqlx::FromRow;
 use thiserror::Error;
 
 use super::message_notices;
-pub use super::message_notices::{
-    DEADLINE_MS as NOTICE_DELIVERY_DEADLINE_MS, DeliveryIssue, LEGACY_EXPIRED_WAITING,
-    MessageNotice,
-};
+pub use super::message_notices::{DeliveryIssue, LEGACY_EXPIRED_WAITING, MessageNotice};
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
