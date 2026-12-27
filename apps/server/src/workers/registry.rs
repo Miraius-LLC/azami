@@ -1573,21 +1573,10 @@ impl WorkerConnections {
         &self,
         caller: Option<&str>,
     ) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_node(None, caller)
-    }
-
-    fn picker_observations_for_node(
-        &self,
-        requested: Option<&str>,
-        caller: Option<&str>,
-    ) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
         for (node_id, node) in nodes.iter() {
-            if requested.is_some_and(|requested| requested != node_id) {
-                continue;
-            }
             let current = node.projection.is_current() && node.has_live_connection(now);
             let freshness = if current {
                 ObservationFreshness::Current
@@ -1613,12 +1602,6 @@ impl WorkerConnections {
                         pane: ObservedPane {
                             target_kind: observation.target_kind.into(),
                             pane_id: observation.pane_id.clone(),
-                            window_id: requested
-                                .and(observation.window_id.as_deref())
-                                .map(str::to_owned),
-                            workspace_id: requested
-                                .and(observation.workspace_id.as_deref())
-                                .map(str::to_owned),
                             label: observation.label.clone(),
                             session: ObservedSession {
                                 session_id: launch.session(),
@@ -1640,9 +1623,6 @@ impl WorkerConnections {
                         target_kind: observation.target_kind.into(),
                         pane_id: observation.pane_id.clone(),
                         window_id: observation.window_id.clone(),
-                        workspace_id: requested
-                            .and(observation.workspace_id.as_deref())
-                            .map(str::to_owned),
                         alternate_target_id: (current && caller == Some(node_id.as_str()))
                             .then(|| observation.alternate_target_id.as_deref().cloned())
                             .flatten(),

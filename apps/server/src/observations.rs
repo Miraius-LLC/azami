@@ -674,7 +674,6 @@ impl ObservationProjection {
                 && previous.observation.target_kind == pane.target_kind
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.window_id == pane.window_id
-                && previous.observation.alternate_target_id == pane.alternate_target_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
                 && previous.observation.owned_launch == pane.owned_launch
         });
