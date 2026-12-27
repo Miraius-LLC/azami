@@ -1,10 +1,22 @@
 +++
+[[trials]]
 date = "2026-12-27"
 topic = "server"
 trial_kind = "io"
 title = "Measure direct Message writes during a prolonged endpoint outage"
 status = "Adopted"
 reason = "Recorded 120 and 1200 committed writes in five minutes with one and ten pending destinations, using the existing Server claim and refusal paths."
+anchor = "preregistration"
+
+[[trials]]
+date = "2026-12-27"
+topic = "server"
+trial_kind = "io"
+title = "Measure the heartbeat recovery cutoff and concurrent Message input"
+anchor = "five-minute-cutoff"
+status = "Declined"
+reason = "The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes."
+revisit_when = "Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes."
 +++
 
 # Direct Message writes during a prolonged endpoint outage
@@ -91,3 +103,85 @@ Ledger, compare write transaction counts and delivery recovery for the same
 one- and ten-recipient workloads, then extend the setup to a retained
 Ledger and measure foreground writer contention. This sample does not
 establish a deployment throughput threshold.
+
+<a id="five-minute-cutoff"></a>
+
+## Five-minute cutoff and concurrent Message input
+
+### Preregistration
+
+Park ten different provider endpoints for five minutes. Hold the published
+window and conversation identities fixed. Count committed claims and
+outcomes for the ten original Messages and retain the outage beyond the
+cutoff to check for further writes. Send one Message to the same healthy
+window before parking the other endpoints and one near the scheduled
+dispatch after a Worker heartbeat during the outage. Measure from the
+public write invocation to the complete input in the healthy conversation.
+One pair gives descriptive times without a baseline variation estimate.
+
+### Conditions
+
+The baseline is `094aded7ba2ff3359daabd8e8ed445275d2299f4`, and the
+cutoff candidate is `5f09e64d9cc0185932828c975a1bbb0872eb2d12`.
+The performance samples use the candidate with a diagnostic patch that
+logs successful offer and outcome commits. The Server-only heartbeat code
+under test is `apps/server/src/workers/registry/direct.rs:55` and
+`apps/server/src/workers/registry/direct.rs:670`.
+
+The run used one fresh SQLite Ledger and ordinary terminal PTYs with
+Claude substitutes on an Apple M5 Pro, macOS 27.3 arm64, in a debug build
+with Rust 1.100.1. The Worker used its real five-second heartbeat. A local
+forwarding fixture retained the last published observations while passing
+heartbeat and delivery traffic. The host remained shared with other workloads. Both latency measurements
+used the same sender and healthy recipient. The loaded sample overlapped
+a heartbeat dispatch for the ten parked windows.
+
+### Results
+
+| Workload | Measurement | Result |
+| --- | --- | ---: |
+| Ten parked Messages, first five minutes | Committed claims | 620 |
+| Ten parked Messages, first five minutes | Committed refusals | 620 |
+| Ten parked Messages, first five minutes | Total delivery write transactions | 1,240 |
+| Ten parked Messages | Writes observed after the per-Message cutoff, allowing one second for in-flight commits | 0 |
+| Healthy window, no parked Messages | Public write to complete input | 92.298 ms |
+| Same window, ten parked Messages | Public write to complete input | 135.019 ms |
+
+The write window lasted 300.003 seconds. All ten cutoffs elapsed while the
+endpoints stayed parked for 322.001 seconds.
+The ten Messages remained waiting with their refusal reasons. The successful
+case is distinct from the invalid setup run, which omitted the observation
+forwarder and sent failure notices for a different path. The startup run
+was excluded before comparing timings.
+
+The [per-recipient counts](direct-message-heartbeat-cutoff-samples.csv)
+exclude bootstrap writes and the two healthy deliveries. Counts include the
+initial claims and refusals for the ten parked Messages. The time difference
+uses one pair on a shared machine, so its cause and repeatability are
+undetermined.
+
+Original SHA-256 digests:
+
+- Successful Server and runner journal: `f3b57f0ed72a1f1bda4c0685f0362991441bc3f9ffdb6f45abde9d82f7765874`.
+- Successful Worker journal: `d62b78ec97504cfcb8c2fedc3f4217a22b9c9d9b7f3342ff89128f51ca7ffbff`.
+- Instrumentation patch: `fd3ea44334177b4e7390873e527cb2cb68f27da31d760fb4763dbab957586fda`.
+- Excluded setup journal: `73f7910df5303b995de9e9b600eae87adda6979e35ce4f607fe8e4e9659d3359`.
+
+Full originals contain internal local paths and are available from the
+project maintainers by checksum.
+
+### Decision
+
+The original decision bounded heartbeat recovery from the first confirmed
+refusal. That policy was withdrawn because the recipient socket can return
+after five minutes without a new observation or Worker connection.
+Ordinary Messages remain eligible on heartbeat until their body expires.
+Closing notices retain their existing five-minute delivery deadline.
+
+### Revisit conditions
+
+If foreground Message latency needs qualification at release, repeat
+matched idle and loaded pairs with the same provider, healthy window and
+arrival point, establish A/A spread, and measure contention under a
+representative Ledger. The single pair does not establish a regression
+threshold.
