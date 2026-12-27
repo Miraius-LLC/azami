@@ -532,6 +532,12 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                     r#"["herdr:codex","codex","conversation-a"]"#,
                     r#"["herdr:codex","codex","conversation-b"]"#,
                 ),
+                (
+                    "native-codex",
+                    "managed-conversation-a",
+                    "managed-conversation-a",
+                    "managed-conversation-b",
+                ),
             ];
             transport.connections.connect(
                 "node",
@@ -545,7 +551,9 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 .into(),
             );
             let observation = |pane: String, session: &str| ObservedPane {
-                target_kind: if session.starts_with("claude:tty:") {
+                target_kind: if session.starts_with("claude:tty:")
+                    || session.starts_with("managed-")
+                {
                     ObservedTargetKind::NativeTerminal.into()
                 } else {
                     ObservedTargetKind::default().into()
@@ -576,7 +584,7 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 resumed.push(observation(format!("resumed-{pane}"), after));
                 unrelated.push(observation(format!("resumed-{pane}"), other));
             }
-            let check = async |sequence, panes, moved| {
+            let check = async |sequence, panes, moved: &[&str]| {
                 fixture
                     .rpc("WorkerService/ReportObservations", "directory-worker")
                     .body(
@@ -609,7 +617,7 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                         .await
                         .unwrap();
                     let binding = run.seat_binding(&leader).unwrap();
-                    let moved = moved && pane == "plain";
+                    let moved = moved.contains(&pane);
                     let target = if moved {
                         format!("resumed-{pane}")
                     } else {
@@ -619,8 +627,8 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                     assert_eq!(binding.session_id, if moved { after } else { before });
                 }
             };
-            check(1, original.iter().chain(&resumed).cloned().collect(), false).await;
-            check(2, unrelated, false).await;
+            check(1, original.iter().chain(&resumed).cloned().collect(), &[]).await;
+            check(2, unrelated, &[]).await;
             resumed[0]
                 .session
                 .as_option_mut()
@@ -632,7 +640,27 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 ..Default::default()
             })
             .into();
-            check(3, resumed, true).await;
+            let ended = ContinuationBinding {
+                pane_id: cases[3].0.into(),
+                session_id: cases[3].1.into(),
+                window_id: format!("window-{}", cases[3].0),
+                ..Default::default()
+            };
+            let mut conflicting = resumed.clone();
+            conflicting[3]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ended.clone()).into();
+            conflicting.push(original[3].clone());
+            check(3, conflicting, &["plain"]).await;
+            check(4, resumed.clone(), &["plain"]).await;
+            resumed[3]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ended).into();
+            check(5, resumed, &["plain", "native-codex"]).await;
         })
         .await;
     database.close().unwrap();

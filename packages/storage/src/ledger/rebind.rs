@@ -239,7 +239,9 @@ impl Storage {
                 {
                     continue;
                 }
-                if seat.session_id == destination.session_id {
+                if seat.session_id == destination.session_id
+                    && !matches!(source, ObservedRebindSource::Ended(_))
+                {
                     if let Some(window) = replacement_window.filter(|_| restores_window(&seat)) {
                         // The existing placement and its delivery evidence still apply.
                         set_rebind_window(

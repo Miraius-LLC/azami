@@ -114,10 +114,16 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
     file.write_all(&serde_json::to_vec(&launch)?)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Foreground {
+    pub process: (u32, NonZeroU64),
+    pub resume: Option<String>,
+}
+
 pub(super) struct Route {
     pub identity: NativeSessionIdentity,
     pub socket: NativeSocket,
-    tui: u32,
+    pub foreground: Foreground,
 }
 
 fn read(directory: &Path) -> Option<Route> {
@@ -165,8 +171,18 @@ fn read(directory: &Path) -> Option<Route> {
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        tui: launch.tui,
+        foreground: Foreground {
+            process: (launch.tui, launch.tui_start),
+            resume: resume_argument(&tui_args),
+        },
     })
+}
+
+pub(super) fn resume_argument(args: &[std::ffi::OsString]) -> Option<String> {
+    match args.get(3..)? {
+        [command, session, ..] if command == "resume" => Some(session.to_str()?.into()),
+        _ => None,
+    }
 }
 
 pub(super) async fn current_conversation(
@@ -218,7 +234,9 @@ pub(super) fn caller(root: Option<&Path>, mut pid: u32) -> Option<Option<Route>>
                 return Some(
                     root.filter(|root| directory.parent() == Some(*root))
                         .and_then(|_| read(directory))
-                        .filter(|route| route.socket.process_id == pid || route.tui == pid),
+                        .filter(|route| {
+                            route.socket.process_id == pid || route.foreground.process.0 == pid
+                        }),
                 );
             }
         }

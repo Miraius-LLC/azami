@@ -1898,7 +1898,6 @@ impl WorkerConnections {
     }
 
     pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
-        let current = PlainClaudeSession::parse(&destination.session_id)?;
         self.with_active_projection(&destination.node_id, |_, view| {
             let crate::observations::PaneView::Current(pane) = view.pane(&destination.pane_id)
             else {
@@ -1906,7 +1905,20 @@ impl WorkerConnections {
             };
             let session = pane.observation.session.as_ref()?;
             let ended = session.ended_predecessor.as_deref()?;
-            let old = PlainClaudeSession::parse(&ended.session_id)?;
+            let same_conversation = if ended.session_id == destination.session_id {
+                !view.panes().any(|candidate| {
+                    candidate.observation.pane_id != destination.pane_id
+                        && candidate
+                            .observation
+                            .session
+                            .as_ref()
+                            .is_some_and(|seen| seen.session_id == destination.session_id)
+                })
+            } else {
+                PlainClaudeSession::parse(&ended.session_id)
+                    .zip(PlainClaudeSession::parse(&destination.session_id))
+                    .is_some_and(|(old, current)| old.conversation == current.conversation)
+            };
             (session.window_rebind_verified
                 && pane.observation.target_kind
                     == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
@@ -1916,8 +1928,7 @@ impl WorkerConnections {
                     .window_id
                     .as_deref()
                     .is_some_and(|window| window != ended.window_id)
-                && old.conversation == current.conversation
-                && old != current)
+                && same_conversation)
                 .then(|| SeatBinding {
                     node_id: destination.node_id.clone(),
                     pane_id: ended.pane_id.clone(),
