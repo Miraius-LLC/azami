@@ -26,6 +26,37 @@ mod pairing_terminal;
 
 const FIXTURE_SECRET: &str = "fixture-only credential = pretend-app-server-secret";
 
+const FIXTURE_ORIGIN: &str = "https://localhost:1/";
+
+struct FixtureDirectory {
+    directory: tempfile::TempDir,
+    _native_root: tempfile::TempDir,
+}
+
+impl FixtureDirectory {
+    fn new() -> Self {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let home = directory.path();
+        let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(home)).unwrap();
+        let credentials = azami_config::credential_directory(None, Some(home)).unwrap();
+        let root = azami_worker::claude::native_codex_root(&receipt, &credentials, FIXTURE_ORIGIN);
+        let native_root = tempfile::Builder::new()
+            .prefix(root.file_name().unwrap())
+            .rand_bytes(0)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root.parent().unwrap())
+            .unwrap();
+        Self {
+            directory,
+            _native_root: native_root,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
 #[test]
 fn terminal_finish_drains_output_larger_than_the_pty_buffer() {
     let mut terminal = pairing_terminal::Terminal::new();
@@ -47,7 +78,7 @@ async fn default_codex_uses_the_path_wrapper_beside_a_capable_owned_relay() {
         net::UnixListener,
     };
 
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let directory = FixtureDirectory::new();
     let runtime = directory.path().join("azami-hooks");
     fs::create_dir(&runtime).unwrap();
     let listener = UnixListener::bind(runtime.join("owned.sock")).unwrap();
@@ -89,7 +120,7 @@ const CODEX_INPUT: &[u8] = b"draft\x03\x1b[200~first line\nsecond line\x1b[201~\
 
 #[test]
 fn default_codex_passes_terminal_input_to_the_tui_and_restores_termios() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = FixtureDirectory::new();
     let mut terminal = pairing_terminal::Terminal::new();
     let mut supervisor = start_fixture(
         directory.path(),
@@ -107,7 +138,7 @@ fn default_codex_passes_terminal_input_to_the_tui_and_restores_termios() {
 #[test]
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for stop in ["group", "cooperative", "tui"] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = FixtureDirectory::new();
         let mut terminal = pairing_terminal::Terminal::new();
         let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", stop, "en");
         terminal.wait_output(&mut supervisor, "Fixture launcher resumed");
@@ -136,7 +167,7 @@ fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
 }
 
 fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic_label: &str) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = FixtureDirectory::new();
     let uid = nix::unistd::geteuid().as_raw();
     let expected = directory
         .path()
@@ -194,7 +225,7 @@ fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic
 
 #[test]
 fn failed_diagnostic_archive_does_not_block_the_next_launch() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = FixtureDirectory::new();
     let uid = nix::unistd::geteuid().as_raw();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let scope = tempfile::Builder::new()
@@ -284,6 +315,7 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
         .env("HOME", directory)
         .env("TMPDIR", directory)
         .env("XDG_RUNTIME_DIR", directory)
+        .env("AZAMI_SERVER_URL", FIXTURE_ORIGIN)
         .env("PATH", directory)
         .current_dir(directory)
         .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))

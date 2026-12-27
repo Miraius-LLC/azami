@@ -124,6 +124,7 @@ pub struct World {
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: std::sync::Arc<tempfile::TempDir>,
+    codex_root: std::cell::OnceCell<tempfile::TempDir>,
     seat_history: Rc<SeatHistory>,
 }
 
@@ -208,6 +209,7 @@ impl World {
             member_launcher: None,
             postgres,
             root: root.into(),
+            codex_root: std::cell::OnceCell::new(),
             seat_history: Rc::default(),
         };
         if agents == AgentMode::Real {
@@ -239,6 +241,7 @@ impl World {
             member_launcher: None,
             postgres: None,
             root: root.into(),
+            codex_root: std::cell::OnceCell::new(),
             seat_history: Rc::default(),
         };
         if node.agents == AgentMode::Real {
@@ -285,6 +288,14 @@ impl World {
 
     pub fn root(&self) -> &Path {
         self.root.path()
+    }
+
+    pub(crate) fn codex_root(&self) -> io::Result<&Path> {
+        if let Some(directory) = self.codex_root.get() {
+            return Ok(directory.path());
+        }
+        let directory = crate::providers::reserve_codex_root(self.root(), self.origin())?;
+        Ok(self.codex_root.get_or_init(|| directory).path())
     }
 
     /// Keep the isolated directory alive while an external terminal host shuts down.

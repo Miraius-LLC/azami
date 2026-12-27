@@ -526,6 +526,7 @@ pub(super) async fn start(
     } else {
         resume.as_slice()
     };
+    world.codex_root()?;
     let member = world
         .member_in_terminal(
             name,

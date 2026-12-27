@@ -21,6 +21,35 @@ pub fn stage_codex(world: &World, executable: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn reserve_native_root(root: &Path, origin: &str) -> io::Result<tempfile::TempDir> {
+    // Reserve this World's exact socket root before the fixture can launch a child.
+    let mut digest = sha2::Sha256::new();
+    use sha2::Digest as _;
+    let receipt = root.join("runtime/azami-hooks/receipt.sock");
+    let credentials = root.join("data/azami/credentials");
+    let origin = format!("{origin}/");
+    for part in [
+        receipt.as_os_str(),
+        credentials.as_os_str(),
+        origin.as_ref(),
+    ] {
+        let bytes = part.as_encoded_bytes();
+        digest.update(bytes.len().to_le_bytes());
+        digest.update(bytes);
+    }
+    let suffix = digest.finalize()[..10]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let uid = rustix::process::geteuid().as_raw();
+    use std::os::unix::fs::PermissionsExt as _;
+    tempfile::Builder::new()
+        .prefix(&format!("azami-cn-{uid}-{suffix}"))
+        .rand_bytes(0)
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+}
+
 async fn start_codex(
     world: &World,
     name: &str,
@@ -55,28 +84,9 @@ async fn start_codex(
         None => world.terminal_with_profile(world.binary(), &policy)?,
     };
     codex::configure(&mut command, &profile, &directory, model.address)?;
-    let root = world.root();
-    let mut digest = sha2::Sha256::new();
-    use sha2::Digest as _;
-    let receipt = root.join("runtime/azami-hooks/receipt.sock");
-    let credentials = root.join("data/azami/credentials");
-    let origin = format!("{}/", world.origin());
-    for part in [
-        receipt.as_os_str(),
-        credentials.as_os_str(),
-        origin.as_ref(),
-    ] {
-        let bytes = part.as_encoded_bytes();
-        digest.update(bytes.len().to_le_bytes());
-        digest.update(bytes);
-    }
-    let suffix = digest.finalize()[..10]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let native = world.codex_root()?.canonicalize()?;
+    let tmp = native.parent().expect("Codex root has a parent");
     let uid = rustix::process::geteuid().as_raw();
-    let tmp = Path::new("/tmp").canonicalize()?;
-    let native = tmp.join(format!("azami-cn-{uid}-{suffix}"));
     writeln!(
         fs::OpenOptions::new().append(true).open(&policy)?,
         "(allow file-write* (subpath {}) (subpath {}))",
@@ -320,6 +330,7 @@ pub(crate) async fn prepare_host_with_profile(
         command.arg("--no-daemon");
         command
     } else {
+        world.codex_root()?;
         let shim = directory.join("bin");
         fs::create_dir(&shim)?;
         fs::copy(&world.peer, shim.join("codex"))?;

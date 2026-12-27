@@ -225,7 +225,7 @@ struct Launch {
     child: Child,
     group: Pid,
     reports: UnixListener,
-    _private: tempfile::TempDir,
+    private: tempfile::TempDir,
 }
 
 impl Launch {
@@ -264,7 +264,7 @@ impl Launch {
             child,
             group,
             reports,
-            _private: private,
+            private,
         })
     }
 }
@@ -790,11 +790,12 @@ pub async fn run(target: Option<TargetId>) -> Result<(), LaunchError> {
             mut child,
             group,
             reports,
-            _private,
+            private,
         } = launched?;
         let establish = async {
             let verified = startup_verified(&reports, group, uuid).await;
             drop(reports);
+            drop(private);
             if verified
                 && managed.is_none()
                 && let Some(target) = target.as_ref()
