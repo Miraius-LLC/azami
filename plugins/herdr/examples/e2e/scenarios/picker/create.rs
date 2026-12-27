@@ -33,7 +33,7 @@ pub(crate) async fn run(
         init_repository(&world).await?;
         let host = Session::start(herdr, &world)
             .await?
-            .with_codex_start(HostedCodexStart::New);
+            .with_codex_start(HostedCodexStart::FirstInput);
         let result = exercise(&mut world, &host, lead, member).await;
         result
             .and(host.stop().await.map_err(Into::into))
@@ -69,7 +69,23 @@ async fn exercise(
     for (label, pane) in [(PEER, peer), (ORIGIN, origin.clone())] {
         host.invoke(&["pane", "rename", &pane, label]).await?;
         let member = match world.agents() {
-            AgentMode::Substitute => host.start_member(world, cold, label, &pane).await?,
+            AgentMode::Substitute => {
+                let member = host.start_member(world, cold, label, &pane).await?;
+                let agent = cold.terminal_agent();
+                host.invoke(&[
+                    "pane",
+                    "report-agent",
+                    &pane,
+                    "--source",
+                    &format!("herdr:{agent}"),
+                    "--agent",
+                    agent,
+                    "--state",
+                    "idle",
+                ])
+                .await?;
+                member
+            }
             AgentMode::Real => {
                 host.start_real_member(world, cold, label, &pane, true)
                     .await?
