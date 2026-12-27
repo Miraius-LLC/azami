@@ -512,15 +512,16 @@ impl Failure {
                 error.exit_code(),
             ),
             Self::MemberConnection(error) => {
+                use RecoveryAction::{CheckVersion, RetrySameOperation, UpdateClient};
+
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::RestoreEnrollment => "azami setup --help",
+                    RetrySameOperation if *error == ClientError::Unavailable => "azami server show",
                     RecoveryAction::RestoreMember
-                    | RecoveryAction::RetrySameOperation
+                    | RetrySameOperation
                     | RecoveryAction::InspectOutcome
                     | RecoveryAction::InteractWithAgent => "azami worker --help",
-                    RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
-                        "azami --version"
-                    }
+                    UpdateClient | CheckVersion => "azami --version",
                     RecoveryAction::InspectConfiguration => "azami config show",
                 })
             }

@@ -1607,9 +1607,7 @@ fn client_classification<'a>(
     guidance: impl FnOnce(RecoveryAction) -> &'a str,
 ) -> (&'static str, bool, &'a str, u8) {
     let command = match error.code() {
-        "client_unavailable" | "ledger_read" | "ledger_history_unreadable" => {
-            Some("azami server show")
-        }
+        "ledger_read" | "ledger_history_unreadable" => Some("azami server show"),
         "worker_retirement_pending"
         | "worker_retirement_stale"
         | "worker_retirement_unsupported" => Some("azami node show"),
