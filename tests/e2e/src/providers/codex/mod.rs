@@ -357,7 +357,7 @@ async fn respond(
             "turn/start" if env::var_os(DEFER_THREAD).is_some() => {
                 let thread = params["threadId"].as_str().ok_or_else(invalid)?;
                 run_first_input_hook(&first_input, thread).await?;
-                add_turn(&turns, &params).await?;
+                add_turn(&turns, params).await?;
                 json!({})
             }
             "thread/loaded/list" => json!({"data":threads}),
