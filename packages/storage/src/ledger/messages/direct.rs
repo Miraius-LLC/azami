@@ -2395,7 +2395,7 @@ async fn record_moved_message_outcomes(
                    WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                )
              RETURNING CASE WHEN CAST($5 AS TEXT) IS NULL AND EXISTS (
-                 SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence AND m.source_team = $1
+                 SELECT 1 FROM azami_messages m WHERE m.sequence = message_sequence AND m.source_team = $1
              ) THEN NULL ELSE delivery_id END",
         )
         .bind(&team.0)
