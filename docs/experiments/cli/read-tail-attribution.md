@@ -48,6 +48,16 @@ status = "On hold"
 reason = "Verified 72 local lookups with two fresh foreground reads apiece. Overlapping requests repeated host reads, but the longest lookup was 14.445 ms and lock waits did not explain the operational tail."
 revisit_when = "Correlate repeated foreground reads and background scans with slow requests at a matching load before changing the verification path."
 anchor = "isolated-worker-window-lookups"
+
+[[trials]]
+date = "2026-12-28"
+topic = "cli"
+trial_kind = "diagnosis"
+title = "Attribute the installed read tail after the twenty-third landing"
+status = "On hold"
+reason = "The quiet paired sweep found six post-connect and five connector tails; no instrumented tail was dominated by local Worker lookup. An isolated held Receipt separately reproduced a blocked lookup."
+revisit_when = "Match connector and response timing under the earlier load before assigning a cause or estimating a production gain."
+anchor = "installed-read-tail-after-the-twenty-third-landing"
 +++
 
 ## Preregistration
@@ -587,3 +597,181 @@ Original trace SHA-256
 `6a8bea159ba6d82ff63adeef56c1544e5519147a21f667ff5625ac8236fa0555`.
 Joined lookup table SHA-256
 `477b976e8f43572bdb827c3a2d054189d1c73af9a58d4765b7d04ac2185bd954`.
+
+## Installed read tail after the twenty-third landing
+
+### Preregistration
+
+Use the installed `2a69f579c` CLI and the same revision built in release mode
+with the existing CLI-only phase observer. Rotate command order and alternate
+the clean and instrumented binary. Record start time, elapsed time, exit and
+phase bounds per invocation, with client-host load and process observations.
+Keep each seat's cohort distinct. At most 12 paired rounds per window and
+56 seconds of dispatch. Use nearest-rank p50 and p95. For successful calls
+at or above 100 ms, count distinct slow commands per round and attribute a
+dominant phase when it accounts for at least half the excess over the fast
+median of that command in that seat/window. Use a separate scope for each
+seat, retain any refusals, and read no production Server logs.
+
+The probe covers CLI startup, configuration and caller verification,
+`apps/azami/src/composition.rs:251` local Worker requests, connection setup
+and response-header wait in `packages/client/src/lib.rs:3312`, and rendering.
+The post-connect span includes Server, network and caller scheduling. A local
+socket span includes the Worker, terminal host and scheduling on both sides.
+
+### Conditions
+
+The first two reported cohorts were sequential runs of 20 per command from
+one coordinator seat on the Apple Silicon client, using the installed
+`2a69f579c` release CLI and a remote HTTPS Server. The second reported
+one-minute load average was 6.10. Only aggregate order statistics survive
+from these two cohorts. The second summary's SHA-256 is
+`5e3a98734b7e3b3ad7f240062fa3be9481dac487b9570e2257a0f6bc5640f85b`;
+the command script's SHA-256 is
+`7261167a32549677066b75005146b10ca4ee584254f90f6b1ada49f144cabdba`.
+The first cohort was reported in the task brief. Neither cohort provides
+request timestamps or paired raw samples.
+
+### Results
+
+| Command | First p50 / p95 (ms) | Second p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Task list | 43 / 204 | 47 / 329 |
+| Message list | 48 / 261 | 44 / 85 |
+| Team list | 73 / 368 | 68 / 327 |
+| Team show | 56 / 248 | 55 / 161 |
+| Pane list | 50 / 83 | 66 / 241 |
+| Member show | 59 / 138 | 79 / 154 |
+| Node show | 28 / 30 | 26 / 36 |
+
+No read failed. Team list reached 1,798 ms in the first cohort and 505 ms in
+the second. The separately reported HTTPS control was 14 / 37 ms with a
+60 ms maximum. It is a control for an inexpensive HTTPS request, not a
+timestamp-matched observation of any Formation RPC.
+
+### Paired capture
+
+Both coordinator windows completed 12 rotating paired rounds from one
+seat. All 384 invocations exited zero. The first window ran 33.685 seconds
+and the second 33.596 seconds. The second started 41 ms after the first
+ended. One-minute client load ranged from 1.05 to 1.49.
+The shared verification queue was idle. The initial `all` invocation
+returned `unknown mode` before capturing samples. Both saved windows used
+the collector's `coordinator` mode.
+
+Each cell is nearest-rank p50 / p95 / maximum in milliseconds, pooling
+24 invocations per command and variant across the two windows.
+
+| Command | Installed | Instrumented |
+| --- | ---: | ---: |
+| Task list | 25.868 / 221.178 / 241.171 | 27.369 / 122.371 / 146.873 |
+| Message list | 25.610 / 49.999 / 146.940 | 26.212 / 39.848 / 52.049 |
+| Message history | 24.090 / 224.028 / 304.621 | 25.339 / 174.163 / 256.389 |
+| Team list | 40.660 / 63.494 / 65.390 | 39.884 / 166.194 / 574.822 |
+| Team show | 36.139 / 149.614 / 446.168 | 36.693 / 112.245 / 131.153 |
+| Pane list | 23.983 / 160.657 / 279.447 | 23.257 / 38.771 / 46.008 |
+| Member show | 33.423 / 42.479 / 47.024 | 35.129 / 45.454 / 57.670 |
+| Node show | 19.613 / 25.199 / 46.135 | 19.665 / 24.785 / 26.408 |
+
+At or above 100 ms, the first window had four installed and three
+instrumented calls. The second had five installed and eight instrumented.
+Twelve of 24 rounds contained a tail. Four rounds had more than one slow
+command. In the first window, Pane list, Team show and Team list began
+within 514 ms. In the second, Task list and Message list were consecutive,
+149 ms apart, and Message history, Team show and Task list began within
+748 ms in a later round. The 19 tails included only two pairs in which the
+same command was slow on both binaries. Calls were serial, so these
+clusters establish proximity. Node show stayed below 47 ms throughout.
+
+| Window and sample | Command | Total (ms) | Worker socket calls (ms) | Connector (ms) | RPC residual (ms) | Dominant excess |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 1 / 44 | Team list | 132.019 | 3.154 + 3.577 | 7.278 | 110.941 | RPC |
+| 1 / 49 | Message history | 256.389 | 5.838 + 6.691 | 76.857 | 153.074 | RPC |
+| 1 / 98 | Team show | 131.153 | 7.177 + 3.852 | 62.791 | 40.358 | Connector |
+| 2 / 46 | Task list | 146.873 | 2.718 + 2.940 | 5.896 | 129.476 | RPC |
+| 2 / 49 | Message history | 174.163 | 4.741 + 6.776 | 127.687 | 24.831 | Connector |
+| 2 / 85 | Team list | 574.822 | 2.842 + 3.948 | 114.299 | 447.788 | RPC |
+| 2 / 102 | Task list | 122.371 | 3.714 + 4.772 | 7.478 | 96.273 | RPC |
+| 2 / 113 | Team list | 166.194 | 6.478 + 7.322 | 105.237 | 28.047 | Connector |
+| 2 / 157 | Team list | 162.103 | 3.049 + 3.032 | 6.077 | 143.802 | RPC |
+| 2 / 164 | Message history | 157.713 | 4.463 + 4.193 | 120.083 | 19.691 | Connector |
+| 2 / 170 | Team show | 112.245 | 3.095 + 3.785 | 71.048 | 23.993 | Connector |
+
+Post-connect RPC dominated six instrumented tails and the connector
+dominated five. For the four instrumented Team-list tails, Execute
+dominated two, Prepare and Execute were both elevated in one, and the
+connector dominated one. Each local Worker socket call took at most
+7.322 ms, with at most 13.800 ms across both in a tail. Retries were zero.
+The Worker socket includes terminal-host and local scheduling time.
+The probe has no separate Herdr span. The connector includes TCP, TLS
+and client scheduling. The RPC residual includes the remote service,
+transport and client scheduling. The local process monitor saw the
+tunnel daemon, terminal host and a VM throughout both windows. Samples
+also include periods of higher local process activity, with no common
+process signature that explains all tails. The remote Server, its
+database and remote VM peers have no matching telemetry in this capture.
+
+For the fixed-release comparison, apply the existing command-latency
+summary schema to these same samples. That schema excludes the first
+observation per form, uses the arithmetic median for an even sample
+count, and keeps nearest-rank p95. The common forms have 23 warm
+observations per variant here and 20 in the earlier release reference.
+The successful Node control uses its separate release reference because
+the original fixed-release Node call exited 5. These comparisons are
+descriptive because the earlier isolated host, deployment and workload
+differ.
+
+| Command | Fixed-release warm p50 / p95 / max (ms) | Installed warm p50 / p95 / max (ms) |
+| --- | ---: | ---: |
+| Task list | 12.462 / 14.309 / 17.236 | 25.868 / 221.178 / 241.171 |
+| Message list | 13.496 / 18.676 / 21.714 | 25.696 / 49.999 / 146.940 |
+| Message history | 12.497 / 15.699 / 19.282 | 24.090 / 224.028 / 304.621 |
+| Team list | 12.452 / 14.767 / 14.965 | 40.660 / 63.494 / 65.390 |
+| Team show | 13.010 / 14.511 / 14.980 | 36.139 / 149.614 / 446.168 |
+| Pane list | 12.512 / 17.934 / 18.274 | 24.081 / 160.657 / 279.447 |
+| Member show | 13.129 / 16.512 / 17.158 | 33.423 / 42.479 / 47.024 |
+| Node show | 37.821 / 46.873 / 60.683 | 19.613 / 25.199 / 46.135 |
+
+Raw sample SHA-256 values are
+`0fd683e4712f18cd85e8705c395125ada8e33493417cd80511b55ca5688b9d43`
+and `4abdb6e5a239e3ab812f74dc754964a00b18bcba421d45310d63038a39a59cb5`.
+Phase trace SHA-256 values are
+`6f0e89d37488e0e340e42b5b89ab26f2d10fa0b2be90c51de39fb6cef26ba4db`
+and `9d3bc13c223cabbcb0b2a545d40f68b91e357a22c45db80046048eed18040dff`.
+
+### Decision
+
+The quiet capture does not reproduce a local Worker-dominant tail.
+The isolated held-Receipt comparison establishes an independent defect:
+the managed child's inline Receipt RPC prevented a selected-window
+lookup from replying until the response was released. A host control
+reproduced the same ordering. The repair candidate `f7f32ff57` allows the
+lookup to reply during the hold and preserves ordered, deduplicated
+Receipt submission on SQLite and PostgreSQL. The quiet capture does not
+measure its production benefit. Nine slow installed invocations have
+no phase data, and the earlier high-load measurements remain unresolved.
+
+Pursue attribution in descending order of the observed quiet tails:
+
+1. Use isolated Prepare and Execute timing to check the extra Team-list
+   Node display-name read at `apps/server/src/formation_reads.rs:905`.
+   If it explains an Execute tail, return the display name with the
+   existing authorized page. Estimate 30–50 lines and one fewer pool
+   acquisition and query per nonempty page. No time saving is measured.
+2. Separate connector/TLS and remote response using matched client and
+   disposable Server timestamps. Estimate 0 product lines for the
+   measurement. The connector dominates five tails, and no change or
+   latency saving can be assigned without identifying the wait.
+
+The Task-list writer-lock removal and the Herdr foreground read
+reduction are already in the measured revision. Preserve current caller
+requalification across a conversation change.
+
+### Revisit conditions
+
+Repeat under the earlier client load with matched connection and
+response counters. Attribute a tunnel, database, remote VM or local
+scheduler only when its interval can be compared with the individual
+request. Require a p95 change beyond paired variation and the same
+changed-conversation and authorization outcomes before adopting a
+latency change.
