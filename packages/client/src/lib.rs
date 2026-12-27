@@ -1078,9 +1078,9 @@ impl DeliverySubscription {
             .await
             .map(|delivery| delivery.map(|delivery| delivery.to_owned_message()))
             .map_err(|error| {
-                // Connect maps a transport read error or EOF without an end
-                // envelope to Internal without preserving its origin. Valid
-                // end envelopes are decoded before the next body poll.
+                // Connect reports EOF without an end envelope as Internal
+                // without a typed cause. A valid end envelope is decoded
+                // before the next body poll.
                 if error.code == ErrorCode::Internal && self.body_ended.load(Ordering::Relaxed) {
                     ClientError::Unavailable
                 } else {
@@ -1679,7 +1679,7 @@ impl ConnectedWorker {
         let client = WorkerServiceClient::new(
             self.delivery_transport
                 .clone()
-                .observe_body(BodyObservation::EndOrError(Arc::clone(&body_ended))),
+                .observe_stream_end(Arc::clone(&body_ended)),
             self.client.config().clone(),
         );
         timeout_at(
@@ -1709,7 +1709,6 @@ struct PreparedFormationAttempt {
     client: FormationServiceClient<OriginTransport>,
     options: CallOptions,
     replay_safe: bool,
-    response_failed: Option<Arc<AtomicBool>>,
 }
 
 impl ReplayPolicy {
@@ -2644,14 +2643,8 @@ impl Client {
             client,
             options,
             replay_safe,
-            response_failed,
         } = self
-            .prepare_formation_attempt(
-                deadline,
-                policy,
-                required_capability,
-                possibly_committed.is_some(),
-            )
+            .prepare_formation_attempt(deadline, policy, required_capability)
             .await?;
         let failure = match timeout_at(deadline, call(&client, options)).await {
             Ok(Ok(response)) => return Ok(response),
@@ -2661,7 +2654,6 @@ impl Client {
         Err(classify_formation_attempt_failure(
             failure,
             replay_safe,
-            response_failed.as_deref(),
             possibly_committed,
             classify_error,
         ))
@@ -2672,7 +2664,6 @@ impl Client {
         deadline: Instant,
         policy: ReplayPolicy,
         required_capability: Option<&str>,
-        track_commit: bool,
     ) -> Result<PreparedFormationAttempt, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2680,16 +2671,10 @@ impl Client {
             .handshake(&handshake, &bearer, deadline, required_capability)
             .await?;
         let replay_safe = policy.permits_replay(wire_version);
-        let response_failed = track_commit.then(|| Arc::new(AtomicBool::new(false)));
-        let transport = match &response_failed {
-            Some(failed) => transport.observe_body(BodyObservation::Error(Arc::clone(failed))),
-            None => transport,
-        };
         Ok(PreparedFormationAttempt {
             client: FormationServiceClient::new(transport, config),
             options: call_options(&bearer, deadline)?,
             replay_safe,
-            response_failed,
         })
     }
 
@@ -2872,7 +2857,6 @@ pub async fn retry_unavailable<T>(
 fn classify_formation_attempt_failure(
     failure: Option<ConnectError>,
     replay_safe: bool,
-    response_failed: Option<&AtomicBool>,
     possibly_committed: Option<&mut bool>,
     classify_error: &dyn Fn(ConnectError) -> ClientError,
 ) -> ClientError {
@@ -2887,10 +2871,7 @@ fn classify_formation_attempt_failure(
         };
     };
     let unsent = connect_failed_before_dispatch(&error) || ledger_reader_unavailable(&error);
-    // Connect discards the source of unary body read errors.
-    let error = if error.code == ErrorCode::Internal
-        && response_failed.is_some_and(|failed| failed.load(Ordering::Relaxed))
-    {
+    let error = if possibly_committed.is_some() && response_interrupted(&error) {
         ClientError::Unavailable
     } else {
         classify_error(error)
@@ -3225,7 +3206,7 @@ fn negotiated_version(response: &HandshakeResponse) -> Result<u32, ClientError> 
 #[derive(Clone)]
 struct OriginTransport {
     http: HyperClient<HttpsConnector<HttpConnector>, ClientBody>,
-    body_observation: Option<BodyObservation>,
+    stream_end: Option<Arc<AtomicBool>>,
 }
 
 impl OriginTransport {
@@ -3245,12 +3226,12 @@ impl OriginTransport {
         builder.retry_canceled_requests(false);
         Ok(Self {
             http: builder.build(connector),
-            body_observation: None,
+            stream_end: None,
         })
     }
 
-    fn observe_body(mut self, observation: BodyObservation) -> Self {
-        self.body_observation = Some(observation);
+    fn observe_stream_end(mut self, stream_end: Arc<AtomicBool>) -> Self {
+        self.stream_end = Some(stream_end);
         self
     }
 }
@@ -3264,7 +3245,7 @@ impl ClientTransport for OriginTransport {
         request: Request<ClientBody>,
     ) -> BoxFuture<'static, Result<Response<Self::ResponseBody>, Self::Error>> {
         let pending_response = self.http.request(request);
-        let observation = self.body_observation.clone();
+        let stream_end = self.stream_end.clone();
         Box::pin(async move {
             let response = pending_response.await.map_err(|error| {
                 ConnectError::unavailable_from_transport("Connection failed", error)
@@ -3273,20 +3254,14 @@ impl ClientTransport for OriginTransport {
                 return Err(ConnectError::invalid_argument("Redirect rejected")
                     .with_source(ClientError::EndpointRejected));
             }
-            Ok(response.map(|body| ObservedBody { body, observation }))
+            Ok(response.map(|body| ObservedBody { body, stream_end }))
         })
     }
 }
 
-#[derive(Clone)]
-enum BodyObservation {
-    Error(Arc<AtomicBool>),
-    EndOrError(Arc<AtomicBool>),
-}
-
 struct ObservedBody {
     body: Incoming,
-    observation: Option<BodyObservation>,
+    stream_end: Option<Arc<AtomicBool>>,
 }
 
 impl Body for ObservedBody {
@@ -3299,15 +3274,10 @@ impl Body for ObservedBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
         let frame = Pin::new(&mut this.body).poll_frame(cx);
-        match (&this.observation, &frame) {
-            (
-                Some(BodyObservation::Error(flag) | BodyObservation::EndOrError(flag)),
-                Poll::Ready(Some(Err(_))),
-            )
-            | (Some(BodyObservation::EndOrError(flag)), Poll::Ready(None)) => {
-                flag.store(true, Ordering::Relaxed);
-            }
-            _ => {}
+        if let Some(stream_end) = &this.stream_end
+            && matches!(&frame, Poll::Ready(None | Some(Err(_))))
+        {
+            stream_end.store(true, Ordering::Relaxed);
         }
         frame
     }

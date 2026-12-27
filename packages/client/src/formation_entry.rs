@@ -60,7 +60,6 @@ pub struct PreparedFormationEntry {
     proof: HeaderValue,
     issuer: Option<HeaderValue>,
     reconcile_only: bool,
-    response_failed: Arc<AtomicBool>,
     pub scope: PrepareFormationEntryResponse,
     deadline: Instant,
 }
@@ -78,7 +77,6 @@ pub struct PreparedReportReader {
     bearer: HeaderValue,
     reader: HeaderValue,
     issuer: Option<HeaderValue>,
-    response_failed: Arc<AtomicBool>,
     placement_event_id: String,
     target_ids: Vec<String>,
     expires_at: Option<Instant>,
@@ -324,9 +322,6 @@ impl Client {
         {
             return Err(ClientError::ProtocolIncompatible);
         }
-        let response_failed = Arc::new(AtomicBool::new(false));
-        let transport =
-            transport.observe_body(BodyObservation::Error(Arc::clone(&response_failed)));
         let client = WorkerServiceClient::new(transport, config);
         Ok(PreparedFormationEntry {
             owner: self,
@@ -335,7 +330,6 @@ impl Client {
             proof,
             issuer,
             reconcile_only,
-            response_failed,
             scope,
             deadline,
         })
@@ -531,7 +525,6 @@ impl PreparedFormationEntry {
                 bearer: self.bearer,
                 reader,
                 issuer: self.issuer,
-                response_failed: self.response_failed,
                 placement_event_id,
                 target_ids: self.scope.target_ids,
                 expires_at,
@@ -623,7 +616,7 @@ impl PreparedFormationEntry {
             if error.message.as_deref() == Some("formation_outcome_unknown") {
                 return ClientError::OutcomeUnknown;
             }
-            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+            if response_interrupted(&error) {
                 return if write {
                     ClientError::OutcomeUnknown
                 } else {
@@ -693,7 +686,7 @@ impl PreparedFormationEntry {
         if error.message.as_deref() == Some("formation_outcome_unknown") {
             return ClientError::OutcomeUnknown;
         }
-        if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
+        if response_interrupted(&error) {
             return if write {
                 ClientError::OutcomeUnknown
             } else {
@@ -798,7 +791,6 @@ impl PreparedReportReader {
             }
             _ => (deadline, ClientError::DeadlineExceeded),
         };
-        self.response_failed.store(false, Ordering::Relaxed);
         let options = call_options(&self.bearer, deadline)
             .map_err(|_| timeout_error)?
             .with_header(FORMATION_REPORT_READER_HEADER, self.reader.clone());
@@ -820,9 +812,6 @@ impl PreparedReportReader {
             }
             if error.code == ErrorCode::DeadlineExceeded && Instant::now() >= deadline {
                 return timeout_error;
-            }
-            if error.code == ErrorCode::Internal && self.response_failed.load(Ordering::Relaxed) {
-                return ClientError::Unavailable;
             }
             rejected_proof(&error, self.issuer.as_ref()).unwrap_or_else(|| {
                 self.owner.classify_formation_read_error(
@@ -1001,7 +990,6 @@ mod tests {
                 proof: HeaderValue::from_static("fixture-proof"),
                 issuer: None,
                 reconcile_only: false,
-                response_failed: Arc::new(AtomicBool::new(false)),
                 scope: PrepareFormationEntryResponse::default(),
                 deadline: Instant::now() + Duration::from_millis(budget),
             }
@@ -1035,6 +1023,90 @@ mod tests {
         ));
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn unary_transport_source_preserves_write_outcomes() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let owner =
+            Client::new(&origin, 2_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let (transport, config, _) = owner.prepare().unwrap();
+        let client = WorkerServiceClient::new(transport, config);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.execute_formation_entry(ExecuteFormationEntryRequest::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        server.await.unwrap();
+        assert!(response_interrupted(&error));
+
+        for (replay_safe, expected) in [
+            (false, ClientError::OutcomeUnknown),
+            (true, ClientError::Unavailable),
+        ] {
+            let mut possibly_committed = false;
+            let failure = classify_formation_attempt_failure(
+                Some(error.clone()),
+                replay_safe,
+                Some(&mut possibly_committed),
+                &|_| ClientError::ServerErrorUnknown,
+            );
+            assert_eq!(failure, expected);
+            assert_eq!(failure.retry_safe(), replay_safe);
+            assert!(possibly_committed);
+        }
+
+        let not_listening = tokio::net::TcpSocket::new_v4().unwrap();
+        not_listening.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let origin = format!("http://{}", not_listening.local_addr().unwrap());
+        let owner =
+            Client::new(&origin, 2_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let (transport, config, _) = owner.prepare().unwrap();
+        let client = WorkerServiceClient::new(transport, config);
+        let error = client
+            .execute_formation_entry(ExecuteFormationEntryRequest::default())
+            .await
+            .unwrap_err();
+        assert!(connect_failed_before_dispatch(&error));
+
+        for (error, replay_safe, expected, retry_safe, committed) in [
+            (Some(error), false, ClientError::Unavailable, true, false),
+            (None, false, ClientError::OutcomeUnknown, false, true),
+            (None, true, ClientError::DeadlineExceeded, true, true),
+        ] {
+            let mut possibly_committed = false;
+            let failure = classify_formation_attempt_failure(
+                error,
+                replay_safe,
+                Some(&mut possibly_committed),
+                &|_| ClientError::Unavailable,
+            );
+            assert_eq!(failure, expected);
+            assert_eq!(failure.retry_safe(), retry_safe);
+            assert_eq!(possibly_committed, committed);
+        }
     }
 
     #[test]

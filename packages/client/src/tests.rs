@@ -297,7 +297,7 @@ async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
     http.http2_only(true).retry_canceled_requests(false);
     let transport = OriginTransport {
         http: http.build(connector),
-        body_observation: None,
+        stream_end: None,
     };
     let request = http::Request::post(format!(
         "http://{address}/azami.v1.WorkerService/SubscribeDeliveries"
