@@ -78,7 +78,7 @@ pub async fn run(
             updates.tick().await;
             let row = list::sent_message(lead, &team.id, &second.id).await?;
             if row["reason"] == providers::CODEX_QUEUED_REASON {
-                assert_ne!(row["delivery_stage"], "started", "{row}");
+                list::assert_not_started(&row);
                 break Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
             }
         }

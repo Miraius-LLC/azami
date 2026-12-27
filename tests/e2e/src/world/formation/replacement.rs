@@ -6,8 +6,8 @@ use super::SeatedTeam;
 use crate::{
     Member, Result, World,
     providers::{Provider, task_input_count},
-    team::{TaskReceipt, wait_for_task_receipt},
-    world::departure::Neighbor,
+    team::{TaskReceipt, task_delivery_status, wait_for_task_receipt},
+    world::departure::{Neighbor, ready_target},
 };
 
 pub(crate) const COMMAND: &str = "assign-ab038fa5000000000000000000000001";
@@ -77,25 +77,20 @@ impl PendingTask {
         )
         .await
         .map_err(|_| std::io::Error::other(format!("start Receipt deadline for {}", self.id)))??;
-        let found = row["delivery_receipts"]
-            .as_array()
-            .expect("Task Receipts")
-            .iter()
-            .filter(|row| row["stage_code"] == "turn_started")
-            .inspect(|row| assert_eq!(row["delivery_id"], DELIVERY))
-            .count();
-        assert_eq!(
-            found, starts,
-            "start Receipts for the original Delivery: {row}"
-        );
+        assert_start_receipts(&row, starts);
         Ok(())
     }
 
     pub async fn check(&mut self, world: &World) -> Result<()> {
+        let [lead, reviewer, _] = &mut self.windows;
+        ready_target(world, lead).await?;
+        ready_target(world, reviewer).await?;
         self.receipt(world, TaskReceipt::STARTED, 1).await?;
         self.neighbor
             .check(&self.team, &mut self.windows, &[])
             .await?;
+        let row = task_delivery_status(&mut self.windows[0], &self.team.id, &self.id).await?;
+        assert_start_receipts(&row, 1);
         for (index, window) in self
             .windows
             .iter()
@@ -111,4 +106,15 @@ impl PendingTask {
         }
         Ok(())
     }
+}
+
+fn assert_start_receipts(row: &serde_json::Value, starts: usize) {
+    let found = row["delivery_receipts"]
+        .as_array()
+        .expect("Task Receipts")
+        .iter()
+        .filter(|row| row["stage_code"] == "turn_started")
+        .inspect(|row| assert_eq!(row["delivery_id"], DELIVERY))
+        .count();
+    assert_eq!(found, starts, "original Task start Receipts: {row}");
 }

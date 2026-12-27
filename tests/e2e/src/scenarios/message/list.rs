@@ -74,7 +74,11 @@ pub(super) async fn unknown(
 }
 
 pub(super) async fn has_not_started(sender: &mut Member, team: &str, id: &str) -> Result<()> {
-    let row = sent_message(sender, team, id).await?;
+    assert_not_started(&sent_message(sender, team, id).await?);
+    Ok(())
+}
+
+pub(super) fn assert_not_started(row: &serde_json::Value) {
     assert!(
         matches!(
             row["delivery_stage"].as_str(),
@@ -82,7 +86,6 @@ pub(super) async fn has_not_started(sender: &mut Member, team: &str, id: &str) -
         ),
         "{row}"
     );
-    Ok(())
 }
 
 pub(super) async fn sent_message(
