@@ -18,6 +18,14 @@ pub trait Conversation {
     fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
     -> impl Future<Output = Result<Value>>;
 
+    fn wait_for_cli_turn(&self) -> impl Future<Output = Result<()>> {
+        async { Ok(()) }
+    }
+
+    fn invoke_after_turn(&mut self, args: &[&str]) -> impl Future<Output = Result<Value>> {
+        self.invoke(args, None)
+    }
+
     fn shows_once(&self, marker: &str) -> impl Future<Output = Result<()>>;
 
     fn has_input_line(&self, body: &str) -> Result<bool>;
@@ -39,6 +47,15 @@ pub trait Conversation {
 impl Conversation for Member {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.invoke(args, stdin).await
+    }
+
+    async fn wait_for_cli_turn(&self) -> Result<()> {
+        self.wait_for_cli_turn().await
+    }
+
+    async fn invoke_after_turn(&mut self, args: &[&str]) -> Result<Value> {
+        let output = self.cli_response_after_turn(args, None).await?;
+        self.classify_cli_result(args, output).await
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
@@ -473,7 +490,7 @@ async fn await_task_receipt(
         sender,
         team,
         task,
-        Instant::now() + Duration::from_secs(8),
+        &mut (Instant::now() + Duration::from_secs(8)),
         expected,
     )
     .await?;
@@ -487,25 +504,39 @@ pub(crate) async fn wait_for_task_receipt(
     sender: &mut impl Conversation,
     team: &str,
     task: &str,
-    deadline: Instant,
+    deadline: &mut Instant,
     expected: TaskReceipt<'_>,
 ) -> Result<()> {
     let receipt = Signal::begin("public Task receipt");
-    timeout_at(deadline, async {
-        loop {
-            let row = task_delivery_status(sender, team, task).await?;
-            if task_has_receipt(&row, expected)? {
-                receipt.seen(&format!("sender sees the receipt for Task {task}"));
-                return Ok(());
-            }
-            tokio::task::yield_now().await;
+    let args = ["task", "list", "--all", "--team", team];
+    while let Some(listed) = read_receipt_page(sender, &args, deadline).await? {
+        if task_has_receipt(task_assignment(&listed, team, task)?, expected)? {
+            receipt.seen(&format!("sender sees the receipt for Task {task}"));
+            return Ok(());
         }
-    })
-    .await
-    .map_err(|_| {
-        receipt.missing();
-        io::Error::other(format!("Task {task} has no confirmed receipt"))
-    })?
+        tokio::task::yield_now().await;
+    }
+    receipt.missing();
+    Err(io::Error::other(format!("Task {task} has no confirmed receipt")).into())
+}
+
+async fn read_receipt_page(
+    sender: &mut impl Conversation,
+    args: &[&str],
+    deadline: &mut Instant,
+) -> Result<Option<Value>> {
+    let start = Instant::now();
+    if start >= *deadline {
+        return Ok(None);
+    }
+    sender.wait_for_cli_turn().await?;
+    // The previous turn has its own deadline. Charge only the receipt read
+    // and keep the remaining budget across pages and senders.
+    *deadline += start.elapsed();
+    match timeout_at(*deadline, sender.invoke_after_turn(args)).await {
+        Ok(result) => result.map(Some),
+        Err(_) => Ok(None),
+    }
 }
 
 async fn task_delivery_status(
@@ -516,9 +547,13 @@ async fn task_delivery_status(
     let listed = sender
         .invoke(&["task", "list", "--all", "--team", team], None)
         .await?;
+    Ok(task_assignment(&listed, team, task)?.clone())
+}
+
+fn task_assignment<'a>(listed: &'a Value, team: &str, task: &str) -> Result<&'a Value> {
     // The public inbox also has recovery and cancellation rows for a Task.
     const ASSIGNMENT_ISSUED: u64 = 1;
-    let mut assignments = rows(&scoped(&listed, team)?["entries"])?
+    let mut assignments = rows(&scoped(listed, team)?["entries"])?
         .iter()
         .filter(|row| row["task_id"] == task && row["kind"] == ASSIGNMENT_ISSUED);
     let row = assignments
@@ -528,7 +563,7 @@ async fn task_delivery_status(
         assignments.next().is_none(),
         "duplicate assignment rows in the Task list",
     )?;
-    Ok(row.clone())
+    Ok(row)
 }
 
 fn task_has_receipt(row: &Value, expected: TaskReceipt<'_>) -> Result<bool> {
@@ -549,47 +584,40 @@ pub(crate) async fn wait_for_message_receipts(
     sender: &mut impl Conversation,
     team: &str,
     ids: &[&str],
-    deadline: Instant,
+    deadline: &mut Instant,
     require_started: bool,
     verify: impl Fn(&Value) -> Result<()>,
 ) -> Result<()> {
     let receipt = Signal::begin("public Message receipt");
-    timeout_at(deadline, async {
-        loop {
-            let sent = sender
-                .invoke(&["message", "list", "--team", team], None)
-                .await?;
-            let listed = rows(&sent["messages"])?;
-            let mut complete = true;
-            for id in ids {
-                let row = one(listed, "message_id", id)?;
-                verify(row)?;
-                match field(row, "delivery_stage")? {
-                    "started" => {}
-                    "handed_off" if !require_started => {}
-                    "waiting" | "awaiting_confirmation" | "handed_off" => complete = false,
-                    stage => {
-                        return Err(io::Error::other(format!(
-                            "sender sees delivery {stage}: {row}"
-                        ))
-                        .into());
-                    }
+    let args = ["message", "list", "--team", team];
+    while let Some(sent) = read_receipt_page(sender, &args, deadline).await? {
+        let listed = rows(&sent["messages"])?;
+        let mut complete = true;
+        for id in ids {
+            let row = one(listed, "message_id", id)?;
+            verify(row)?;
+            match field(row, "delivery_stage")? {
+                "started" => {}
+                "handed_off" if !require_started => {}
+                "waiting" | "awaiting_confirmation" | "handed_off" => complete = false,
+                stage => {
+                    return Err(
+                        io::Error::other(format!("sender sees delivery {stage}: {row}")).into(),
+                    );
                 }
             }
-            if complete {
-                receipt.seen("sender sees delivery confirmation");
-                return Ok(());
-            }
-            tokio::task::yield_now().await;
         }
-    })
-    .await
-    .map_err(|_| {
-        receipt.missing();
-        io::Error::other(format!(
-            "Messages {ids:?} did not reach the expected receipt stage"
-        ))
-    })?
+        if complete {
+            receipt.seen("sender sees delivery confirmation");
+            return Ok(());
+        }
+        tokio::task::yield_now().await;
+    }
+    receipt.missing();
+    Err(io::Error::other(format!(
+        "Messages {ids:?} did not reach the expected receipt stage"
+    ))
+    .into())
 }
 
 async fn outcome(
@@ -600,14 +628,14 @@ async fn outcome(
 ) -> Result<()> {
     // The conversation signal can precede publication of the provider's
     // receipt. Observe the public status within one deadline for all sends.
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut deadline = Instant::now() + Duration::from_secs(8);
     for (from, to, message) in messages {
         let recipient = seats[*to].id;
         wait_for_message_receipts(
             seats[*from].conversation,
             team,
             &[&message.id],
-            deadline,
+            &mut deadline,
             false,
             |row| {
                 check(

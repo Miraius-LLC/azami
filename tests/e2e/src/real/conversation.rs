@@ -136,11 +136,7 @@ impl<'a> RealConversation<'a> {
         Ok(())
     }
 
-    pub(crate) async fn cli_response(
-        &mut self,
-        args: &[&str],
-        stdin: Option<&str>,
-    ) -> Result<Value> {
+    pub(crate) async fn wait_for_cli_turn(&self) -> Result<()> {
         if let Some((finished, previous)) = self.turn_finished.zip(self.last_prompt.as_deref()) {
             let signal = crate::trace::Signal::begin("previous conversation turn");
             let finished = timeout_at(self.deadline, async {
@@ -151,15 +147,21 @@ impl<'a> RealConversation<'a> {
                 Ok::<_, io::Error>(())
             })
             .await
-            .map_err(|_| {
-                io::Error::other(format!("{args:?}: previous fixture turn did not finish"))
-            });
+            .map_err(|_| io::Error::other("previous fixture turn did not finish"));
             match &finished {
                 Ok(Ok(())) => signal.seen("previous fixture turn ended"),
                 _ => signal.missing(),
             }
             finished??;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn cli_response_after_turn(
+        &mut self,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<Value> {
         let prompt = crate::trace::Signal::begin("fixture control prompt");
         let marker = format!("Run the fixture CLI tool {}", uuid::Uuid::new_v4());
         self.model
@@ -185,7 +187,16 @@ impl<'a> RealConversation<'a> {
 
 impl Conversation for RealConversation<'_> {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        successful_cli_output(args, &self.cli_response(args, stdin).await?)
+        self.wait_for_cli_turn().await?;
+        successful_cli_output(args, &self.cli_response_after_turn(args, stdin).await?)
+    }
+
+    async fn wait_for_cli_turn(&self) -> Result<()> {
+        self.wait_for_cli_turn().await
+    }
+
+    async fn invoke_after_turn(&mut self, args: &[&str]) -> Result<Value> {
+        successful_cli_output(args, &self.cli_response_after_turn(args, None).await?)
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {

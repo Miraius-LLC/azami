@@ -77,11 +77,17 @@ pub(super) async fn init_repository(world: &World) -> Result<()> {
 
 async fn seat_first(windows: &mut TeamPanes) -> Result<(String, String)> {
     let team = starts_team(&mut windows.lead.member, TEAM).await?;
-    let target = windows
-        .lead
-        .member
-        .await_adapter_seating_target(&windows.members[0].pane)
-        .await?;
+    let pane = &windows.members[0].pane;
+    let target = if windows.lead.member.agent_mode() == azami_e2e::world::AgentMode::Real {
+        windows.lead.member.await_seating_target(pane).await?;
+        pane.clone()
+    } else {
+        windows
+            .lead
+            .member
+            .await_adapter_seating_target(pane)
+            .await?
+    };
     let first_selection = format!("first@{target}");
     let added = windows
         .lead

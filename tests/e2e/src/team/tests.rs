@@ -311,3 +311,86 @@ async fn diagnoses_each_broken_property() {
     }
     assert!(missed.is_empty(), "missed {missed:?}");
 }
+
+struct ReceiptProbe {
+    previous_turn: RefCell<Option<tokio::sync::oneshot::Receiver<()>>>,
+    listed: bool,
+    hold_list: bool,
+}
+
+impl Conversation for ReceiptProbe {
+    async fn wait_for_cli_turn(&self) -> Result<()> {
+        let turn = self.previous_turn.borrow_mut().take();
+        if let Some(turn) = turn {
+            turn.await?;
+        }
+        Ok(())
+    }
+
+    async fn invoke(&mut self, args: &[&str], _: Option<&str>) -> Result<Value> {
+        assert_eq!(args, ["message", "list", "--team", TEAM]);
+        self.listed = true;
+        if self.hold_list {
+            std::future::pending::<()>().await;
+        }
+        Ok(json!({"messages": [{"message_id": "message:probe", "delivery_stage": "handed_off"}]}))
+    }
+
+    async fn shows_once(&self, _: &str) -> Result<()> {
+        unreachable!("receipt confirmation reads the sender's list")
+    }
+
+    fn has_input_line(&self, _: &str) -> Result<bool> {
+        unreachable!("receipt confirmation reads the sender's list")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_check_starts_after_the_previous_turn() {
+    let (finish, previous_turn) = tokio::sync::oneshot::channel();
+    let mut sender = ReceiptProbe {
+        previous_turn: RefCell::new(Some(previous_turn)),
+        listed: false,
+        hold_list: false,
+    };
+    let mut deadline = Instant::now() + Duration::from_secs(8);
+    let (result, ()) = tokio::join!(
+        biased;
+        wait_for_message_receipts(&mut sender, TEAM, &["message:probe"], &mut deadline, false, |_| Ok(())),
+        async {
+            tokio::time::advance(Duration::from_secs(9)).await;
+            tokio::task::yield_now().await;
+            let _ = finish.send(());
+        }
+    );
+    result.unwrap();
+    assert!(sender.listed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_check_keeps_the_eight_second_list_budget() {
+    let mut sender = ReceiptProbe {
+        previous_turn: RefCell::new(None),
+        listed: false,
+        hold_list: true,
+    };
+    let start = Instant::now();
+    let mut deadline = start + Duration::from_secs(8);
+    let error = wait_for_message_receipts(
+        &mut sender,
+        TEAM,
+        &["message:probe"],
+        &mut deadline,
+        false,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(sender.listed);
+    assert!(
+        error
+            .to_string()
+            .contains("did not reach the expected receipt stage")
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(8));
+}

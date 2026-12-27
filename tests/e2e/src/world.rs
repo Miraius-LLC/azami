@@ -1237,12 +1237,36 @@ impl Member {
         args: &[&str],
         stdin: Option<&str>,
     ) -> Result<Value> {
+        self.wait_for_cli_turn().await?;
+        self.cli_response_after_turn(args, stdin).await
+    }
+
+    pub(crate) async fn wait_for_cli_turn(&self) -> Result<()> {
+        match &self.window {
+            MemberWindow::Substitute(_) => Ok(()),
+            MemberWindow::Real(window) => window.conversation.wait_for_cli_turn().await,
+            MemberWindow::ExternalReal(window, _) => window.wait_for_cli_turn().await,
+        }
+    }
+
+    pub(crate) async fn cli_response_after_turn(
+        &mut self,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<Value> {
         match &mut self.window {
             MemberWindow::Substitute(window) => {
                 invoke_peer(&mut window.cli, self.deadline, args, stdin).await
             }
-            MemberWindow::Real(window) => window.conversation.cli_response(args, stdin).await,
-            MemberWindow::ExternalReal(window, _) => window.cli_response(args, stdin).await,
+            MemberWindow::Real(window) => {
+                window
+                    .conversation
+                    .cli_response_after_turn(args, stdin)
+                    .await
+            }
+            MemberWindow::ExternalReal(window, _) => {
+                window.cli_response_after_turn(args, stdin).await
+            }
         }
     }
 
@@ -1258,7 +1282,11 @@ impl Member {
         }
     }
 
-    async fn classify_cli_result(&mut self, args: &[&str], output: Value) -> Result<Value> {
+    pub(crate) async fn classify_cli_result(
+        &mut self,
+        args: &[&str],
+        output: Value,
+    ) -> Result<Value> {
         let key = self.conversation_key();
         if let Ok(result) = successful_cli_output(args, &output) {
             for seat in observed_seats(&result) {
