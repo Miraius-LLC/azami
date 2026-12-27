@@ -48,6 +48,7 @@ async fn lists_after_first_observation(
             world,
             &pane,
             unrelated,
+            false,
             caller.invoke_failure(&["pane", "list"], None),
         )
         .await?;
@@ -65,6 +66,7 @@ async fn lists_after_first_observation(
         world,
         &pane,
         json!([]),
+        false,
         caller.invoke(&["pane", "list"], None),
     )
     .await?;
@@ -79,6 +81,25 @@ async fn lists_after_first_observation(
     {
         return Err(io::Error::other("the same command did not return its ready pane").into());
     }
+    let unavailable = first_lookup(
+        world,
+        &pane,
+        json!([]),
+        true,
+        caller.invoke_failure(&["pane", "list"], None),
+    )
+    .await?;
+    println!("pane/list permanently unavailable: {unavailable}");
+    assert_eq!(unavailable["code"], "client_unavailable");
+    assert_eq!(unavailable["exit_code"], 8);
+    assert_eq!(
+        unavailable["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+    assert_eq!(
+        unavailable["diagnostic"]["observation_stage"],
+        "local_observation"
+    );
     Ok(())
 }
 
@@ -86,32 +107,56 @@ async fn first_lookup<T>(
     world: &World,
     pane: &str,
     response: Value,
+    keep_unpublished: bool,
     command: impl Future<Output = Result<T>>,
 ) -> Result<T> {
     let socket = world.root().join("runtime/azami-hooks/receipt.sock");
     let live = socket.with_file_name("receipt-live.sock");
     fs::rename(&socket, &live)?;
     let unpublished = UnixListener::bind(&socket)?;
+    let mut lookups = 0;
     let observation = async {
-        let (mut stream, _) = unpublished.accept().await?;
-        let mut request = Vec::new();
-        stream.read_to_end(&mut request).await?;
-        let request: Value = serde_json::from_slice(&request)?;
-        if request["resolve_targets"]["sources"] != json!([pane]) {
-            return Err(io::Error::other("expected a lookup for the calling pane").into());
+        loop {
+            let (mut stream, _) = unpublished.accept().await?;
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).await?;
+            let request: Value = serde_json::from_slice(&request)?;
+            if request["resolve_targets"]["sources"] != json!([pane]) {
+                return Err(io::Error::other("expected a lookup for the calling pane").into());
+            }
+            if !keep_unpublished {
+                // The next attempt can observe the original pane and conversation.
+                fs::rename(&live, &socket)?;
+            }
+            stream.write_all(response.to_string().as_bytes()).await?;
+            lookups += 1;
+            if !keep_unpublished {
+                Signal::begin("first pane-list lookup").seen(&response.to_string());
+                return Ok::<(), Box<dyn std::error::Error + Send + Sync>>(());
+            }
         }
-        // A subsequent attempt can observe the original pane and conversation.
-        fs::rename(&live, &socket)?;
-        stream.write_all(response.to_string().as_bytes()).await?;
-        Signal::begin("first pane-list lookup").seen(&response.to_string());
-        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     };
-    let (result, observed) = timeout_at(world.deadline.at(), async {
-        tokio::join!(command, observation)
+    let result = timeout_at(world.deadline.at(), async {
+        tokio::pin!(command);
+        tokio::select! {
+            observed = observation => {
+                observed?;
+                command.await
+            }
+            result = &mut command => result,
+        }
     })
-    .await?;
-    observed?;
-    result
+    .await;
+    if live.exists() {
+        fs::rename(&live, &socket)?;
+    }
+    if keep_unpublished {
+        assert!(lookups > 1, "expected retries for the unobserved pane");
+        println!("pane/list unobserved lookups={lookups}");
+    } else {
+        assert_eq!(lookups, 1);
+    }
+    result?
 }
 
 async fn bare_shell(world: &World, host: &Session) -> Result<String> {
@@ -126,6 +171,9 @@ async fn bare_shell(world: &World, host: &Session) -> Result<String> {
         "shell",
     ]);
     shell.arg(world.binary()).arg(&proof);
+    shell
+        .env("CODEX_THREAD_ID", "")
+        .env("CLAUDE_CODE_SESSION_ID", "");
     host.launch(&pane, shell).await?;
     host.invoke(&[
         "pane",

@@ -161,14 +161,11 @@ pub(super) async fn prepare_entry(
     let selected = if observed.is_some() {
         binding.clone().ok_or_else(incompatible)?
     } else {
-        tokio::time::timeout_at(
+        azami_client::formation_entry::with_invocation_deadline(
             deadline,
             configured_member_binding(configuration, &settings, binding),
         )
         .await
-        .unwrap_or(Err(Failure::MemberPreparationTimedOut {
-            deadline: deadline.into_std(),
-        }))
         .map_err(|error| verification_failure(error, MemberObservationStage::LocalObservation))?
         .1
     };

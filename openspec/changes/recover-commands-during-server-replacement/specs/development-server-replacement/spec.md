@@ -37,7 +37,8 @@ remain read-only.
 - **WHEN** the local Worker returns no observation for the invoking agent window
 - **THEN** the client may wait for that source within the existing preparation deadline
 - **AND** an ordinary shell with no agent context retains its immediate refusal
-- **AND** a conflicting window or conversation retains its existing refusal
+- **AND** the same window can be reobserved after a conversation change within that deadline
+- **AND** a confirmed window or conversation mismatch is still refused
 
 #### Scenario: Reprepare once after a Member credential exchange rejection
 

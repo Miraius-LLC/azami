@@ -36,6 +36,7 @@ pub struct AgentDefinition {
     pub version: i64,
     pub id: AgentRuntimeId,
     pub display_name: String,
+    pub invocation_env: Option<String>,
     pub native_routes: Vec<NativeRoute>,
 }
 
@@ -72,6 +73,7 @@ struct DefinitionV1 {
     version: i64,
     id: Spanned<String>,
     display_name: Spanned<String>,
+    invocation_env: Option<String>,
     #[serde(default)]
     native_routes: Vec<Spanned<NativeRoute>>,
 }
@@ -117,6 +119,7 @@ impl AgentDefinition {
             version: definition.version,
             id: AgentRuntimeId(definition.id.into_inner()),
             display_name: definition.display_name.into_inner(),
+            invocation_env: definition.invocation_env,
             native_routes: definition
                 .native_routes
                 .into_iter()

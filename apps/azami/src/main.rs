@@ -3238,12 +3238,12 @@ async fn observe_member_connection(
         feature = "bundled-herdr",
         any(target_os = "linux", target_os = "macos")
     ))]
-    let mut target = pane.clone();
+    let (mut target, mut missing_source) = (pane.clone(), None);
     #[cfg(not(all(
         feature = "bundled-herdr",
         any(target_os = "linux", target_os = "macos")
     )))]
-    let target = pane.clone();
+    let (target, missing_source) = (pane.clone(), None);
     let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
         tokio::time::timeout_at(deadline, async {
             match &configuration.caller {
@@ -3305,18 +3305,20 @@ async fn observe_member_connection(
                     ))]
                     {
                         let expected = caller.map(composition::ADAPTER_CLAUDE_BINDING.encode);
-                        let candidates = if *adopted {
-                            Vec::new()
-                        } else {
-                            vec![pane.0.clone()]
-                        };
-                        let agent = caller.is_some()
-                            || std::env::var_os("CODEX_THREAD_ID").is_some_and(|id| !id.is_empty());
+                        let source = std::slice::from_ref(&pane.0);
+                        let candidates = if *adopted { &[] } else { source };
+                        let agent = azami_agent_runtime::bundled_definitions()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|agent| agent.invocation_env)
+                            .filter_map(std::env::var_os)
+                            .any(|value| !value.is_empty());
                         let targets = azami_client::retry_unavailable(deadline, async |_| {
-                            match composition::adapter_targets(candidates.clone()).await {
+                            match composition::adapter_targets(candidates.to_vec()).await {
                                 Err(Failure::MemberPreparationTimedOut { .. }) => Err(unavailable),
                                 Err(Failure::MemberConnection(error)) => Err(error),
                                 Ok(targets) if !*adopted && agent && targets.is_empty() => {
+                                    missing_source = Some(Failure::MemberConnection(unavailable));
                                     Err(unavailable)
                                 }
                                 Ok(mut targets) if !*adopted => {
@@ -3366,8 +3368,10 @@ async fn observe_member_connection(
             }
         })
         .await
-        .map_err(|_| Failure::MemberPreparationTimedOut {
-            deadline: deadline.into_std(),
+        .map_err(|_| {
+            missing_source.unwrap_or(Failure::MemberPreparationTimedOut {
+                deadline: deadline.into_std(),
+            })
         })??;
     let session = session.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
         MemberBindingFailure::ObservationMissing,
