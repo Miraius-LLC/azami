@@ -6367,7 +6367,6 @@ async fn verify_committed_seating_cleanup(url: &str) {
     use azami_formation::message::MessageRoute;
     use azami_protocol::azami::v1::{DirectDeliveryRoute, EndRunRequest};
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
-    use azami_storage::{MemberRebind, RebindAuthority, RebindDelivery};
     use sha2::Digest as _;
 
     let team = RunId("run:cleanup-placement".into());
@@ -6540,26 +6539,14 @@ async fn verify_committed_seating_cleanup(url: &str) {
         release_notice.resume.send(()).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
 
-        let authority = RebindAuthority::Owner("operator");
-        let (_, previous_placement) = storage.read_rebind_placement(&team, &authority, &replacement).await.unwrap();
-        let new_conversation = SeatBinding {
-            session_id: "different-conversation".into(),
-            window_id: Some("same-window".into()),
-            ..binding("review")
-        };
-        storage.rebind_member_with_delivery(
-            MemberRebind {
-                run: &team,
-                member: &replacement,
-                previous_placement: &previous_placement,
-                destination: &new_conversation,
-                binding_revision: "different-conversation-observation",
-                command_id: "cleanup-different-conversation",
-                occurred_at: 4,
-            },
-            authority,
-            RebindDelivery::Native,
-            async |_, _| Ok(((), Ok(Some("same-window".into())))),
+        pending_at_restart = send(&replacement).await;
+        let removed = [SeatingChange::Vacate {
+            role: review.clone(),
+            member: replacement.clone(),
+        }];
+        transport.lifecycle.apply_seating_plan(
+            &SeatingCommand { run: &team, command_id: "cleanup-remove-recipient", occurred_at: 4, actor: &actor },
+            &returned.projection.seating_revision(&removed), &removed, |_| true,
         ).await.unwrap();
         let id = old.strip_prefix("delivery:").unwrap();
         let command = id.strip_prefix("message:").unwrap();
@@ -6592,9 +6579,8 @@ async fn verify_committed_seating_cleanup(url: &str) {
             panic!("the original Message must remain available");
         };
         assert!(matches!(recorded.notice, MessageNotice::Direct { stage: "not_delivered", .. }));
-        assert!(storage.claim_direct_offer(&old, "node", "same-window", "different-conversation", &replacement, "unused-ref").await.unwrap().is_none(), "the retired Message cannot be offered again");
+        assert!(claim(&old, &replacement).await.is_none(), "the retired Message cannot be offered again");
 
-        pending_at_restart = send(&replacement).await;
         let held = gate.lock().await;
         crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
