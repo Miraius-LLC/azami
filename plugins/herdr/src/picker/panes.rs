@@ -69,6 +69,13 @@ pub struct Pane {
     pub source: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum WindowMatch {
+    Same,
+    Unconfirmed,
+    Different,
+}
+
 impl Pane {
     pub(super) fn matches_window(
         &self,
@@ -77,12 +84,33 @@ impl Pane {
         window: Option<&str>,
         session: &str,
     ) -> bool {
-        self.node == node
-            && self.id == pane
-            && window.map_or_else(
-                || session.is_empty() || self.session == session,
-                |id| self.window_id.as_deref() == Some(id),
-            )
+        self.window_match(node, pane, window, session) == WindowMatch::Same
+    }
+
+    fn window_match(
+        &self,
+        node: &str,
+        pane: &str,
+        window: Option<&str>,
+        session: &str,
+    ) -> WindowMatch {
+        if self.node != node || self.id != pane {
+            return WindowMatch::Different;
+        }
+        if let Some(window) = window {
+            return if self.window_id.as_deref() == Some(window) {
+                WindowMatch::Same
+            } else {
+                WindowMatch::Different
+            };
+        }
+        if session.is_empty() || self.session == session {
+            return WindowMatch::Same;
+        }
+        if self.session.is_empty() && self.vacancy().and_then(Binding::pending_window).is_none() {
+            return WindowMatch::Unconfirmed;
+        }
+        WindowMatch::Different
     }
 
     pub fn vacancy(&self) -> Option<&Binding> {
@@ -135,13 +163,17 @@ impl PaneData {
             {
                 continue;
             }
+            let unconfirmed = panes.iter().position(|pane| {
+                pane.window_match(seat.node, seat.id, seat.window_id, seat.session)
+                    == WindowMatch::Unconfirmed
+            });
             let place = if node == Some(seat.node) {
                 Place::Elsewhere
             } else {
                 Place::Remote
             };
             let (label, activity) = (seat.details)();
-            panes.push(Pane {
+            let mut row = Pane {
                 node: seat.node.into(),
                 id: seat.id.into(),
                 window_id: seat.window_id.map(str::to_owned),
@@ -154,7 +186,14 @@ impl PaneData {
                 group: None,
                 place,
                 source: false,
-            });
+            };
+            if let Some(index) = unconfirmed {
+                row.state = panes[index].state;
+                row.place = panes[index].place;
+                panes[index] = row;
+            } else {
+                panes.push(row);
+            }
         }
         panes
     }
@@ -231,10 +270,11 @@ pub fn place_windows(
             pane.binding = None;
             pane.state = PaneState::SessionChanged;
         }
-        pane.session = pane
-            .binding
+        pane.session = window
+            .adopted
             .as_ref()
-            .map_or_else(String::new, |binding| binding.session.clone());
+            .and_then(|(_, session)| session.clone())
+            .unwrap_or_default();
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
