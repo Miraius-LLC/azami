@@ -74,24 +74,46 @@ pub async fn while_coordinator_closed(
     if std::env::var_os("AZAMI_E2E_REOPEN_MEMBER").is_some() {
         return reopen_member(world, coordinator, recipient, retain).await;
     }
-    let terminal = world.retained_terminal("coordinator").await?;
-    let mut lead = coordinator
-        .start_on(world, "closed-coordinator", terminal.duplicate()?)
-        .await?;
+    let real = crate::world::AgentMode::selected()? == crate::world::AgentMode::Real;
+    let terminal = if real {
+        Some(world.retained_terminal("coordinator").await?)
+    } else {
+        None
+    };
+    let mut lead = if let Some(terminal) = &terminal {
+        coordinator
+            .start_on(world, "closed-coordinator", terminal.duplicate()?)
+            .await?
+    } else {
+        coordinator.start(world, "closed-coordinator").await?
+    };
     let mut reviewer = recipient.start(world, "reviewer").await?;
     let old_target = ready_target(world, &mut lead).await?;
     let mut team = seat(world, recipient, &mut lead, &mut reviewer).await?;
     let task = create::issue(&mut lead, &team.recipient(), SUMMARY).await?;
     crate::team::await_task_delivery(&mut lead, &reviewer, &team.id, &task, SUMMARY).await?;
-    let session = lead.control_session_id()?;
-    let prior_tty = terminal.tty()?;
-
-    terminal.request_agent_exit()?;
-    lead.await_terminal_exit().await?;
-    let retained_terminal = if retain {
-        Some(terminal)
+    let session = if real {
+        lead.control_session_id()?.to_string()
     } else {
-        terminal.close_retained().await?;
+        lead.session_id()
+            .ok_or_else(|| io::Error::other("no coordinator conversation"))?
+            .to_owned()
+    };
+    let prior_tty = terminal
+        .as_ref()
+        .map(|terminal| terminal.tty())
+        .transpose()?;
+    let retained_terminal = if let Some(terminal) = terminal {
+        terminal.request_agent_exit()?;
+        lead.await_terminal_exit().await?;
+        if retain {
+            Some(terminal)
+        } else {
+            terminal.close_retained().await?;
+            None
+        }
+    } else {
+        drop(lead.end_agent().await?);
         None
     };
     wait_for_departure(&mut reviewer, world.deadline.at(), &old_target).await?;
@@ -102,9 +124,13 @@ pub async fn while_coordinator_closed(
         let mut lead = coordinator
             .resume(
                 world,
-                "closed-coordinator",
+                if real {
+                    "closed-coordinator"
+                } else {
+                    "resumed-coordinator"
+                },
                 retained_terminal,
-                &session.to_string(),
+                &session,
             )
             .await?;
         let received = lead.await_input_line(BODY).await;
@@ -127,9 +153,21 @@ pub async fn while_coordinator_closed(
             println!("COORDINATOR TASK READ ERROR {error}");
         }
 
-        let resumed = lead.control_session_id();
+        let resumed = if real {
+            lead.control_session_id().map(|id| id.to_string())
+        } else {
+            lead.session_id()
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::other("no resumed conversation").into())
+        };
         println!("COORDINATOR RESUMED {resumed:?}");
-        let new_target = reopened_target(&mut lead, &old_target, retain).await;
+        let new_target = if real {
+            reopened_target(&mut lead, &old_target, retain).await
+        } else {
+            let target = ready_target(world, &mut lead).await?;
+            assert_ne!(target, old_target);
+            target
+        };
         println!("REOPEN target={new_target} retained={retain} prior_tty={prior_tty:?}");
         if !exact {
             let recovery = lead

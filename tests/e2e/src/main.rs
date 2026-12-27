@@ -14,6 +14,8 @@ const SCENARIOS: &[&str] = &[
     "member/delete",
     "member/move",
     "member/show",
+    "member/resume-elsewhere",
+    "member/reject-other-conversation",
     "pane/list",
     "message/list",
     "message/read",
@@ -41,7 +43,14 @@ fn main() -> ExitCode {
             if scenario.starts_with("task/") {
                 print!("\t@members");
             }
-            if matches!(*scenario, "member/move" | "member/show" | "worker/start") {
+            if matches!(
+                *scenario,
+                "member/move"
+                    | "member/show"
+                    | "member/resume-elsewhere"
+                    | "member/reject-other-conversation"
+                    | "worker/start"
+            ) {
                 print!("\t@substitute");
             }
             if *scenario == "member/move" {
@@ -94,19 +103,27 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
                 if selection == "task/write-while-closed" {
-                    if mode != AgentMode::Real {
-                        println!("SKIP {selection}: requires real agents that can resume their conversation");
-                        return Ok(ExitCode::from(77));
-                    }
-                    let mut world = World::start_real(binary, &peer).await?;
+                    let mut world = match mode {
+                        AgentMode::Substitute => World::start(binary, &peer).await?,
+                        AgentMode::Real => World::start_real(binary, &peer).await?,
+                    };
                     let worker_log = world.root().join("closed-coordinator-worker.log");
                     world.start_worker_recording(&worker_log).await?;
                     let outcome = if env::var_os("AZAMI_E2E_RESUME_WITH_WORKER_STOPPED").is_some() {
-                        task::write::resume_with_worker_stopped(&mut world, available[0], available[1]).await
+                        task::write::resume_with_worker_stopped(
+                            &mut world,
+                            available[0],
+                            available[1],
+                        )
+                        .await
                     } else {
                         task::write::while_coordinator_closed(
-                            &world, available[0], available[1], &worker_log,
-                        ).await
+                            &world,
+                            available[0],
+                            available[1],
+                            &worker_log,
+                        )
+                        .await
                     };
                     let cleanup = world.finish().await;
                     outcome.and(cleanup)?;

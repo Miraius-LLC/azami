@@ -346,8 +346,17 @@ cargo xtask e2e team/create --runs 20
 cargo xtask e2e team --agents codex --real
 cargo xtask e2e member            # runs one noun
 cargo xtask e2e member/add        # runs one scene
+cargo xtask e2e member/resume-elsewhere --agents codex,claude --substitute --runs 20
+cargo xtask e2e member/resume-coordinator --agents claude,codex --substitute --runs 20
+cargo xtask e2e task/write-while-closed --agents claude,codex --substitute --runs 20
+cargo xtask e2e member/reject-other-conversation --agents codex,claude --substitute --runs 10
 cargo xtask e2e team/create --azami /path/to/azami --ledger postgres --substitute
 ```
+
+Member recovery runs in both terminal suites. The coordinator scene under
+`member` uses Herdr. `task/write-while-closed` checks the coordinator in an
+ordinary terminal. The different-conversation refusal runs in an ordinary
+terminal.
 
 A supplied executable runs the Server, Worker and CLI. To test replacing
 a build, set `AZAMI_E2E_PREVIOUS_AZAMI` to the old executable and use

@@ -32,7 +32,7 @@ pub(super) async fn run(
                 real_cross_window(binary, peer, herdr, coordinator, member).await
             }
             (AgentMode::Real, "coordinator") if coordinator.terminal_agent() == "claude" => {
-                real_coordinator(binary, peer, herdr, coordinator, member).await
+                resume_coordinator(binary, peer, herdr, coordinator, member).await
             }
             _ => Err(io::Error::other("select real Claude for the requested Role").into()),
         };
@@ -46,18 +46,10 @@ pub(super) async fn run(
         }
         return real_cross_window(binary, peer, herdr, coordinator, member).await;
     }
-    let same = resume(binary, peer, herdr, providers, true).await;
-    if let Err(error) = &same {
-        eprintln!("K2a same pane: {error}");
-    }
-    let other = resume(binary, peer, herdr, providers, false).await;
-    if let Err(error) = &other {
-        eprintln!("K2d other pane: {error}");
-    }
-    same.and(other)
+    resume(binary, peer, herdr, providers, true).await
 }
 
-async fn resume(
+pub(super) async fn resume(
     binary: &Path,
     peer: &Path,
     herdr: &Path,
@@ -342,14 +334,19 @@ async fn real_cross_window(
     finished
 }
 
-async fn real_coordinator(
+pub(super) async fn resume_coordinator(
     binary: &Path,
     peer: &Path,
     herdr: &Path,
     coordinator: &Provider,
     provider: &Provider,
 ) -> Result<()> {
-    let mut world = World::start_real(binary, peer).await?;
+    let real = AgentMode::selected()? == AgentMode::Real;
+    let mut world = if real {
+        World::start_real(binary, peer).await?
+    } else {
+        World::start(binary, peer).await?
+    };
     let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
     world.start_worker().await?;
@@ -357,13 +354,19 @@ async fn real_coordinator(
     windows.await_windows().await?;
     let team = windows.form("coordinator-recovery").await?;
     let old_pane = windows.lead.pane.clone();
-    let evidence = host.invoke(&["pane", "get", &old_pane]).await?;
-    let session = evidence["result"]["pane"]["agent_session"]["value"]
-        .as_str()
-        .ok_or_else(|| io::Error::other("original coordinator has no saved conversation"))?;
+    let session = if real {
+        let evidence = host.invoke(&["pane", "get", &old_pane]).await?;
+        evidence["result"]["pane"]["agent_session"]["value"]
+            .as_str()
+            .map(str::to_owned)
+    } else {
+        windows.lead.member.session_id().map(str::to_owned)
+    }
+    .ok_or_else(|| io::Error::other("original coordinator has no saved conversation"))?;
     let new_pane = host.workspace_pane(world.root()).await?;
     let outcome: Result<()> = async {
-        let worker = &mut windows.members[0].member;
+        let [worker, observer] = &mut windows.members;
+        let worker = &mut worker.member;
         let target = format!("id={}", team.members[0]);
         let summary = "Task to report to the closed Herdr coordinator.";
         let task = windows
@@ -376,8 +379,10 @@ async fn real_coordinator(
             .ok_or_else(|| io::Error::other("Task creation omitted its ID"))?;
         await_task_delivery(&mut windows.lead.member, worker, &team.id, task, summary).await?;
 
-        host.submit_prompt(&old_pane, "/exit").await?;
-        await_shell(&host, &old_pane, &world).await?;
+        if real {
+            host.submit_prompt(&old_pane, "/exit").await?;
+            await_shell(&host, &old_pane, &world).await?;
+        }
         host.invoke(&["pane", "close", &old_pane]).await?;
         wait_for_departure(worker, world.deadline.at(), &old_pane).await?;
         let body = "Result recorded while the Herdr coordinator was closed.";
@@ -387,10 +392,34 @@ async fn real_coordinator(
 
         host.invoke(&["pane", "rename", &new_pane, "recovered"])
             .await?;
-        let mut lead = host
-            .resume_real_claude(&world, coordinator, &windows.lead.label, &new_pane, session)
-            .await?;
-        lead.conversation_shows_once(body).await?;
+        let mut lead = if real {
+            host.resume_real_claude(&world, coordinator, &windows.lead.label, &new_pane, &session)
+                .await?
+        } else {
+            host.resume_member(&world, coordinator, "recovered", &new_pane, &session).await?
+        };
+        if let Err(error) = lead.conversation_shows_once(body).await {
+            let roster = ["team", "show", &team.id];
+            let panes = ["pane", "list"];
+            let process = ["pane", "process-info", "--pane", &new_pane];
+            match timeout_at(world.deadline.at(), async {
+                tokio::join!(
+                    worker.invoke(&roster, None),
+                    observer.member.invoke(&panes, None),
+                    host.invoke(&process),
+                )
+            })
+            .await
+            {
+                Ok((roster, panes, process)) => eprintln!(
+                    "Coordinator recovery evidence: old={old_pane} new={new_pane} roster={roster:?} worker_panes={panes:?} process={process:?}"
+                ),
+                Err(_) => eprintln!(
+                    "Coordinator recovery evidence: old={old_pane} new={new_pane} scene deadline expired"
+                ),
+            }
+            return Err(error);
+        }
         let shown = lead
             .invoke(&["member", "show", "--team", &team.id], None)
             .await?;

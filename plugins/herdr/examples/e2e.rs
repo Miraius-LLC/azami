@@ -67,6 +67,8 @@ const MEMBER_MOVE: &str = "member/move";
 const MEMBER_MOVE_ROLE: &str = "member/move-role";
 const MEMBER_SHOW: &str = "member/show";
 const PANE_LIST: &str = "pane/list";
+const MEMBER_RESUME: &str = "member/resume-elsewhere";
+const COORDINATOR_RESUME: &str = "member/resume-coordinator";
 const PICKER_ADD: &str = "picker/add";
 const PICKER_CREATE: &str = "picker/create";
 const PICKER_LIST: &str = "picker/list";
@@ -114,6 +116,8 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_MOVE_ROLE
                     | MEMBER_SHOW
                     | PANE_LIST
+                    | MEMBER_RESUME
+                    | COORDINATOR_RESUME
                     | PICKER_ADD
                     | PICKER_CREATE
                     | PICKER_LIST
@@ -152,6 +156,19 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
                 PANE_LIST => pane_list::run(binary, &peer, &herdr, providers[0]).await,
+                MEMBER_RESUME => {
+                    member_show::resume(binary, &peer, &herdr, &providers, false).await
+                }
+                COORDINATOR_RESUME => {
+                    member_show::resume_coordinator(
+                        binary,
+                        &peer,
+                        &herdr,
+                        providers[0],
+                        providers[1],
+                    )
+                    .await
+                }
                 PICKER_ADD => {
                     picker_add::run(binary, &peer, &herdr, &providers).await?;
                     if mode == AgentMode::Substitute {
@@ -237,6 +254,8 @@ fn list_scenarios() {
     println!("{MEMBER_MOVE_ROLE}\t@substitute");
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PANE_LIST}\t@substitute");
+    println!("{MEMBER_RESUME}\t@substitute");
+    println!("{COORDINATOR_RESUME}\t@substitute");
     println!("{PICKER_ADD}");
     println!("{PICKER_CREATE}");
     println!("{PICKER_LIST}\t@substitute");

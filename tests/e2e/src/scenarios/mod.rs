@@ -45,8 +45,14 @@ pub async fn departures(
                 member::r#move::replace_agents(binary, peer, sender, receiver, sender).await;
             let reverse =
                 member::r#move::replace_agents(binary, peer, sender, sender, receiver).await;
-            let resumed = member::r#move::resume_elsewhere(binary, peer, sender, receiver).await;
-            existing.and(forward).and(reverse).and(resumed)
+            existing.and(forward).and(reverse)
+        }
+        "member/resume-elsewhere" => run!(
+            "K2d resume in a new terminal",
+            member::show::resume_in_new_window
+        ),
+        "member/reject-other-conversation" => {
+            run!("E20 close the terminal", member::show::close_window)
         }
         "member/show" => {
             if std::env::var_os("AZAMI_E2E_CODEX_LIFECYCLE").is_some() {
@@ -63,22 +69,15 @@ pub async fn departures(
                 Ok(())
             };
             if mode == crate::world::AgentMode::Real {
-                println!(
-                    "SKIP E20/E21/K2a/K2d: ordinary terminal relaunch is only wired for substitutes"
-                );
+                println!("SKIP E21/K2a: ordinary terminal relaunch is only wired for substitutes");
                 return clear;
             }
-            let window = run!("E20 close the terminal", member::show::close_window);
             let agent = run!("E21 end the agent", member::show::end_agent);
             let same = run!(
                 "K2a resume in the same terminal",
                 member::show::resume_in_same_window
             );
-            let other = run!(
-                "K2d resume in a new terminal",
-                member::show::resume_in_new_window
-            );
-            window.and(agent).and(same).and(clear).and(other)
+            agent.and(same).and(clear)
         }
         "team/close" => run!("E22 team close and seat again", team::close::run),
         _ => Err(io::Error::other(format!("unknown departure scenario {selection}")).into()),

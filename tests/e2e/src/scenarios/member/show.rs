@@ -156,9 +156,17 @@ async fn resume(
         wait_for_departure(&mut lead, world.deadline.at(), &target).await?;
         let body = format!("Message {round} sent while the saved conversation was offline.");
         let message = send(&mut lead, &team.id, &team.reviewer_id, &body).await?;
+        if !same_window {
+            waiting(&mut lead, &team.id, &team.reviewer_id, &message).await?;
+        }
         subject = receiver
             .resume(&world, &format!("resumed-{round}"), terminal, &session)
             .await?;
+        if subject.session_id() != Some(session.as_str()) {
+            return Err(
+                io::Error::other("the fixture did not resume the saved conversation").into(),
+            );
+        }
         let resumed_target = ready_target(&world, &mut subject).await?;
         if (resumed_target == target) != same_window {
             return Err(io::Error::other(format!(
