@@ -99,6 +99,30 @@ The five shared-store trials had no `thread_missing` result.
 The combined log SHA-256 is
 `ea1ea4dd0487771651cbcdcd3261221dda1c97bd320712caa92f90c0418a6e3a`.
 
+The confirmation trials used the same product code as
+`b6710959e62cfc32784c553fed3d5c5853a91e51`. Each of three runs per
+condition held the confirmation open in two seated windows for at
+least one Worker heartbeat, with one pending Task and one pending
+Message. All 24 windows had zero recorded input and zero changes to
+their configuration and authentication settings while blocked. After
+the fixture answered the confirmation, every conversation received
+its pending body once and the sender saw the start Receipt.
+
+| Confirmation | Inputs received once after answering | Answer to observed body (s) |
+| --- | ---: | ---: |
+| Folder trust | 6/6 | 3.137–3.228 |
+| Hook review | 6/6 | 2.571–3.075 |
+| Update | 6/6 | 2.730–3.039 |
+| Login with isolated API credentials | 6/6 | 10.569–12.347 |
+
+The second activation in the login fixture uses a different key to
+respect the onboarding keyboard guard. The login fixture allows
+fourteen seconds after the answer, including credential setup. The
+earlier eight-second login run timed out. The combined log SHA-256
+for the twelve completed runs is
+`658859894af0f6f807dc4caff47b9a302e720b77034ce738d73e1d6747d86d1b`.
+[Codex 0.180.0 onboarding keyboard handling](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/onboarding/auth.rs#L436-L461)
+
 ## Decision
 
 Use one affirmative visible-idle result just before asking for the first

@@ -324,7 +324,8 @@ async fn exercise(
                             body: &str,
                             sent: tokio::time::Instant| {
             let mut poll = tokio::time::interval(Duration::from_millis(20));
-            tokio::time::timeout(Duration::from_secs(8), async {
+            let deadline = if modal.is_some() { 14 } else { 8 };
+            let result = tokio::time::timeout(Duration::from_secs(deadline), async {
                 loop {
                     let evidence = host.invoke(&["pane", "get", pane]).await?;
                     if let Some(session) =
@@ -336,8 +337,18 @@ async fn exercise(
                     poll.tick().await;
                 }
             })
-            .await
-            .map_err(|_| {
+            .await;
+            if result.is_err() {
+                let explanation = host.invoke(&["agent", "explain", pane, "--json"]).await?;
+                eprintln!(
+                    "{pane} at the delivery deadline: idle={:?}, rule={:?}, transcript_match={:?}\n{}",
+                    explanation["visible_idle"],
+                    explanation["matched_rule"],
+                    member.check_input_count(body),
+                    screen(host, pane).await?
+                );
+            }
+            result.map_err(|_| {
                 io::Error::other(format!("cold conversation did not receive {body:?}"))
             })??;
             println!(
