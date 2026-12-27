@@ -847,13 +847,13 @@ impl ClaudeTranscript {
         Some((Self { path, id }, file))
     }
 
-    fn open_matching(&self) -> Option<std::fs::File> {
+    pub(crate) fn open_matching(&self) -> Option<std::fs::File> {
         let (opened, file) = Self::open(self.path.clone())?;
         (opened.id == self.id).then_some(file)
     }
 }
 
-pub(super) fn observed_claude_transcript(
+pub(crate) fn observed_claude_transcript(
     (pid, generation): (u32, std::num::NonZeroU64),
     session: &str,
 ) -> Option<ClaudeTranscript> {

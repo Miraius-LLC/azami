@@ -174,6 +174,140 @@ async fn team(operator: &Client, name: &str, seats: Vec<SeatAdd>) -> String {
     }).await.unwrap().run_id
 }
 
+#[tokio::test]
+async fn herdr_task_list_waits_for_a_verified_claude_seat_and_rejects_a_replacement() {
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let (mut peer, process) = start_peer(&fixture, false).await;
+    let pid = process.pid;
+    let (foreground_owner, foreground) = tokio::sync::watch::channel(process);
+    std::fs::write(
+        fixture.socket.with_file_name("native-delivery-windows"),
+        b"",
+    )
+    .unwrap();
+    let gate: ForegroundGate = Arc::default();
+    let herdr = start_fake_herdr_with_process_gate(
+        &fixture.socket,
+        "fixture",
+        REVIEW_SESSION,
+        Some(foreground),
+        Some(Arc::clone(&gate)),
+    );
+    let config = fixture.directory.path().join("config");
+    herdr_registration::register(&config);
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap();
+    register_worker(&fixture).await;
+    let mut worker = worker(&fixture, binary, true);
+    let (lead, reviewer) = timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(view) = fixture_seating_view(&fixture).await {
+                let find = |id| {
+                    view.panes
+                        .iter()
+                        .find(|row| row.pane.pane_id == id && row.binding_revision.is_some())
+                };
+                if let (Some(lead), Some(reviewer)) = (find(PANE), find(REVIEW_PANE)) {
+                    break (lead.clone(), reviewer.clone());
+                }
+            }
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("the Worker publishes both fixture seats");
+    let client = fixture_worker_client(&fixture);
+    let launch =
+        azami_cli::enrolled_create_source((PANE, &lead.pane.session.session_id), &"entry-compat")
+            .unwrap();
+    start_fixture_team_with(
+        &client,
+        vec![
+            seat(&lead, "lead", "leader"),
+            seat(&reviewer, "review", "reviewer"),
+        ],
+        Some(launch),
+    )
+    .await;
+    let args = ["task", "list", "--team", TEAM];
+    let trace = fixture.trace.as_ref().unwrap();
+
+    for n in 1..=10 {
+        let start = std::time::Instant::now();
+        successful_member(&fixture, binary, REVIEW_PANE, &args, None).await;
+        println!("WINDOW_READ	fast	{n}	0	{}", start.elapsed().as_micros());
+    }
+
+    let registration = fixture
+        .directory
+        .path()
+        .join("home/.claude/sessions")
+        .join(format!("{pid}.json"));
+    let (preparing, prepare) = trace.pause_request(PREPARE_ENTRY);
+    trace.take();
+    let command = wait_for_paused_seated_command(&fixture, REVIEW_PANE, &args, preparing).await;
+    let original = std::fs::read(&registration).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    changed["sessionId"] = "20000000-0000-4000-8000-000000000002".into();
+    let replacement = registration.with_extension("next");
+    std::fs::write(&replacement, changed.to_string()).unwrap();
+    std::fs::rename(&replacement, &registration).unwrap();
+    prepare.send(()).unwrap();
+    let output = timeout(Duration::from_secs(5), command)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(15), "{output:?}");
+    assert_eq!(
+        trace.take(),
+        [PREPARE_ENTRY],
+        "the old seat reached Execute"
+    );
+    println!("WINDOW_READ	replaced	1	15	0");
+    std::fs::write(&replacement, original).unwrap();
+    std::fs::rename(&replacement, &registration).unwrap();
+
+    let mut outcomes = Vec::new();
+    for n in 1..=6 {
+        let (preparing, prepare) = trace.pause_request(PREPARE_ENTRY);
+        let command = wait_for_paused_seated_command(&fixture, REVIEW_PANE, &args, preparing).await;
+        let (seen, arrived) = tokio::sync::oneshot::channel();
+        let (resume, held) = tokio::sync::oneshot::channel();
+        assert!(gate.lock().unwrap().replace((seen, held)).is_none());
+        prepare.send(()).unwrap();
+        timeout(Duration::from_secs(2), arrived)
+            .await
+            .expect("receive the foreground read")
+            .unwrap();
+        let start = std::time::Instant::now();
+        sleep(Duration::from_millis(300)).await;
+        resume.send(()).unwrap();
+        let output = timeout(Duration::from_secs(5), command)
+            .await
+            .unwrap()
+            .unwrap();
+        let exit = output.status.code().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        println!(
+            "WINDOW_READ\tslow\t{n}\t{exit}\t{}\t{stderr}",
+            start.elapsed().as_micros()
+        );
+        outcomes.push(exit);
+    }
+
+    stop(&mut worker).await;
+    stop(&mut peer.process).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    drop(foreground_owner);
+    assert_eq!(
+        outcomes,
+        vec![0; 6],
+        "a short foreground deadline rejected the known Claude seat"
+    );
+}
+
 fn captured(fixture: &Fixture, text: &str) -> Vec<serde_json::Value> {
     std::fs::read_to_string(fixture.directory.path().join("claude-inputs"))
         .unwrap_or_default()

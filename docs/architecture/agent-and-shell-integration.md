@@ -333,6 +333,20 @@ Use `azami pane list --json` to inspect currently eligible targets before
 selecting one. macOS also rechecks process start
 time and socket peer identity before writing input.
 
+Claude Code can queue a peer Message while it is working. For an offer
+returned after an uncertain handoff, the Worker checks the original
+delivery reference in Claude's queue and conversation records. Queue
+evidence establishes that Claude accepted the Message. A start Receipt
+provides evidence that the recipient started processing it. Without
+matching evidence, Azami keeps the outcome unknown and avoids a second
+submission. The sender can check the latest outcome with `azami message list`.
+
+If the Server refuses to bind or begin a specific delivery, the Worker logs
+the delivery ID, kind, and reason and keeps serving other windows. The
+Server retains the outcome and determines what happens to the delivery.
+Authentication failures, Worker generation changes, and disconnects
+still apply to the entire connection.
+
 ## Claude conversation branches and seats
 
 On a supported Claude Code foreground session, Azami can move a seat
@@ -430,10 +444,12 @@ for non-interactive setup.
 
 The [Herdr Formation picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md)
 uses a centered Herdr popup. Picker prepares initial seating from the server's
-Worker observations. Teams shows authorized Team data. Settings shows the
-local Worker, its login policy and build, and the installed agent Hooks and
-skills. It links to the full read-only reports in `azami config show` and
-`azami node show`. The checkout manifest is under
+Worker observations. The window list shows seat names separately from Roles
+when there is room. Teams groups authorized Teams by the coordinator's
+machine. Settings shows the local machine name, Worker state and login
+policy, the running and selected builds when they differ, and the
+installed agent Hooks and skills. It also points to the full read-only
+reports in `azami config show` and `azami node show`. The checkout manifest is under
 `plugins/herdr/popup`. A release includes this manifest for setup.
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
@@ -457,8 +473,8 @@ The picker relies on that rule for the origin of keystrokes.
 
 ### Create a Team from Picker
 
-Open Picker from a vacant agent window on a machine with an active Worker
-enrollment. Picker uses that window for the coordinator. The default list
+Open Picker from an agent window or a shell on a machine with an active
+Worker enrollment. The default list
 shows windows in the same workspace and repository, including linked
 worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
@@ -469,8 +485,10 @@ it selectable when the conversation is verified. `azami pane list` shows
 the same waiting status. A managed Codex window can be ready before its
 first prompt when the Worker already knows its conversation.
 
-Press N to name a new Team. The opening window is selected as coordinator.
-Use Up and Down to select a window, then Space to mark it as a Member. Tab
+Press N to name a new Team. An eligible opening window is selected as
+coordinator by default. Use Up and Down to focus a verified vacant window
+and press C to select it as coordinator. Press Space on another vacant
+window to mark it as a Member. A shell cannot take a seat. Tab
 moves to the action frame. Select **Confirm** and press Enter to review the
 selection, then Enter to create the Team.
 
@@ -482,7 +500,8 @@ the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
 
-The committed initial seats are sent to the coordinator as one Message.
+Picker sends the committed initial seats as one Message to the selected
+coordinator, including when the opening window is a shell.
 An existing coordinator can use the same list to add windows, remove seats,
 or exchange Roles with a seated Member. The draft marks each change until you
 confirm it. Seats in other places appear at the end of the list. Seats with

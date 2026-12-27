@@ -3736,8 +3736,72 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         format!("direct-started:{}", offered.delivery_id)
     );
 
-    let message = send("run:c", "The hook arrives after Worker replacement").await;
+    let message = send("run:c", "Claude reoffer has no input evidence").await;
     let offered = next(&mut unrelated).await;
+    assert_eq!(offered.message.message_id, message);
+    let report_socket = async |offer: &Delivery, outcome: DirectDeliveryOutcome, reason: &str| {
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: "unrelated".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: outcome.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    reason: reason.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let unconfirmed = "Could not confirm delivery. The body may already be in the recipient's window.";
+    report_socket(&offered, DirectDeliveryOutcome::InputUnknown, unconfirmed).await;
+    assert_sender_stage(&message, "unknown").await;
+    let notice = next(&mut unrelated).await;
+    assert_eq!(notice.delivery_id, format!("non-delivery:{}", offered.delivery_id));
+    assert_eq!(notice.pane_id, "a");
+    assert!(notice.message.body.contains("delivery could not be confirmed"));
+    report_socket(&notice, DirectDeliveryOutcome::HandedOff, "").await;
+
+    let outcome_rows = azami_storage::test_fixtures::direct_delivery_row_counts(storage)
+        .await
+        .unwrap();
+    report_socket(&offered, DirectDeliveryOutcome::InputUnknown, unconfirmed).await;
+    assert_eq!(
+        azami_storage::test_fixtures::direct_delivery_row_counts(storage)
+            .await
+            .unwrap(),
+        outcome_rows,
+        "replaying the uncertain outcome must not add a second sender notice"
+    );
+    hook("unrelated", &offered, "run:c").await.error_for_status().unwrap();
+    assert_eq!(lookup(&message).await.delivery_stage.as_deref(), Some("started"));
+    assert!(list_sent("a", false).await.messages.iter().any(|row| {
+        row.receipt.message_id == message && row.receipt.delivery_stage.as_deref() == Some("started")
+    }));
+    assert!(!list_sent("a", true).await.messages.iter().any(|row| row.receipt.message_id == message));
+    // The next known offer is a barrier for an accidental second notice or input.
+    // Confirmation can withdraw the original offer or its notice first.
+    let message = send("run:c", "The hook arrives after Worker replacement").await;
+    let following = loop {
+        let frame = next(&mut unrelated).await;
+        if frame.action.as_known() != Some(DeliveryAction::WithdrawDirect) {
+            break frame;
+        }
+        assert!(frame.delivery_id == offered.delivery_id || frame.delivery_id == notice.delivery_id);
+    };
+    let offered = following;
     assert_eq!(offered.message.message_id, message);
     drop(unrelated);
     let mut restarted = connect("restarted");

@@ -326,7 +326,7 @@ trigger a second Delivery.
   namespaces in stored bindings and historical observations. Preserve
   the exact binding when an existing client still uses it. New native
   target identity should carry the provider and owned launch directly.
-  The historical prefix grants no authority. [Claude compatibility codec](../../apps/worker/src/claude_binding.rs),
+  The historical prefix grants no authority. Claude compatibility codec, `apps/worker/src/claude_binding.rs`,
   prototype lines 5–21. [Herdr observations](../../plugins/herdr/src/observation.rs),
   prototype lines 687 and 1188–1202.
 

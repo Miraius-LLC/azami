@@ -339,3 +339,82 @@ async fn identity(member: &mut Member) -> Result<(String, String, String)> {
         .ok_or_else(|| io::Error::other("member show omitted the current Role"))?;
     Ok((field("team_id")?, member, role.into()))
 }
+
+pub(crate) async fn create_from_shell(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    providers: &[&Provider],
+) -> Result<()> {
+    let provider = providers
+        .first()
+        .ok_or_else(|| io::Error::other("missing Picker provider"))?;
+    let mut world = World::start(binary, peer).await?;
+    init_repository(&world).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let shell = host.workspace_pane(world.root()).await?;
+    host.invoke(&["pane", "rename", &shell, "formation-shell"])
+        .await?;
+    let ready = split(&host, &shell).await?;
+    let mut coordinator =
+        Window::start(&world, &host, provider, "formation-coordinator", &ready).await?;
+    coordinator.member.await_seating_target(&ready).await?;
+
+    let result = async {
+        let picker = open_picker(&world, &host, &shell).await?;
+        visible(
+            &host,
+            &picker,
+            "--regex",
+            r"formation-coordinator[^\n]*Unselected",
+        )
+        .await?;
+        select_candidate(&host, &picker, "formation-shell").await?;
+        visible(
+            &host,
+            &picker,
+            "--match",
+            "No agent is running in this window.",
+        )
+        .await?;
+        select_candidate(&host, &picker, "formation-coordinator").await?;
+        keys(&host, &picker, &["c", "n"]).await?;
+        visible(&host, &picker, "--match", "↵ apply").await?;
+        host.invoke(&["pane", "send-text", &picker, "created-from-shell"])
+            .await?;
+        visible(&host, &picker, "--match", "› created-from-shell▏").await?;
+        keys(&host, &picker, &["enter", "tab", "enter"]).await?;
+        visible(&host, &picker, "--match", "Review initial seating").await?;
+        keys(&host, &picker, &["enter"]).await?;
+        visible(&host, &picker, "--match", "Team created").await?;
+        let (team, _, role) = identity(&mut coordinator.member).await?;
+        assert_eq!(role, "lead");
+        let history = coordinator
+            .member
+            .invoke(&["message", "read", "--history", "--team", &team], None)
+            .await?;
+        let notice = history["result"]["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["body"].as_str())
+            .find(|body| body.contains("created-from-shell"))
+            .ok_or_else(|| {
+                io::Error::other("formation notice missing for the selected coordinator")
+            })?;
+        coordinator.member.conversation_shows_once(notice).await?;
+
+        keys(&host, &picker, &["q"]).await?;
+        let picker = open_picker(&world, &host, &shell).await?;
+        visible(&host, &picker, "--match", "Picker").await?;
+        keys(&host, &picker, &["left", "left"]).await?;
+        visible(&host, &picker, "--match", "Active Teams").await?;
+        visible(&host, &picker, "--match", "created-from-shell").await
+    }
+    .await;
+    result
+        .and(host.stop().await.map_err(Into::into))
+        .and(world.finish().await)
+}

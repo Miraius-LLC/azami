@@ -46,6 +46,14 @@ have the Server administrator approve it. To switch Servers, use
 and run `azami node add SERVER` for the new origin. Setup shows the
 registration command when needed.
 
+Full `azami setup` can save a machine name before enrollment and change it
+later. On macOS and Linux, the prompt follows the setup review. Enter keeps the
+configured name or accepts the OS name. Authorized readers can see this name
+on the Server, including in the Picker Teams view. On macOS, Linux, and
+Windows, `azami setup --yes` uses the OS name only when no name is configured.
+After changing a registered Worker's name, follow setup's restart instruction
+to publish it.
+
 ## Start the Worker at sign-in on Windows
 
 Open a terminal in the Windows account that will run the Worker. Use the
@@ -187,7 +195,9 @@ For the local trial, use the foreground Worker with the trial CA.
 
 Use an authenticated Codex CLI and an enrolled Worker.
 
-- On macOS and Linux, use a regular terminal. The Herdr plugin adds a Picker.
+- On macOS and Linux, use a regular terminal. With the Herdr plugin, you can
+  also [create a Team from Picker](architecture/agent-and-shell-integration.md#create-a-team-from-picker)
+  by opening it from a shell and selecting a verified agent window as coordinator.
 - On Windows, Codex seating requires Herdr on the Windows Node. Select the
   Herdr plugin in setup or run `azami plugin install herdr`. As a standard
   user, run `azami worker start` in one pane and open Codex in another pane

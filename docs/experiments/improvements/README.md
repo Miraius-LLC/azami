@@ -18,7 +18,12 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | cli | Attribute the time in one member show invocation | Adopted | Normal invocations skip localized help construction and retain the same help and failure output. | [Record](../cli/member-show-phases.md) |
 | 2026-12-27 | cli | Keep Picker Settings reads out of the first list | Adopted | Deferred Settings details stayed within the registered first-list timing tolerance. | [Record](../cli/pane/picker-settings-opening.md) |
+| 2026-12-27 | herdr | Use the lookup budget for one selected window | Adopted | Verified delayed Claude and Codex lookups while preserving rejection of a replaced conversation. | [Record](../herdr/selected-window-read-budget.md#lookup-budget) |
+| 2026-12-27 | herdr | Reuse qualified Claude evidence in a selected window lookup | Adopted | Removed one redundant Herdr foreground read per verified Claude lookup while preserving the live conversation and event checks. | [Record](../herdr/selected-window-read-cost.md) |
+| 2026-12-27 | storage | Check seat presence for a missing Team without replay | Adopted | The current-seat lookup returns the same presence result without decoding Events. With 37,700 extra Events it cuts the SQLite median from about 314 ms to 0.22 ms and the PostgreSQL median from 191–194 ms to 1.02 ms. | [Record](../storage/missing-team-seat-presence.md) |
+| 2026-12-27 | worker | Observe Claude socket delivery in the transcript | Adopted | Enqueue appeared in all twenty writes and the applied records depended on turn state. Use matching rows as positive evidence only. | [Record](../worker/claude-socket-transcript-evidence.md) |
 | 2026-12-27 | worker | Wait for managed Worker window lookup capacity | Adopted | One deadline-bounded admission queue eliminated both reproduced silent drops without a measured single-command regression on the test host. | [Record](../worker/managed-window-lookups.md) |
 | 2026-12-25 | storage | Bound held Team closure notice checks by delivery ID | Adopted | The existing delivery-ID indexes bounded notice lookups by the current Worker offer list on both backends and preserved the ordered eligible deliveries. | [Record](../storage/held-closure-notice-lookups.md) |
 | 2026-12-24 | check | Replace shell startup in the Windows provider shutdown fixture | Adopted | Approval arrived sooner in all three paired Windows trials and the same disconnect and job reaping checks passed. | [Record](../check/windows-provider-fixture.md) |
@@ -133,6 +138,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | herdr | Return an observation error on the short pane deadline | Declined | All six delayed calls still failed, with exit 8 instead of exit 15. | [Record](../herdr/selected-window-read-budget.md#timeout-error) |
 | 2026-12-25 | herdr | Compare real Claude startup adoption with early Herdr reconciliation | Declined | The 20 baseline Claude launches had no five-second-scale adoption waits, and all ten stock Codex first inputs produced an ID-bearing notice across the two releases. | [Record](../herdr/claude-initial-adoption.md) |
 | 2026-12-24 | cli | Seated reads through the managed Worker | Declined | Writing the first request immediately after connecting brought live p95 below 100 ms with the existing checks. An earlier tool shell could still supply a previous conversation ID after clear. | [Record](../cli/startup/managed-caller-read-latency.md) |
 | 2026-12-24 | server | Separate reoffer discovery from other recovery offers | Declined | The cold read exceeded 20 ms, but the lead declined scheduling separation. Ordinary delivery uses another path, and the measured delay does not yet justify roughly 50 added lines of concurrency in recovery. | [Record](../server/current-recovery-contention.md#scheduling) |
@@ -366,6 +372,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | herdr | Selected-window measurement before fixture authentication was corrected | Unmeasurable | The fixture used an obsolete credential for the seating view and made no task-list calls. | [Record](../herdr/selected-window-read-budget.md#fixture-setup) |
 | 2026-12-12 | formation | PostgreSQL release survey seating trial without observations | Unmeasurable | The Worker connection event arrived before the fixture could resolve the seating labels, so the full trial did not complete. | [Record](../formation/release-latency-p2.md#trial-postgresql-seating) |
 | 2026-12-12 | server | Initial six-second idle SQLite collection | Unmeasurable | An observation without a matched output marker could not enter the comparison. | [Record](../server/idle-delivery-recovery-cost.md#trial-initial-collection) |
 | 2026-12-12 | server | Initial macOS SQLite lost-reply collection | Unmeasurable | A successful CLI exit did not establish an observed timing boundary. | [Record](../server/report-recovery-deadline.md#trial-initial-lost-reply) |
@@ -378,6 +385,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
 - **Compare warm E2E job counts on macOS** — Repeat the mixed workload with stable scene outcomes before considering a different default. ([Record](../check/e2e-scene-parallelism.md#macos-warm-sweep))
 - **Build a Linux amd64 Server image with a native Rust compiler** — Run the Dockerfile and current image checks on native Linux amd64, and repeat paired builds under matched cache and load before making a general speed claim. ([Record](../distribution/server-image-cross-compilation.md#decision))

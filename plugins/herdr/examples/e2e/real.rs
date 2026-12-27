@@ -177,10 +177,28 @@ impl Session {
         name: &str,
         pane: &str,
     ) -> Result<Member> {
+        self.launch_member(world, provider, name, pane, None).await
+    }
+
+    async fn launch_member(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        session: Option<&str>,
+    ) -> Result<Member> {
         let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
             Box::pin(self.launch_substitute(pane, command))
         };
-        let member = provider.start_in(world, name, &launch).await?;
+        let member = match session {
+            Some(session) => {
+                provider
+                    .start_in_session(world, name, &launch, session)
+                    .await?
+            }
+            None => provider.start_in(world, name, &launch).await?,
+        };
         if provider.hosted_substitute_resumes() {
             // This substitute resumes an existing conversation without sending a prompt.
             let session = member
@@ -214,11 +232,7 @@ impl Session {
         pane: &str,
         session: &str,
     ) -> Result<Member> {
-        let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
-            Box::pin(self.launch_substitute(pane, command))
-        };
-        provider
-            .start_in_session(world, name, &launch, session)
+        self.launch_member(world, provider, name, pane, Some(session))
             .await
     }
 

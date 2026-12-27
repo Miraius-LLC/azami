@@ -888,6 +888,84 @@ fn input_failure(error: io::Error, next: Option<String>) -> Failure {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn name_candidate<'a>(current: Option<&'a str>, os: Option<&'a str>) -> Option<&'a str> {
+    current.or_else(|| {
+        let name = os?;
+        let name = name.strip_suffix(".local").unwrap_or(name);
+        (!name.is_empty() && azami_config::valid_worker_display_name(name)).then_some(name)
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn name_machine(yes: bool, language: Language) -> Result<(Option<String>, bool), Failure> {
+    use azami_config::{
+        load_worker_deployment, save_worker_display_name, user_config_path,
+        valid_worker_display_name, worker_display_name,
+    };
+    #[cfg(not(windows))]
+    let (config, xdg, managed) = super::worker_service::setup_name_context()?;
+    #[cfg(windows)]
+    let saved = super::windows_worker_service::setup_name_deployment().map_err(Failure::Service)?;
+    #[cfg(windows)]
+    let (config, xdg, managed) = (
+        saved.clone().flatten(),
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        saved.is_some(),
+    );
+    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let invalid = || Failure::InvalidConfiguration {
+        diagnostic: azami_cli::product_catalog(language)
+            .ok()
+            .and_then(|catalog| catalog.render("cli-worker-display-name-invalid", &[]).ok())
+            .unwrap_or_else(|| {
+                "Check [worker].display_name in the selected Worker configuration.".into()
+            }),
+    };
+    let deployment = config
+        .as_deref()
+        .map(load_worker_deployment)
+        .transpose()
+        .map_err(super::worker_config_failure)?;
+    let current = worker_display_name(deployment.as_ref(), xdg.as_deref(), home.as_deref())
+        .map_err(|_| invalid())?;
+    #[cfg(not(windows))]
+    let os = sysinfo::System::host_name().ok();
+    #[cfg(windows)]
+    let os = std::env::var("COMPUTERNAME").ok();
+    let default = name_candidate(current.as_deref(), os.as_deref());
+    let mut input = String::new();
+    if !yes {
+        let hint = default.map_or_else(
+            || setup_message(language, "name-none"),
+            |name| format!("[{name}]"),
+        );
+        eprintln!("{} {hint}", setup_message(language, "name-prompt"));
+        io::stdin()
+            .read_line(&mut input)
+            .map_err(Failure::OutputFailed)?;
+    }
+    let input = input.trim_end_matches(['\r', '\n']);
+    let next = if input.is_empty() {
+        default
+    } else if valid_worker_display_name(input) {
+        Some(input)
+    } else {
+        return Err(invalid());
+    };
+    let Some(name) = next.filter(|next| Some(*next) != current.as_deref()) else {
+        return Ok((None, managed));
+    };
+    let path = config
+        .or_else(|| {
+            user_config_path(xdg.as_deref(), home.as_deref())
+                .map(|path| path.with_file_name("worker.toml"))
+        })
+        .ok_or_else(invalid)?;
+    save_worker_display_name(path, name).map_err(|_| invalid())?;
+    Ok((Some(name.into()), managed))
+}
+
 pub(super) async fn run(
     yes: bool,
     agent: Option<Agent>,
@@ -1007,7 +1085,7 @@ pub(super) async fn run(
         }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut preference_failure = None;
+    let mut preferences = Vec::new();
     let selected: Vec<bool> = if yes {
         if !json {
             show_detection(&report, language);
@@ -1026,7 +1104,7 @@ pub(super) async fn run(
     } else {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            let mut preferences = preferences::editable(language, language_explicit);
+            preferences = preferences::editable(language, language_explicit);
             let selected = if report.steps.is_empty() && preferences.is_empty() {
                 show_detection(&report, language);
                 Vec::new()
@@ -1040,17 +1118,28 @@ pub(super) async fn run(
             };
             language = preferences::display_language(&preferences, language);
             *selected_language = language;
-            eprintln!("{}", setup_message(language, "applying"));
-            for preference in preferences {
-                if let Err(error) = preference.save_if_changed() {
-                    preference_failure = Some(error);
-                }
-            }
             selected
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         return Err(terminal_required);
     };
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let (saved_name, managed) = if agent.is_none() {
+        name_machine(yes, language)?
+    } else {
+        (None, false)
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let mut preference_failure = None;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if !yes {
+        eprintln!("{}", setup_message(language, "applying"));
+        for preference in preferences {
+            if let Err(error) = preference.save_if_changed() {
+                preference_failure = Some(error);
+            }
+        }
+    }
     for (step, selected) in report.steps.iter_mut().zip(selected) {
         if !selected || !step.available() {
             continue;
@@ -1118,6 +1207,23 @@ pub(super) async fn run(
     }
     for step in &report.steps {
         write_step(step, &mut output, language)?;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    if let Some(name) = saved_name {
+        let next = if report.registration_commands.is_empty()
+            && report.registration_diagnostics.is_empty()
+        {
+            if managed {
+                "azami worker restart".into()
+            } else {
+                setup_message(language, "name-foreground")
+            }
+        } else {
+            String::new()
+        };
+        let saved = setup_message(language, "name-saved");
+        writeln!(output, "{}", format!("{saved} ({name}) {next}").trim_end())
+            .map_err(Failure::OutputFailed)?;
     }
     if failure.is_none() {
         writeln!(
@@ -1222,6 +1328,19 @@ fn worker_enrollment_status() -> Result<(Option<String>, bool), Failure> {
 mod tests {
     use super::WorkerStatus;
     use crate::managed_worker::InstallOutcome;
+
+    #[test]
+    fn setup_name_keeps_explicit_values_and_allows_a_missing_os_name() {
+        use super::name_candidate;
+        assert_eq!(name_candidate(None, None), None);
+        assert_eq!(name_candidate(None, Some("fixture.local")), Some("fixture"));
+        assert_eq!(name_candidate(None, Some("bad\nname")), None);
+        assert_eq!(name_candidate(Some(""), Some("fixture")), Some(""));
+        assert_eq!(
+            name_candidate(Some("chosen.local"), None),
+            Some("chosen.local")
+        );
+    }
 
     #[test]
     fn worker_install_status_keeps_stopped_and_unconfirmed_distinct() {

@@ -64,6 +64,8 @@ pub enum WorkerState {
     Ready,
     Preparing,
     Stopped,
+    Unconfigured,
+    Unavailable,
 }
 
 pub struct AgentSettings {
@@ -78,18 +80,25 @@ pub struct AgentSettings {
 pub enum IntegrationState {
     Current,
     NeedsUpdate,
+    Disabled,
     Missing,
     Unavailable,
 }
 
+#[derive(Default)]
 pub struct TeamRow {
     pub team_id: String,
     pub team_name: Option<String>,
     pub coordinator_node_id: Option<String>,
     pub coordinator_node_name: Option<String>,
+    pub seat_only: bool,
 }
 
 impl TeamRow {
+    pub(super) fn group(&self) -> (Option<&str>, bool) {
+        (self.coordinator_node_id.as_deref(), self.seat_only)
+    }
+
     pub(super) fn name(&self) -> &str {
         self.team_name.as_deref().unwrap_or(&self.team_id)
     }
@@ -251,10 +260,10 @@ pub struct Team<T> {
 }
 
 pub enum Update<E, T> {
-    Window(String),
+    Window { id: String, has_agent: bool },
     Windows(Vec<PickerWindow>, bool),
     Enrolled(Arc<Source<E>>),
-    Panes(Vec<Pane>),
+    Panes(String, Vec<Pane>),
     Seats(Vec<Seat>),
     Team(Box<Team<T>>),
     Finished(Option<&'static str>),
@@ -290,6 +299,15 @@ pub trait Backend: Send + Sync + 'static {
         deadline: tokio::time::Instant,
         updates: &tokio::sync::mpsc::UnboundedSender<Update<Self::Enrolled, Self::Team>>,
     ) -> impl Future<Output = Option<&'static str>>;
+    fn read_node(
+        &self,
+        deadline: tokio::time::Instant,
+        updates: &tokio::sync::mpsc::UnboundedSender<Update<Self::Enrolled, Self::Team>>,
+    ) -> impl Future<Output = Option<&'static str>>;
+    fn node_page(
+        &self,
+        page: String,
+    ) -> impl Future<Output = Result<(Vec<TeamRow>, String), &'static str>>;
     fn page(
         &self,
         source: &str,
@@ -341,14 +359,9 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<ClosureResult, CloseError>>;
     fn create(
         &self,
-        enrolled: &Self::Enrolled,
         intent: Intent,
     ) -> impl Future<Output = Result<Outcome<Self::Lookup>, &'static str>>;
-    fn lookup(
-        &self,
-        enrolled: &Self::Enrolled,
-        pending: &Self::Lookup,
-    ) -> impl Future<Output = Option<Creation>>;
+    fn lookup(&self, pending: &Self::Lookup) -> impl Future<Output = Option<Creation>>;
 }
 
 pub struct Copy<'a> {

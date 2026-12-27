@@ -73,12 +73,22 @@ impl<Row, Detail> Directory<Row, Detail> {
             self.rows.clear();
             self.detail = None;
         }
-        let mut known: std::collections::HashSet<_> =
-            self.rows.iter().map(|row| id(row).to_owned()).collect();
-        self.rows.extend(
-            rows.into_iter()
-                .filter(|row| known.insert(id(row).to_owned())),
-        );
+        let mut positions: std::collections::HashMap<_, _> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (id(row).to_owned(), index))
+            .collect();
+        for row in rows {
+            let index = *positions
+                .entry(id(&row).to_owned())
+                .or_insert(self.rows.len());
+            if let Some(previous) = self.rows.get_mut(index) {
+                *previous = row;
+            } else {
+                self.rows.push(row);
+            }
+        }
         self.next = next;
         order(&mut self.rows);
         self.focus = selected

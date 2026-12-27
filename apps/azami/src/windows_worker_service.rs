@@ -189,6 +189,11 @@ pub(crate) async fn remove_for_node() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn setup_name_deployment() -> Result<Option<Option<PathBuf>>> {
+    let state = WindowsWorkerServiceState::open(false).map_err(state_failure)?;
+    Ok(Registration::load(state.as_ref())?.map(|registration| registration.deployment))
+}
+
 async fn manage(
     deployment: Option<&Path>,
     action: &WorkerAction,

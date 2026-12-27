@@ -5794,18 +5794,6 @@ async fn recipient_has_unique_team(
         if current_team == &team.0 && current_member == &member.0))
 }
 
-async fn read_discovery_seats(
-    connection: LedgerConnection<'_>,
-    binding: &SeatBinding,
-) -> Result<Vec<ActiveMemberSeat>, LedgerError> {
-    let mut seats = Vec::new();
-    enrolled_seats::visit_binding_histories(connection, binding, true, |history| {
-        collect_discovery_seats(history, binding, &mut seats)
-    })
-    .await?;
-    Ok(seats)
-}
-
 async fn visit_member_histories(
     connection: LedgerConnection<'_>,
     binding: &SeatBinding,
@@ -5876,30 +5864,6 @@ async fn visit_team_histories(
         #[cfg(test)]
         member_discovery_tests::directory_trial::count_rows(history.len());
         visit(&mut history)?;
-    }
-    Ok(())
-}
-
-fn collect_discovery_seats(
-    history: &mut Vec<LedgerEvent>,
-    binding: &SeatBinding,
-    seats: &mut Vec<ActiveMemberSeat>,
-) -> Result<(), LedgerError> {
-    let events: Vec<_> = history.drain(..).map(|row| row.entry.event).collect();
-    let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-    if !run.is_ended() {
-        for role in run.effective_roles() {
-            if let Some(member) = run.occupant(&role.id)
-                && run.seat_binding(member) == Some(binding)
-            {
-                seats.push(ActiveMemberSeat {
-                    run: run.id().clone(),
-                    team_name: run.name().cloned(),
-                    member: member.clone(),
-                    role: role.id.clone(),
-                });
-            }
-        }
     }
     Ok(())
 }

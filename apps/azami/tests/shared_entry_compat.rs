@@ -894,6 +894,8 @@ const PATHS: &[&str] = &[
     "WorkerService/RecordDeliveryReceipt",
     REPORT_OBSERVATIONS,
     REPORT_DEFERRAL,
+    BIND_DELIVERY,
+    BEGIN_DELIVERY_INPUT,
     PREPARE_CREDENTIAL,
     EXCHANGE_CREDENTIAL,
     BASELINE_TEAM_MESSAGE,
@@ -910,6 +912,8 @@ const PATHS: &[&str] = &[
     "FormationService/ListAssignmentReports",
 ];
 const REPORT_OBSERVATIONS: &str = "WorkerService/ReportObservations";
+const BIND_DELIVERY: &str = "WorkerService/BindDeliverySession";
+const BEGIN_DELIVERY_INPUT: &str = "WorkerService/BeginDeliveryInput";
 const REPORT_DEFERRAL: &str = "WorkerService/ReportDeliveryDeferral";
 const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
@@ -961,6 +965,8 @@ struct RpcTrace {
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     observation_replied: tokio::sync::watch::Sender<()>,
     request_pause: Arc<Mutex<Option<RequestPause>>>,
+    #[cfg(feature = "bundled-herdr")]
+    admission_requests: Arc<Mutex<Vec<&'static str>>>,
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
@@ -992,6 +998,10 @@ impl RpcTrace {
         let observation_responses = observation_replied.clone();
         let request_pause = Arc::new(Mutex::new(None::<RequestPause>));
         let pause = Arc::clone(&request_pause);
+        #[cfg(feature = "bundled-herdr")]
+        let admission_requests = Arc::new(Mutex::new(Vec::new()));
+        #[cfg(feature = "bundled-herdr")]
+        let admission = Arc::clone(&admission_requests);
         let deferral_pause = Arc::new(Mutex::new(None::<DeferralPause>));
         let deferred = Arc::clone(&deferral_pause);
         let refused_command = Arc::new(Mutex::new(None));
@@ -1006,6 +1016,8 @@ impl RpcTrace {
                 let accepted = Arc::clone(&accepted);
                 let observation_responses = observation_responses.clone();
                 let pause = Arc::clone(&pause);
+                #[cfg(feature = "bundled-herdr")]
+                let admission = Arc::clone(&admission);
                 let deferred = Arc::clone(&deferred);
                 let command = Arc::clone(&command);
                 let refused = Arc::clone(&refused);
@@ -1059,8 +1071,13 @@ impl RpcTrace {
                                         }
                                         continue;
                                     }
-                                    accepted.lock().unwrap().push((connection, *path));
-                                    observations.lock().unwrap().push(*path);
+                                    if matches!(*path, BIND_DELIVERY | BEGIN_DELIVERY_INPUT) {
+                                        #[cfg(feature = "bundled-herdr")]
+                                        admission.lock().unwrap().push(*path);
+                                    } else {
+                                        accepted.lock().unwrap().push((connection, *path));
+                                        observations.lock().unwrap().push(*path);
+                                    }
                                     let paused = {
                                         let mut pause = pause.lock().unwrap();
                                         match pause.as_mut() {
@@ -1226,6 +1243,8 @@ impl RpcTrace {
             requests,
             observation_replied,
             request_pause,
+            #[cfg(feature = "bundled-herdr")]
+            admission_requests,
             deferral_pause,
             refused_command,
             refusal,
@@ -1428,6 +1447,25 @@ fn start_fake_herdr_with_reviewer_and_process(
     review_session: &'static str,
     foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
 ) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_process_gate(socket, session_source, review_session, foreground, None)
+}
+
+type ForegroundGate = Arc<
+    Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+>;
+
+fn start_fake_herdr_with_process_gate(
+    socket: &Path,
+    session_source: &'static str,
+    review_session: &'static str,
+    foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
+    gate: Option<ForegroundGate>,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let successor_identity = socket.with_file_name("fixture-successor-session");
@@ -1439,6 +1477,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let mut foreground = foreground.clone();
+            let gate = gate.clone();
             let destination_session = destination_session.clone();
             let successor_identity = successor_identity.clone();
             let reviewer_hidden = reviewer_hidden.clone();
@@ -1515,6 +1554,11 @@ fn start_fake_herdr_with_reviewer_and_process(
                     Some("pane.process_info")
                         if request["params"]["pane_id"] == REVIEW_PANE && foreground.is_some() =>
                     {
+                        let held = gate.as_ref().and_then(|gate| gate.lock().unwrap().take());
+                        if let Some((arrived, resume)) = held {
+                            let _ = arrived.send(());
+                            let _ = resume.await;
+                        }
                         let process = foreground.as_ref().unwrap().borrow();
                         serde_json::json!({"type":"pane_process_info","process_info":{"pane_id":REVIEW_PANE,
                             "foreground_processes": [{"pid":process.pid,"name":process.name}]}})
@@ -10890,6 +10934,156 @@ async fn previous_worker_receives_a_task_cancellation_body() {
     )
     .await;
     await_fixture_native_input(&capture, reason).await;
+
+    stop(&mut worker).await;
+    native.process.kill().await.unwrap();
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn a_late_bind_after_seat_replacement_leaves_other_deliveries_live() {
+    use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+    use azami_formation::{MemberId, RoleId, RunId, Task, TaskId};
+
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let root = fixture.directory.path();
+    std::fs::write(root.join("native-delivery-windows"), "").unwrap();
+    std::fs::write(
+        root.join("fixture-leader-session"),
+        "b7f50e36-032b-4f94-ac73-5fafe2712690",
+    )
+    .unwrap();
+    std::fs::write(root.join("fixture-successor-session"), REVIEW_SESSION).unwrap();
+    install_fixture_codex(root);
+    let old_input = root.join("old-native-input");
+    let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&old_input)).await;
+    let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
+    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let root = fixture.directory.path();
+    let trace = fixture.trace.as_ref().unwrap();
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(storage);
+    let run = RunId(TEAM.into());
+    let leader = MemberId("leader".into());
+    let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+    let task = TaskId("task:late-bind".into());
+    lifecycle
+        .create_task(
+            &RunCommand {
+                run: &run,
+                command_id: "late-bind",
+                occurred_at: 1,
+            },
+            &RunPrincipal::Member {
+                placement_event: None,
+                run: run.clone(),
+                role: RoleId("lead".into()),
+                binding: projection.seat_binding(&leader).unwrap().clone(),
+                member: leader,
+            },
+            Task {
+                id: task.clone(),
+                member: MemberId("reviewer".into()),
+                summary: "The cancellation fixture".into(),
+                touching: vec![],
+                acceptance: vec![],
+            },
+        )
+        .await
+        .unwrap();
+
+    let rejected_body = "The old seat must never receive this cancellation.";
+    let (arrived, release) = trace.pause_request(BIND_DELIVERY);
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "cancel",
+            &task.0,
+            "--team",
+            TEAM,
+            "--reason",
+            rejected_body,
+        ],
+        None,
+    )
+    .await;
+    timeout(Duration::from_secs(5), arrived)
+        .await
+        .expect("Bind reached the gate")
+        .unwrap();
+    successful_member(&fixture, binary, PANE, MEMBER_DELETE, None).await;
+    let replacement = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "add", "--team", TEAM, "review@successor"],
+        None,
+    )
+    .await;
+    let successor = replacement["result"]["added"][0]["member_id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(replacement["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
+    release.send(()).unwrap();
+
+    await_fixture_native_input(
+        &root.join("worker.stderr.log"),
+        "delivery_invalid_transition",
+    )
+    .await;
+    let capture = root.join("home/native-input");
+    let outbound = "One Message for the replacement seat.";
+    let inbound = "One Message for the coordinator.";
+    tokio::select! {
+        biased;
+        status = worker.wait() => panic!("the Worker exited after one rejected Bind: {status:?}"),
+        () = async {
+            let shown = successful_member(&fixture, binary, SUCCESSOR_PANE, &["member", "show"], None).await;
+            assert_eq!(shown["result"]["contexts"][0]["actor"]["member_id"], successor);
+            for (pane, recipient, body) in [(PANE, successor, outbound), (SUCCESSOR_PANE, "leader", inbound)] {
+                successful_member(&fixture, binary, pane, &["message", "write", "member", recipient, "--team", TEAM], Some(body)).await;
+                await_fixture_native_input(&capture, body).await;
+            }
+        } => {}
+    }
+    let input = std::fs::read_to_string(&capture).unwrap();
+    assert_eq!(input.matches(outbound).count(), 1);
+    assert_eq!(input.matches(inbound).count(), 1);
+    assert!(!input.contains(rejected_body));
+    assert!(
+        !std::fs::read_to_string(&old_input)
+            .unwrap_or_default()
+            .contains(rejected_body)
+    );
+    assert_eq!(*trace.admission_requests.lock().unwrap(), [BIND_DELIVERY]);
+    let notices = lifecycle
+        .load_run(&run)
+        .await
+        .unwrap()
+        .unwrap()
+        .cancellation_notice_summaries();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].state, "binding_changed");
+    let diagnostics = std::fs::read_to_string(root.join("worker.stderr.log")).unwrap();
+    let refused = diagnostics
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|entry| entry["reason"] == "delivery_invalid_transition")
+        .unwrap();
+    assert_eq!(refused["delivery_id"], notices[0].delivery_id);
+    assert_eq!(refused["stage"], "bind_session");
+    assert_eq!(refused["purpose"], "DELIVERY_PURPOSE_TASK_CANCELLATION");
 
     stop(&mut worker).await;
     native.process.kill().await.unwrap();

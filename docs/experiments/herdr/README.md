@@ -17,6 +17,8 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Latency | Use the lookup budget for one selected window | Adopted | Verified delayed Claude and Codex lookups while preserving rejection of a replaced conversation. | [Record](../herdr/selected-window-read-budget.md#lookup-budget) |
+| 2026-12-27 | Latency | Reuse qualified Claude evidence in a selected window lookup | Adopted | Removed one redundant Herdr foreground read per verified Claude lookup while preserving the live conversation and event checks. | [Record](../herdr/selected-window-read-cost.md) |
 | 2026-12-24 | Latency | Write the first Herdr API request before yielding | Adopted | The live CLI crossover reduced invocations at or above 100 ms from 107 of 300 to zero across five commands. All invocations exited successfully. | [Record](../herdr/first-request-write.md) |
 | 2026-12-21 | Latency | Wake Herdr observation after a Claude session start | Adopted | Bounded single-pane reads reduced median publication latency from 4,937.405 ms to 73.454 ms in the matched real-Herdr probe. | [Record](../herdr/pane-creation-notice-gap.md#claude-session-start-signals) |
 | 2026-12-15 | Latency | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
@@ -25,6 +27,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Diagnosis | Return an observation error on the short pane deadline | Declined | All six delayed calls still failed, with exit 8 instead of exit 15. | [Record](../herdr/selected-window-read-budget.md#timeout-error) |
 | 2026-12-25 | Latency | Compare real Claude startup adoption with early Herdr reconciliation | Declined | The 20 baseline Claude launches had no five-second-scale adoption waits, and all ten stock Codex first inputs produced an ID-bearing notice across the two releases. | [Record](../herdr/claude-initial-adoption.md) |
 
 ## On hold
@@ -41,8 +44,15 @@ Experiments for the host provider in `plugins/herdr`.
 | 2026-12-08 | Latency | Provider snapshot and fake guarded handoff baseline | On hold | A fake peer provides a local reference only; it does not measure native input or Worker-to-server transfer. | [Record](../herdr/plugin-host-provider-latency.md#trial-snapshot-and-handoff) |
 | 2026-12-08 | Latency | Fixed Worker and provider reference fixtures | On hold | The three boundaries use different fixtures and the earlier provider run had a different load. Neither adding them nor comparing the runs gives a measured improvement. | [Record](../herdr/plugin-host-provider-latency.md#trial-worker-provider-fixtures) |
 
+## Unmeasurable
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Latency | Selected-window measurement before fixture authentication was corrected | Unmeasurable | The fixture used an obsolete credential for the seating view and made no task-list calls. | [Record](../herdr/selected-window-read-budget.md#fixture-setup) |
+
 ## Revisit conditions
 
+- **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
 - **Compare real Claude startup adoption with early Herdr reconciliation** — Repeat the comparison when a real Claude ID is observed missing after detection and verify Worker adoption on both revisions. ([Record](../herdr/claude-initial-adoption.md))
 - **Measure idle Herdr session registration for real agents** — Measure verified Worker adoption and first Task delivery under the same idle-then-input schedule before changing the budget. ([Record](../herdr/idle-agent-session-registration.md))
 - **Compare Picker confirmation for one and five windows** — Repeat the one- and five-window fixture on a quiet host. Collect A/A first and measure the Herdr snapshot count and confirmation wall time before attributing a latency change. ([Record](../herdr/picker-confirmation.md))

@@ -816,6 +816,11 @@ async fn submit_current(
             DirectDeliveryRoute::SessionQueue,
             Err(DirectFailure::CodexAwaitingPickup),
         ),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        DirectInput::SocketInputUnconfirmed => (
+            DirectDeliveryRoute::SessionSocket,
+            Err(DirectFailure::Uncertain),
+        ),
         #[cfg(unix)]
         DirectInput::CodexRecheckOnReconnect => (
             DirectDeliveryRoute::SessionQueue,

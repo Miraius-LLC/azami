@@ -304,6 +304,7 @@ struct Popup<B: Backend> {
     host: Option<Arc<HerdrWorkerHost>>,
     member_label: fn(&str) -> String,
     source_window: Option<String>,
+    shell_origin: bool,
     refresh_at: Instant,
     tab: Tab,
     draft: Draft,
@@ -351,6 +352,7 @@ impl<B: Backend> Popup<B> {
             host: host.map(Arc::new),
             member_label,
             source_window: None,
+            shell_origin: false,
             refresh_at: Instant::now(),
             tab: Tab::Picker,
             draft: Draft::default(),
@@ -494,13 +496,19 @@ impl<B: Backend> Popup<B> {
 
     fn apply_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
         match update {
-            Update::Window(window) => self.source_window = Some(window),
+            Update::Window { id, has_agent } => {
+                self.source_window = Some(id);
+                self.shell_origin = !has_agent;
+            }
             Update::Windows(windows, verified) => {
                 self.pane_data.windows = windows;
                 self.pane_data.verified = verified;
             }
             Update::Enrolled(enrolled) => self.enrolled = Some(enrolled),
-            Update::Panes(panes) => self.pane_data.server_panes = panes,
+            Update::Panes(node, panes) => {
+                self.pane_data.node = Some(node);
+                self.pane_data.server_panes = panes;
+            }
             Update::Seats(seats) => {
                 self.seats = seats;
                 self.team_index = self.team_index.min(self.seats.len().saturating_sub(1));
@@ -538,7 +546,7 @@ impl<B: Backend> Popup<B> {
     }
 
     fn refresh_displayed_panes(&mut self, completed: bool) {
-        let node = self.enrolled.as_deref().map(|source| source.node.as_str());
+        let node = self.pane_data.node.as_deref();
         let previous = self
             .panes
             .get(self.draft.focus)
@@ -786,6 +794,10 @@ impl<B: Backend> Popup<B> {
         );
     }
 
+    fn reads_as_node(&self) -> bool {
+        self.shell_origin || (self.pane_data.node.is_some() && self.enrolled.is_none())
+    }
+
     fn read_teams(&mut self, more: bool) {
         if !self.teams.loaded {
             if self.pane_refresh_interrupted {
@@ -815,18 +827,11 @@ impl<B: Backend> Popup<B> {
         let host = self.host.clone();
         let origin = self.origin.clone();
         let previous = self.source_window.clone();
-        let wanted = (!more).then(|| {
-            [
-                self.seats
-                    .get(self.team_index)
-                    .map(|seat| seat.run_id.clone()),
-                self.teams
-                    .rows
-                    .get(self.teams.focus)
-                    .map(|row| row.team_id.clone()),
-            ]
-        });
+        let reads_as_node = self.reads_as_node();
         self.team_load = Some(Box::pin(async move {
+            if reads_as_node {
+                return (more, None, backend.node_page(page).await);
+            }
             let window = if let Some(window) = previous {
                 Ok(window)
             } else if let Some(host) = host {
@@ -846,24 +851,7 @@ impl<B: Backend> Popup<B> {
             };
             match window {
                 Ok(window) => {
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    let page = timeout_at(deadline, async {
-                        let (mut rows, mut next) = backend.page(&source, &window, page).await?;
-                        while !next.is_empty()
-                            && wanted
-                                .iter()
-                                .flatten()
-                                .flatten()
-                                .any(|id| !rows.iter().any(|row| row.team_id == *id))
-                        {
-                            let (more_rows, cursor) = backend.page(&source, &window, next).await?;
-                            rows.extend(more_rows);
-                            next = cursor;
-                        }
-                        Ok((rows, next))
-                    })
-                    .await
-                    .unwrap_or(Err(READ_TIMEOUT));
+                    let page = backend.page(&source, &window, page).await;
                     let verified = page.is_ok().then_some(window);
                     (more, verified, page)
                 }
@@ -879,20 +867,19 @@ impl<B: Backend> Popup<B> {
         }
         match result {
             Ok((rows, next)) => {
-                let own = self
-                    .seats
-                    .get(self.team_index)
-                    .map(|seat| seat.run_id.as_str());
-                self.teams.apply_page(
+                apply_team_page(
+                    &mut self.teams,
                     more,
                     rows,
                     next,
-                    |row| &row.team_id,
-                    |rows| sort_teams(rows, own),
+                    &self.seats,
+                    self.team_index,
                 );
             }
             Err(error) => {
-                self.teams = Teams::default();
+                if !more {
+                    self.teams = Teams::default();
+                }
                 if self.tab == Tab::Teams {
                     self.message = Some(error);
                 }
@@ -902,6 +889,10 @@ impl<B: Backend> Popup<B> {
 
     async fn read_team(&mut self) {
         self.teams.detail = None;
+        if self.reads_as_node() {
+            self.message = Some("herdr-picker-team-status-denied");
+            return;
+        }
         if let (Some(source), Some(window), Some(row)) = (
             &self.origin.pane,
             &self.source_window,
@@ -911,6 +902,38 @@ impl<B: Backend> Popup<B> {
                 Ok(detail) if detail.run_id == row.team_id => self.teams.detail = Some(detail),
                 Ok(_) => self.message = Some("herdr-picker-read-error"),
                 Err(error) => self.message = Some(error),
+            }
+        }
+    }
+
+    fn coordinator(&self) -> Option<&Binding> {
+        if let Some(selected) = &self.draft.coordinator {
+            return self
+                .panes
+                .iter()
+                .filter_map(Pane::vacancy)
+                .find(|binding| *binding == selected);
+        }
+        self.panes
+            .iter()
+            .find(|pane| pane.source)
+            .and_then(Pane::vacancy)
+    }
+
+    fn select_coordinator(&mut self) {
+        if self.loading() {
+            self.message = Some("herdr-picker-role-reading");
+        } else if let Some(pane) = self.panes.get(self.draft.focus) {
+            if let Some(binding) = pane.vacancy().filter(|binding| binding.local.is_some()) {
+                self.draft
+                    .placements
+                    .retain(|(target, _)| target != binding);
+                self.draft.coordinator = Some(binding.clone());
+            } else {
+                self.message = pane
+                    .state
+                    .selection_help()
+                    .or(Some("herdr-picker-create-choose-coordinator"));
             }
         }
     }
@@ -934,12 +957,7 @@ impl<B: Backend> Popup<B> {
             source
         };
         let formation = B::parse(&formation_toml).map_err(|_| DraftError::Name)?;
-        let source = self
-            .panes
-            .iter()
-            .find(|pane| pane.source)
-            .and_then(|pane| pane.vacancy().cloned())
-            .ok_or(DraftError::Source)?;
+        let source = self.coordinator().cloned().ok_or(DraftError::Source)?;
         let roles = formation
             .roles
             .iter()
@@ -985,15 +1003,6 @@ impl<B: Backend> Popup<B> {
     fn begin_review(&mut self) {
         match self.review_intent() {
             Ok(mut intent) => {
-                if let Some(enrolled) = &self.enrolled
-                    && !intent.seats.iter().any(|seat| {
-                        seat.role == intent.formation.coordinator
-                            && enrolled.is_source(&seat.binding)
-                    })
-                {
-                    self.message = Some("herdr-picker-coordinator-local");
-                    return;
-                }
                 intent.communication = self.backend.communication(self.directory.as_deref());
                 self.review = Some(intent);
             }
@@ -1002,21 +1011,17 @@ impl<B: Backend> Popup<B> {
                     DraftError::Inputs => "herdr-picker-required",
                     DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
-                    DraftError::Source => "herdr-picker-source-unavailable",
+                    DraftError::Source => "herdr-picker-create-choose-coordinator",
                 });
             }
         }
     }
 
     async fn confirm_create(&mut self) {
-        let Some(enrolled) = &self.enrolled else {
-            self.message = Some("herdr-picker-create-connect");
-            return;
-        };
         let Some(intent) = self.review.take() else {
             return;
         };
-        match self.backend.create(&enrolled.token, intent).await {
+        match self.backend.create(intent).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(error),
         }
@@ -1106,7 +1111,8 @@ impl<B: Backend> Popup<B> {
                 if tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
                     self.read_teams(false);
                 }
-                if tab == Tab::Settings && self.settings.is_none() && self.settings_load.is_none() {
+                if tab == Tab::Settings && self.settings_load.is_none() {
+                    self.settings = None;
                     let backend = Arc::clone(&self.backend);
                     self.settings_load =
                         Some(Box::pin(async move { backend.settings_details().await }));
@@ -1146,11 +1152,11 @@ impl<B: Backend> Popup<B> {
             Action::CloseReview => self.review_closure().await,
             Action::ConfirmClose => self.confirm_closure().await,
             Action::LookupCreate => {
-                if let (Some(outcome), Some(enrolled)) = (self.outcome.take(), &self.enrolled) {
+                if let Some(outcome) = self.outcome.take() {
                     let lookup = match &outcome {
                         Outcome::Created { lookup, .. } | Outcome::Unknown { lookup, .. } => lookup,
                     };
-                    let found = self.backend.lookup(&enrolled.token, lookup).await;
+                    let found = self.backend.lookup(lookup).await;
                     self.outcome = Some(match (found, outcome) {
                         (
                             Some(result),
@@ -1217,6 +1223,7 @@ impl<B: Backend> Popup<B> {
                 self.team_index = (self.team_index + 1) % self.seats.len();
                 self.read_panes(false);
             }
+            Action::SelectCoordinator => self.select_coordinator(),
             Action::SelectRole => {
                 if self.loading() {
                     self.message = Some("herdr-picker-role-reading");
@@ -1224,9 +1231,14 @@ impl<B: Backend> Popup<B> {
                     if let Some(team) = &mut self.team {
                         self.message =
                             team.toggle(pane, self.panes.iter().find(|pane| pane.source));
-                    } else if pane.source {
-                        self.message = Some("herdr-picker-coordinator-local");
-                    } else if pane.vacancy().is_some() {
+                    } else if pane.vacancy().is_some() && pane.vacancy() == self.coordinator() {
+                        self.message = Some("herdr-picker-create-choose-coordinator");
+                    } else if self.coordinator().is_none() && pane.vacancy().is_some() {
+                        self.select_coordinator();
+                    } else if pane
+                        .vacancy()
+                        .is_some_and(|binding| binding.local.is_some())
+                    {
                         let count = self
                             .draft
                             .formation
@@ -1288,7 +1300,11 @@ async fn load<B: Backend>(
     else {
         return Some(reads::SOURCE_OBSERVATION);
     };
-    let _ = send.send(Update::Window(window.clone()));
+    let source_reports_agent = snapshot.source_reports_agent();
+    let _ = send.send(Update::Window {
+        id: window.clone(),
+        has_agent: source_reports_agent,
+    });
     let (publish, resolved) = tokio::sync::oneshot::channel::<Vec<Target>>();
     let (_, message) = tokio::join!(
         async {
@@ -1313,9 +1329,13 @@ async fn load<B: Backend>(
                 Err(_) => return Some(READ_TIMEOUT),
             };
             let _ = publish.send(targets);
-            backend
-                .read(source, window, team_index, deadline, send)
-                .await
+            if source_reports_agent {
+                backend
+                    .read(source, window, team_index, deadline, send)
+                    .await
+            } else {
+                backend.read_node(deadline, send).await
+            }
         },
     );
     message
@@ -1357,37 +1377,77 @@ pub async fn run<B: Backend>(
 mod screen;
 use screen::Session;
 
+fn apply_team_page(
+    directory: &mut Teams,
+    more: bool,
+    mut rows: Vec<TeamRow>,
+    next: String,
+    seats: &[Seat],
+    team_index: usize,
+) {
+    let own = seats.get(team_index);
+    if !more
+        && let Some(seat) = own
+        && !rows.iter().any(|row| row.team_id == seat.run_id)
+    {
+        rows.push(TeamRow {
+            team_id: seat.run_id.clone(),
+            team_name: seat.team_name.clone(),
+            ..TeamRow::default()
+        });
+    }
+    let mut names = std::collections::HashMap::new();
+    for row in &rows {
+        if let Some(node) = &row.coordinator_node_id {
+            let name = names.entry(node.clone()).or_insert(None);
+            if let Some(reported) = &row.coordinator_node_name
+                && !reported.is_empty()
+            {
+                *name = Some(reported.clone());
+            }
+        }
+    }
+    directory.apply_page(
+        more,
+        rows,
+        next,
+        |row| &row.team_id,
+        |rows| {
+            for row in &mut *rows {
+                if let Some(name) = row
+                    .coordinator_node_id
+                    .as_ref()
+                    .and_then(|id| names.get(id))
+                {
+                    row.coordinator_node_name.clone_from(name);
+                }
+                row.seat_only = row.coordinator_node_id.is_none()
+                    && seats.iter().any(|seat| seat.run_id == row.team_id);
+            }
+            sort_teams(rows, own.map(|seat| seat.run_id.as_str()));
+        },
+    );
+}
+
 fn sort_teams(rows: &mut [TeamRow], own: Option<&str>) {
-    let own_node = rows
+    let own_group = rows
         .iter()
         .find(|row| Some(row.team_id.as_str()) == own)
-        .and_then(|row| row.coordinator_node_id.clone());
-    let names: std::collections::HashMap<_, _> = rows
-        .iter()
-        .filter_map(|row| {
-            let id = row.coordinator_node_id.as_ref()?;
-            let name = row
-                .coordinator_node_name
-                .as_ref()
-                .filter(|name| !name.is_empty())?;
-            Some((id.clone(), name.clone()))
-        })
-        .collect();
+        .map(|row| (row.coordinator_node_id.clone(), row.seat_only));
+    let current = own_group
+        .as_ref()
+        .map(|(id, seat_only)| (id.as_deref(), *seat_only));
+    let rank = |row: &TeamRow| match row.group() {
+        group if Some(group) == current => 0,
+        (Some(_), _) if row.coordinator_node_name.is_some() => 1,
+        (Some(_), _) => 2,
+        (None, true) => 3,
+        (None, false) => 4,
+    };
     rows.sort_by(|left, right| {
-        let group = |row: &TeamRow| {
-            let name = row
-                .coordinator_node_id
-                .as_ref()
-                .and_then(|id| names.get(id));
-            match &row.coordinator_node_id {
-                Some(id) if Some(id) == own_node.as_ref() => (0, name),
-                Some(_) if name.is_some() => (1, name),
-                Some(_) => (2, None),
-                None => (3, None),
-            }
-        };
-        group(left)
-            .cmp(&group(right))
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| left.coordinator_node_name.cmp(&right.coordinator_node_name))
             .then_with(|| left.coordinator_node_id.cmp(&right.coordinator_node_id))
             .then_with(|| {
                 (Some(right.team_id.as_str()) == own).cmp(&(Some(left.team_id.as_str()) == own))
@@ -1402,12 +1462,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn team_directory_keeps_first_page_and_pins_own_team() {
+        let seat = Seat {
+            run_id: "own".into(),
+            member_id: "member".into(),
+            role: "reviewer".into(),
+            team_name: Some("Own".into()),
+        };
+        let seats = [seat];
+        let row = |id: &str| TeamRow {
+            team_id: id.into(),
+            team_name: None,
+            coordinator_node_id: Some("node".into()),
+            coordinator_node_name: Some("Machine".into()),
+            ..TeamRow::default()
+        };
+        let mut directory = Teams::default();
+        apply_team_page(
+            &mut directory,
+            false,
+            vec![row("first")],
+            "next".into(),
+            &seats,
+            0,
+        );
+        assert_eq!(
+            directory
+                .rows
+                .iter()
+                .map(|row| row.team_id.as_str())
+                .collect::<Vec<_>>(),
+            ["own", "first"]
+        );
+        assert_eq!(directory.next, "next");
+        apply_team_page(
+            &mut directory,
+            true,
+            vec![row("own"), row("second")],
+            String::new(),
+            &seats,
+            0,
+        );
+        assert_eq!(
+            directory
+                .rows
+                .iter()
+                .filter(|row| row.team_id == "own")
+                .count(),
+            1
+        );
+        assert_eq!(
+            directory.rows[directory.focus]
+                .coordinator_node_name
+                .as_deref(),
+            Some("Machine")
+        );
+    }
+
+    #[test]
     fn team_directory_sorts_groups_and_keeps_selection_by_id() {
         let row = |id: &str, name: &str, node: Option<(&str, Option<&str>)>| TeamRow {
             team_id: id.into(),
             team_name: Some(name.into()),
             coordinator_node_id: node.map(|(id, _)| id.into()),
             coordinator_node_name: node.and_then(|(_, name)| name.map(str::to_owned)),
+            ..TeamRow::default()
         };
         let load = |directory: &mut Teams, remote_name| {
             let local = Some(("local", Some("Zulu")));

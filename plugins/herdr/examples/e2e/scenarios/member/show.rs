@@ -4,6 +4,7 @@ use std::{io, path::Path};
 
 use azami_e2e::{
     Result, World, counts::RESTART_ROUNDS, providers::Provider, scenarios::verify_reopened_member,
+    world::departure::wait_for_departure,
 };
 use tokio::time::timeout_at;
 
@@ -67,6 +68,7 @@ async fn resume(
                     old.pane.clone()
                 } else {
                     host.invoke(&["pane", "close", &old.pane]).await?;
+                    wait_for_departure(&mut main.lead.member, world.deadline, &old.pane).await?;
                     host.workspace_pane(world.root()).await?
                 };
 

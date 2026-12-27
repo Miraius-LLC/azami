@@ -267,3 +267,14 @@ the changes before committing. Disbanding SHALL require its own review.
 - **WHEN** the coordinator confirms an eligible Member as the next coordinator
 - **THEN** the two Members exchange Roles in one seating plan and retain their Member IDs
 - **AND** each receives one Formation Message with the Team, new Role, and its skill command
+
+### Requirement: Read Team directory pages on demand
+Picker SHALL show the first authorized Team directory page and request additional pages only on demand. It SHALL put the selected Team from its verified seat first when the page omits that Team.
+
+#### Scenario: The directory omits the current Team
+- **WHEN** a window opens the Team directory and the first page omits its selected Team
+- **THEN** Picker shows the verified Team with the first page and keeps the next-page action available if there is another page
+
+#### Scenario: Only the current seat is visible
+- **WHEN** Picker can show a verified seat but has no coordinator information for its Team
+- **THEN** Picker shows the Team under Your Team without claiming that the coordinator is absent
