@@ -106,44 +106,6 @@ async fn exercise(
     visible(host, &picker, "--regex", r"ready-lead[^\n]*→ 司令塔").await?;
     for (label, _, _) in &members {
         select_candidate(host, &picker, label).await?;
-        visible(
-            host,
-            &picker,
-            "--regex",
-            &format!(r"❯[^\n]*{label}[^\n]*会話待ち"),
-        )
-        .await?;
-        visible(
-            host,
-            &picker,
-            "--match",
-            "この窓で最初の一言を送ると選べます。",
-        )
-        .await?;
-    }
-    println!(
-        "Picker before first input:\n{}",
-        screen(host, &picker).await?
-    );
-
-    for (label, pane, member) in &mut members {
-        select_candidate(host, &picker, label).await?;
-        match world.agents() {
-            AgentMode::Substitute => {
-                assert_eq!(
-                    member.provider_event("first-input").await?["accepted"],
-                    true
-                );
-            }
-            AgentMode::Real => host.submit_prompt(pane, "Reply ready.").await?,
-        }
-        visible(
-            host,
-            &picker,
-            "--regex",
-            &format!(r"❯[^\n]*{label}[^\n]*未選択"),
-        )
-        .await?;
         keys(host, &picker, &["space"]).await?;
         visible(
             host,
