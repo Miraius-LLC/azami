@@ -251,7 +251,10 @@ impl WorkerConnections {
                         DirectWindow {
                             follow: session
                                 .map(|seen| {
-                                    (seen.window_rebind_verified, seen.ended_predecessor.clone())
+                                    (
+                                        seen.window_rebind_verified,
+                                        seen.ended_predecessor.as_deref().cloned(),
+                                    )
                                 })
                                 .unwrap_or_default(),
                             target_kind: observation.target_kind,
