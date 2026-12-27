@@ -231,6 +231,7 @@ impl ApprovalRegistry for FakeRegistry {
         Ok(CodeEnrollmentPreview {
             approval_handle: "handle".into(),
             attempt: self.attempt().into(),
+            device_label: self.start.borrow().as_ref().unwrap().device_label.clone(),
             ..Default::default()
         })
     }
@@ -283,6 +284,16 @@ impl EnrollmentTerminal for TestTerminal {
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()> {
         let attempt = preview.attempt.as_option().unwrap();
         assert_eq!(attempt.origin, ORIGIN);
+        if let Ok(name) = sysinfo::System::host_name()
+            && !name.is_empty()
+            && name.len() <= 256
+            && !name.chars().any(char::is_control)
+        {
+            assert!(
+                preview.device_label.as_deref() == Some(name.as_str()),
+                "the approval preview must carry the requesting machine name"
+            );
+        }
         assert!(!format!("{preview:?}").contains(FIXTURE_PHRASE));
         self.preview.set(true);
         Ok(())
