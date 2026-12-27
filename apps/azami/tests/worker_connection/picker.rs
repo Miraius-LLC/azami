@@ -1003,16 +1003,17 @@ pub(super) async fn exercise(
     let success = tokio::task::block_in_place(|| popup.frame(created));
     assert!(
         success.contains(if ja {
-            "編成のメッセージが届いたか確認できていません"
+            "知らせを登録しました"
         } else {
-            "The formation Message delivery is unconfirmed."
+            "Notice queued."
         }),
         "{success}"
     );
     let listed = teams().await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name().map(|name| name.as_str()), Some("demo"));
-    assert!(success.contains(&listed[0].id().0), "{success}");
+    assert!(success.contains("demo"), "{success}");
+    assert!(!success.contains(&listed[0].id().0), "{success}");
     let status = coordinator_status(fixture, &listed[0].id().0).await;
     assert_eq!(status.seated_roles, 2);
     for _ in 0..2 {
