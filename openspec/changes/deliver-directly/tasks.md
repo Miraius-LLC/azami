@@ -6,7 +6,7 @@
 
 A lost queue acknowledgement can trigger an unconfirmed-input notice before the recipient starts reading, because an idle conversation can still be accepting the original input.
 
-## Delivery route consolidation
+## Delivery route consolidation (next release)
 
 - [ ] 1. Route Tasks, Reports, Messages, and cancellation or closure notices through the same committed input permission and original-attempt reconciliation, while preserving purpose-specific eligibility. Test the cancellation route for reconnect and replacement, changed session, missing destination, Team end before admission, late Receipt, and no resend after uncertain input.
 - [ ] 3. Retire the replaced delivery route after the matching CLI, Server, and Workers are installed; preserve the current Ledger commitments and Receipts across replacement.
