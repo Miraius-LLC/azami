@@ -131,7 +131,7 @@ phase. The fixture does not explain the production p95.
 
 ## Read-only collector for a regular seat
 
-[The collector](fixtures/member-show-phases/run-live.py) runs only
+A temporary collector kept outside the repository runs only
 `azami --json member show` from the caller's existing shell. Supply a
 regular CLI and a separate instrumented build of the same source.
 It alternates the two binaries, records elapsed time for both, and
