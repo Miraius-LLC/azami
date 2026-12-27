@@ -2398,6 +2398,8 @@ async fn record_moved_message_outcomes(
     only_uncertain: bool,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
     let now = database_time_ms(tx).await?;
+    // The old conversation's load requirement can end at a verified move.
+    // Keep the before-input evidence for the next conditional claim.
     let moved = query!(tx, |conn| {
         sqlx::query_scalar::<_, Option<String>>(
             "UPDATE azami_direct_deliveries AS d
@@ -2406,7 +2408,14 @@ async fn record_moved_message_outcomes(
                      SELECT 1 FROM azami_delivery_seats s
                      WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                  ) THEN 'retired' ELSE d.offer_route END,
-                 reason = CASE WHEN d.reason = $7 THEN d.reason ELSE $3 END,
+                 reason = CASE
+                     WHEN d.reason = $7 AND NOT $8 AND CAST($5 AS TEXT) IS NOT NULL
+                          AND d.offer_route = 'direct' AND d.input_unknown = 2
+                          AND d.outcome_ms IS NOT NULL AND d.started_ms IS NULL
+                          AND EXISTS (SELECT 1 FROM azami_delivery_seats s
+                              WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                                AND s.window_id = $6 AND s.session_id <> '')
+                     THEN NULL WHEN d.reason = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 OR d.offer_route IS NULL THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
                AND d.reason IS DISTINCT FROM 'codex_queued'
@@ -2439,9 +2448,9 @@ async fn record_moved_message_outcomes(
                         AND r.direct_window = COALESCE(s.window_id, $6) AND r.delivery_id = d.delivery_id
                    WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                )
-             RETURNING CASE WHEN CAST($5 AS TEXT) IS NULL AND EXISTS (
+             RETURNING CASE WHEN reason IS NULL OR (CAST($5 AS TEXT) IS NULL AND EXISTS (
                  SELECT 1 FROM azami_messages m WHERE m.sequence = message_sequence AND m.source_team = $1
-             ) THEN NULL ELSE delivery_id END",
+             )) THEN NULL ELSE delivery_id END",
         )
         .bind(&team.0)
         .bind(now)

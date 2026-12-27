@@ -1123,6 +1123,198 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
 }
 
 #[tokio::test]
+async fn sqlite_message_move_uses_only_committed_non_submission() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    message_move_uses_only_committed_non_submission(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_message_move_uses_only_committed_non_submission() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    message_move_uses_only_committed_non_submission(database.url()).await;
+}
+
+async fn message_move_uses_only_committed_non_submission(url: &str) {
+    use crate::test_fixtures::{direct_input_evidence, fixture_direct_message_notice_count};
+    use direct::DirectMessageOutcome;
+
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "move-message-node";
+    worker(&storage, node, 3).await;
+    let team_name = "run:move-message";
+    let [sender, recipient] = seed_team(&storage, team_name, "owner", node, 3).await;
+    let team = recipient.team();
+    let member = &recipient.placement.seat.member;
+    let placement = &recipient.placement.event_id;
+    storage
+        .remember_seating_windows(
+            &team,
+            &[(member.clone(), placement.clone(), "old-window".into())],
+        )
+        .await
+        .unwrap();
+    let claim = async |delivery: &str, window: &str, session: &str, reference: &str| {
+        storage
+            .claim_direct_offer(delivery, node, window, session, member, reference)
+            .await
+            .unwrap()
+    };
+    let report = async |delivery: &str, outcome| {
+        assert!(
+            storage
+                .record_direct_message_outcome(
+                    delivery,
+                    node,
+                    ("old-window", Some(placement)),
+                    recipient.scope().credential,
+                    outcome,
+                )
+                .await
+                .unwrap()
+                .0
+        );
+    };
+    let send = async |body: &str, reference: &str| {
+        let pending = existing_prepare(
+            &storage,
+            &sender,
+            MessageRoute::OwnMember(member.clone()),
+            body,
+        )
+        .await;
+        let recorded = storage
+            .submit_direct_message(
+                sender.scope(),
+                &pending.command_id,
+                body.as_bytes(),
+                || Ok(()),
+                &|_| false,
+            )
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", recorded.receipt.id);
+        assert!(
+            claim(
+                &delivery,
+                "old-window",
+                &recipient.binding.session_id,
+                reference
+            )
+            .await
+            .is_some()
+        );
+        delivery
+    };
+    let ready = send("Refusal committed before move", "abc00001").await;
+    let late = send("Refusal commits after move", "abc00002").await;
+    let queued = send("Accepted by the old agent queue", "abc00003").await;
+    let notified = send("Sender already notified", "abc00004").await;
+    report(&ready, DirectMessageOutcome::BeforeInput(None)).await;
+    report(&queued, DirectMessageOutcome::CodexQueued).await;
+    report(&notified, DirectMessageOutcome::BeforeInput(None)).await;
+    report(&notified, DirectMessageOutcome::CodexStillNotLoaded).await;
+    assert_eq!(direct_input_evidence(&storage, &ready).await.unwrap().0, 2);
+    assert_eq!(direct_input_evidence(&storage, &late).await.unwrap().0, 0);
+    let notice_count = async |delivery: &str| {
+        fixture_direct_message_notice_count(&storage, delivery)
+            .await
+            .unwrap()
+    };
+    assert_eq!(notice_count(&notified).await, 1);
+    let destination = SeatBinding {
+        pane_id: "new-pane".into(),
+        session_id: "new-conversation".into(),
+        window_id: Some("new-window".into()),
+        ..recipient.binding.clone()
+    };
+    storage
+        .rebind_member_with_delivery(
+            crate::MemberRebind {
+                run: &team,
+                member,
+                previous_placement: placement,
+                destination: &destination,
+                binding_revision: "move-held",
+                command_id: "move-held",
+                occurred_at: 2,
+            },
+            crate::RebindAuthority::Coordinator {
+                placement: &sender.placement,
+                admission: Some(crate::MemberWriteAdmission {
+                    query: crate::MemberEntryQuery {
+                        binding: &sender.binding,
+                        team: Some(&team),
+                        team_name: None,
+                        authorize: None,
+                        allow_ended_coordinator: false,
+                        infer_task: false,
+                    },
+                    credential: sender.scope().credential,
+                    consume: &|_| Ok(()),
+                    confirm_live: &|| Ok(()),
+                    commit_gate: None,
+                    record_outcome: &|_| {},
+                }),
+            },
+            crate::RebindDelivery::Native,
+            async |_, _| Ok(((), Ok(destination.window_id.clone()))),
+        )
+        .await
+        .unwrap();
+    assert!(
+        claim(&late, "new-window", "new-conversation", "abc00005")
+            .await
+            .is_none()
+    );
+    report(&late, DirectMessageOutcome::BeforeInput(None)).await;
+    assert_eq!(notice_count(&late).await, 1);
+    assert_eq!(
+        direct_input_evidence(&storage, &late)
+            .await
+            .unwrap()
+            .2
+            .as_deref(),
+        Some("retired")
+    );
+    assert!(
+        claim(&queued, "new-window", "new-conversation", "abc00006")
+            .await
+            .is_none()
+    );
+    assert_eq!(notice_count(&queued).await, 0);
+    assert_eq!(notice_count(&notified).await, 1);
+
+    let waiting = storage
+        .waiting_direct_messages(node, Some("new-pane"))
+        .await
+        .unwrap();
+    let offer = waiting.iter().find(|row| row.delivery_id == ready).unwrap();
+    assert!(
+        !offer.require_loaded_codex,
+        "the old conversation must not gate the new placement"
+    );
+    assert_eq!(notice_count(&ready).await, 0);
+    assert!(
+        claim(
+            &ready,
+            "old-window",
+            &recipient.binding.session_id,
+            "abc00007"
+        )
+        .await
+        .is_none()
+    );
+    assert!(
+        claim(&ready, "new-window", "new-conversation", "abc00008")
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();

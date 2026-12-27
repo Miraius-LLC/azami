@@ -24,9 +24,12 @@ pub(crate) async fn run(
         pane,
         before,
         pending,
-        ..
+        paused,
     } = Fixture::start(binary, peer, sender, receiver).await?;
+    await_parked_refusal(&world, &mut a, &team, &original, &pending).await?;
+    assert!(!b.has_input_line(PENDING)?);
     b.close_terminal().await?;
+    drop(paused);
     wait_for_departure(&mut a, world.deadline.at(), &pane).await?;
     let pending_before_move = waiting(&mut a, &team, &original, &pending).await;
 
@@ -60,6 +63,35 @@ pub(crate) async fn run(
     };
     let team_check = neighbor.verify(world, [a, next, c], active, &[]).await;
     outcome.and(team_check)
+}
+
+async fn await_parked_refusal(
+    world: &World,
+    sender: &mut Member,
+    team: &str,
+    member: &str,
+    message: &str,
+) -> Result<()> {
+    tokio::time::timeout_at(world.deadline.at(), async {
+        loop {
+            let row = message_receipt(sender, team, member, message).await?;
+            if row["delivery_stage"] == "waiting"
+                && matches!(
+                    row["reason"].as_str(),
+                    Some(
+                        "The recipient's Codex conversation could not be verified."
+                            | "The Worker could not identify the agent in the recipient's window."
+                    )
+                )
+            {
+                println!("EVIDENCE old offer ended before input: {row}");
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| std::io::Error::other(format!("no before-input refusal for {message}")))?
 }
 
 #[derive(Clone, Copy, Debug)]
