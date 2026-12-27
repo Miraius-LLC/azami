@@ -77,7 +77,6 @@ pub fn configure(
         profile.join(".claude.json"),
         json!({
             "hasCompletedOnboarding":true,
-            "autoModeOptInDismissed":true,
             "projects":{project.to_string_lossy():{"hasTrustDialogAccepted":true}}
         })
         .to_string(),
@@ -98,7 +97,7 @@ pub fn configure(
     fs::write(
         profile.join("settings.json"),
         json!({
-        "permissions":{"defaultMode":"default","allow":[format!("Bash({tool_command})")]},
+        "permissions":{"defaultMode":"default","disableAutoMode":"disable","allow":[format!("Bash({tool_command})")]},
             "hooks":hooks,
             "disableAgentView":true,
         })

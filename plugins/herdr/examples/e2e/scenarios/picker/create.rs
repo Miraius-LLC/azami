@@ -16,6 +16,7 @@ use std::{fs, io, path::Path, time::Duration};
 const LEAD: &str = "ready-lead";
 const ORIGIN: &str = "cold-origin";
 const PEER: &str = "cold-peer";
+const STARTUP_ROLE: &str = "member-2";
 const TEAM: &str = "first-conversations";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,11 +67,25 @@ async fn exercise(
     cold: &Provider,
     entry: Entry,
 ) -> Result<()> {
+    let first_delivery = std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some();
+    let worker_startup =
+        entry == Entry::Create && world.agents() == AgentMode::Real && !first_delivery;
     host.enable_worker(world)?;
-    world.start_worker().await?;
+    if !worker_startup {
+        world.start_worker().await?;
+    }
     let lead = host.workspace_pane(world.root()).await?;
     let origin = split(host, &lead).await?;
     let peer = split(host, &origin).await?;
+    let mut early = if worker_startup {
+        let window = Window::start(world, host, cold, PEER, &peer).await?;
+        window.member.verify_unprompted()?;
+        println!("Dedicated Codex window {peer} opened before the Worker started");
+        world.start_worker().await?;
+        Some(window.member)
+    } else {
+        None
+    };
     let mut lead = Window::start(world, host, coordinator, LEAD, &lead).await?;
     lead.member.await_seating_target(&lead.pane).await?;
 
@@ -82,6 +97,12 @@ async fn exercise(
 
     let mut members = Vec::new();
     for (label, pane) in [(PEER, peer), (ORIGIN, origin.clone())] {
+        if label == PEER
+            && let Some(member) = early.take()
+        {
+            members.push((label, pane, member));
+            continue;
+        }
         host.invoke(&["pane", "rename", &pane, label]).await?;
         let member = match world.agents() {
             AgentMode::Substitute => {
@@ -192,6 +213,15 @@ async fn exercise(
             ("席の変更を確認", "席を変更しました。")
         };
         visible(host, &picker, "--match", reviewed).await?;
+        if worker_startup {
+            visible(
+                host,
+                &picker,
+                "--match",
+                &format!("{PEER} ({STARTUP_ROLE}) → メンバー"),
+            )
+            .await?;
+        }
         println!(
             "Picker reviewing the three seats:\n{}",
             screen(host, &picker).await?
@@ -219,20 +249,31 @@ async fn exercise(
     );
     let mut identities = Vec::new();
     for (label, pane, member) in &members {
+        let early = worker_startup && *label == PEER;
         let row = rows
             .iter()
-            .find(|row| row["seat"]["pane_id"] == *pane)
+            .find(|row| {
+                if early {
+                    row["role_id"] == STARTUP_ROLE
+                } else {
+                    row["seat"]["pane_id"] == *pane
+                }
+            })
             .ok_or_else(|| io::Error::other(format!("{label} was not seated: {roster}")))?;
-        assert_eq!(
-            row["observation"]["availability"], "unavailable",
-            "{roster}"
-        );
         member.verify_unprompted()?;
-        let host_view = host.invoke(&["pane", "get", pane]).await?;
-        assert!(
-            host_view["result"]["pane"]["agent_session"]["value"].is_null(),
-            "{label} started a conversation during confirmation"
-        );
+        if early {
+            println!("Coordinator roster lists {pane} as {STARTUP_ROLE}");
+        } else {
+            assert_eq!(
+                row["observation"]["availability"], "unavailable",
+                "{roster}"
+            );
+            let host_view = host.invoke(&["pane", "get", pane]).await?;
+            assert!(
+                host_view["result"]["pane"]["agent_session"]["value"].is_null(),
+                "{label} started a conversation during confirmation"
+            );
+        }
         let field = |key| {
             row[key]
                 .as_str()
@@ -245,9 +286,7 @@ async fn exercise(
         confirmed_at.elapsed().as_secs_f64()
     );
 
-    if world.agents() == AgentMode::Real
-        && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some()
-    {
+    if world.agents() == AgentMode::Real && first_delivery {
         let task_target = format!("id={}", identities[0].0);
         let message_target = format!("id={}", identities[1].0);
         let task_body = "First cold-window Task. Reply with OK only.";
@@ -441,7 +480,39 @@ async fn exercise(
         return Ok(());
     }
 
-    for (_, pane, member) in &mut members {
+    if worker_startup {
+        let (_, pane, member) = &members[0];
+        let target = format!("id={}", identities[0].0);
+        let body = "First Task after Worker startup. Reply with OK only.";
+        let sent = tokio::time::Instant::now();
+        lead.member
+            .invoke(
+                &[
+                    "task",
+                    "create",
+                    &target,
+                    "--team",
+                    &team,
+                    "--summary",
+                    body,
+                ],
+                None,
+            )
+            .await?;
+        if let Err(error) = member.await_input_line(body).await {
+            let visible = screen(host, pane).await?;
+            return Err(io::Error::other(format!("{error}\n{visible}")).into());
+        }
+        println!(
+            "First Task reached {pane} in {:.3}s",
+            sent.elapsed().as_secs_f64()
+        );
+    }
+
+    for (label, pane, member) in &mut members {
+        if worker_startup && *label == PEER {
+            continue;
+        }
         match world.agents() {
             AgentMode::Substitute => assert_eq!(
                 member.provider_event("first-input").await?["accepted"],
@@ -458,10 +529,10 @@ async fn exercise(
             if identities
                 .iter()
                 .zip(&members)
-                .all(|((id, _), (_, pane, _))| {
+                .all(|((id, _), (label, pane, _))| {
                     current.into_iter().flatten().any(|row| {
                         row["member_id"] == *id
-                            && row["seat"]["pane_id"] == *pane
+                            && (worker_startup && *label == PEER || row["seat"]["pane_id"] == *pane)
                             && row["observation"]["availability"] == "available"
                             && row["observation"]["continuity"] == "current"
                     })
@@ -475,7 +546,10 @@ async fn exercise(
     .await??;
 
     if world.agents() == AgentMode::Real {
-        for (_, pane, member) in &mut members {
+        for (label, pane, member) in &mut members {
+            if worker_startup && *label == PEER {
+                continue;
+            }
             let evidence = host.invoke(&["pane", "get", pane]).await?;
             let session = evidence["result"]["pane"]["agent_session"]["value"]
                 .as_str()
