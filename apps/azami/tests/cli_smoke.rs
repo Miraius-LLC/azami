@@ -3075,6 +3075,8 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
 #[cfg(unix)]
 #[tokio::test]
 async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
+    use std::process::Stdio;
+
     use azami_protocol::azami::v1::{
         HandshakeRejection, HandshakeResponse, PeerCompatibility, handshake_rejection,
         handshake_response::Outcome,
