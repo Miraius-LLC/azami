@@ -753,9 +753,10 @@ fn observed_pane(
             ended_predecessor: session
                 .ended_predecessor
                 .as_deref()
-                .map(|(pane_id, session_id)| azami_client::ContinuationBinding {
-                    pane_id: pane_id.clone(),
-                    session_id: session_id.clone(),
+                .map(|window| azami_client::ContinuationBinding {
+                    pane_id: window.pane_id.clone(),
+                    session_id: window.session_id.clone(),
+                    window_id: window.window_id.clone(),
                     ..Default::default()
                 })
                 .into(),

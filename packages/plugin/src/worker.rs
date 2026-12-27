@@ -851,10 +851,18 @@ pub enum TargetKind {
     IndependentLaunch,
 }
 
+/// A previously verified window whose foreground launch has ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndedWindow {
+    pub pane_id: String,
+    pub session_id: String,
+    pub window_id: String,
+}
+
 /// Host-reported session facts with canonical runtime IDs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
-    pub ended_predecessor: Option<Box<(String, String)>>,
+    pub ended_predecessor: Option<Box<EndedWindow>>,
     /// The foreground terminal had no stopped job that could still own its former seat.
     pub window_rebind_verified: bool,
     pub id: SessionId,

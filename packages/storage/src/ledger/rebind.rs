@@ -232,6 +232,13 @@ impl Storage {
             let mut outcome = ObservedWindowRebind::default();
             let mut restored_window = false;
             for seat in seats {
+                // An ordinary terminal can use its exact window identity as the pane ID.
+                if let ObservedRebindSource::Ended(old) = source
+                    && old.window_id.as_deref()
+                        != Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
+                {
+                    continue;
+                }
                 if seat.session_id == destination.session_id {
                     if let Some(window) = replacement_window.filter(|_| restores_window(&seat)) {
                         // The existing placement and its delivery evidence still apply.

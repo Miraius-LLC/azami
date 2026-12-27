@@ -14,7 +14,7 @@ use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, SessionObservation, TargetId,
     worker::{
-        ContinuityLost, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
+        ContinuityLost, EndedWindow, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
         ObservationUpdates,
     },
 };
@@ -550,8 +550,8 @@ fn observed_panes(
 }
 
 struct Follow {
-    binding: (String, String),
-    ended: Option<Box<(String, String)>>,
+    binding: EndedWindow,
+    ended: Option<Box<EndedWindow>>,
 }
 
 fn follow(
@@ -580,21 +580,28 @@ fn follow(
         if history.len() == 512 && !history.contains_key(current.conversation) {
             history.clear();
         }
+        let Some(window_id) = &pane.window_id else {
+            continue;
+        };
+        let binding = || EndedWindow {
+            pane_id: target.0.clone(),
+            session_id: session.id.0.clone(),
+            window_id: window_id.clone(),
+        };
         let entry = history
             .entry(current.conversation.to_owned())
             .or_insert_with(|| Follow {
-                binding: (target.0.clone(), session.id.0.clone()),
+                binding: binding(),
                 ended: None,
             });
-        if entry.binding.1 != session.id.0 {
-            let old =
-                PlainClaudeSession::parse(&entry.binding.1).expect("stored plain Claude binding");
+        if entry.binding.session_id != session.id.0 {
+            let old = PlainClaudeSession::parse(&entry.binding.session_id)
+                .expect("stored plain Claude binding");
             if launch_state((old.pid.get(), old.start), uid) != LaunchState::Ended {
                 continue;
             }
-            let old_binding =
-                std::mem::replace(&mut entry.binding, (target.0.clone(), session.id.0.clone()));
-            entry.ended = (old_binding.0 != target.0).then(|| Box::new(old_binding));
+            let old_binding = std::mem::replace(&mut entry.binding, binding());
+            entry.ended = (old_binding.pane_id != target.0).then(|| Box::new(old_binding));
         }
         session.ended_predecessor.clone_from(&entry.ended);
     }

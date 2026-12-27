@@ -13,8 +13,15 @@ use azami_protocol::owned_session::NATIVE_LAUNCH_TARGET_PREFIX;
 use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndedWindow {
+    pub pane_id: String,
+    pub session_id: String,
+    pub window_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
-    pub ended_predecessor: Option<Box<(String, String)>>,
+    pub ended_predecessor: Option<Box<EndedWindow>>,
     pub window_rebind_verified: bool,
     pub session_id: String,
     pub agent_runtime_id: Option<String>,

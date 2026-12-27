@@ -1905,19 +1905,24 @@ impl WorkerConnections {
                 return None;
             };
             let session = pane.observation.session.as_ref()?;
-            let (pane_id, session_id) = session.ended_predecessor.as_deref()?;
-            let old = PlainClaudeSession::parse(session_id)?;
+            let ended = session.ended_predecessor.as_deref()?;
+            let old = PlainClaudeSession::parse(&ended.session_id)?;
             (session.window_rebind_verified
                 && pane.observation.target_kind
                     == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
-                && pane_id != &destination.pane_id
+                && ended.pane_id != destination.pane_id
+                && pane
+                    .observation
+                    .window_id
+                    .as_deref()
+                    .is_some_and(|window| window != ended.window_id)
                 && old.conversation == current.conversation
                 && old != current)
                 .then(|| SeatBinding {
                     node_id: destination.node_id.clone(),
-                    pane_id: pane_id.clone(),
-                    session_id: session_id.clone(),
-                    window_id: None,
+                    pane_id: ended.pane_id.clone(),
+                    session_id: ended.session_id.clone(),
+                    window_id: Some(ended.window_id.clone()),
                 })
         })?
     }
@@ -2434,7 +2439,14 @@ fn projectable_pane(
             ended_predecessor: session
                 .ended_predecessor
                 .into_option()
-                .map(|old| Box::new((old.pane_id, old.session_id))),
+                .filter(|old| !old.window_id.is_empty())
+                .map(|old| {
+                    Box::new(crate::observations::EndedWindow {
+                        pane_id: old.pane_id,
+                        session_id: old.session_id,
+                        window_id: old.window_id,
+                    })
+                }),
             window_rebind_verified: session.window_rebind_verified,
             session_id: session.session_id,
             agent_runtime_id: session.agent_runtime_id,

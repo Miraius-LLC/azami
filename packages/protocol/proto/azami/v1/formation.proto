@@ -466,6 +466,8 @@ message SubscribeDeliveriesRequest {
 message ContinuationBinding {
   string pane_id = 1;
   string session_id = 2;
+  // Required for a Worker observation of an ended window.
+  string window_id = 3;
 }
 
 message ClaimContinuationSeatRequest {
