@@ -92,6 +92,7 @@ herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID 
 herdr-picker-unknown-help = ↵ 元の結果を確認  q 閉じる
 herdr-picker-loading = 窓の一覧を取得中…
 herdr-picker-role-reading = 窓の一覧が表示されたら、Space キーをもう一度押してください。
+herdr-picker-review-reading = 窓の一覧を取得中です。終わったら Enter キーを押してください。
 herdr-picker-herdr-unavailable = Herdr の窓の一覧を取得できませんでした。R で更新してください。
 herdr-picker-herdr-mismatch = この窓と Worker の Herdr セッションが異なります。Worker が使うセッションでピッカーを開いてください。
 herdr-picker-session-changed = 会話が変わりました（R で更新）

@@ -76,6 +76,7 @@ pub enum Action {
     SelectCoordinator,
     ReviewCreate,
     ReviewAddition,
+    ShowLoadingHint,
     MoveTeam(bool),
     ReadTeam,
     ReadTeams(bool),
@@ -110,6 +111,7 @@ impl Controls {
                 }
                 KeyCode::Enter => {
                     return match self.button {
+                        Some(Button::Confirm | Button::Disband) if self.loading => ShowLoadingHint,
                         Some(Button::Confirm) if !self.loading && self.seated => ReviewAddition,
                         Some(Button::Confirm) if !self.loading => ReviewCreate,
                         Some(Button::Disband) if !self.loading => CloseReview,
@@ -218,5 +220,59 @@ impl Place {
             Self::Elsewhere => "herdr-picker-place-elsewhere",
             Self::Remote => "herdr-picker-place-remote",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enter(button: Button, seated: bool, loading: bool) -> Action {
+        Controls {
+            tab: Tab::Picker,
+            panel: Panel::Windows,
+            loading,
+            seated,
+            multiple_seats: false,
+            dismissible: false,
+            button: Some(button),
+        }
+        .action(KeyCode::Enter, &mut None)
+    }
+
+    #[test]
+    fn enter_during_initial_read_explains_why_creation_must_wait() {
+        assert!(matches!(
+            enter(Button::Confirm, false, true),
+            Action::ShowLoadingHint
+        ));
+        assert!(matches!(
+            enter(Button::Confirm, false, false),
+            Action::ReviewCreate
+        ));
+    }
+
+    #[test]
+    fn enter_during_initial_read_explains_why_addition_must_wait() {
+        assert!(matches!(
+            enter(Button::Confirm, true, true),
+            Action::ShowLoadingHint
+        ));
+        assert!(matches!(
+            enter(Button::Confirm, true, false),
+            Action::ReviewAddition
+        ));
+    }
+
+    #[test]
+    fn enter_during_initial_read_explains_why_disbanding_must_wait() {
+        assert!(matches!(
+            enter(Button::Disband, true, true),
+            Action::ShowLoadingHint
+        ));
+        assert!(matches!(
+            enter(Button::Disband, true, false),
+            Action::CloseReview
+        ));
     }
 }

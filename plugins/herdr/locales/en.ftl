@@ -92,6 +92,7 @@ herdr-picker-unknown-next = Check this Team ID before creating another Team.
 herdr-picker-unknown-help = ↵ check original result  q close
 herdr-picker-loading = Reading windows…
 herdr-picker-role-reading = Wait for the window list, then press Space again.
+herdr-picker-review-reading = Reading windows. Press Enter when the list is ready.
 herdr-picker-herdr-unavailable = Could not read the Herdr window list. Press R to try again.
 herdr-picker-herdr-mismatch = This window is in a different Herdr session from the Worker. Open Picker in the Worker's session.
 herdr-picker-session-changed = Session changed (R refresh)

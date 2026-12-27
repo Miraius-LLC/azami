@@ -22,6 +22,8 @@ use super::{
 };
 use crate::{HerdrWorkerHost, observation::subscribe_lifecycle};
 
+const REVIEW_READING: &str = "herdr-picker-review-reading";
+
 fn pane_keys_blocked<T>(read: &Option<Updates<T>>, refresh: bool) -> bool {
     read.is_some() && !refresh
 }
@@ -592,6 +594,9 @@ impl<B: Backend> Popup<B> {
             }
             Update::Finished(message) => {
                 self.pane_load = None;
+                if self.message == Some(REVIEW_READING) {
+                    self.message = None;
+                }
                 self.last_pane_read = Instant::now();
                 self.pane_message = message.or_else(|| {
                     self.pane_data
@@ -1143,6 +1148,7 @@ impl<B: Backend> Popup<B> {
         };
         match controls.action(key, &mut self.edit) {
             Action::None => {}
+            Action::ShowLoadingHint => self.message = Some(REVIEW_READING),
             Action::Quit => return false,
             Action::Dismiss => {
                 if self.closure.take().is_none() {
