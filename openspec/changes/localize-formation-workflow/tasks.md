@@ -33,7 +33,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   changes, using English for an absent historical tag or an unsupported
   valid tag. Preserve original body and line endings, place guidance
   before the body, and keep the correlation frame at the end and out
-  of the stored body. Exercise both native routes under the [Delivery contract](../add-message-delivery/specs/message-delivery/spec.md).
+  of the stored body. Exercise both native routes under the [Delivery contract](../archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md).
 - [ ] 1.5 Keep recorded guidance keys and argument names/types readable
   for the lifetime of their Delivery records. Use a new key for an
   incompatible argument contract. On undecodable data, an unknown
@@ -44,5 +44,5 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
 
 Existing evidence includes the [Worker catalog fixture](../../../apps/worker/src/catalog.rs),
 [CLI failure report fixtures](../../../apps/cli/tests/failure_reports.rs),
-and the [native Delivery envelope contract](../add-message-delivery/specs/message-delivery/spec.md#requirement-preserve-the-outbound-text-envelope).
+and the [native Delivery envelope contract](../archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-preserve-the-outbound-text-envelope).
 These are inputs to the compatibility and live-wiring checks above.

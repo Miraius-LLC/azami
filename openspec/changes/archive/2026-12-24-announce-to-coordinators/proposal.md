@@ -45,4 +45,4 @@ CLI parsing and diagnostics, Formation entry authority, Message storage
 and receipts, and notice text. Reuse the existing ledger actor fields,
 mailbox, and Delivery for this path.
 
-Depends on [Add Team Messages](../../add-team-messages/proposal.md).
+Depends on [Add Team Messages](../2026-12-27-add-team-messages/proposal.md).

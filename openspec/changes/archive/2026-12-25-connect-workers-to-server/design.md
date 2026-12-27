@@ -194,7 +194,7 @@ credentials outside the plugin interface.
 
 Use the [host services contract](../../extend-plugin-host-services/specs/plugin-host-services/spec.md)
 for the submission operation and evidence, and the
-[Message Delivery route conditions](../../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+[Message Delivery route conditions](../2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
 for route order and eligibility. For v0.0.2, acceptance exercises the
 Claude Code and Codex native routes. If no eligible route can hand off, the Worker
 reports the deferral and its reason to the server so the coordinator can

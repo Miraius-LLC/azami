@@ -172,7 +172,7 @@ waits in order of impact on a recovering Worker. For the first reoffer,
 a deadline still bounds delivery with unknown effects. A committed
 disposition, or independently provable recipient readiness with the same
 reservation and lease guarantees, can make a different offer eligible
-earlier. The two-Task fixture uses a single seat. The [recovery design](../../../openspec/changes/recover-deferred-deliveries/design.md)
+earlier. The two-Task fixture uses a single seat. The [recovery design](../../../openspec/changes/archive/2026-12-27-recover-deferred-deliveries/design.md)
 permits one outstanding recovery item per Node. Letting a different
 seat progress would change that contract and needs separate design and
 verification. The normal Task stream is multiplexed separately and

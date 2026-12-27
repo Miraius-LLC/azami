@@ -44,4 +44,4 @@ subscription scheduler and existing read/CLI surfaces. The workspace check
 passed (770 tests, 37 skipped). Unchecked items retain their full planned
 acceptance coverage: they are not claims that the corresponding code is absent.
 PostgreSQL and the remaining combined fault-injection/native fixture cases are
-unexecuted, as detailed in [the verification record](../../../docs/reviews/deferred-delivery-recovery-verification.md).
+unexecuted, as detailed in [the verification record](../../../../docs/reviews/deferred-delivery-recovery-verification.md).

@@ -24,7 +24,7 @@ The repository baseline is `b3e674d061a68d920cd7d59db656b1ceaa7b6ee0`.
 The Worker entry point is still a scaffold at this baseline. No live
 agent session was launched, and no delivery or replay was executed.
 
-The [OpenSpec change](../../../openspec/changes/add-message-delivery/proposal.md)
+The [OpenSpec change](../../../openspec/changes/archive/2026-12-27-add-message-delivery/proposal.md)
 records the proposed implementation contract.
 
 ## Evidence from local messaging
@@ -161,7 +161,7 @@ and [the Herdr seating walkthrough](../../../plugins/herdr/README.md#seat-the-pa
 
 The Worker evaluates the declared native routes for the verified live
 session under the
-[Message Delivery route conditions](../../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route).
+[Message Delivery route conditions](../../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route).
 Pass the resolved deadline through the public host service. Defer visibly and record a durable
 coordinator notice if no route is eligible. If input may have been
 submitted, retain the original path for evidence lookup.

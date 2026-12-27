@@ -33,7 +33,7 @@ supplies prior evidence. It does not measure the future live guidance path.
 
 ## 2. Measure native Delivery
 
-Use the [Delivery design](../add-message-delivery/design.md) for route
+Use the [Delivery design](../archive/2026-12-27-add-message-delivery/design.md) for route
 and stage boundaries.
 The [Worker Message Delivery decision](../../../docs/experiments/decisions/worker-message-delivery.md)
 records the evidence behind the route choices.

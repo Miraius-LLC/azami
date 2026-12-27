@@ -3,11 +3,11 @@
 ## Context
 
 The server owns Run state and dispatches Deliveries over the Worker
-stream. [ADR 0004](../../../docs/adr/0004-delivery-and-state.md#worker-and-delivery)
-and the [Worker protocol](../../../packages/protocol/proto/azami/v1/formation.proto)
+stream. [ADR 0004](../../../../docs/adr/0004-delivery-and-state.md#worker-and-delivery)
+and the [Worker protocol](../../../../packages/protocol/proto/azami/v1/formation.proto)
 already distinguish dispatch acceptance, pane handoff, and agent input
 acceptance. The
-[research record](../../../docs/experiments/decisions/worker-message-delivery.md)
+[research record](../../../../docs/experiments/decisions/worker-message-delivery.md)
 compares the evidence available from native and terminal transports.
 
 ## Goals / Non-Goals
@@ -40,12 +40,12 @@ packages on the base. The Worker can depend directly on both alongside
 allowed edges in ADR 0002 and the workspace checker during
 implementation.
 
-Use [the public host services](../extend-plugin-host-services/design.md)
-for conditional submission and [the Worker connection](../archive/2026-12-25-connect-workers-to-server/design.md)
-for observation and receipt reporting. The [Run lifecycle](../archive/2026-12-24-establish-formation-run-lifecycle/design.md)
+Use [the public host services](../../extend-plugin-host-services/design.md)
+for conditional submission and [the Worker connection](../2026-12-25-connect-workers-to-server/design.md)
+for observation and receipt reporting. The [Run lifecycle](../2026-12-24-establish-formation-run-lifecycle/design.md)
 owns the one-host release acceptance Run. The
-[Formation picker](../archive/2026-12-21-add-herdr-formation-picker/design.md) and
-[Formation CLI](../archive/2026-12-24-expose-formation-cli/design.md) read server state and
+[Formation picker](../2026-12-21-add-herdr-formation-picker/design.md) and
+[Formation CLI](../2026-12-24-expose-formation-cli/design.md) read server state and
 leave handoffs to the Worker.
 
 ### Keep generic packages at the Worker boundary
@@ -87,7 +87,7 @@ bundled provider. Keep the provider's workspace edges limited to
 `packages/plugin` (`azami-plugin`). External callers can implement the handoff
 interface for other uses. Add the narrow allowed Worker edges and
 dependency checks, and record the boundary in
-[ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
+[ADR 0002](../../../../docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules)
 during implementation.
 
 ### Keep delivery and presentation separate
@@ -119,7 +119,7 @@ operational logs remain locale-independent.
 Use the same native envelope on both routes: the submitted body verbatim,
 including its line endings, followed by a separately framed correlation
 token. The token is transport metadata outside the stored Message body.
-The [workflow localization follow-up](../localize-formation-workflow/tasks.md)
+The [workflow localization follow-up](../../localize-formation-workflow/tasks.md)
 tracks persisted Member guidance, Run tag usage, and safe rendering before
 input. All new Delivery event types start at `schema_version: 1`.
 
@@ -184,7 +184,7 @@ session at handoff. The public host service receives an opaque expected
 session binding, target, text and deadline and enforces the binding
 when sending.
 
-The [guarded Herdr text follow-up](../deliver-guarded-herdr-text/tasks.md)
+The [guarded Herdr text follow-up](../2026-12-27-deliver-guarded-herdr-text/tasks.md)
 tracks host support and evidence for that route.
 
 Record the route, typed reason and outcome of deferral or uncertainty
@@ -339,7 +339,7 @@ native session ID for a new Bind. Match the latter and the digest against
 hook evidence for the original Delivery. Old bindings remain readable
 without authorizing new input or hook Receipts. After reconnect, retry an
 already observed Receipt with its original command identity. See
-[ADR 0004](../../../docs/adr/0004-delivery-and-state.md#native-hook-receipts).
+[ADR 0004](../../../../docs/adr/0004-delivery-and-state.md#native-hook-receipts).
 
 ### Retain the central API for agent-facing tools
 
@@ -368,7 +368,7 @@ and a durable coordinator notice when no guaranteed route is available.
 Collect available stage timestamps in the live acceptance record. Keep
 deterministic evidence and submission-count tests in CI. Controlled
 comparisons and advisory budgets moved to
-[Formation workflow measurements](../measure-formation-workflow/tasks.md#2-measure-native-delivery).
+[Formation workflow measurements](../../measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 For the Phase 1 acceptance in ADR 0007, verify supported Receipt
 stages separately. Each native route must show `sent` and matching
@@ -380,7 +380,7 @@ and no conclusive evidence, preserve the Delivery and its unknown
 outcome without submitting again.
 
 Keep route and recovery evidence with the
-[shared single-host acceptance record](../../../docs/experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report).
+[shared single-host acceptance record](../../../../docs/experiments/formation/single-host-acceptance.md#assign-observe-delivery-and-report).
 The measurement follow-up owns the controlled performance records.
 
 ## Risks / Trade-offs

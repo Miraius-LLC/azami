@@ -110,7 +110,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
   be confirmed. The legacy Receipt vocabulary uses `sent` for dispatch
   acceptance, `received` for a confirmed handoff, and `turn_started`
   for agent start evidence. See
-  [direct Delivery stages](openspec/changes/deliver-directly/specs/direct-delivery/spec.md#requirement-show-how-far-each-item-got).
+  [direct Delivery stages](openspec/changes/archive/2026-12-27-deliver-directly/specs/direct-delivery/spec.md#requirement-show-how-far-each-item-got).
 
   **Avoid** message or notification as names for a Delivery.
 - **Handoff route** is a way for a Worker to submit a Delivery to the

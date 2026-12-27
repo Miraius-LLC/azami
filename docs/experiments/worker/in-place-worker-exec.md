@@ -155,7 +155,7 @@ durable outcome already says handed off, a missing hook does not undo
 the input or make the body vanish. The sender may never see the
 started status if no later matching evidence arrives. The Server can
 resolve a saved short reference when the Worker reconnects, and replaying
-the exact Receipt does not input the body. [Direct delivery contract](../../../openspec/changes/deliver-directly/specs/direct-delivery/spec.md#scenario-handoff-and-turn-start-are-separate-evidence),
+the exact Receipt does not input the body. [Direct delivery contract](../../../openspec/changes/archive/2026-12-27-deliver-directly/specs/direct-delivery/spec.md#scenario-handoff-and-turn-start-are-separate-evidence),
 [Server receipt resolution](../../../apps/server/src/workers.rs#L1841),
 [Receipt replay](../../../packages/client/src/lib.rs#L1403).
 
