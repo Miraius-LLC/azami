@@ -23,6 +23,7 @@ enum ClosureHandoff {
     Disconnect,
     Reconnect,
     HeldBeforeInput,
+    EndpointUnavailable,
 }
 
 #[tokio::test]
@@ -64,6 +65,7 @@ async fn exercise_closure_handoffs(url: &str) {
                 ClosureHandoff::Disconnect,
                 ClosureHandoff::Reconnect,
                 ClosureHandoff::HeldBeforeInput,
+                ClosureHandoff::EndpointUnavailable,
             ] {
                 close_with_handoff(fixture, handoff).await;
             }
@@ -105,6 +107,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                 WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                 WORKER_DIRECT_DELIVERY_CAPABILITY,
                 azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY,
+                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY,
             ]
             .into_iter()
             .map(str::to_owned)
@@ -259,15 +262,52 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         assert_eq!(offer.pane_id, run.0);
         assert_eq!(offer.expected_session_id, run.0);
         assert_eq!(offer.window_id.as_deref(), Some("closure-window"));
-        let offer = if matches!(handoff, ClosureHandoff::HeldBeforeInput) {
-            recover_held_closure(fixture, &generation, &mut deliveries, offer).await
-        } else {
-            offer
+        let offer = match handoff {
+            ClosureHandoff::HeldBeforeInput => {
+                recover_held_closure(fixture, &generation, &mut deliveries, offer).await
+            }
+            ClosureHandoff::EndpointUnavailable => {
+                use futures_util::FutureExt as _;
+                fixture
+                    .rpc(
+                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                        "directory-worker",
+                    )
+                    .body(
+                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                            delivery_id: offer.delivery_id.clone(),
+                            connection_generation: generation.clone(),
+                            window_id: offer.window_id.clone(),
+                            direct_offer_reference: offer.direct_offer_reference.clone(),
+                            outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                            reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                transport.push_direct_node("node", None).await;
+                assert!(deliveries.next().now_or_never().is_none());
+                let retry = next(&mut deliveries).await;
+                assert_eq!(retry.delivery_id, offer.delivery_id);
+                assert_eq!(retry.expected_session_id, offer.expected_session_id);
+                assert_eq!(retry.window_id, offer.window_id);
+                assert_eq!(retry.message, offer.message);
+                assert_ne!(retry.direct_offer_reference, offer.direct_offer_reference);
+                assert!(!retry.retransmission);
+                retry
+            }
+            _ => offer,
         };
         match handoff {
             ClosureHandoff::Receipt
             | ClosureHandoff::Reconnect
-            | ClosureHandoff::HeldBeforeInput => {
+            | ClosureHandoff::HeldBeforeInput
+            | ClosureHandoff::EndpointUnavailable => {
                 if let Some((_, placement)) = ordinary_placement {
                     assert_eq!(
                         transport
@@ -379,6 +419,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             | ClosureHandoff::LostStartAcknowledgement
             | ClosureHandoff::Reconnect
             | ClosureHandoff::HeldBeforeInput
+            | ClosureHandoff::EndpointUnavailable
     );
     assert_eq!(
         transport
@@ -389,7 +430,10 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     );
     if matches!(
         handoff,
-        ClosureHandoff::Receipt | ClosureHandoff::Reconnect | ClosureHandoff::HeldBeforeInput
+        ClosureHandoff::Receipt
+            | ClosureHandoff::Reconnect
+            | ClosureHandoff::HeldBeforeInput
+            | ClosureHandoff::EndpointUnavailable
     ) {
         transport.push_direct_node("node", None).await;
         assert!(
@@ -6556,6 +6600,14 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
             )
             .await;
+            if recovery == "unchanged" {
+                // A separate dispatch must not spend the short retry before
+                // the recipient has had time to restore the same window.
+                transport.push_direct_to(&prepared.recipient).await;
+                while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
+                    assert_ne!(offer.delivery_id, delivery_id);
+                }
+            }
             if recovery != "before-refusal" {
                 assert_eq!(
                     azami_storage::test_fixtures::fixture_direct_message_notice_count(

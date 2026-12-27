@@ -59,6 +59,7 @@ macro_rules! bind_waiting {
             .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).unwrap())
             .bind(CODEX_THREAD_MISSING)
             .bind(crate::ledger::input_expiry::REASON)
+            .bind(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
     };
 }
 
