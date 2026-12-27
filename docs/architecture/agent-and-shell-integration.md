@@ -24,8 +24,8 @@ are intentionally shared within this deployment; this is not tenant isolation.
 Treat pane labels (window names) as visible to everyone in the deployment.
 Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
-The CLI displays ready targets and windows waiting for a conversation. It
-uses `targets` and `target_id` in JSON.
+The CLI reports seating eligibility for observed windows. In JSON, use
+`targets` and `target_id`.
 A verified owned launch can list through its enrolled Worker before it has a
 seat. Its own target is marked `is_self: true` when present in that view.
 The Member inventory excludes raw sessions, binding revisions, activity, credentials,
@@ -153,9 +153,10 @@ for queued input. For the process-argument exposure in the v0.0.2 route,
 see [ADR 0004's historical limitations](../adr/0004-delivery-and-state.md#known-limitations-in-v002).
 
 An ordinary Codex launch can discover the daemon
-for the same Codex home. A window launched with --no-daemon runs its own
-embedded server and receives Messages through the queue after its current
-turn ends. Tasks also use the queue. “Accepted into the Codex queue” reports
+for the same Codex home. A window launched with `--no-daemon` runs its own
+embedded server. After the conversation starts, it receives Messages and
+Tasks through the queue. Delivery can take close to ten seconds when idle
+and can wait until the current turn ends when Codex is working. “Accepted into the Codex queue” reports
 queue acceptance for an active conversation. When the App Server has not
 confirmed an active conversation, pickup stays unconfirmed until a matching
 Receipt or conversation history confirms it. The prompt submission hook
@@ -393,8 +394,9 @@ and `azami task write TASK_ID --kind result`.
 Append `-- resume THREAD_ID` to reopen a saved conversation. The enrolled
 Worker verifies the unique current conversation on the listener before
 offering it for seating. The same listener receives the first Task even
-before a human prompt. When Azami cannot identify a unique conversation,
-the interface remains available while the window is withheld from seating.
+before a human prompt. The interface remains available while Azami verifies
+the conversation. In Herdr, a verified window that is eligible for a Member
+seat can be selected before it has a conversation.
 The interface also opens when the launch cannot resolve an enrolled Worker
 scope. Check the Worker connection and reopen Codex before attempting to
 seat that window.
@@ -478,20 +480,17 @@ Worker enrollment. The default list
 shows windows in the same workspace and repository, including linked
 worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
-response and is distinct from **idle**. A window marked **Waiting for
-conversation** stays visible while the Worker waits for its first verified
-conversation. Send the first message in that window. Picker keeps refreshing
-unresolved rows while it stays open. Verified
-windows become selectable and existing choices and focus are preserved.
-`azami pane list` shows the same waiting status. A dedicated Codex window
-can be ready before its first prompt. When the Worker can verify readiness
+response and is distinct from **idle**. An eligible Codex window can take
+a Member seat before its first conversation. Choose the coordinator from
+a window with a verified conversation. Picker refreshes unresolved rows
+while preserving your choices and focus. When the Worker can verify readiness
 from the App Server, it requests a fresh window list without waiting for the
 periodic refresh. Periodic discovery also covers windows without that signal.
 
 Press N to name a new Team. An eligible opening window is selected as
 coordinator by default. Use Up and Down to focus a verified vacant window
-and press C to select it as coordinator. Press Space on another vacant
-window to mark it as a Member. A shell cannot take a seat. Tab
+and press C to select it as coordinator. Press Space on another eligible,
+vacant window to mark it as a Member. A shell cannot take a seat. Tab
 moves to the action frame. Select **Confirm** and press Enter to review the
 selection, then Enter to create the Team.
 
@@ -510,8 +509,16 @@ An existing coordinator can use the same list to add windows, remove seats,
 or exchange Roles with a seated Member. The draft marks each change until you
 confirm it. Seats in other places appear at the end of the list. Seats with
 unfinished Tasks cannot be removed or promoted. Member IDs survive a Role
-exchange. Each participant receives their new Role and the matching skill
-command. An addition notice lists the seats when the plan only adds Members.
+exchange. Each participant in a Role exchange receives their new Role and
+the matching skill command. When the plan only adds Members, the notice
+lists the added seats and goes to the coordinator. Creating a Team or
+adding Members sends no input to their windows. The first verified
+conversation in a selected Member window attaches to the existing seat.
+For a seated Codex window without a conversation, the [Herdr plugin](../../plugins/herdr/README.md#create-a-team)
+can submit one first Task or Message through Herdr's prompt operation. It checks
+for visible idle immediately before submission and waits while a person needs
+to answer a confirmation. A confirmation can still appear between the two
+operations. After attachment, work uses the normal direct delivery route.
 If an addition was applied before a later change failed, the review shows
 the completed addition. R refreshes the seats and retains unaffected pending
 marks. If the reply is lost, Enter checks the outcome of the same change.

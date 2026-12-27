@@ -197,7 +197,8 @@ Use an authenticated Codex CLI and an enrolled Worker.
 
 - On macOS and Linux, use a regular terminal. With the Herdr plugin, you can
   also [create a Team from Picker](architecture/agent-and-shell-integration.md#create-a-team-from-picker)
-  by opening it from a shell and selecting a verified agent window as coordinator.
+  from a shell. Choose a coordinator window with a verified conversation.
+  Eligible Codex Member windows can be selected before their first conversation.
 - On Windows, Codex seating requires Herdr on the Windows Node. Select the
   Herdr plugin in setup or run `azami plugin install herdr`. As a standard
   user, run `azami worker start` in one pane and open Codex in another pane
@@ -220,8 +221,8 @@ On macOS and Linux, when you start a fresh conversation with `/new` in a
 seated Codex window, the seat stays with the previous conversation.
 The window can be absent from `azami pane list` for about a minute after the switch.
 
-A plain `codex` launch alone does not register a seating candidate. On
-Windows, the owned Codex launcher and its `task_list` and `task_result`
+In an ordinary terminal, use `azami agent create codex` to make the
+window available for seating. On Windows, the owned Codex launcher and its `task_list` and `task_result`
 MCP tools remain available until the Windows launcher migration. The
 seated conversation receives Messages and picks up Tasks manually.
 
@@ -234,8 +235,10 @@ for the reviewer. From the lead conversation, ask Codex to run
 true and `seating.status` set to `ready`.
 
 From the verified, unseated lead window, run the following. Replace
-`REVIEWER_WINDOW` with the reviewer's `target_id` from a `ready` row.
-In Herdr, a [unique pane label](../plugins/herdr/README.md) also works.
+`REVIEWER_WINDOW` with the reviewer's eligible `target_id` from the list.
+In Herdr, an explicitly selected eligible Codex window can be added before
+its first conversation. A [unique pane label](../plugins/herdr/README.md)
+also works.
 
 ```sh
 azami team create first-review
@@ -248,9 +251,12 @@ Azami seats the current window as `lead` and creates a Formation with that
 one Role. To start with predefined Roles, see the
 [Formation file guide](formation-file.md).
 
-Keep the `result.task_id` from the final command. If the Task does not
-arrive automatically, have the reviewer run `azami task list`. In the reviewer
-seat, write the Result, replacing `TASK_ID` with the returned ID:
+Keep the `result.task_id` from the final command. If the reviewer's Herdr
+Codex window has no conversation yet, the Task body can start one as soon as
+Herdr reports the window idle. Answer any confirmation in the reviewer's window
+to let delivery proceed. See [Herdr seating and first delivery](../plugins/herdr/README.md#create-a-team).
+If a seated reviewer does not see the Task, have them check `azami task list`.
+In the reviewer seat, write the Result, replacing `TASK_ID` with the returned ID:
 
 ```sh
 printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --kind result

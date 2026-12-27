@@ -27,7 +27,7 @@ for terminal workspaces and the Formation picker.
 1. [Install a compatible Azami build](docs/getting-started.md#install-azami). Then [register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
    or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
 2. [Check your Worker and seat from the CLI](docs/getting-started.md#start-with-the-cli).
-3. [Create a Team and finish a Task](docs/getting-started.md#create-a-team-and-finish-a-task). With Herdr, you can also [seat agents from the Picker](plugins/herdr/README.md).
+3. [Create a Team and finish a Task](docs/getting-started.md#create-a-team-and-finish-a-task). With Herdr, you can also [seat Codex Members from the Picker](plugins/herdr/README.md) before their conversations start.
 
 ## One Formation across many machines
 

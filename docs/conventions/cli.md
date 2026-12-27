@@ -40,8 +40,12 @@ enrolled Node. Azami seats that window as `lead`. Use `--formation FILE`
 to supply a custom definition. If its coordinator has no explicit
 `--seat`, use the invoking window. Reserve `--seat ROLE=MEMBER@LABEL` for
 creation with a Formation file. Add Roles and seats later using
-`azami member add --new-role`. To recover an unknown creation outcome,
-repeat the original intent with the reported `--command-id`.
+`azami member add --new-role`. If the outcome of a creation with explicit
+windows is unknown, use the suggested `azami team show` or
+`azami team list` command to check the recorded Team. If the change is
+absent, verify the selected windows before submitting a new operation.
+For creation without explicit windows, repeat the original intent with
+the reported `--command-id`.
 
 ### Human-readable output
 
@@ -345,9 +349,11 @@ See [Claude Code native Delivery approval](../architecture/agent-and-shell-integ
 
 Use `azami member add --new-role helper@work-pane` to add a
 Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
-in the same batch. Check ready pane labels with `azami pane list`. Use the
-positional `ROLE@LABEL` form for existing vacant Roles in a separate batch.
-A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
+in the same batch. Use `azami pane list` to find eligible windows. A unique,
+explicit Herdr Codex window can take a seat before it has a conversation.
+Use the positional `ROLE@LABEL` form for existing vacant Roles in a separate
+batch. If you omit the window, Azami only selects from windows with a verified
+conversation. A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
 only one eligible window is free in that Team. Use `azami member add` when
 the Team also has exactly one vacant Role. If several windows qualify,
 the CLI lists Node, pane, and label. If windows share a label, use the Node
@@ -355,12 +361,13 @@ and pane to identify the intended window, give it a unique label, then use
 `ROLE@LABEL`.
 The Team's existing Tasks and Deliveries keep their identities.
 
-After a lost response, the CLI resubmits the resolved seating request within
-its unary deadline. If the outcome remains unknown, repeat the supplied
-command with the same Command ID, Team, ordered inputs and original actor.
-When an input omitted the window, that repeat only looks up the original
-addition. `azami team show`
-labels added Roles separately. The original Formation snapshot stays intact, and
+If an addition with an explicit window has an unknown outcome, use the
+suggested `azami team show` command to check the Team and its seats. If the
+change is absent, verify the selected windows before submitting a new
+operation. When the addition did not specify a window, repeat the supplied
+command with the same Command ID, Team, ordered inputs and original actor
+to look up the original addition. `azami team show` labels added Roles
+separately. The original Formation snapshot stays intact, and
 a follow-on Team only receives Roles in its submitted definition.
 
 Use a server and CLI from the same build. A server can reject new Role

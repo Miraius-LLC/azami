@@ -57,13 +57,12 @@ target and a display label as observations.
 - **AND** the recorded seat keeps its existing address
 - **AND** the same invocation can use that seat after the correspondence is confirmed
 
-#### Scenario: A visible window has not started a conversation
+#### Scenario: A verified Member window has not started a conversation
 
-- **WHEN** an agent window appears without a verified conversation
-- **THEN** the terminal picker shows it with guidance to send the first message
-- **AND** the window and the target list report that it is waiting for a conversation
-- **AND** the seating operation refuses to reserve it
-- **AND** the open picker makes the same window selectable once the Worker publishes a verified conversation
+- **WHEN** the Worker verifies an eligible Codex window before it has a conversation
+- **THEN** Picker uses the normal Member controls for that window
+- **AND** a seating write may reserve the exact window for a Member
+- **AND** the first verified conversation in that window attaches to the existing seat
 
 #### Scenario: A verified conversation changes after selection
 

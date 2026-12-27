@@ -121,7 +121,7 @@ across presentation languages.
 #### Scenario: Render a seating rejection that requires identity confirmation
 
 - **WHEN** the server returns `target_session_ineligible` with recognized pending-identity details
-- **THEN** the shared client classifies the failure as `seat_identity_pending` with guidance to interact with the agent
+- **THEN** the shared client classifies the failure as `seat_identity_pending` and directs the user to check the window with `azami pane list`
 - **AND** the CLI preserves that code and recovery guidance in English and Japanese terminal output and in JSON
 
 ### Requirement: Expose reusable localization and message values
