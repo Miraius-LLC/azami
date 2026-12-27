@@ -386,9 +386,10 @@ pub(super) async fn resume_coordinator(
         host.invoke(&["pane", "close", &old_pane]).await?;
         wait_for_departure(worker, world.deadline.at(), &old_pane).await?;
         let body = "Result recorded while the Herdr coordinator was closed.";
-        worker
+        let report = worker
             .invoke(&["task", "write", task, "-k", "result"], Some(body))
             .await?;
+        println!("Closed coordinator Result recorded: {report}");
 
         host.invoke(&["pane", "rename", &new_pane, "recovered"])
             .await?;
