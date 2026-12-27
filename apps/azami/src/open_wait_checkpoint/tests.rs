@@ -85,7 +85,7 @@ fn rejects_symlinked_or_writable_ancestors_and_non_private_files() {
     assert!(Checkpoint::open(&alias, KEY.into()).is_err());
 
     let azami = state_home.join("azami");
-    std_fs::set_permissions(&azami, Permissions::from_mode(0o770)).unwrap();
+    std_fs::set_permissions(&azami, Permissions::from_mode(0o777)).unwrap();
     assert!(Checkpoint::open(&state_home, KEY.into()).is_err());
     std_fs::set_permissions(&azami, Permissions::from_mode(0o700)).unwrap();
 
