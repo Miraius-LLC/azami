@@ -75,12 +75,12 @@ impl Relay {
         install_fixture_tls_provider();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from_pem_file(root.join("ca.pem"))?)?;
-        let tls = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::ring::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .ok_or_else(|| io::Error::other("fixture TLS provider was not installed"))?;
+        let tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(tls)
             .https_only()
