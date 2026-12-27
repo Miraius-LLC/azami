@@ -443,16 +443,36 @@ async fn verify_window_rebinds(
                     let resume = foreground.resume.as_deref()?;
                     Some(session_binding("herdr:codex", "codex", resume).0)
                 })
+                .or_else(|| Some(claude.provider_sessions.get(id)?.as_ref()?.0.clone()))
         })
         .filter(|id| !seen.insert(id.clone()))
         .collect();
     let foregrounds = std::mem::take(&mut dedicated_codex.foregrounds);
-    if let Some(uid) = worker_effective_uid() {
-        for (target, probe) in &foregrounds {
-            if !probe.verified {
-                continue;
-            }
+    let codex = foregrounds
+        .iter()
+        .filter(|(_, probe)| probe.verified)
+        .map(|(id, probe)| {
             let foreground = &probe.foreground;
+            let resume = foreground
+                .resume
+                .as_deref()
+                .map(|id| session_binding("herdr:codex", "codex", id));
+            (id, foreground.process, resume, false)
+        });
+    let claude_foregrounds = claude
+        .evidence
+        .iter()
+        .filter(|(_, evidence)| !evidence.continuity_only)
+        .map(|(id, evidence)| {
+            (
+                id,
+                evidence.process(),
+                Some(claude_binding(&evidence.owner.session_id)),
+                true,
+            )
+        });
+    if let Some(uid) = worker_effective_uid() {
+        for (target, process, resume, requires_verified_window) in codex.chain(claude_foregrounds) {
             let pane = &current[target];
             let (Some(session), Some(window)) = (&pane.session, &pane.window_id) else {
                 continue;
@@ -460,16 +480,15 @@ async fn verify_window_rebinds(
             if duplicates.contains(&session.id.0) {
                 continue;
             }
-            let resume = foreground
-                .resume
-                .as_deref()
-                .map(|id| session_binding("herdr:codex", "codex", id));
             let can_follow = resume.as_ref() == Some(&session.id);
+            if requires_verified_window && !(can_follow && session.window_rebind_verified) {
+                continue;
+            }
             if can_follow
                 && let Some(old) = dedicated_codex
                     .history
                     .get(&session.id.0)
-                    .and_then(|history| history.source(foreground.process))
+                    .and_then(|history| history.source(process))
                     .filter(|old| old.window_id != *window)
                 && !old_window_is_clear(
                     read,
@@ -487,7 +506,7 @@ async fn verify_window_rebinds(
             let ended = follow_window(
                 &mut dedicated_codex.history,
                 session.id.0.clone(),
-                foreground.process,
+                process,
                 || EndedWindow {
                     pane_id: target.clone(),
                     session_id: session.id.0.clone(),
