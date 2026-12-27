@@ -2760,7 +2760,13 @@ impl Storage {
                 return Ok(DeliveryReofferReservation::Obsolete);
             }
             let order = azami_formation::WindowTaskOrder::Recovery(generation, order_probe);
-            if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
+            if messages::direct::earlier_message_retry(
+                &mut transaction,
+                destination,
+                projection.delivery_root(&candidate.delivery),
+            )
+            .await?
+                || projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
                 || recovery::other_team_has_earlier_window_task(
                     transaction.connection(),
                     &candidate.run,
@@ -5017,7 +5023,13 @@ async fn reoffer_unadmitted_delivery(
         ));
     }
     let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.checks.order_probe);
-    if projection.has_earlier_window_task(destination, Some(&delivery), order)
+    if messages::direct::earlier_message_retry(
+        transaction,
+        destination,
+        projection.delivery_root(&delivery),
+    )
+    .await?
+        || projection.has_earlier_window_task(destination, Some(&delivery), order)
         || recovery::other_team_has_earlier_window_task(
             transaction.connection(),
             projection.id(),

@@ -20,8 +20,8 @@ use super::{
     transaction_time_ms, write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
-pub use direct::DIRECT_WINDOW_MISSING;
 pub use direct::first_input::FirstInputOffer;
+pub use direct::{AGENT_UNAVAILABLE_RETRY_MS, DIRECT_WINDOW_MISSING};
 pub use direct::{
     CODEX_HOLD_EXPIRED, CODEX_QUEUED, DELIVERY_BODY_EXPIRED, DirectMessageOutcome,
     NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeRenderer, is_closing_notice,

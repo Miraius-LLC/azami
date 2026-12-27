@@ -6,7 +6,9 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
-use azami_storage::messages::{DirectMessage, DirectWindowKind, MessageError};
+use azami_storage::messages::{
+    AGENT_UNAVAILABLE_RETRY_MS, DirectMessage, DirectWindowKind, MessageError,
+};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -533,7 +535,6 @@ pub(super) struct DirectDispatchState {
 }
 
 const FIRST_RETRY: Duration = Duration::from_millis(200);
-const AGENT_UNAVAILABLE_RETRY_MS: u32 = 250;
 const MAX_RETRY: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(super) struct DirectRetry {
@@ -1057,17 +1058,15 @@ impl DirectDispatcher {
                 if blocked {
                     continue;
                 }
-                let Some(released) = self.connections.direct_offer_released(
+                let released = self.connections.direct_offer_released(
                     node,
                     generation,
                     &message.delivery_id,
                     pane,
                     window,
                     &message.placement_event_id,
-                ) else {
-                    continue;
-                };
-                if !released
+                );
+                if released != Some(true)
                     && message.agent_unavailable_ms.is_some_and(|refused_at| {
                         retry_as_of_ms
                             < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
@@ -1075,6 +1074,9 @@ impl DirectDispatcher {
                 {
                     held_windows.insert(window.to_owned());
                     failed = true;
+                    continue;
+                }
+                if released.is_none() {
                     continue;
                 }
                 let reference = preferred_reference(&message);
@@ -1093,6 +1095,12 @@ impl DirectDispatcher {
                             (Some(pane), window, session),
                             (&message.recipient.member, window_kind),
                             &reference,
+                            || {
+                                self.connections.unpublished_tasks_for_conversation(
+                                    (node, generation),
+                                    (pane, window, session),
+                                )
+                            },
                         )
                         .await
                 }

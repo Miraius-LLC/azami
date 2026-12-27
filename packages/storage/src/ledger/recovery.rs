@@ -386,6 +386,12 @@ impl Storage {
             // existing fenced recovery path owns an offer lost after commit.
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
+                || super::messages::direct::earlier_message_retry(
+                    &mut tx,
+                    &candidate.destination,
+                    Some(&candidate.root),
+                )
+                .await?
                 || projection.has_earlier_window_task(
                     &candidate.destination,
                     Some(&candidate.delivery),

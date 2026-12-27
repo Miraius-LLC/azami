@@ -12,6 +12,50 @@ mod window_notices;
 pub(in crate::ledger) use window_notices::read_window_notice_status;
 pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeRenderer};
 
+/// The same short pre-input retry interval for Message and Task reservation.
+pub const AGENT_UNAVAILABLE_RETRY_MS: u32 = 250;
+
+pub(in crate::ledger) async fn earlier_message_retry(
+    tx: &mut LedgerWriteTx,
+    seat: &SeatBinding,
+    before: Option<&DeliveryId>,
+) -> Result<bool, LedgerError> {
+    let now = database_time_ms(tx).await?;
+    let retry_ms = i64::from(AGENT_UNAVAILABLE_RETRY_MS);
+    if seat.session_id.is_empty() {
+        return Ok(false);
+    }
+    query!(tx, |conn| {
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM azami_delivery_seats s
+                JOIN azami_direct_deliveries d USING (team_id, member_id)
+                JOIN azami_messages m ON m.sequence = d.message_sequence
+                JOIN azami_delivery_references r USING (delivery_id)
+                WHERE s.node_id = $1 AND s.session_id = $4
+                  AND ((CAST($2 AS TEXT) IS NOT NULL AND s.window_id = $2)
+                       OR ($2 IS NULL AND s.pane_id = $3))
+                  AND r.direct_node = s.node_id AND r.direct_window = s.window_id
+                  AND r.direct_session = s.session_id AND r.direct_reference IS NOT NULL
+                  AND d.kind = 'message' AND d.state = 'waiting' AND d.offer_route = 'direct'
+                  AND d.input_unknown = 2 AND d.reason = $5 AND d.outcome_ms > $6
+                  AND m.source_team <> '' AND m.expires_ms > $7
+                  AND (CAST($8 AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM azami_ledger_events e
+                       WHERE e.event_id = $8 AND e.sequence > m.sequence AND e.occurred_at > $6)))",
+        )
+        .bind(&seat.node_id)
+        .bind(&seat.window_id)
+        .bind(&seat.pane_id)
+        .bind(&seat.session_id)
+        .bind(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
+        .bind(now - retry_ms)
+        .bind(now)
+        .bind(before.map(|id| &id.0))
+        .fetch_one(conn)
+    })
+    .map_err(|_| LedgerError::Read)
+}
+
 #[derive(sqlx::FromRow)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct WaitingRow {
@@ -802,7 +846,7 @@ pub(in crate::ledger) async fn state(
                 (_, "handed_off", _, _) => "handed_off",
                 (_, "not_delivered", _, _) => "not_delivered",
                 (_, _, _, false) if reconciling => "awaiting_confirmation",
-                (_, "waiting", _, false) if codex_queued => "waiting",
+                (_, "waiting", _, _) if codex_queued => "waiting",
                 (_, _, true, _) | (_, _, _, true) => "unknown",
                 _ => "waiting",
             };
@@ -1136,6 +1180,7 @@ impl Storage {
             (None, window, session),
             (member, DirectWindowKind::Adapter),
             preferred_reference,
+            Vec::new,
         )
         .await
         .map(|claim| claim.map(|(reference, retry, _, _)| (reference, retry)))
@@ -1154,6 +1199,7 @@ impl Storage {
         (pane, window, session): (Option<&str>, &str, &str),
         (member, window_kind): (&MemberId, DirectWindowKind),
         preferred_reference: &str,
+        unpublished_tasks: impl FnOnce() -> Vec<String> + Send,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         // Replay against one committed reader snapshot before taking the writer.
         let task_notice = if let Some(task) = delivery.strip_prefix(TASK_FAILURE_PREFIX) {
@@ -1227,6 +1273,24 @@ impl Storage {
                 }
             }
             let now = database_time_ms(&mut tx).await?;
+
+            let tasks = unpublished_tasks();
+            if !tasks.is_empty() && delivery.starts_with("delivery:message:") {
+                let event_ids = match tx.connection() {
+                    LedgerConnection::Postgres(_) => "SELECT jsonb_array_elements_text($2::text::jsonb)",
+                    LedgerConnection::Sqlite(_) => "SELECT value FROM json_each($2)",
+                };
+                let sql = format!("SELECT EXISTS (
+                    SELECT 1 FROM azami_direct_deliveries d JOIN azami_ledger_events e
+                    ON e.event_id IN ({event_ids}) AND e.sequence < d.message_sequence AND e.occurred_at > $3
+                    WHERE d.delivery_id = $1 AND (d.offer_route IS NULL OR d.input_unknown = 2))");
+                if query!(&mut tx, |conn| {
+                    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(delivery).bind(encode(&tasks)?).bind(now - i64::from(AGENT_UNAVAILABLE_RETRY_MS)).fetch_one(conn)
+                })? {
+                    return Err(MessageError::OutcomeUnavailable);
+                }
+            }
             let report_cutoff = crate::ledger::report_content::retention_cutoff()
                 .ok_or(MessageError::Storage)?;
             let legacy_prefix = format!("message-notice-offer:{delivery}:");
@@ -1689,7 +1753,7 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
                      SET outcome_ms = $5,
-                         reason = CASE WHEN d.input_unknown = 1 OR d.reason = $11
+                         reason = CASE WHEN d.input_unknown = 1
                                   OR (d.kind <> 'message' AND d.reason = $8) THEN d.reason ELSE $6 END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
@@ -1697,7 +1761,7 @@ impl Storage {
                              THEN 1
                              ELSE d.input_unknown END
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
-                       AND d.reason IS DISTINCT FROM $6
+                       AND d.reason IS DISTINCT FROM $6 AND d.reason IS DISTINCT FROM $11
                        AND d.input_unknown <> 2
                        AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
@@ -1911,13 +1975,13 @@ impl Storage {
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN $19 AND d.reason = $20 THEN d.reason
+                         reason = CASE WHEN ($7 OR $19) AND d.reason = $20 THEN d.reason
                                   WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
                              WHEN EXISTS (SELECT 1 FROM retired) THEN 2
-                             WHEN $10 OR ($19 AND d.reason = $20) THEN 0
+                             WHEN $10 OR (($7 OR $19) AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN $21 AND d.reason = $22 THEN 2
                              WHEN input_unknown = 1 OR $7 THEN 1
@@ -2397,6 +2461,7 @@ async fn record_moved_message_outcomes(
                  reason = CASE WHEN d.reason = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 OR d.offer_route IS NULL THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
+               AND d.reason IS DISTINCT FROM 'codex_queued'
                AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
                AND (d.offer_route = 'direct' OR (NOT $8 AND d.offer_route IS NULL
                    AND d.input_unknown = 0 AND d.started_ms IS NULL

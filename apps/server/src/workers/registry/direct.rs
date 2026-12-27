@@ -543,6 +543,29 @@ impl WorkerConnections {
         }
     }
 
+    pub(in crate::workers) fn unpublished_tasks_for_conversation(
+        &self,
+        (node, generation): (&str, &str),
+        (pane, window, session): (&str, &str, &str),
+    ) -> Vec<String> {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, node, generation) else {
+            return Vec::new();
+        };
+        connection
+            .queued_task_windows
+            .iter()
+            .filter(|(_, seat)| {
+                seat.session_id == session
+                    && seat
+                        .window_id
+                        .as_deref()
+                        .map_or(seat.pane_id == pane, |id| id == window)
+            })
+            .map(|(delivery, _)| delivery.0.clone())
+            .collect()
+    }
+
     /// An eligible offer reports whether a held retry was already released.
     pub(in crate::workers) fn direct_offer_released(
         &self,

@@ -178,8 +178,8 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                         THEN s.node_id END AS unresolved_node,
                    CASE WHEN d.offer_route IS NULL AND COALESCE(d.input_unknown, 0) = 0
                              AND s.session_id <> '' THEN s.node_id END AS unoffered_node,
-                   COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
-                       AND d.offer_route = 'direct' AND d.reason IS DISTINCT FROM 'codex_queued'), FALSE) AS input_unknown,
+                   COALESCE((d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
+                       AND d.offer_route = 'direct')) AND d.reason IS DISTINCT FROM 'codex_queued', FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
                    CASE WHEN {LEGACY_INPUT_ADMITTED} THEN 'unconfirmed'
                         ELSE CASE n.state
@@ -235,6 +235,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                             OR compact_handoffs.handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
                        WHEN offer_route = 'retired' THEN 'not_delivered'
+                       WHEN direct_reason = 'codex_queued' THEN 'waiting'
                        WHEN expires_ms <= $3 THEN 'unknown'
                        WHEN direct_reason = '{reconciling}' THEN 'awaiting_confirmation'
                        WHEN input_unknown THEN 'unknown'
@@ -255,7 +256,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     ELSE COALESCE(outcome_ms, accepted_ms)
                 END AS delivery_ms,
                 CASE
-                    WHEN stage = 'handed_off' AND direct_reason = 'codex_queued' THEN direct_reason
+                    WHEN stage IN ('waiting', 'handed_off') AND direct_reason = 'codex_queued' THEN direct_reason
                     WHEN stage IN ('started', 'handed_off') THEN NULL
                     WHEN stage = 'untracked' THEN 'unconfirmed'
                     WHEN expires_ms <= $3 AND stage <> 'not_delivered' THEN 'expired'
