@@ -9501,7 +9501,7 @@ pub(super) mod tests {
         connect_delayed_fixture_worker(responses, capabilities, |_| Duration::ZERO).await
     }
 
-    pub(super) async fn connect_delayed_fixture_worker(
+    pub(crate) async fn connect_delayed_fixture_worker(
         responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
         capabilities: &[&str],
         reply_delay: impl Fn(&str) -> Duration + Send + 'static,

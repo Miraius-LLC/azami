@@ -2744,6 +2744,65 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 let frame = frame.unwrap().unwrap();
                 assert_ne!(frame.delivery_id, original.delivery_id);
             }
+            Box::pin(async {
+            let sender = binding;
+            let lookup = async |id: &str| {
+                list_sent_from(sender, "a", false).await.messages.into_iter()
+                    .find(|item| item.receipt.message_id == id).unwrap().receipt
+            };
+            for ack_committed in [false, true] {
+                let generation = format!("queued-before-loss-{ack_committed}");
+                let mut original = connect(&generation);
+                observe(&generation, 1, "run:b", "run:b", "recipient-window").await;
+                let a_id = send_from(sender, "run:b", &format!("Accepted A, persisted: {ack_committed}")).await.message_id;
+                let a = next_for(&mut original, &format!("delivery:{a_id}")).await;
+                let b_id = send_from(sender, "run:b", &format!("Following B, persisted: {ack_committed}")).await.message_id;
+                let b = next_for(&mut original, &format!("delivery:{b_id}")).await;
+                let mut inputs = [0, 0];
+                let mut count = |offer: &Delivery| {
+                    if !offer.retransmission && !offer.message.body.is_empty() {
+                        inputs[usize::from(offer.delivery_id == b.delivery_id)] += 1;
+                    }
+                };
+                count(&a);
+                count(&b);
+                if ack_committed {
+                    report_with_reference(
+                        &generation,
+                        &a.delivery_id,
+                        "recipient-window",
+                        DirectDeliveryOutcome::CodexAwaitingPickup,
+                        "",
+                        a.direct_offer_reference.as_deref(),
+                    ).await.error_for_status().unwrap();
+                    assert_eq!(lookup(&a_id).await.notice_reason.as_deref(), Some("codex_queued"));
+                }
+                // Lose the ACK before the writer, or lose its response after commit.
+                drop(original);
+                let generation = format!("queued-after-loss-{ack_committed}");
+                let mut resumed = connect(&generation);
+                observe(&generation, 1, "run:b", "run:b", "recipient-window").await;
+                let mut checks = std::collections::HashMap::new();
+                while checks.len() < 2 {
+                    let offer = next(&mut resumed).await;
+                    let initial = if offer.delivery_id == a.delivery_id { &a }
+                        else if offer.delivery_id == b.delivery_id { &b }
+                        else { continue };
+                    count(&offer);
+                    assert!(offer.retransmission, "a prior durable claim permits only a read");
+                    assert_eq!(offer.short_reference, initial.short_reference);
+                    assert_eq!(offer.expected_session_id, initial.expected_session_id);
+                    assert!(checks.insert(offer.delivery_id.clone(), offer).is_none());
+                }
+                assert_eq!(inputs, [1, 1]);
+                let before_b = lookup(&b_id).await.delivery_stage.clone();
+                let a_check = &checks[&a.delivery_id];
+                hook(&generation, a_check, "run:b").await.error_for_status().unwrap();
+                assert_eq!(lookup(&a_id).await.delivery_stage.as_deref(), Some("started"));
+                assert_eq!(lookup(&b_id).await.delivery_stage, before_b);
+                hook(&generation, &checks[&b.delivery_id], "run:b").await.error_for_status().unwrap();
+            }
+            }).await;
         }).await;
     };
     if codex {

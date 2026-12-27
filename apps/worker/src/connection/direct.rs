@@ -43,6 +43,8 @@ pub(super) enum AttemptOutcome {
     RetryReceiptCheck,
     RetryUnconfirmed,
     CodexRetryUnconfirmed,
+    #[cfg(unix)]
+    CodexQueueAccepted,
     #[cfg(any(unix, test))]
     Uncertain,
     #[cfg(any(unix, test))]
@@ -403,19 +405,7 @@ async fn report_attempt(
                 .queue_reported
                 .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            return report_continuing_offer(
-                worker,
-                ReportDirectDeliveryOutcomeRequest {
-                    delivery_id: offer.delivery_id,
-                    outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
-                    route: route.into(),
-                    window_id: offer.window_id,
-                    direct_offer_reference: offer.direct_offer_reference,
-                    ..Default::default()
-                },
-                AttemptOutcome::CodexRetryUnconfirmed,
-            )
-            .await;
+            return Ok(AttemptOutcome::CodexQueueAccepted);
         }
         // Keep the offer open for read-only reconciliation or the original Receipt.
         return Ok(AttemptOutcome::CodexRetryUnconfirmed);
@@ -995,7 +985,11 @@ struct ActiveOffer {
 enum Event {
     CodexChecked(Result<AttemptOutcome, ClientError>),
     OfferEnded(Result<(), ClientError>),
-    Attempted(Attempt, Result<AttemptOutcome, ClientError>),
+    Attempted {
+        attempt: Attempt,
+        outcome: Result<AttemptOutcome, ClientError>,
+        release_slot: bool,
+    },
     RetryReady(Attempt),
     AwaitingReceipt,
 }
@@ -1199,17 +1193,54 @@ impl DirectDeliveries {
                 // its lease renewal supervise actual connection loss.
                 emit(
                     Priority::Routine,
-                    format_args!("Codex load check could not be reported: {}", error.code()),
+                    format_args!(
+                        "Codex delivery state could not be reported: {}",
+                        error.code()
+                    ),
                 );
             }
             Event::CodexChecked(Ok(_)) => {}
             Event::OfferEnded(result) => result?,
-            Event::Attempted(mut attempt, result) => {
-                let outcome = result?;
-                let target = attempt.offer.pane_id.clone();
-                self.take_next(&target, submit);
+            Event::Attempted {
+                mut attempt,
+                outcome,
+                release_slot,
+            } => {
+                let outcome = outcome?;
+                if release_slot {
+                    self.take_next(&attempt.offer.pane_id, submit);
+                }
                 if self.is_current(&attempt) {
                     match outcome {
+                        #[cfg(unix)]
+                        AttemptOutcome::CodexQueueAccepted => {
+                            let Some(worker) = self.worker.clone() else {
+                                self.finish_offer(&attempt.offer.delivery_id);
+                                return Ok(());
+                            };
+                            let report = ReportDirectDeliveryOutcomeRequest {
+                                outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
+                                route: DirectDeliveryRoute::CodexQueued.into(),
+                                reason: String::new(),
+                                reconciliation_pending: None,
+                                ..unconfirmed_end(&attempt.offer)
+                            };
+                            // The durable claim still makes reoffers read-only. Only
+                            // this delivery's local reconciliation waits for its ACK.
+                            self.events.spawn(async move {
+                                let outcome = report_continuing_offer(
+                                    &worker,
+                                    report,
+                                    AttemptOutcome::CodexRetryUnconfirmed,
+                                )
+                                .await;
+                                Event::Attempted {
+                                    attempt,
+                                    outcome,
+                                    release_slot: false,
+                                }
+                            });
+                        }
                         AttemptOutcome::Retry
                         | AttemptOutcome::RetryReceiptCheck
                         | AttemptOutcome::RetryUnconfirmed
@@ -1392,8 +1423,13 @@ impl DirectDeliveries {
                 receipt: attempt.receipt.clone(),
             },
         );
-        self.events
-            .spawn(async move { Event::Attempted(attempt, delivery.await) });
+        self.events.spawn(async move {
+            Event::Attempted {
+                attempt,
+                outcome: delivery.await,
+                release_slot: true,
+            }
+        });
     }
 }
 
@@ -3066,6 +3102,104 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_pending_queue_acceptance_report_does_not_block_the_same_window() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_delayed_fixture_worker,
+        };
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.codex-awaiting-pickup",
+            ])
+            .collect();
+        let report_opened = Arc::new(Notify::new());
+        let opened = Arc::clone(&report_opened);
+        let (worker, server) = connect_delayed_fixture_worker(
+            vec![(RPC, "", "", Vec::new())],
+            &capabilities,
+            move |path| {
+                if path == RPC {
+                    opened.notify_one();
+                }
+                Duration::ZERO
+            },
+        )
+        .await;
+        let (_heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries =
+            DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
+        let (submitted, mut submissions) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, retrying, tracking: DirectTracking| {
+            let submitted = submitted.clone();
+            let worker = worker.clone();
+            async move {
+                submitted
+                    .send((offer.delivery_id.clone(), retrying))
+                    .unwrap();
+                if offer.delivery_id == "first" {
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (
+                            DirectDeliveryRoute::CodexQueued,
+                            Err(DirectFailure::CodexAwaitingPickup),
+                        ),
+                    )
+                    .await
+                } else {
+                    Ok(AttemptOutcome::Complete)
+                }
+            }
+        };
+        for id in ["first", "second"] {
+            let mut offer = Delivery {
+                delivery_id: id.into(),
+                pane_id: "same-pane".into(),
+                window_id: Some("same-window".into()),
+                direct_offer_reference: Some(id.into()),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().message_id = format!("message:{id}");
+            deliveries.push(offer, &submit);
+        }
+        let guard = Duration::from_secs(1);
+        assert_eq!(
+            tokio::time::timeout(guard, submissions.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            ("first".into(), false)
+        );
+        let next = tokio::time::timeout(guard, async {
+            let mut report_started = false;
+            let mut next_input = None;
+            while !report_started || next_input.is_none() {
+                tokio::select! {
+                    result = deliveries.advance(&submit) => result.unwrap(),
+                    () = report_opened.notified(), if !report_started => report_started = true,
+                    input = submissions.recv(), if next_input.is_none() => next_input = input,
+                }
+            }
+            next_input
+        })
+        .await;
+        drop(deliveries);
+        server.abort();
+        assert_eq!(
+            next.ok().flatten(),
+            Some(("second".into(), false)),
+            "the unanswered queue acceptance RPC must not hold the input slot"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_expired_reconciliation_leaves_other_delivery_work_running() {
         for queue_found in [false, true] {
             assert_expired_reconciliation_keeps_other_work_running(queue_found).await;
@@ -3154,7 +3288,9 @@ mod tests {
         heartbeat.send_replace(true);
         deliveries.advance(&submit).await.unwrap();
         deliveries.advance(&submit).await.unwrap();
-        assert!(!deliveries.offers.contains_key("delivery:message:expired"));
+        while deliveries.offers.contains_key("delivery:message:expired") {
+            deliveries.advance(&submit).await.unwrap();
+        }
         assert!(deliveries.offers.contains_key("delivery:message:other"));
         deliveries.advance(&submit).await.unwrap();
         finish_other.notify_one();
