@@ -1,10 +1,16 @@
 //! Keep working Teams through an Azami Server restart or a Herdr restart.
 
-use std::path::Path;
+use std::{io, path::Path, time::Duration};
 
-use azami_e2e::{Result, World, counts::RESTART_ROUNDS, providers::Provider, world::AgentMode};
+use azami_e2e::{
+    Result, World, counts::RESTART_ROUNDS, providers::Provider, team::Conversation,
+    world::AgentMode,
+};
 
-use crate::{formation::TeamPanes, real::Session};
+use crate::{
+    formation::{FormedTeam, TeamPanes},
+    real::Session,
+};
 
 pub(super) async fn run(
     binary: &Path,
@@ -61,7 +67,11 @@ async fn restart(
                         .resume(&world, &host, &inventory, [second, first], round)
                         .await?;
                 } else {
-                    world.restart_server().await?;
+                    if round == 1 {
+                        write_during_outage(&mut world, &mut main, &team).await?;
+                    } else {
+                        world.restart_server().await?;
+                    }
                     println!("Server restart {round}");
                 }
                 main.await_windows().await?;
@@ -73,5 +83,80 @@ async fn restart(
             world.finish().await?;
         }
     }
+    Ok(())
+}
+
+async fn write_during_outage(
+    world: &mut World,
+    panes: &mut TeamPanes,
+    team: &FormedTeam,
+) -> Result<()> {
+    const MESSAGE: &str = "Message submitted during the Server outage.";
+    const TASK: &str = "Task submitted during the Server outage.";
+    let [recipient, sender] = &mut panes.members;
+    let target = format!("id={}", team.members[0]);
+    let message = ["message", "write", "member", &target, "--team", &team.id];
+    let task = [
+        "task",
+        "create",
+        &target,
+        "--summary",
+        TASK,
+        "--team",
+        &team.id,
+    ];
+    world.stop_server().await?;
+    let read = ["task", "list", "--team", &team.id];
+    let (message, task, listed, restart) = tokio::join!(
+        sender.member.invoke(&message, Some(MESSAGE)),
+        panes.lead.member.invoke(&task, None),
+        recipient.member.invoke(&read, None),
+        async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            world.start_server().await
+        },
+    );
+    println!("Outage Message: {message:?}; outage Task: {task:?}");
+    restart?;
+    message?;
+    listed?;
+    let task = task?;
+    let task_id = task["result"]["task_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("Outage Task had no ID"))?;
+    recipient.member.await_input_line(MESSAGE).await?;
+    recipient.member.await_task_input(task_id, TASK).await?;
+    let messages = sender
+        .member
+        .invoke(&["message", "list", "--team", &team.id], None)
+        .await?;
+    assert_eq!(
+        messages["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["preview"] == MESSAGE)
+            .count(),
+        1
+    );
+    let tasks = panes
+        .lead
+        .member
+        .invoke(&["task", "list", "--team", &team.id, "--all"], None)
+        .await?;
+    assert_eq!(
+        tasks
+            .pointer("/result/contexts/0/result/entries")
+            .and_then(serde_json::Value::as_array)
+            .unwrap()
+            .iter()
+            .filter(|row| row["summary"] == TASK)
+            .count(),
+        1
+    );
+    assert!(recipient.member.has_input_line(MESSAGE)?);
+    assert!(recipient.member.has_task_input(task_id, TASK)?);
+    println!("PASS outage Message and Task were recorded and received once");
+
     Ok(())
 }

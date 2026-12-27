@@ -3312,8 +3312,15 @@ async fn observe_member_connection(
                         } else {
                             vec![pane.0.clone()]
                         };
-                        let mut resolution = composition::adapter_targets(candidates)
-                            .await?
+                        let targets = azami_client::retry_unavailable(deadline, async |_| {
+                            match composition::adapter_targets(candidates.clone()).await {
+                                Err(Failure::MemberConnection(error)) => Err(error),
+                                result => Ok(result),
+                            }
+                        })
+                        .await
+                        .map_err(Failure::MemberConnection)??;
+                        let mut resolution = targets
                             .into_iter()
                             .find(|candidate| {
                                 if *adopted {
@@ -4117,7 +4124,8 @@ async fn run_worker(
                             let provider = local_host.clone();
                             let connected = generation.borrow().is_some();
                             tokio::spawn(async move {
-                                let targets = if connected {
+                                // A caller lookup is local evidence. Prepare verifies authorization.
+                                let targets = if connected || !request.sources.is_empty() {
                                     tokio::time::timeout(
                                         azami_worker::target_resolution::BUDGET,
                                         provider.resolve_adapter_targets(&request),

@@ -382,11 +382,11 @@ async fn outage_failure(
     let started = Instant::now();
     let failure = member.invoke_failure(args, input).await?;
     let seconds = started.elapsed().as_secs_f64();
-    assert_eq!(failure["code"], "client_deadline_exceeded", "{failure}");
+    assert_eq!(failure["code"], "client_unavailable", "{failure}");
     assert!(
         failure["message"]
             .as_str()
-            .is_some_and(|message| !message.is_empty()),
+            .is_some_and(|message| message.starts_with("Cannot reach the Azami server")),
         "{failure}"
     );
     assert!(

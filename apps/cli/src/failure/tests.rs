@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn formation_server_outage_points_to_the_server_in_both_languages() {
+    let failure = Failure::MemberConnection(ClientError::Unavailable);
+    for (language, prefix) in [
+        (Language::English, "Cannot reach the Azami server"),
+        (Language::Japanese, "Azami のサーバーにつながらない"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "client_unavailable");
+        assert_eq!(report.exit_code, 8);
+        assert_eq!(report.next_commands, ["azami server show"]);
+        assert!(report.message.starts_with(prefix), "{}", report.message);
+    }
+}
+
+#[test]
 fn protected_storage_refusal_retains_its_public_classification() {
     let failure = Failure::LocalProtectedStateUnsupported {
         next_command: "azami setup --help",

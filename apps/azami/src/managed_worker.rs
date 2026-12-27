@@ -2401,8 +2401,9 @@ async fn child_bridge(
                 Some(ToChild::ResolveTargets { attempt, generation, request }) => {
                     let connected = worker.as_ref().is_some_and(|worker| worker.generation() == generation);
                     let provider = provider.clone();
+                    let local = worker.is_none() && !request.sources.is_empty();
                     resolutions.spawn(async move {
-                        let targets = if connected {
+                        let targets = if connected || local {
                             timeout(target_resolution::BUDGET, provider.resolve_adapter_targets(&request)).await.ok().and_then(Result::ok)
                         } else {
                             Some(Vec::new())

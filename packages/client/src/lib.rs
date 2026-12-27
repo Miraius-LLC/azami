@@ -2932,8 +2932,7 @@ pub async fn retry_unavailable<T>(
     deadline: Instant,
     attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
-    retry_unavailable_with_backoff(deadline, UNARY_RETRY_DELAY, MAX_UNARY_RETRY_DELAY, attempt)
-        .await
+    retry_unavailable_with_backoff(deadline, false, attempt).await
 }
 
 fn classify_formation_attempt_failure(
@@ -2971,10 +2970,10 @@ fn classify_formation_attempt_failure(
 
 async fn retry_unavailable_with_backoff<T>(
     deadline: Instant,
-    mut delay: Duration,
-    max_delay: Duration,
+    preserve_unavailable: bool,
     mut attempt: impl AsyncFnMut(Instant) -> Result<T, ClientError>,
 ) -> Result<T, ClientError> {
+    let mut delay = UNARY_RETRY_DELAY;
     let mut deadline_failure = None;
     loop {
         if Instant::now() >= deadline {
@@ -2993,11 +2992,14 @@ async fn retry_unavailable_with_backoff<T>(
                         deadline_failure = Some(ClientError::LedgerReaderDeadlineExceeded);
                     }
                     ClientError::MemberBinding(_) => deadline_failure = Some(error),
+                    ClientError::Unavailable if preserve_unavailable => {
+                        deadline_failure.get_or_insert(error);
+                    }
                     _ => {}
                 }
                 let pause = delay.min(deadline.saturating_duration_since(Instant::now()));
                 sleep(pause).await;
-                delay = (delay * 2).min(max_delay);
+                delay = (delay * 2).min(MAX_UNARY_RETRY_DELAY);
             }
             Err(ClientError::DeadlineExceeded) => {
                 return Err(deadline_failure.unwrap_or(ClientError::DeadlineExceeded));

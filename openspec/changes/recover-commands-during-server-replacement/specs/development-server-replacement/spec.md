@@ -25,6 +25,13 @@ remain read-only.
 - **AND** a deadline reached while waiting for a Ledger reader or Worker observation retains that reason
 - **AND** a write keeps its existing dispatch and reconciliation behavior
 
+#### Scenario: Start a command during replacement
+
+- **WHEN** a seated caller starts a Formation command while the Server listener or the local Worker's target lookup is temporarily unavailable
+- **THEN** the client waits for the missing service within the existing preparation deadline before dispatching the original command
+- **AND** no retry changes the Command ID or bypasses the caller and placement checks
+- **AND** if the Server stays unreachable, the final diagnostic identifies the Server connection
+
 #### Scenario: Reprepare once after a Member credential exchange rejection
 
 - **WHEN** the Member credential exchange rejects the binding without a more specific reason

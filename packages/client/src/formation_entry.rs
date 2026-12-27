@@ -138,7 +138,7 @@ impl Client {
             matches!(draft.destination, Some(Destination::OwnExactMemberId(_)))
         }) {
             let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-            retry_unavailable(deadline, async |deadline| {
+            retry_unavailable_with_backoff(deadline, true, async |deadline| {
                 self.negotiate(
                     &handshake,
                     &bearer,
@@ -348,7 +348,7 @@ impl Client {
         mut call: impl AsyncFnMut(CallOptions) -> Result<T, ConnectError>,
     ) -> Result<Result<T, ConnectError>, ClientError> {
         let mut rpc_deadline = None;
-        let result = retry_unavailable(deadline, async |deadline| {
+        let result = retry_unavailable_with_backoff(deadline, true, async |deadline| {
             let options = outer_deadline_call_options(bearer, deadline)?;
             let reply = timeout_at(deadline, call(options))
                 .await
@@ -1249,7 +1249,7 @@ mod tests {
             worker(150)
                 .prepare_formation_entry(PrepareFormationEntryRequest::default())
                 .await,
-            Err(ClientError::DeadlineExceeded)
+            Err(ClientError::Unavailable)
         ));
 
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
