@@ -2236,6 +2236,9 @@ pub(super) async fn exercise_legacy_language(
     );
 
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
+    if recorded_language.is_some() {
+        collect_notices(&mut deliveries, &["lead-pane"]).await;
+    }
     let mut picker = Popup::open(fixture, socket, "en");
     tokio::task::block_in_place(|| picker.ready_pane("verify desk"));
     focus_next(&mut picker, "verify desk");
@@ -2277,8 +2280,8 @@ pub(super) async fn exercise_legacy_language(
     } else {
         "Seats added to Team \"demo\"."
     };
-    let body = invoke(&["read", &lead.message.message_id]).await;
-    assert!(String::from_utf8(body).unwrap().contains(guidance));
+    let body = String::from_utf8(invoke(&["read", &lead.message.message_id]).await).unwrap();
+    assert!(body.contains(guidance), "{body}");
     let inbox = invoke(&["read", "--history", "--json"]).await;
     let result: serde_json::Value = serde_json::from_slice(&inbox).unwrap();
     let messages = result["result"]["messages"].as_array().unwrap();
