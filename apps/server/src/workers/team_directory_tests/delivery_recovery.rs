@@ -540,6 +540,19 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                     () = connections.recovery_scan_idle.notified() => {},
                     offer = stream.next() => panic!("an in-progress response lost its slot: {offer:?}"),
                 }
+                assert!(
+                    connections
+                        .complete_recovery_check(
+                            &transport.storage,
+                            "node",
+                            (command, &check.recovery_check_id, "delivery:unrelated"),
+                            azami_formation::DeliveryRecoveryOutcome::Ready,
+                            (&fixture.origin, &credential),
+                        )
+                        .await
+                        .is_err(),
+                    "the original check must still reject a mismatched Delivery after expiry",
+                );
                 resume.notify_one();
             };
             let (response, ()) = timeout(NORMAL_WAIT, async {
