@@ -239,11 +239,15 @@ async fn worker_subscription_distinguishes_truncation_from_peer_errors() {
 }
 
 #[test]
-fn tls_negotiates_hybrid_and_classical_peers() {
+#[allow(
+    deprecated,
+    reason = "Use the same explicit provider as the production TLS configuration"
+)]
+fn tls_negotiates_with_classical_only_peers() {
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
     use rustls::{
         ClientConnection, NamedGroup, RootCertStore, ServerConfig, ServerConnection,
-        crypto::aws_lc_rs::{default_provider, kx_group::SECP256R1},
+        crypto::ring::{default_provider, kx_group::SECP256R1},
         pki_types::{PrivatePkcs8KeyDer, ServerName},
         version::{TLS12, TLS13},
     };
@@ -263,7 +267,6 @@ fn tls_negotiates_hybrid_and_classical_peers() {
     let classical = Arc::new(classical);
 
     for (version, legacy_client, legacy_server, group) in [
-        (&TLS13, false, false, NamedGroup::X25519MLKEM768),
         (&TLS13, false, true, NamedGroup::secp256r1),
         (&TLS13, true, false, NamedGroup::secp256r1),
         (&TLS12, false, true, NamedGroup::secp256r1),
@@ -320,6 +323,10 @@ fn tls_negotiates_hybrid_and_classical_peers() {
 }
 
 #[tokio::test]
+#[allow(
+    deprecated,
+    reason = "Use the same explicit provider as OriginTransport for the plaintext HTTP/2 fixture"
+)]
 async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
     use connectrpc::client::{ClientBody, ClientTransport};
     use hyper_rustls::HttpsConnectorBuilder;
@@ -359,7 +366,7 @@ async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
         hold_connection.await.unwrap();
     });
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
+        rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

@@ -32,11 +32,11 @@ Experiments for the shared client in `packages/client`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-27 | Latency | Compare the AWS-LC and ring TLS providers | On hold | The candidate selects AWS-LC explicitly for HTTPS and PostgreSQL. Runtime, build, and distribution measurements are pending the verification window. | [Record](../client/aws-lc-tls-provider.md) |
+| 2026-12-27 | Latency | Compare the AWS-LC and ring TLS providers | On hold | The first HTTPS connection rose from 3.6 to 51 ms and the first PostgreSQL 19 TLS connection from 17.6 to 41.8 ms in the macOS comparison. The release keeps ring. | [Record](../client/aws-lc-tls-provider.md) |
 | 2026-12-08 | Latency | Compare the shared Connect client with direct stubs | On hold | The paired median and p95 stayed within loopback A/A variation. | [Record](../client/connect-latency.md#trial-record) |
 
 ## Revisit conditions
 
-- **Compare the AWS-LC and ring TLS providers** — Resume once verification capacity is available. Compare matched release builds on the same machine and exercise both the standard and restricted trust paths before interpreting performance. ([Record](../client/aws-lc-tls-provider.md))
+- **Compare the AWS-LC and ring TLS providers** — Repeat the matched first-connection measurement after a candidate removes the startup regression. Check both HTTPS and PostgreSQL against the A/A variation before adopting it. ([Record](../client/aws-lc-tls-provider.md))
 - **Share type-independent Delivery RPC retry work** — Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria. ([Record](../client/delivery-reply-monomorphization.md))
 - **Compare the shared Connect client with direct stubs** — Repeat the fixed cold, warm, and recovery workloads under controlled load and compare paired median and p95 against the preregistered A/A p95. ([Record](../client/connect-latency.md#trial-record))

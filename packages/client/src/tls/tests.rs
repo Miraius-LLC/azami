@@ -28,12 +28,16 @@ fn january_first(year: i32) -> UnixTime {
 }
 
 #[test]
+#[allow(
+    deprecated,
+    reason = "Use the same explicit provider as the production TLS configuration"
+)]
 fn platform_verification_checks_trust_hostname_and_expiration() {
     let issuer = fixture_ca();
     let unrelated_issuer = fixture_ca();
     let verifier = Verifier::new_with_extra_roots(
         [issuer.der().clone()],
-        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        Arc::new(rustls::crypto::ring::default_provider()),
     )
     .unwrap();
 
@@ -109,7 +113,7 @@ pub(crate) async fn http2_unary_response_reset() -> connectrpc::ConnectError {
         }
     }
 
-    let (root, issuer) = fixture_ca();
+    let issuer = fixture_ca();
     let key = KeyPair::generate().unwrap();
     let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
     let certificate = params.signed_by(&key, &issuer).unwrap();
@@ -179,7 +183,7 @@ pub(crate) async fn http2_unary_response_reset() -> connectrpc::ConnectError {
     });
 
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(root.der().clone()).unwrap();
+    roots.add(issuer.der().clone()).unwrap();
     let transport = SignalHeaders(OriginTransport::new(Some(&roots)).unwrap(), received);
     let client = WorkerServiceClient::new(transport, ClientConfig::new(origin.parse().unwrap()));
     let result = tokio::time::timeout(

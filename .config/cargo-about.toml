@@ -4,10 +4,7 @@ ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
 
-[aws-lc-rs]
-accepted = ["ISC"]
-
-[aws-lc-sys]
+[ring]
 accepted = ["ISC"]
 
 [rustls-webpki]

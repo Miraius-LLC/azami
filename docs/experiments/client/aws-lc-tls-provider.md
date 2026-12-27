@@ -4,8 +4,8 @@ topic = "client"
 trial_kind = "latency"
 title = "Compare the AWS-LC and ring TLS providers"
 status = "On hold"
-reason = "The candidate selects AWS-LC explicitly for HTTPS and PostgreSQL. Runtime, build, and distribution measurements are pending the verification window."
-revisit_when = "Resume once verification capacity is available. Compare matched release builds on the same machine and exercise both the standard and restricted trust paths before interpreting performance."
+reason = "The first HTTPS connection rose from 3.6 to 51 ms and the first PostgreSQL 19 TLS connection from 17.6 to 41.8 ms in the macOS comparison. The release keeps ring."
+revisit_when = "Repeat the matched first-connection measurement after a candidate removes the startup regression. Check both HTTPS and PostgreSQL against the A/A variation before adopting it."
 +++
 
 # AWS-LC TLS provider
@@ -50,7 +50,7 @@ exact commands, fixture digests, binary hashes, and sample log checksums
 before interpreting results. Preserve failures and runs stopped before
 collection. Keep live configuration and ledgers outside the fixture.
 
-## Conditions and results
+## Candidate build conditions
 
 The candidate locks `aws-lc-rs 1.20.0` and `aws-lc-sys 0.48.0`.
 The resolved TLS graph selects only AWS-LC on all four targets below.
@@ -64,14 +64,24 @@ The workspace graph may also contain ring for rcgen certificate generation.
 | Container image | Tracked Dockerfile, including Linux cross-build routes | Not run |
 | Source install | `cargo install --locked` with the target's existing toolchain | Not run |
 
-All runtime, size, build-time, and RSS values are **Not measured**.
-Machine dependence is undetermined. There are no sample originals or
-sample digests yet. The earlier [native root startup experiment](macos-native-root-startup.md)
-measured how roots are loaded and provides a separate baseline for that cost.
+## First-connection results
+
+The macOS comparison reported these first-connection timings and A/A variation.
+The table covers the connection phase only.
+
+| Connection | ring (ms) | AWS-LC (ms) | A/A variation (ms) |
+| --- | ---: | ---: | ---: |
+| HTTPS | 3.6 | 51 | 0.4 |
+| PostgreSQL 19 TLS | 17.6 | 41.8 | 1.9 |
+
+The differences exceed the reported A/A variation for both paths. This
+record has no matched startup, RSS, or build-size data for the macOS comparison.
+The [native root startup experiment](macos-native-root-startup.md) measures
+root loading separately.
 
 ## Decision and revisit conditions
 
-On hold while the verification window is occupied. Resume with the matched
-fixtures and metrics above. If an existing supported build route requires
-an additional user tool, stop and record that target, exact failure, and
-required tool before continuing.
+Keep ring for HTTPS and PostgreSQL. Put AWS-LC on hold because the added
+first-connection time affects fresh CLI invocations. Revisit when a candidate
+can bring both connection times back within the A/A variation under matching
+conditions.

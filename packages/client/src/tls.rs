@@ -16,11 +16,15 @@ mod tests;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use tests::http2_unary_response_reset;
 
+#[allow(
+    deprecated,
+    reason = "Use the workspace's Rustls crypto provider explicitly"
+)]
 pub(crate) fn client_config(
     private_roots: Option<&RootCertStore>,
 ) -> Result<rustls::ClientConfig, ClientError> {
     let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
+        rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|_| ClientError::TlsFailed)?;
