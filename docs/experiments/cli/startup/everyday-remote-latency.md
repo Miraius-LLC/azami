@@ -77,14 +77,17 @@ Both attempts are retained separately from the successful samples.
 
 ## Decision
 
-Close the everyday-command TODO. The [63-leaf baseline mapping](../fixtures/everyday-release/evidence/baseline-map.tsv)
+The isolated benchmark passed its latency thresholds. The [63-leaf baseline mapping](../fixtures/everyday-release/evidence/baseline-map.tsv)
 ties the historical command inventory to the 35 measured forms and explains
 the exclusions. The 34 earlier successful SQLite forms, the local Node
 status cohort, and the ten remote PostgreSQL forms all had warm medians and
 p95 below 500 ms and p95 below 100 ms. The remote cohort covers representative
 Team, Member, pane, Task, and Message paths, including Task and Message
-writes and a Task list with seeded history. Deployed HTTPS and live
-delivery acknowledgement are separate measurements.
+writes and a Task list with seeded history. The everyday-command TODO
+remains open pending verification over normal deployed HTTPS. The
+December 28 deployed run was excluded from the decision because the
+host was under heavy load. Live delivery acknowledgement is a separate
+measurement.
 
 ## Evidence
 
