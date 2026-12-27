@@ -4919,6 +4919,71 @@ async fn node_picker_view_lists_only_its_node_and_keeps_occupied_panes_unselecta
 }
 
 #[tokio::test]
+async fn first_pane_list_distinguishes_pending_publication_from_a_different_session() {
+    Fixture::sqlite(async |fixture| {
+        let list = async |session: &str| {
+            fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(Intent::PaneList.route() as u8).into(),
+                        pane_id: "a".into(),
+                        session_id: session.into(),
+                        payload_digest: Intent::PaneList.payload_digest().to_vec(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        let assert_refusal = async |response: reqwest::Response, status, message| {
+            let actual = response.status();
+            let error: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(actual, status, "{error}");
+            assert_eq!(error["message"], message);
+        };
+
+        fixture
+            .transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::default())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_refusal(
+            list("caller").await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+        )
+        .await;
+        fixture.observe(2, "other-session").await;
+        assert_refusal(
+            list("caller").await,
+            StatusCode::FORBIDDEN,
+            "Member binding is no longer current",
+        )
+        .await;
+        assert_refusal(
+            list("other-session").await,
+            StatusCode::BAD_REQUEST,
+            "member_pane_unseated",
+        )
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn enrolled_pane_list_accepts_continuity_without_making_the_caller_selectable() {
     use azami_protocol::azami::v1::{
         ReadPickerViewRequest, ReadPickerViewResponse, WorkerCreateSource,

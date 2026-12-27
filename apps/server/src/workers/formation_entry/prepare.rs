@@ -4,6 +4,7 @@ impl WorkerTransport {
     fn with_formation_caller<T>(
         &self,
         binding: &SeatBinding,
+        pane_list: bool,
         project: impl FnOnce(&str, &crate::observations::ProjectedPane) -> T,
     ) -> Result<Option<T>, ConnectError> {
         use crate::observations::PaneView;
@@ -37,6 +38,9 @@ impl WorkerTransport {
                 {
                     Err(crate::workers::member_binding_rejected())
                 }
+                PaneView::Unavailable if projection.is_current() && pane_list => Err(
+                    ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE),
+                ),
                 PaneView::Unavailable if projection.is_current() => {
                     Err(crate::workers::member_binding_rejected())
                 }
@@ -56,7 +60,7 @@ impl WorkerTransport {
         &self,
         binding: &SeatBinding,
     ) -> Result<Option<(CallerObservation, String)>, ConnectError> {
-        self.with_formation_caller(binding, |generation, pane| {
+        self.with_formation_caller(binding, false, |generation, pane| {
             (
                 CallerObservation::new(generation, pane),
                 pane.revision.opaque_token(),
@@ -68,7 +72,7 @@ impl WorkerTransport {
         &self,
         binding: &SeatBinding,
     ) -> Result<Option<CallerObservation>, ConnectError> {
-        self.with_formation_caller(binding, CallerObservation::new)
+        self.with_formation_caller(binding, false, CallerObservation::new)
     }
 
     pub(super) fn entry_observation(
@@ -76,7 +80,8 @@ impl WorkerTransport {
         route: Route,
         binding: &SeatBinding,
     ) -> Result<Option<CallerObservation>, ConnectError> {
-        let observation = self.caller_observation(binding)?;
+        let observation =
+            self.with_formation_caller(binding, route == Route::PaneList, CallerObservation::new)?;
         if observation.is_none()
             && permits_observation_gap(route)
             && self.connections.last_observation_conflicts(binding)

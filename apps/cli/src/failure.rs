@@ -136,6 +136,7 @@ pub enum Failure {
         missing_pane: bool,
         window_read: WindowRead,
     },
+    PendingPaneList(Box<Failure>),
     SelectedMember {
         run: String,
         member: String,
@@ -632,6 +633,11 @@ impl Failure {
     #[must_use]
     pub fn for_window_read(self, window_read: WindowRead) -> Self {
         let missing_pane = match self {
+            Self::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::ObservationUnavailable(_),
+            )) if matches!(window_read, WindowRead::PaneList) => {
+                return Self::PendingPaneList(Box::new(self));
+            }
             Self::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::NoPaneContext,
             )) => true,

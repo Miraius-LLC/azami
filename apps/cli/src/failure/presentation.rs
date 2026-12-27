@@ -5,6 +5,11 @@ impl Failure {
         &self,
         language: Language,
     ) -> Option<FailureReport<'_>> {
+        if let Self::PendingPaneList(error) = self {
+            let mut report = error.terminal_report(language);
+            report.next_commands = vec!["azami pane list"];
+            return Some(report);
+        }
         if let Self::HookSettings {
             failure,
             provider,
