@@ -67,6 +67,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Diagnosis | Measure Formation write refusals during a caller observation gap | On hold | Persistent Prepare 503s reproduced 10-second refusals without Execute; restoring the same observation let both writes commit. The original incident lacks matching phase evidence. | [Record](../cli/formation-write-refusal-deadline.md) |
 | 2026-12-27 | Diagnosis | Attribute intermittent everyday read latency | On hold | A 250 ms writer lock reproduced the Task-list tail. Two CPU workers, verified loopback TLS, and a small-Ledger restart did not reproduce the joint operational tails. | [Record](../cli/read-tail-attribution.md#isolated-contrasts) |
 | 2026-12-27 | Diagnosis | Locate live everyday read delays by phase | On hold | Local caller verification dominated 54 of 80 live tails. Connection setup and post-connect response also dominated some calls, and client timing cannot identify a single cause. | [Record](../cli/read-tail-attribution.md#live-read-phase-timing) |
 | 2026-12-27 | Diagnosis | Separate Worker window lookup waits and CPU | On hold | Verified 72 local lookups with two fresh foreground reads apiece. Overlapping requests repeated host reads, but the longest lookup was 14.445 ms and lock waits did not explain the operational tail. | [Record](../cli/read-tail-attribution.md#isolated-worker-window-lookups) |
@@ -115,6 +116,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
 - **Attribute intermittent everyday read latency** — At 100 ms p95, capture matching per-request waits and replay rows, then require a 20 ms p95 shift beyond A/A. ([Record](../cli/read-tail-attribution.md#isolated-contrasts))
 - **Qualify the everyday read diagnosis fixture** — Use a fixed coordinator seat, authenticated disposable database readiness, and a verified TLS handshake, as in the completed run. ([Record](../cli/read-tail-attribution.md#earlier-fixture-attempts))
 - **Locate live everyday read delays by phase** — Repeat in the earlier load range and distinguish local Worker reply time from caller scheduling before changing verification. ([Record](../cli/read-tail-attribution.md#live-read-phase-timing))
