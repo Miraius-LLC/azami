@@ -381,8 +381,14 @@ async fn verify_window_rebinds(
 ) -> BTreeSet<String> {
     let mut continuity_only = claude.continuity_only();
     dedicated_codex.retain(|id, _| current.contains_key(id));
+    // Explicit selections are already fenced by a lifecycle subscription.
+    let single_selection = !read.recheck && current.len() == 1;
     for (id, pane) in current {
-        let limit = deadline.min(Instant::now() + Duration::from_millis(150));
+        let limit = if single_selection {
+            deadline
+        } else {
+            deadline.min(Instant::now() + Duration::from_millis(150))
+        };
         if !qualify_observed_dedicated_codex(
             read,
             pane,

@@ -328,6 +328,7 @@ struct KnownPaneStart {
 
 #[derive(Clone, Default)]
 struct ClaudeReconciliation {
+    selecting: bool,
     known_cursor: Option<KnownPaneStart>,
     discovery_cursor: Option<String>,
     evidence: BTreeMap<String, ClaudeEvidence>,
@@ -379,6 +380,7 @@ impl ClaudeReconciliation {
     ) {
         const DISCOVERY_BATCH: usize = 8;
         const PANE_BUDGET: Duration = Duration::from_millis(225);
+        let single_selection = self.selecting && panes.len() == 1;
         let provider_sessions: BTreeMap<_, _> = panes
             .iter()
             .filter(|(_, pane)| claude_candidate(pane))
@@ -449,7 +451,12 @@ impl ClaudeReconciliation {
             let prior = prior_pane
                 .and_then(|pane| pane.session.as_ref())
                 .map(|session| &session.id);
-            let pane_deadline = Instant::now() + PANE_BUDGET;
+            // A targeted lookup has no other pane to leave time for.
+            let pane_deadline = if single_selection {
+                deadline
+            } else {
+                Instant::now() + PANE_BUDGET
+            };
             let mut pending = PendingClaudeProbe {
                 recheck_deadline,
                 ..Default::default()
@@ -570,8 +577,11 @@ impl Qualification {
     ) -> Self {
         Self {
             terminal,
+            state: ClaudeReconciliation {
+                selecting: launches.is_none(),
+                ..Default::default()
+            },
             launches,
-            state: ClaudeReconciliation::default(),
         }
     }
 }
