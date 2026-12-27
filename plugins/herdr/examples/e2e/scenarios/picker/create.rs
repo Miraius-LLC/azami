@@ -145,7 +145,13 @@ async fn exercise(
     println!("CHECK picker_pending_origin BEGIN");
     let confirmed_at;
     if entry == Entry::CliAdd {
-        lead.member.await_target_labels(&[PEER, ORIGIN]).await?;
+        for (_, pane, _) in &members {
+            if let Err(error) = lead.member.await_seating_target(pane).await {
+                let panes = host.invoke(&["pane", "list"]).await;
+                eprintln!("Cold seat {pane} did not become ready: {error}; Herdr panes: {panes:?}");
+                return Err(error);
+            }
+        }
         let peer = format!("{PEER}@{}", members[0].1);
         let origin = format!("{ORIGIN}@{}", members[1].1);
         confirmed_at = tokio::time::Instant::now();

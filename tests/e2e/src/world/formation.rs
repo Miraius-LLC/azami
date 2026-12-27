@@ -57,7 +57,9 @@ impl SeatedTeam {
         reviewer: &str,
         verifier: &str,
     ) -> Result<Self> {
-        lead.await_target_labels(&[reviewer, verifier]).await?;
+        for selector in [reviewer, verifier] {
+            lead.await_seating_target(selector).await?;
+        }
         let id = starts_team(lead, name).await?;
         Self::add_members(lead, id, reviewer, verifier).await
     }

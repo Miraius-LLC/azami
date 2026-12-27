@@ -1679,7 +1679,7 @@ impl Member {
             targets
                 .iter()
                 .any(|target| {
-                    target["target_id"] == id
+                    (target["target_id"] == id || target["label"] == id)
                         && target["freshness"] == "current"
                         && target["eligible"] == true
                         && target["seating"]["status"] == "ready"
@@ -1712,6 +1712,7 @@ impl Member {
     ) -> Result<T> {
         let signal = Signal::begin("window publication");
         let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+        let mut last = Value::Null;
         let mut caller_verified = self
             .seat_history
             .has_current_window(&self.conversation_key(), self.pid);
@@ -1720,9 +1721,7 @@ impl Member {
                 .await
                 .map_err(|_| {
                     signal.missing();
-                    io::Error::other(
-                        "window inventory did not show the expected targets before the deadline",
-                    )
+                    io::Error::other(format!("window inventory deadline; last response: {last}"))
                 })??;
             let field = if output["status"] == 0 {
                 "stdout"
@@ -1772,6 +1771,7 @@ impl Member {
                 ))
                 .into());
             }
+            last = report;
         }
     }
 

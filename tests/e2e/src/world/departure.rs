@@ -211,7 +211,7 @@ pub(crate) async fn own_pane(member: &mut Member, team: &str, id: &str) -> Resul
 
 pub(crate) async fn ready_seating_target(world: &World, member: &mut Member) -> Result<String> {
     if let Some(label) = member.external_label().map(str::to_owned) {
-        member.await_target_labels(&[&label]).await?;
+        member.await_seating_target(&label).await?;
         return Ok(label);
     }
     ready_target(world, member).await
