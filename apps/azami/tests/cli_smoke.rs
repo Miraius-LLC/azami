@@ -5733,6 +5733,7 @@ mod worker_connection {
                 .save_enrollment(&target, Ok(enrollment.credential.clone()))
                 .unwrap();
         }
+        let node = enrollment.node_id.clone();
         let worker_client = Client::new(
             &fixture.origin,
             4_000,
@@ -5881,24 +5882,18 @@ mod worker_connection {
         let active = String::from_utf8(active.stdout).unwrap();
         assert!(active.contains(r#""ended":false"#), "{active}");
         assert!(active.contains(r#""seated_roles":2"#), "{active}");
-        assert!(active.contains(r#""ledger_sequence":7"#), "{active}");
+        assert!(active.contains(r#""ledger_sequence":5"#), "{active}");
         let storage = azami_storage::Storage::connect(&fixture.database_url)
             .await
             .unwrap();
-        let history = storage
-            .read_run_events(&azami_formation::RunId(run.into()))
-            .await
-            .unwrap();
+        let waiting = storage.waiting_direct_messages(&node, None).await.unwrap();
         assert_eq!(
-            history
+            waiting
                 .iter()
-                .filter(|row| matches!(
-                    row.entry.event.transition,
-                    azami_formation::RunTransition::RecordOperatorMessage { .. }
-                ))
-                .count(),
-            2,
-            "the same seating commits a Message for each verified seat"
+                .map(|message| message.pane_id.as_str())
+                .collect::<Vec<_>>(),
+            ["pane-0"],
+            "Team creation notifies only the coordinator window"
         );
 
         let enrollment = worker_client.inspect_worker_enrollment().await.unwrap();
