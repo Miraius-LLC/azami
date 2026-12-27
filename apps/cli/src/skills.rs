@@ -28,6 +28,15 @@ impl Agent {
             Self::Claude => ".claude",
         }
     }
+    /// Match a bundled runtime definition to its existing integration.
+    pub fn for_runtime(id: &str) -> Option<Self> {
+        match id {
+            "codex" => Some(Self::Codex),
+            "claude-code" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -360,6 +369,11 @@ pub fn probe_agent(agent: Agent) -> Result<bool, SkillsError> {
 /// Check the installed skill paths with the standalone status checks.
 pub fn inspect_agent_skills(agent: Agent) -> Result<(), SkillsError> {
     storage::Context::environment(Some(agent))?.inspect(agent)
+}
+
+/// Read the bundled skill entries through the standalone show operation.
+pub fn installed_skills() -> Result<Vec<Entry>, SkillsError> {
+    storage::Context::environment(None)?.run(SkillsCommand::Show, |_, _, _| {})
 }
 
 /// Execute without server, Worker, or provider configuration mutation.

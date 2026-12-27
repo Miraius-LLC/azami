@@ -867,7 +867,7 @@ async fn list_active_teams(
         .read_team_directory(principal, request.machine_id.as_deref())
         .await
         .map_err(|error| read_error(ReadRunError::Load(error)))?;
-    Response::ok(team_directory_response(directory, &request, limit)?)
+    Response::ok(team_directory_response(&lifecycle, directory, &request, limit).await?)
 }
 
 pub(crate) fn team_directory_limit(
@@ -888,18 +888,34 @@ pub(crate) fn team_directory_limit(
     Ok(limit)
 }
 
-pub(crate) fn team_directory_response(
+pub(crate) async fn team_directory_response(
+    lifecycle: &RunLifecycle,
     directory: azami_application::TeamDirectory,
     request: &azami_protocol::azami::v1::ListActiveTeamsRequest,
     limit: usize,
 ) -> Result<azami_protocol::azami::v1::ListActiveTeamsResponse, ConnectError> {
     use azami_protocol::azami::v1::{ActiveTeam, ListActiveTeamsResponse};
     let (entries, next_page_token) = directory_page(directory, request, limit)?;
+    let mut nodes: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry.coordinator_node_id.clone())
+        .collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let names = lifecycle
+        .worker_display_names(&nodes)
+        .await
+        .unwrap_or_default();
     Ok(ListActiveTeamsResponse {
         teams: entries
             .into_iter()
             .map(|entry| ActiveTeam {
                 team_id: entry.team_id,
+                coordinator_node_name: entry
+                    .coordinator_node_id
+                    .as_ref()
+                    .and_then(|node| names.get(node))
+                    .cloned(),
                 coordinator_node_id: entry.coordinator_node_id,
                 team_name: entry.team_name,
                 ..Default::default()

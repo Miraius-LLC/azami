@@ -68,7 +68,11 @@ struct Peer {
 #[cfg(feature = "bundled-herdr")]
 #[derive(Debug, PartialEq, Eq)]
 enum WorkerEvent {
-    Connected { generation: String, observes: bool },
+    Connected {
+        generation: String,
+        observes: bool,
+        display_name: Option<String>,
+    },
     Observation(String),
     Heartbeat(String),
 }
@@ -182,7 +186,7 @@ fn worker_rpc(
     match procedure {
         value if value == HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure => {
             let request = HandshakeRequest::decode_from_slice(body).unwrap();
-            request.worker.as_option()?;
+            let worker = request.worker.as_option()?;
             let observes = request
                 .peer
                 .capabilities
@@ -193,6 +197,7 @@ fn worker_rpc(
                 .send(WorkerEvent::Connected {
                     generation: generation.clone(),
                     observes,
+                    display_name: worker.display_name.clone(),
                 })
                 .unwrap();
             Some(protobuf(&HandshakeResponse {
@@ -509,6 +514,7 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
         WorkerEvent::Connected {
             generation: "with-host".into(),
             observes: true,
+            display_name: None,
         }
     );
     loop {
@@ -543,13 +549,24 @@ async fn removing_herdr_stops_observation_and_restarts_without_host_io() {
     while events.try_recv().is_ok() {}
     fixture.peer.calls.lock().unwrap().clear();
 
+    fs::write(
+        config.with_file_name("worker.toml"),
+        "[worker]\ndisplay_name = \"build-box\"\n",
+    )
+    .unwrap();
     let restart = async {
-        let mut worker = command().arg("worker-login").spawn().unwrap();
+        let mut worker = command()
+            .env_remove("HOME")
+            .env_remove("AZAMI_SERVER_URL")
+            .arg("worker-login")
+            .spawn()
+            .unwrap();
         assert_eq!(
             next(&mut events, deadline).await,
             WorkerEvent::Connected {
                 generation: "cli-only".into(),
                 observes: false,
+                display_name: Some("build-box".into()),
             }
         );
         assert_eq!(

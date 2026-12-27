@@ -32,11 +32,67 @@ pub struct Settings {
     pub endpoint: Option<String>,
     pub endpoint_source: Option<String>,
     pub language_source: Option<String>,
+    pub delivery_overrides: bool,
+}
+
+#[derive(Default)]
+pub struct SettingsDetails {
+    pub config: Option<Settings>,
+    pub registration: Option<Result<(), &'static str>>,
+    pub node: NodeName,
+    pub worker: Option<WorkerSettings>,
+    pub agents: Vec<AgentSettings>,
+}
+
+#[derive(Default)]
+pub enum NodeName {
+    Named(String),
+    Unset,
+    #[default]
+    Unavailable,
+}
+
+pub struct WorkerSettings {
+    pub state: WorkerState,
+    pub login_start: Option<bool>,
+    pub restart_after_failure: Option<bool>,
+    pub version: Option<String>,
+    pub selected_upgrade: Option<String>,
+}
+
+pub enum WorkerState {
+    Ready,
+    Preparing,
+    Stopped,
+}
+
+pub struct AgentSettings {
+    pub name: String,
+    pub hooks: IntegrationState,
+    pub skills: IntegrationState,
+    pub repair_hooks: Option<String>,
+    pub repair_skills: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub enum IntegrationState {
+    Current,
+    NeedsUpdate,
+    Missing,
+    Unavailable,
 }
 
 pub struct TeamRow {
     pub team_id: String,
     pub team_name: Option<String>,
+    pub coordinator_node_id: Option<String>,
+    pub coordinator_node_name: Option<String>,
+}
+
+impl TeamRow {
+    pub(super) fn name(&self) -> &str {
+        self.team_name.as_deref().unwrap_or(&self.team_id)
+    }
 }
 
 pub struct Seat {
@@ -219,7 +275,7 @@ pub trait Backend: Send + Sync + 'static {
     type Closure;
     type Lookup;
 
-    fn settings(&self) -> Option<Settings>;
+    fn settings_details(&self) -> impl Future<Output = SettingsDetails>;
     fn node_registered(&self) -> Result<(), &'static str>;
     fn parse(source: &str) -> io::Result<Formation>;
     fn standard_formation(name: &str) -> Option<String>;

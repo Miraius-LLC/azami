@@ -311,7 +311,8 @@ struct Popup<B: Backend> {
     review: Option<Intent>,
     panes: Vec<Pane>,
     teams: Teams,
-    settings: Option<Settings>,
+    settings: Option<SettingsDetails>,
+    settings_load: Option<Pending<SettingsDetails>>,
     message: Option<&'static str>,
     pane_message: Option<&'static str>,
     pane_load: Option<Updates<Update<B::Enrolled, B::Team>>>,
@@ -345,7 +346,6 @@ enum Closure<T> {
 
 impl<B: Backend> Popup<B> {
     fn start(backend: B, host: Option<HerdrWorkerHost>, member_label: fn(&str) -> String) -> Self {
-        let settings = backend.settings();
         Self {
             backend: Arc::new(backend),
             host: host.map(Arc::new),
@@ -358,7 +358,8 @@ impl<B: Backend> Popup<B> {
             review: None,
             panes: Vec::new(),
             teams: Teams::default(),
-            settings,
+            settings: None,
+            settings_load: None,
             message: None,
             pane_message: None,
             pane_load: None,
@@ -529,6 +530,9 @@ impl<B: Backend> Popup<B> {
                         .any(|window| window.repo_unverified)
                         .then_some("herdr-picker-repo-unverified-help")
                 });
+                if self.tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
+                    self.read_teams(false);
+                }
             }
         }
     }
@@ -783,6 +787,14 @@ impl<B: Backend> Popup<B> {
     }
 
     fn read_teams(&mut self, more: bool) {
+        if !self.teams.loaded {
+            if self.pane_refresh_interrupted {
+                self.read_panes(false);
+            }
+            if self.pane_load.is_some() {
+                return;
+            }
+        }
         let Some(source) = self.origin.pane.clone() else {
             self.message = Some("herdr-picker-source-observation");
             return;
@@ -803,6 +815,17 @@ impl<B: Backend> Popup<B> {
         let host = self.host.clone();
         let origin = self.origin.clone();
         let previous = self.source_window.clone();
+        let wanted = (!more).then(|| {
+            [
+                self.seats
+                    .get(self.team_index)
+                    .map(|seat| seat.run_id.clone()),
+                self.teams
+                    .rows
+                    .get(self.teams.focus)
+                    .map(|row| row.team_id.clone()),
+            ]
+        });
         self.team_load = Some(Box::pin(async move {
             let window = if let Some(window) = previous {
                 Ok(window)
@@ -823,7 +846,24 @@ impl<B: Backend> Popup<B> {
             };
             match window {
                 Ok(window) => {
-                    let page = backend.page(&source, &window, page).await;
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    let page = timeout_at(deadline, async {
+                        let (mut rows, mut next) = backend.page(&source, &window, page).await?;
+                        while !next.is_empty()
+                            && wanted
+                                .iter()
+                                .flatten()
+                                .flatten()
+                                .any(|id| !rows.iter().any(|row| row.team_id == *id))
+                        {
+                            let (more_rows, cursor) = backend.page(&source, &window, next).await?;
+                            rows.extend(more_rows);
+                            next = cursor;
+                        }
+                        Ok((rows, next))
+                    })
+                    .await
+                    .unwrap_or(Err(READ_TIMEOUT));
                     let verified = page.is_ok().then_some(window);
                     (more, verified, page)
                 }
@@ -838,7 +878,19 @@ impl<B: Backend> Popup<B> {
             self.source_window = window;
         }
         match result {
-            Ok((rows, next)) => self.teams.apply_page(more, rows, next, |row| &row.team_id),
+            Ok((rows, next)) => {
+                let own = self
+                    .seats
+                    .get(self.team_index)
+                    .map(|seat| seat.run_id.as_str());
+                self.teams.apply_page(
+                    more,
+                    rows,
+                    next,
+                    |row| &row.team_id,
+                    |rows| sort_teams(rows, own),
+                );
+            }
             Err(error) => {
                 self.teams = Teams::default();
                 if self.tab == Tab::Teams {
@@ -1044,7 +1096,7 @@ impl<B: Backend> Popup<B> {
             Action::Switch(tab) => {
                 self.button = None;
                 self.closure = None;
-                if self.pane_load.take().is_some() {
+                if tab != Tab::Teams && self.pane_load.take().is_some() {
                     self.pane_refresh_interrupted = self.background_updates.take().is_none();
                 }
                 self.tab = tab;
@@ -1053,6 +1105,11 @@ impl<B: Backend> Popup<B> {
                 }
                 if tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
                     self.read_teams(false);
+                }
+                if tab == Tab::Settings && self.settings.is_none() && self.settings_load.is_none() {
+                    let backend = Arc::clone(&self.backend);
+                    self.settings_load =
+                        Some(Box::pin(async move { backend.settings_details().await }));
                 }
             }
             Action::Apply(edit) => match edit.field {
@@ -1300,9 +1357,97 @@ pub async fn run<B: Backend>(
 mod screen;
 use screen::Session;
 
+fn sort_teams(rows: &mut [TeamRow], own: Option<&str>) {
+    let own_node = rows
+        .iter()
+        .find(|row| Some(row.team_id.as_str()) == own)
+        .and_then(|row| row.coordinator_node_id.clone());
+    let names: std::collections::HashMap<_, _> = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.coordinator_node_id.as_ref()?;
+            let name = row
+                .coordinator_node_name
+                .as_ref()
+                .filter(|name| !name.is_empty())?;
+            Some((id.clone(), name.clone()))
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        let group = |row: &TeamRow| {
+            let name = row
+                .coordinator_node_id
+                .as_ref()
+                .and_then(|id| names.get(id));
+            match &row.coordinator_node_id {
+                Some(id) if Some(id) == own_node.as_ref() => (0, name),
+                Some(_) if name.is_some() => (1, name),
+                Some(_) => (2, None),
+                None => (3, None),
+            }
+        };
+        group(left)
+            .cmp(&group(right))
+            .then_with(|| left.coordinator_node_id.cmp(&right.coordinator_node_id))
+            .then_with(|| {
+                (Some(right.team_id.as_str()) == own).cmp(&(Some(left.team_id.as_str()) == own))
+            })
+            .then_with(|| left.name().cmp(right.name()))
+            .then_with(|| left.team_id.cmp(&right.team_id))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_directory_sorts_groups_and_keeps_selection_by_id() {
+        let row = |id: &str, name: &str, node: Option<(&str, Option<&str>)>| TeamRow {
+            team_id: id.into(),
+            team_name: Some(name.into()),
+            coordinator_node_id: node.map(|(id, _)| id.into()),
+            coordinator_node_name: node.and_then(|(_, name)| name.map(str::to_owned)),
+        };
+        let load = |directory: &mut Teams, remote_name| {
+            let local = Some(("local", Some("Zulu")));
+            let remote = Some(("remote", Some("Alpha")));
+            directory.apply_page(
+                false,
+                vec![
+                    row("remote-z", remote_name, remote),
+                    row("vacant", "A vacant Team", None),
+                    row("other", "A local Team", local),
+                    row("unnamed", "A separate Team", Some(("id-only", None))),
+                    row("own", "Z current Team", local),
+                    row("remote-b", "B remote Team", remote),
+                ],
+                String::new(),
+                |row| &row.team_id,
+                |rows| sort_teams(rows, Some("own")),
+            );
+        };
+        let mut directory = Teams::default();
+        load(&mut directory, "Z remote Team");
+        assert_eq!(
+            directory
+                .rows
+                .iter()
+                .map(|row| row.team_id.as_str())
+                .collect::<Vec<_>>(),
+            ["own", "other", "remote-b", "remote-z", "unnamed", "vacant"]
+        );
+        assert_eq!(directory.rows[directory.focus].team_id, "own");
+        for expected in ["other", "remote-b", "remote-z"] {
+            directory.move_focus(true);
+            assert_eq!(directory.rows[directory.focus].team_id, expected);
+        }
+        load(&mut directory, "A renamed Team");
+        assert_eq!(directory.focus, 2);
+        assert_eq!(directory.rows[directory.focus].team_id, "remote-z");
+        directory.move_focus(false);
+        assert_eq!(directory.rows[directory.focus].team_id, "other");
+    }
 
     #[test]
     fn partial_window_evidence_does_not_erase_reviewed_marks() {

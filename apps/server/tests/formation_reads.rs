@@ -696,3 +696,116 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn team_directory_includes_coordinator_node_names() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    check_team_directory_node_names(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL server"]
+async fn postgres_team_directory_includes_coordinator_node_names() {
+    let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_team_directory_node_names(fixture.url()).await;
+}
+
+async fn check_team_directory_node_names(database_url: &str) {
+    use azami_protocol::azami::v1::{ListActiveTeamsRequest, ListActiveTeamsResponse};
+    let storage = Arc::new(Storage::connect(database_url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
+    let actors = [
+        ("first-team", "first-node", Some("First workstation")),
+        ("second-team", "second-node", Some("Second workstation")),
+        ("third-team", "unnamed-node", None),
+    ];
+    let origin = "https://server.example";
+    let actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    for ((team, node, label), digest) in actors.into_iter().zip([[91; 32], [92; 32], [93; 32]]) {
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &digest)
+            .await
+            .unwrap();
+        storage
+            .set_worker_display_name(node, origin, &digest, label)
+            .await
+            .unwrap();
+        lifecycle
+            .start_named_with_seating(
+                &SeatingCommand {
+                    run: &RunId(team.into()),
+                    command_id: team,
+                    occurred_at: 0,
+                    actor: &actor,
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture-digest".into(),
+                        azami_version: "0.0.2".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: RoleId("lead".into()),
+                        member: MemberId("lead".into()),
+                        binding: SeatBinding {
+                            node_id: node.into(),
+                            pane_id: "pane".into(),
+                            session_id: "session".into(),
+                            window_id: None,
+                        },
+                    }],
+                },
+                azami_formation::TeamName::parse(team).unwrap(),
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
+    }
+    let router =
+        formation_reads::router(lifecycle).layer(Extension(RunPrincipal::deployment_operator()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap()
+        .post(format!(
+            "{origin}/azami.v1.FormationService/ListActiveTeams"
+        ))
+        .header("Content-Type", ProtoCodec::content_type())
+        .header("Connect-Protocol-Version", "1")
+        .body(
+            ProtoCodec::encode(&ListActiveTeamsRequest::default())
+                .unwrap()
+                .to_vec(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let page: ListActiveTeamsResponse =
+        ProtoCodec::decode(&response.bytes().await.unwrap()).unwrap();
+    server.abort();
+    assert_eq!(page.teams.len(), actors.len());
+    for (team, node, name) in actors {
+        let row = page.teams.iter().find(|row| row.team_id == team).unwrap();
+        assert_eq!(row.coordinator_node_id.as_deref(), Some(node), "{team}");
+        assert_eq!(row.coordinator_node_name.as_deref(), name, "{team}");
+    }
+}

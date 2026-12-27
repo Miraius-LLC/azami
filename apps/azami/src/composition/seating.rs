@@ -2,6 +2,7 @@
 
 mod create;
 mod seats;
+mod settings;
 
 use std::{
     io::{self, IsTerminal as _},
@@ -15,7 +16,6 @@ use azami_client::{
     Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
     ReadRunStatusResponse, SeatingIssueReason,
 };
-use azami_config::PublicValue;
 use azami_formation::{FormationDefinition, TeamName};
 use azami_i18n::MessageValue;
 use azami_plugin_herdr::picker::{
@@ -88,7 +88,7 @@ impl PopupBackend {
                         settings.unary_deadline_ms.value.get(),
                     )
                 })()
-                .map_err(|error| node_setup_message(error, public_settings().is_ok()))
+                .map_err(|error| node_setup_message(error, settings::public_settings().is_ok()))
             })
             .as_ref()
             .map_err(|error| *error)
@@ -167,8 +167,8 @@ impl Backend for PopupBackend {
     type Closure = seats::ClosureReview;
     type Lookup = create::Unconfirmed;
 
-    fn settings(&self) -> Option<Settings> {
-        public_settings().ok()
+    async fn settings_details(&self) -> SettingsDetails {
+        settings::details(self.node_registered()).await
     }
     fn node_registered(&self) -> Result<(), &'static str> {
         self.client().map(|_| ())
@@ -259,6 +259,8 @@ impl Backend for PopupBackend {
                 .map(|row| TeamRow {
                     team_id: row.team_id,
                     team_name: row.team_name,
+                    coordinator_node_id: row.coordinator_node_id,
+                    coordinator_node_name: row.coordinator_node_name,
                 })
                 .collect(),
             response.next_page_token,
@@ -663,35 +665,6 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
             })
         })
         .collect()
-}
-
-fn public_settings() -> Result<Settings, Failure> {
-    let configuration = crate::LocalWorkerConfiguration::load()?;
-    let settings = configuration.resolve()?;
-    let public = settings.explain();
-    let source = |key| {
-        public.settings.get(key).map(|setting| {
-            let source = &setting.source;
-            source
-                .path
-                .as_deref()
-                .or(source.identifier.as_deref())
-                .unwrap_or(source.kind.as_str())
-                .to_owned()
-        })
-    };
-    let endpoint = public
-        .settings
-        .get("server_url")
-        .and_then(|setting| match &setting.value {
-            PublicValue::Text(value) => Some(value.to_string()),
-            _ => None,
-        });
-    Ok(Settings {
-        endpoint,
-        endpoint_source: source("server_url"),
-        language_source: source("lang"),
-    })
 }
 
 fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {

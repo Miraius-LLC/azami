@@ -25,13 +25,29 @@ impl<B: Backend> view::Session for Session<'_, B> {
     }
 
     fn loading(&self) -> bool {
-        self.popup.pane_load.is_some() || self.popup.team_load.is_some()
+        self.popup.pane_load.is_some()
+            || self.popup.team_load.is_some()
+            || self.popup.settings_load.is_some()
     }
 
     async fn apply_read(&mut self) {
-        match reads::next_ready(&mut self.popup.pane_load, &mut self.popup.team_load).await {
-            ReadUpdate::Pane(update) => self.popup.update_panes(update),
-            ReadUpdate::Page(page) => self.popup.finish_teams(page),
+        let settings = async {
+            match &mut self.popup.settings_load {
+                Some(read) => read.await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            update = reads::next_ready(&mut self.popup.pane_load, &mut self.popup.team_load) => {
+                match update {
+                    ReadUpdate::Pane(update) => self.popup.update_panes(update),
+                    ReadUpdate::Page(page) => self.popup.finish_teams(page),
+                }
+            }
+            details = settings => {
+                self.popup.settings = Some(details);
+                self.popup.settings_load = None;
+            }
         }
     }
 
@@ -87,25 +103,30 @@ pub(super) fn draw(
     let render_review = |height, width| review(popup, copy, height, width);
     let current = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
-    let node = (popup.tab == Tab::Settings).then(|| popup.backend.node_registered());
-    let settings = popup.settings.as_ref();
     let planned_role = |pane: &super::Pane| {
         if let Some(team) = current {
-            team.mark(pane).map(t)
+            team.mark(pane)
         } else if pane.source && pane.vacancy().is_some() {
-            Some(t("herdr-picker-mark-coordinator"))
+            Some("herdr-picker-mark-coordinator")
         } else {
-            let choice = popup.draft.choice(pane.vacancy()?)?;
-            if let Some(file) = &popup.draft.formation {
-                let role = file
-                    .roles
-                    .iter()
-                    .filter(|role| *role != &file.coordinator)
-                    .nth(choice)?;
-                Some(format!("→ {role}"))
-            } else {
-                Some(t("herdr-picker-mark-member"))
-            }
+            popup
+                .draft
+                .choice(pane.vacancy()?)
+                .map(|_| "herdr-picker-mark-member")
+        }
+    };
+    let planned_seat = |pane: &super::Pane| {
+        let file = popup.draft.formation.as_ref()?;
+        if current.is_some() {
+            None
+        } else if pane.source && pane.vacancy().is_some() {
+            Some(file.coordinator.as_str())
+        } else {
+            file.roles
+                .iter()
+                .filter(|role| **role != file.coordinator)
+                .nth(popup.draft.choice(pane.vacancy()?)?)
+                .map(String::as_str)
         }
     };
     let title = if matches!(popup.closure, Some(Closure::Review(_))) {
@@ -143,6 +164,7 @@ pub(super) fn draw(
                     .and_then(|team| team.member_at(pane))
                     .is_some_and(|member| !member.open_tasks.is_empty()),
                 planned_role: planned_role(pane),
+                planned_seat: planned_seat(pane),
             })
             .collect(),
         seats: popup
@@ -158,29 +180,27 @@ pub(super) fn draw(
         team_index: popup.team_index,
         team: current.map(|team| team_view(&team.status)),
         teams: view::Teams {
-            rows: popup
-                .teams
-                .rows
-                .iter()
-                .map(|team| view::ListedTeam {
-                    team_id: &team.team_id,
-                    team_name: team.team_name.as_deref(),
-                })
-                .collect(),
+            rows: &popup.teams.rows,
             focus: popup.teams.focus,
             has_more: !popup.teams.next.is_empty(),
             detail: popup.teams.detail.as_ref().map(team_view),
             loaded: popup.teams.loaded,
             loading: popup.team_load.is_some(),
         },
-        settings: view::Settings {
-            readable: settings.is_some(),
-            endpoint: settings.and_then(|settings| settings.endpoint.as_deref()),
-            endpoint_source: settings.and_then(|settings| settings.endpoint_source.as_deref()),
-            language_source: settings.and_then(|settings| settings.language_source.as_deref()),
-            node_registered: node.as_ref().is_some_and(Result::is_ok),
-            diagnostic: node.and_then(Result::err),
-        },
+        settings: popup.settings.as_ref(),
+        settings_node: (popup.tab == Tab::Settings)
+            .then(|| {
+                let source = popup.enrolled.as_ref()?;
+                current?
+                    .status
+                    .members
+                    .as_ref()?
+                    .iter()
+                    .filter_map(|member| member.seat.as_ref())
+                    .find(|seat| seat.node_id == source.node)
+                    .and_then(|seat| seat.node_display_name.as_deref())
+            })
+            .flatten(),
         draft: view::Draft {
             focus: popup.draft.focus,
             path: &popup.draft.path,
@@ -365,10 +385,11 @@ fn review(
             .iter()
             .map(|row| {
                 format!(
-                    "{}{} → {}",
+                    "{}{} ({}) → {}",
                     row_status(addition.additions_applied),
                     window_name(popup, &row.binding.node, &row.binding.pane),
-                    row.role
+                    row.role,
+                    label(view::role_key(false))
                 )
             })
             .collect::<Vec<_>>();
@@ -378,7 +399,7 @@ fn review(
                 .as_ref()
                 .is_some_and(|seats| seats.iter().all(|(member, _)| *member != row.member));
             format!(
-                "{}{}（{}）{}",
+                "{}{} ({}) {}",
                 row_status(absent),
                 window_name(popup, &row.node, &row.pane),
                 row.role,
@@ -386,17 +407,18 @@ fn review(
             )
         }));
         if let Some([old, new]) = &addition.changes.exchange {
-            for (from, to) in [(old, new), (new, old)] {
+            for (from, to, coordinator) in [(old, new, false), (new, old, true)] {
                 let observed = addition
                     .observed_roles
                     .iter()
                     .flatten()
                     .any(|(member, role)| *member == from.member && *role == to.role);
                 rows.push(format!(
-                    "{}{} → {}",
+                    "{}{} ({}) → {}",
                     row_status(observed),
                     window_name(popup, &from.node, &from.pane),
-                    to.role
+                    to.role,
+                    label(view::role_key(coordinator))
                 ));
             }
         }
@@ -445,9 +467,10 @@ fn review(
             .iter()
             .map(|seat| {
                 format!(
-                    "{} → {}",
+                    "{} ({}) → {}",
                     window_name(popup, &seat.binding.node, &seat.binding.pane),
-                    seat.role
+                    seat.role,
+                    (copy.label)(view::role_key(seat.role == intent.formation.coordinator))
                 )
             })
             .collect();
