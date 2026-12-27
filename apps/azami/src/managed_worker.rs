@@ -814,17 +814,14 @@ pub(crate) struct HostPlan {
 
 enum LocalReply {
     Reconnect(oneshot::Sender<ReconnectReply>),
-    Targets {
-        reply: oneshot::Sender<Option<Vec<target_resolution::Target>>>,
-        _slot: OwnedSemaphorePermit,
-    },
+    Targets(oneshot::Sender<Option<Vec<target_resolution::Target>>>),
 }
 
 impl LocalReply {
     fn pending(&self) -> bool {
         match self {
             Self::Reconnect(reply) => !reply.is_closed(),
-            Self::Targets { .. } => true,
+            Self::Targets(reply) => !reply.is_closed(),
         }
     }
 }
@@ -938,7 +935,7 @@ fn host_child_link(
             generation,
             targets,
         } => {
-            if let Some(LocalReply::Targets { reply, .. }) = incoming_reconnects
+            if let Some(LocalReply::Targets(reply)) = incoming_reconnects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&(generation, attempt))
@@ -1635,7 +1632,7 @@ struct TargetLookup {
     generation: String,
     request: target_resolution::Request,
     reply: oneshot::Sender<Option<Vec<target_resolution::Target>>>,
-    slot: OwnedSemaphorePermit,
+    queued_slot: Arc<OwnedSemaphorePermit>,
 }
 
 #[derive(Clone)]
@@ -1661,18 +1658,21 @@ impl TargetLookups {
         let Self { requests, slots } = self.clone();
         tokio::spawn(async move {
             let outcome = tokio::time::timeout_at(deadline, async move {
-                // The permit follows the request through the child reply.
-                let slot = slots.acquire_owned().await.ok()?;
+                // Keep queued requests bounded even if the host is busy. Once
+                // forwarded, the caller owns the slot until completion or expiry.
+                let slot = Arc::new(slots.acquire_owned().await.ok()?);
                 let (reply, result) = oneshot::channel();
                 requests
                     .send(TargetLookup {
                         generation,
                         request,
                         reply,
-                        slot,
+                        queued_slot: Arc::clone(&slot),
                     })
                     .ok()?;
-                result.await.ok().flatten()
+                let targets = result.await.ok().flatten();
+                drop(slot);
+                targets
             })
             .await;
             match outcome {
@@ -2080,19 +2080,23 @@ async fn serve_host(
                     current.disconnect(activation.receipts);
                 }
             }
-            Some(TargetLookup { generation, request, reply, slot }) = target_lookups.recv() => {
+            Some(TargetLookup { generation, request, reply, queued_slot }) = target_lookups.recv() => {
                 if !reply.is_closed()
                     && let Some(current) = child.as_mut().filter(|current| current.owns_generation(&generation))
                 {
                     reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
                     let attempt = reconnect_attempt;
                     let key = (generation.clone(), attempt);
-                    current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(key.clone(), LocalReply::Targets { reply, _slot: slot });
+                    {
+                        let mut replies = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        replies.retain(|_, waiting| waiting.pending());
+                        replies.insert(key.clone(), LocalReply::Targets(reply));
+                    }
                     if current.link.send(&ToChild::ResolveTargets { attempt, generation, request }).await.is_err() {
                         current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
                     }
                 }
+                drop(queued_slot);
             }
         }
     }

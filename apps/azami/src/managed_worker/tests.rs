@@ -249,7 +249,10 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
             send(&mut peer, response).await.unwrap();
         }
         for (result, _) in pending {
-            assert_eq!(result.await.unwrap().unwrap(), [target.clone()]);
+            assert_eq!(
+                result.await.unwrap().unwrap().as_slice(),
+                std::slice::from_ref(&target)
+            );
         }
         let overflow = tokio::select! {
             biased;
@@ -263,11 +266,16 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
         intake_events.recv().await.unwrap();
         let response = reply(recv(&mut peer).await.unwrap());
         send(&mut peer, &response).await.unwrap();
-        assert_eq!(control.await.unwrap().unwrap(), [target.clone()]);
+        assert_eq!(
+            control.await.unwrap().unwrap().as_slice(),
+            std::slice::from_ref(&target)
+        );
         fixture.stop.send_replace(true);
         assert_eq!(
-            overflow.expect("the ninth lookup must receive the child's reply"),
-            [target.clone()],
+            overflow
+                .expect("the ninth lookup must receive the child's reply")
+                .as_slice(),
+            std::slice::from_ref(&target),
         );
     };
     timeout(Duration::from_secs(4), async {
@@ -288,7 +296,7 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
 #[tokio::test(start_paused = true)]
 async fn target_lookup_reports_a_deadline_expiry_instead_of_an_empty_observation() {
     let (lookups, mut targets) = TargetLookups::new();
-    let _all_slots = lookups.slots.clone().try_acquire_many_owned(8).unwrap();
+    let all_slots = lookups.slots.clone().try_acquire_many_owned(8).unwrap();
     let (request, mut caller) = UnixStream::pair().unwrap();
     lookups.enqueue(
         "old-generation".into(),
@@ -303,6 +311,32 @@ async fn target_lookup_reports_a_deadline_expiry_instead_of_an_empty_observation
     assert!(
         targets.try_recv().is_err(),
         "expired lookup cannot reach the child"
+    );
+    drop(all_slots);
+
+    let (request, mut caller) = UnixStream::pair().unwrap();
+    lookups.enqueue(
+        "old-generation".into(),
+        target_resolution::Request {
+            sources: vec!["fixture-pane".into()],
+        },
+        request,
+    );
+    let TargetLookup {
+        reply, queued_slot, ..
+    } = targets.recv().await.unwrap();
+    drop(queued_slot);
+    result.clear();
+    caller.read_to_end(&mut result).await.unwrap();
+    assert_eq!(result, b"null");
+    assert!(
+        reply.is_closed(),
+        "the expired caller no longer accepts a child reply"
+    );
+    assert_eq!(
+        lookups.slots.available_permits(),
+        8,
+        "the next lookup can use the released slot"
     );
 }
 
