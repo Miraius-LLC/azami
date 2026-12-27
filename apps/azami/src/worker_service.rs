@@ -513,10 +513,7 @@ fn plist(paths: &Paths, plan: &Plan) -> Result<Vec<u8>, Error> {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex::encode(Sha256::digest(bytes))
 }
 
 fn validate_paths(paths: &Paths) -> Result<(), Error> {

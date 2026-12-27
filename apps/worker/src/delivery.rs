@@ -10776,13 +10776,7 @@ pub mod hook_receipts {
     }
 
     fn hashed_path(value: &str) -> String {
-        use std::fmt::Write as _;
-
-        let mut path = String::with_capacity(64);
-        for byte in Sha256::digest(value.as_bytes()) {
-            write!(path, "{byte:02x}").expect("writing to a String is infallible");
-        }
-        path
+        hex::encode(Sha256::digest(value.as_bytes()))
     }
 
     impl ReceiptStore {

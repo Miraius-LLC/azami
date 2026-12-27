@@ -47,10 +47,7 @@ impl Checkpoint {
         let scope =
             serde_json::to_vec(&(origin, &actor.run, &actor.as_member, placement, progress))
                 .expect("checkpoint scope serializes");
-        let key: String = Sha256::digest(scope)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let key = hex::encode(Sha256::digest(scope));
         Some(Self::open(&directory, key))
     }
 

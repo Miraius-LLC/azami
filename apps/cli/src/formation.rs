@@ -2566,13 +2566,7 @@ struct AddedMember {
 pub fn added_member_id(command: &str, index: usize, role: &str) -> String {
     use sha2::{Digest, Sha256};
     let input = serde_json::json!(["member-add-v2", command, index, role]).to_string();
-    format!(
-        "member-{}",
-        Sha256::digest(input.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    )
+    format!("member-{}", hex::encode(Sha256::digest(input.as_bytes())))
 }
 
 /// Encode an add-only intent for existing Roles.

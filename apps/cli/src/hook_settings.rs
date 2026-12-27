@@ -95,7 +95,7 @@ fn verify_release_contents(file: impl Read, release: &ReleaseExecutable<'_>) -> 
 }
 
 fn digest_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex::encode(bytes)
 }
 
 pub(super) fn receipt_hook_command(executable: &Path) -> Result<String, Failure> {
