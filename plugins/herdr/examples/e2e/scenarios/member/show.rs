@@ -279,6 +279,16 @@ async fn real_cross_window(
         let (message, task) =
             pending.ok_or_else(|| io::Error::other("no pending work for resume"))?;
         let task = task.as_str();
+        if let Err(error) = resumed.conversation_shows_once(message_body).await {
+            let roster = windows
+                .lead
+                .member
+                .invoke(&["team", "show", &team.id], None)
+                .await;
+            println!("Coordinator roster after resume without input: {roster:?}");
+            return Err(error);
+        }
+        println!("Original Message {message} reached the resumed Codex");
         let authority = resumed
             .invoke(&["member", "show", "--team", &team.id], None)
             .await?;
@@ -304,8 +314,6 @@ async fn real_cross_window(
             println!("Old window refused a Report for {task}: {refused}");
         }
 
-        resumed.conversation_shows_once(message_body).await?;
-        println!("Original Message {message} reached the resumed Codex");
         await_task_delivery(
             &mut windows.lead.member,
             &resumed,
