@@ -1645,6 +1645,19 @@ async fn run_command(
                 },
         } => {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if arguments
+                .iter()
+                .take_while(|argument| *argument != "--")
+                .any(|argument| {
+                    let argument = argument.to_string_lossy();
+                    argument == "--profile"
+                        || argument.starts_with("--profile=")
+                        || argument.starts_with("-p")
+                })
+            {
+                return Err(Failure::ManagedCodexProfile);
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if json {
                 if team.is_some() || !arguments.is_empty() {
                     return Err(Failure::InvalidArguments);

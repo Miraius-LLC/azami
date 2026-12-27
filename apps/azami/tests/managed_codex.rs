@@ -96,6 +96,55 @@ done
 }
 
 #[test]
+fn managed_codex_rejects_profiles_before_launch() {
+    let root = tempfile::tempdir().unwrap();
+    executable_fixture::write_executable(
+        root.path().join("codex"),
+        "#!/bin/sh\n: > launched\n",
+        0o700,
+    );
+    for (language, arguments, message) in [
+        (
+            "en",
+            &["--profile", "restricted"][..],
+            "Azami did not open Codex",
+        ),
+        (
+            "ja",
+            &["--profile=restricted"][..],
+            "Codex を開いていません",
+        ),
+        (
+            "en",
+            &[
+                "-p",
+                "restricted",
+                "resume",
+                "12345678-1234-4234-8234-123456789abc",
+            ][..],
+            "Azami did not open Codex",
+        ),
+        ("en", &["-prestricted"][..], "Azami did not open Codex"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .args(["--lang", language, "agent", "create", "codex", "--"])
+            .args(arguments)
+            .env_clear()
+            .env("HOME", root.path())
+            .env("PATH", root.path())
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        let report = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {report}");
+        assert!(report.contains("invalid_arguments"), "{report}");
+        assert!(report.contains(message), "{report}");
+        assert!(!report.contains("\nnext:"), "{report}");
+        assert!(!root.path().join("launched").exists());
+    }
+}
+
+#[test]
 fn terminal_finish_drains_output_larger_than_the_pty_buffer() {
     let mut terminal = pairing_terminal::Terminal::new();
     let child = Command::new("/bin/dd")

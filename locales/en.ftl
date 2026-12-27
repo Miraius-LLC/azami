@@ -234,6 +234,7 @@ picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc 
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
+cli-error-managed-codex-profile = Profile settings, including permissions, do not apply to this managed launch. Azami did not open Codex. Run codex with the same arguments. You can seat that window and receive Messages.
 cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
 cli-error-invalid-task-report-page-token = Cannot continue reading reports. The page token is invalid for this Task. Use the command below to read the first page.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.

@@ -194,6 +194,7 @@ impl Failure {
                 let (code, retry, exit) = error.classify();
                 (code, retry, next.as_str(), exit)
             }
+            Self::ManagedCodexProfile => ("invalid_arguments", false, "", 2),
             Self::InvalidArguments | Self::ParseArguments(_) => {
                 ("invalid_arguments", false, "azami --help", 2)
             }

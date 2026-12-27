@@ -206,6 +206,7 @@ pub enum Failure {
         next: String,
     },
     InvalidArguments,
+    ManagedCodexProfile,
     ParseArguments(Box<crate::ParseDiagnostic>),
     #[error("Could not save the Node credential.")]
     NodeCredentialSave {
@@ -819,6 +820,7 @@ impl Failure {
                     open: Some((_, list)),
                     ..
                 } => vec![next_command, list],
+                Self::ManagedCodexProfile => Vec::new(),
                 Self::Message(_) | Self::Skills(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerSavedCredentialRejected => {
                     vec![next_command, "azami node delete --help"]
@@ -991,6 +993,7 @@ impl Failure {
                 None => "cli-task-wait-timeout-unchecked",
             }
             .to_owned(),
+            Self::ManagedCodexProfile => "cli-error-managed-codex-profile".to_owned(),
             Self::OpenTaskWaitCoordinator => "cli-task-wait-coordinator".to_owned(),
             Self::OpenTaskWaitCursor => "cli-task-wait-invalid-cursor".to_owned(),
             Self::OpenTaskWaitUnsupported => "cli-task-wait-unsupported".to_owned(),

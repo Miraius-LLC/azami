@@ -364,6 +364,10 @@ foreground attachment before using a prompt.
 On macOS and Linux, `azami agent create codex` opens the standard Codex
 interface with a private App Server and closes the listener with the session.
 Codex handles input, paste, cancellation, and approvals in its own interface.
+To use a named profile with Codex 0.180, open it with plain `codex --profile NAME`.
+That window can still be seated and receive Messages. The managed launcher
+rejects the profile option before starting Codex because a remote TUI cannot
+apply all the profile's permissions to its App Server.
 From the seated conversation, use `azami task list` and
 `azami task write TASK_ID --kind result`.
 
