@@ -410,12 +410,22 @@ if [ -n "${FIXTURE_DEFAULT-}" ]; then
   [ -z "${AZAMI_OWNED_MCP_REFERENCE+x}${AZAMI_OWNED_MCP_ENDPOINT+x}" ] || exit 2
   case "$1" in
     app-server) [ "$#" -eq 3 ] && [ "$2" = --listen ] || exit 2 ;;
-    --remote) [ "$#" -eq 2 ] || exit 2 ;;
+    --remote)
+      [ "$#" -eq 4 ] && [ "$3" = -c ] &&
+        [ "$4" = notice.hide_rate_limit_model_nudge=true ] || exit 2 ;;
     *) exit 2 ;;
   esac
 fi
+if [ -n "${FIXTURE_SELECTED_RESUME-}" ] && [ "$1" = --remote ]; then
+  [ "$#" -eq 8 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&
+    [ "$5" = resume ] && [ "$7" = -c ] && [ "$8" = notice.hide_rate_limit_model_nudge=false ] || exit 2
+fi
 export FIXTURE_MODE="$1"
-export FIXTURE_ADDRESS="${3-${2-}}"
+if [ "$1" = --remote ]; then
+  export FIXTURE_ADDRESS="$2"
+else
+  export FIXTURE_ADDRESS="${3-${2-}}"
+fi
 exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
 "#,
         0o700,
@@ -456,7 +466,7 @@ async fn codex_fixture_supervisor() {
     let selected_resume = std::env::var_os("FIXTURE_SELECTED_RESUME").is_some();
     let invocation = match (same_launch.is_some(), default_launch, failure.as_deref()) {
         _ if selected_resume => {
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex --team run:fixture --member reviewer -- resume 12345678-1234-4234-8234-123456789abc"#
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex --team run:fixture --member reviewer -- resume 12345678-1234-4234-8234-123456789abc -c notice.hide_rate_limit_model_nudge=false"#
         }
         (true, _, _) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" "$FIXTURE_LANG" fixture"#

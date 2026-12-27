@@ -10,6 +10,9 @@ mod catalog;
 
 pub use catalog::{AgentCatalog, AgentCatalogError};
 
+/// Default TUI override for an Azami-managed Codex launch.
+pub const CODEX_TUI_CONFIG_OVERRIDE: &str = "notice.hide_rate_limit_model_nudge=true";
+
 const VERSION: i64 = 1;
 
 /// Stable identifier for a family of agent runtimes.

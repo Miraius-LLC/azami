@@ -383,6 +383,7 @@ async fn guard(
         let display = tui.insert(
             Command::new("codex")
                 .args(["--remote", &address])
+                .args(["-c", azami_agent_runtime::CODEX_TUI_CONFIG_OVERRIDE])
                 .args(arguments)
                 .stdin(tty)
                 .kill_on_drop(true)

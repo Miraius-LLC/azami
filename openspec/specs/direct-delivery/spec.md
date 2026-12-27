@@ -83,6 +83,12 @@ dedicated listener peer and the unique selectable conversation.
 - **AND** Azami SHALL leave interactive input and approval handling to Codex
 - **AND** Azami SHALL provide Task listing and Result submission through the seated CLI without injecting the `task_list` or `task_result` MCP tools
 
+#### Scenario: Keep the input field available in a managed Codex window
+
+- **WHEN** Azami opens or resumes a managed Codex TUI
+- **THEN** the TUI SHALL suppress the rate-limit model switch prompt by default
+- **AND** explicit Codex CLI overrides SHALL take precedence and Azami SHALL leave the user configuration file untouched
+
 #### Scenario: Open the dedicated Codex window before the Worker
 
 - **GIVEN** the terminal adapter is explicitly registered and enabled
