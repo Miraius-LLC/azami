@@ -76,7 +76,7 @@ human-initiated exit. Fresh restart launches a new UUID and transfers
 the seat through its existing checks. Remote exit would also need
 runtime-owned evidence that stopping is allowed and will not discard an
 unsent draft. A PID check, an observer's idle display, and an OS signal
-provide no such interlock. [Managed Claude sessions](../../openspec/changes/manage-claude-sessions/design.md).
+provide no such interlock. [Managed Claude sessions](../../openspec/changes/archive/2026-12-27-manage-claude-sessions/design.md).
 
 **Codex.** `thread/compact/start` is a native command on the App Server
 that owns the live thread. Its empty reply acknowledges submission.

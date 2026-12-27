@@ -52,7 +52,7 @@
   from the coordinator. Verify zero input permits and Receipts. Follow
   the [installed Windows walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker)
   and match the
-  [common acceptance checks](../own-member-sessions/tasks.md).
+  [common acceptance checks](../archive/2026-12-27-own-member-sessions/tasks.md).
   Starting from the empty Azami state in 1.3, the enrolled Windows Worker
   used Herdr 0.9.5 and a scripted Codex App Server with the real stdio tools.
   A separate Linux coordinator used the picker to seat the owned pane,

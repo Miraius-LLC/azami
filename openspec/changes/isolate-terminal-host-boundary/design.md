@@ -756,7 +756,7 @@ capabilities.
 
 Today `check_owned_coordinator` in
 `apps/server/src/run_commands.rs` rejects owned coordinator seating,
-and the [owned session design](../own-member-sessions/design.md#two-member-operations)
+and the [owned session design](../archive/2026-12-27-own-member-sessions/design.md#two-member-operations)
 keeps that role outside its two-tool MCP scope. Among owned targets,
 permit coordinator seating only through the verified CLI-owned path. The Worker can
 advertise an unseated target after the launch and foreground proof

@@ -114,7 +114,7 @@ even if A remains interactive.
   launch rather than a pane. The current Herdr adapter's foreground
   process lookup cannot discover that target by itself.
 - **Coordinator recovery.** Reuse its
-  [fenced notice handoff](../../openspec/changes/recover-coordinator-seat/design.md)
+  [fenced notice handoff](../../openspec/changes/archive/2026-12-27-recover-coordinator-seat/design.md)
   and the existing [input admission](../../packages/storage/src/ledger.rs#L1621)
   and [Receipt rules](../adr/0004-delivery-and-state.md#native-hook-receipts).
   Keep Operator authorization separate from any provider-driven

@@ -37,5 +37,5 @@ old seat. Strict runtime ordering of live session changes with enqueue
 or Execute is a separate capability and remains disabled on Claude Code
 2.1.348.
 
-See the [managed Claude Code proposal](../../openspec/changes/manage-claude-sessions/proposal.md)
+See the [managed Claude Code proposal](../../openspec/changes/archive/2026-12-27-manage-claude-sessions/proposal.md)
 for the first release and [ADR 0006](0006-plugins.md) for plugin boundaries.

@@ -12,7 +12,7 @@ entry point for the manual workflow. Automatic input is a separate follow-up.
 - Support approved-code enrollment, foreground Worker restart, and a manual
   Task-to-Result workflow on Windows 11 x64 under a standard user account,
   using a native Herdr pane and an
-  [Azami-owned Codex conversation](../own-member-sessions/proposal.md).
+  [Azami-owned Codex conversation](../archive/2026-12-27-own-member-sessions/proposal.md).
 - Use Windows Credential Manager and a protected LocalAppData directory.
   Verify the local logon, pane, processes, and owned conversation through the
   existing Member authorization flow.

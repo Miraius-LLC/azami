@@ -46,6 +46,6 @@ The foreground CLI, Worker provider boundary, picker, Member authorization
 and Delivery route selection change. Negotiate the positive ownership
 observation using the existing capability mechanism. Reuse the current
 Server operations, placement and Ledger records. Windows platform qualification and packaging
-remain in [the Windows change](../support-native-windows-worker/proposal.md).
+remain in [the Windows change](../../support-native-windows-worker/proposal.md).
 Antigravity-specific qualification remains in
-[the Antigravity change](../support-antigravity-manual-members/proposal.md).
+[the Antigravity change](../../support-antigravity-manual-members/proposal.md).

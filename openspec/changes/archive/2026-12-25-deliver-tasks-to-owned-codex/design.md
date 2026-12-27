@@ -16,7 +16,7 @@
 
 ## Existing boundaries
 
-[Owned Member sessions](../../own-member-sessions/design.md#release-choice-and-mixed-nodes)
+[Owned Member sessions](../2026-12-27-own-member-sessions/design.md#release-choice-and-mixed-nodes)
 defines the seat and the release choice. The
 [fresh-seat trial](../../../../docs/research/codex-fresh-seat.md) proved a
 different first-turn route through a private App Server queue and a
@@ -331,7 +331,7 @@ its own gate.
   the authorized Task view. Receiving a notice does not prove that work stopped. Keep
   interruption and approval under human control.
 - **Restart.** Routine Worker replacement keeps the live owner, provider
-  and thread through [verified reattachment](../../own-member-sessions/design.md#keep-a-live-codex-owner-through-worker-replacement).
+  and thread through [verified reattachment](../2026-12-27-own-member-sessions/design.md#keep-a-live-codex-owner-through-worker-replacement).
   A fresh Codex launch can use the existing verified same-window rebind.
   Other placements require existing authorized seating. Identify the
   original open Task and retained Messages on the same Ledger. Continue
@@ -343,7 +343,7 @@ its own gate.
   Ledger and explicitly hands over unfinished work. Resuming an old
   provider conversation is outside this version.
 - **Service replacement.** Reference the existing
-  [owned Member stage 3.2](../../own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
+  [owned Member stage 3.2](../2026-12-27-own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
   and [release replacement check](../../../../docs/roadmap/v0-0-3.md#completion-criteria)
   for verified Worker and Server continuity without intervention. Run
   that common acceptance once, with in-flight owned Delivery included.
