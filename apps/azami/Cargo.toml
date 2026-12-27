@@ -47,7 +47,7 @@ proc_pidinfo = "0.1.4"
 nix = { version = "0.32", features = ["event"] }
 rustix = { version = "1", features = ["pipe", "stdio"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-buffa = "0.9.2"
+buffa = "0.10.0"
 nix = { version = "0.32", features = ["signal", "user"] }
 uuid = { version = "1", features = ["v4"] }
 crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "use-dev-tty"] }
@@ -87,5 +87,5 @@ url = "2"
 workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
-buffa = "0.9.2"
+buffa = "0.10.0"
 winsafe = { version = "0.0.29", features = ["user"] }
