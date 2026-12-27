@@ -2059,15 +2059,19 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         outcome("codex-after-input", &expired, State::HeldBeforeInput, "").await;
         assert!(replacement.next().now_or_never().is_none());
         let storage = &fixture.transport.storage;
-        let body_time = |deadline: i64, as_of_ms: i64| {
-            Instant::now()
+        let sample_clock = async || {
+            let as_of_ms = storage
+                .waiting_direct_messages_for_window("node", None, None)
+                .await
+                .unwrap()
+                .as_of_ms;
+            (as_of_ms, Instant::now())
+        };
+        let body_time = |deadline: i64, (as_of_ms, sampled_at): (i64, Instant)| {
+            sampled_at
                 + Duration::from_millis(deadline.saturating_sub(as_of_ms).max(0).unsigned_abs())
         };
-        let as_of = storage
-            .waiting_direct_messages_for_window("node", None, None)
-            .await
-            .unwrap()
-            .as_of_ms;
+        let clock = sample_clock().await;
         let original_deadline = azami_storage::test_fixtures::expire_fixture_message(
             &fixture.transport.storage,
             &expired.delivery_id,
@@ -2084,7 +2088,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .maintain_direct_offers_at(
                 "node",
                 "codex-after-input",
-                body_time(original_deadline, as_of) + Duration::from_secs(2),
+                body_time(original_deadline, clock) + Duration::from_secs(2),
             )
             .await;
         assert_eq!(
@@ -2177,11 +2181,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let offer = next(&mut replacement).await;
         assert_eq!(offer.message.message_id, id);
         reconcile(&offer, true).await;
-        let as_of = storage
-            .waiting_direct_messages_for_window("node", None, None)
-            .await
-            .unwrap()
-            .as_of_ms;
+        let clock = sample_clock().await;
         let deadline =
             azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
                 .await
@@ -2223,7 +2223,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         }
         // The first heartbeat after expiry can arrive near the end of a lease.
         let lease = fixture.transport.connections.lease_timeout;
-        let first_heartbeat = body_time(deadline, as_of) + lease - Duration::from_secs(1);
+        let first_heartbeat = body_time(deadline, clock) + lease - Duration::from_secs(1);
         for tick in [first_heartbeat, first_heartbeat + Duration::from_secs(29)] {
             fixture
                 .transport
@@ -2404,16 +2404,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .contains("direct_delivery_offer_unavailable")
         );
-        let as_of = storage
-            .waiting_direct_messages_for_window("node", None, None)
-            .await
-            .unwrap()
-            .as_of_ms;
+        let clock = sample_clock().await;
         let deadline =
             azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
                 .await
                 .unwrap();
-        let elapsed_at_body_deadline = body_time(deadline, as_of);
+        let elapsed_at_body_deadline = body_time(deadline, clock);
         let lease = fixture.transport.connections.lease_timeout;
         let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
         let after_cutoff = elapsed_at_body_deadline + lease + budget + Duration::from_secs(1);
