@@ -323,9 +323,9 @@ cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませ
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
-cli-handshake-older = { $detail } の対応プロトコルが古いです。その実行ファイルで版を確認してください。手元の wire 範囲は { $local }、Server は { $peer } です。
-cli-handshake-missing = Server は { $detail } を公開していません。Server の実行ファイルで版を確認してください。手元の wire 範囲は { $local }、Server は { $peer } です。
-cli-handshake-unknown = どちらが古いか特定できません。両方の実行ファイルで版を確認してください。手元の wire 範囲は { $local }、Server は { $peer } です。
+cli-handshake-older = { $detail } を新しい版に入れ替えてください。更新前に版を確かめるには、その実行ファイルで下のコマンドを実行してください。対応できる通信の版は、こちらが { $local }、Server が { $peer } です。
+cli-handshake-missing = この Server は、この機能に対応していないか、設定で止めています（{ $detail }）。Server の実行ファイルで下のコマンドを実行してください。対応できる通信の版は、こちらが { $local }、Server が { $peer } です。
+cli-handshake-unknown = どちらが古いか特定できません。両方の実行ファイルで下のコマンドを実行してください。こちらが対応できる通信の版は { $local }、Server が返した版は { $peer } です。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
 cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member show で再確認してください。
 

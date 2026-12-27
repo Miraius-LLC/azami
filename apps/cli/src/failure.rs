@@ -947,13 +947,20 @@ impl Failure {
             (Some((min, max)), None) if min <= max && min > high => ("cli-handshake-older", caller),
             _ => ("cli-handshake-unknown", ""),
         };
-        let peer = peer.map(|(min, max)| format!("{min}..={max}"));
+        let versions = |(min, max): (u32, u32)| {
+            if min == max {
+                min.to_string()
+            } else {
+                format!("{min}–{max}")
+            }
+        };
+        let peer = peer.map(versions);
         Some(crate::diagnostics::render(
             language,
             key,
             &[
                 ("detail", MessageValue::Text(detail)),
-                ("local", MessageValue::Text(&format!("{low}..={high}"))),
+                ("local", MessageValue::Text(&versions((low, high)))),
                 ("peer", MessageValue::Text(peer.as_deref().unwrap_or("—"))),
             ],
         ))

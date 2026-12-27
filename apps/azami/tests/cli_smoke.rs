@@ -3088,14 +3088,21 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
     };
 
     for (case, worker, range, accepted, en, ja) in [
-        ("cli", false, (2, 2), false, "CLI is older", "CLI の"),
+        (
+            "cli",
+            false,
+            (2, 2),
+            false,
+            "Replace it with a newer version",
+            "CLI を新しい版に入れ替えてください",
+        ),
         (
             "worker",
             true,
             (2, 2),
             false,
             "Worker is older",
-            "Worker の",
+            "Worker を新しい版に入れ替えてください",
         ),
         (
             "missing",

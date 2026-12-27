@@ -58,8 +58,12 @@ fn missing_role_addition_names_the_capability_without_dating_the_server() {
         inspect_command: None,
     };
     for (language, action, older) in [
-        (Language::English, "does not advertise", "older"),
-        (Language::Japanese, "公開していません", "古い"),
+        (
+            Language::English,
+            "or has disabled it in its settings",
+            "older",
+        ),
+        (Language::Japanese, "設定で止めています", "古い"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "client_protocol_incompatible");
@@ -68,7 +72,7 @@ fn missing_role_addition_names_the_capability_without_dating_the_server() {
         assert_eq!(report.next_commands, ["azami --version"]);
         assert!(report.message.contains("formation.role-addition"));
         assert!(report.message.contains(action));
-        assert!(report.message.contains("1..=1"));
+        assert!(!report.message.contains("1–1"));
         assert!(!report.message.contains(older));
     }
 }
@@ -79,7 +83,7 @@ fn handshake_version_guidance_requires_valid_disjoint_ranges() {
         (
             Some((1, 1)),
             "Server is older",
-            "Server の対応プロトコルが古い",
+            "Server を新しい版に入れ替えてください",
         ),
         (Some((1, 2)), "Cannot tell", "特定できません"),
         (Some((4, 3)), "Cannot tell", "特定できません"),
@@ -97,7 +101,10 @@ fn handshake_version_guidance_requires_valid_disjoint_ranges() {
             assert!(!report.retry_safe);
             assert_eq!(report.next_commands, ["azami --version"]);
             assert!(report.message.contains(expected), "{}", report.message);
-            assert!(report.message.contains("2..=2"));
+            assert!(!report.message.contains("2–2"));
+            if let Some((1, 2)) = peer {
+                assert!(report.message.contains("1–2"));
+            }
         }
     }
 }
