@@ -3863,6 +3863,11 @@ mod tests {
             }
         }
 
+        let selected = json!({
+            "pane_id": "picked",
+            "terminal_id": "selected-terminal",
+            "label": "selected",
+        });
         for (event, expected) in [
             (
                 Some(json!({"event":"pane_updated","data":{"pane":{"pane_id":"other"}}})),
@@ -3906,6 +3911,10 @@ mod tests {
                 Some(json!({"event":"pane_moved","data":{"pane":{"pane_id":"other"}}})),
                 None,
             ),
+            (
+                Some(json!({"event": "pane_updated", "data": {"pane": selected.clone()}})),
+                Some(1),
+            ),
             (None, None),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -3924,7 +3933,7 @@ mod tests {
                     &mut snapshot,
                     &request,
                     vec![
-                        json!({"pane_id":"picked","terminal_id":"selected-terminal"}),
+                        selected.clone(),
                         json!({"pane_id":"other","terminal_id":"unselected-terminal"}),
                     ],
                 )
