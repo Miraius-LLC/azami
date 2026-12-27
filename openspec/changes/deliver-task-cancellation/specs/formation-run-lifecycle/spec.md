@@ -1,8 +1,8 @@
-## MODIFIED Requirements
+## ADDED Requirements
 
 ### Requirement: Cancel an open Assignment
 
-The server SHALL allow the authenticated Run Operator or its current coordinator
+The server SHALL allow the authenticated current coordinator
 to cancel an open Assignment with an optional reason. It SHALL record a versioned
 cancellation Event with the actor, Assignment, any supplied reason, and command identity. A
 canceled Assignment SHALL count as terminal for Run end. Prior Reports and
@@ -11,7 +11,7 @@ Delivery evidence SHALL remain readable. The same transaction SHALL register one
 #### Scenario: Cancel work without a Result Report
 
 - **GIVEN** an open Assignment with no Result Report and no unresolved Delivery input
-- **WHEN** the Run Operator or current coordinator cancels it with or without a reason
+- **WHEN** the current coordinator cancels it with or without a reason
 - **THEN** the server records one cancellation Event
 - **AND** later Reports and new work Delivery admissions for the Assignment are rejected; only the causally linked cancellation notice is eligible for new input
 - **AND** the Run can end when all other end conditions are met
@@ -21,7 +21,7 @@ Delivery evidence SHALL remain readable. The same transaction SHALL register one
 - **GIVEN** the Assignment has an unresolved Delivery input admission
 - **WHEN** an authorized actor attempts cancellation
 - **THEN** the server rejects the command and identifies the unresolved Delivery
-- **AND** the Operator can use the existing abandonment operation after the lease and grace period expire
+- **AND** the coordinator can use the existing abandonment operation after the lease and grace period expire
 - **AND** successful cancellation preserves the recorded Delivery evidence
 
 #### Scenario: Reject unauthorized cancellation
@@ -37,7 +37,7 @@ Delivery evidence SHALL remain readable. The same transaction SHALL register one
 
 #### Scenario: Expose cancellation only to its authorized readers
 
-- **WHEN** the Operator or current coordinator reads Run status
+- **WHEN** the current coordinator reads Run status
 - **THEN** the latest cancellation and any supplied reason are available regardless of the Assignment recipient
 - **WHEN** another Member reads Run status or their inbox
 - **THEN** cancellation details are available only for Assignments they own
@@ -66,8 +66,6 @@ Delivery evidence SHALL remain readable. The same transaction SHALL register one
 - **THEN** no new notice input is admitted after Run end and existing reads retain the reason it was not sent
 - **AND** an unresolved notice admission blocks Run end under the existing input lease and abandonment rules
 - **AND** late matching Receipts for an already admitted notice remain recordable with their original provenance
-
-## ADDED Requirements
 
 ### Requirement: Fence seating against unresolved cancellation notice input
 

@@ -10,5 +10,5 @@ once it can verify the intended conversation through the final submit action.
 
 Select guarded Herdr text only for agents without a direct route and
 only when the host can enforce the conversation check. Select before
-admission and preserve the [Delivery evidence and no-repeat rules](../../specs/message-delivery/spec.md).
+admission and preserve the [Delivery evidence and no-repeat rules](../../../specs/message-delivery/spec.md).
 Defer when a supported direct route is temporarily unavailable.

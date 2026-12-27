@@ -242,7 +242,7 @@ These December 6–7 development entries describe the
   control characters, such as a line break, before saving the Assignment.
   If such an ID was stored earlier, the Worker defers that Delivery with
   a reason and continues with later Deliveries. See
-  [undeliverable command IDs](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-reject-an-assignment-command-id-that-cannot-be-delivered).
+  [undeliverable command IDs](openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-reject-an-assignment-command-id-that-cannot-be-delivered).
 - Status and inbox show recorded Receipts within the caller's access.
   Receipt JSON includes the ledger Event ID, stage and source codes, and
   the observation and recording times when available. Receipts recorded
@@ -270,7 +270,7 @@ These December 6–7 development entries describe the
   was never admitted. The Operator can leave the original Assignment in
   place. An open subscription rescans for late commits and changed
   reservations. An uncertain input attempt still requires reconciliation.
-  See [Delivery recovery](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server).
+  See [Delivery recovery](openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server).
 - The Worker durably saves validated hook Receipts before acknowledging them.
   After a Worker or server restart, it resends a saved Receipt with the
   original Delivery ID and Receipt command ID. The replay leaves the agent's
@@ -294,7 +294,7 @@ These December 6–7 development entries describe the
   exceed 128 KiB before admitting input, instead of reporting a route
   failure. Status and inbox suggest a shorter body or reading the
   original Assignment with `azami inbox`. Claude Code session sockets are
-  not affected. See [oversized Codex queue payloads](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-defer-an-oversized-codex-queue-payload-before-input-admission).
+  not affected. See [oversized Codex queue payloads](openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-defer-an-oversized-codex-queue-payload-before-input-admission).
 - On macOS, the Worker can deliver to a verified Claude Code session
   when its foreground also includes an Apple-signed `caffeinate` child.
   See [macOS process verification](docs/experiments/decisions/macos-claude-process-identity.md#executable-path).
@@ -304,11 +304,11 @@ These December 6–7 development entries describe the
   confirmed, the Worker defers the Delivery with a reason instead of
   sending input that Claude Code would drop. Registrations written with a
   group-writable mode are accepted inside a private sessions directory.
-  See [reused panes](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-check-the-live-claude-code-identity-in-a-reused-pane).
+  See [reused panes](openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-check-the-live-claude-code-identity-in-a-reused-pane).
 - When the Worker cannot observe the destination before input admission,
   Delivery notices report `observation_unavailable` and direct you to
   check the Worker and target pane. See
-  [unavailable observation](openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-report-unavailable-observation-before-input-admission).
+  [unavailable observation](openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-report-unavailable-observation-before-input-admission).
 - Inspect the Worker's structured `native_delivery_deferred` log for the
   stage and reason when a native Delivery route is deferred. See
   [Delivery failure codes and recovery](docs/conventions/cli.md#failure-codes-and-recovery).

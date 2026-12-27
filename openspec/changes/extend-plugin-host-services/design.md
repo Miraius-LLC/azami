@@ -55,7 +55,7 @@ distinguishes confirmed handoff, definitive non-submission, and uncertainty
 after possible submission.
 
 The Worker follows the
-[Message Delivery route conditions](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+[Message Delivery route conditions](../archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
 for native route order and Herdr text eligibility. The host service
 supplies the guarded submission operation and its evidence. When no
 eligible route can hand off, the Worker reports a deferral through

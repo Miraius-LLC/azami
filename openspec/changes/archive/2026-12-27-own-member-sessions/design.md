@@ -144,7 +144,7 @@ without ending the surviving foreground client. Reestablishing the same
 attachment identity requires live continuity evidence. A fresh launch has a
 fresh launch ID. It can acquire the previous Member placement only through
 existing authorized seating or the verified same-window observation rebind
-defined by [direct delivery](../../deliver-directly/design.md). An identical
+defined by [direct delivery](../2026-12-27-deliver-directly/design.md). An identical
 provider ID or a late notification cannot restore an expired launch.
 No Ledger schema or Server RPC changes are planned.
 

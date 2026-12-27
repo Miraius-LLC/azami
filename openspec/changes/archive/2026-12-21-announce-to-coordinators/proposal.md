@@ -1,6 +1,6 @@
 # Announce to coordinators
 
-See the [direct Message delivery design](../../deliver-directly/proposal.md) and the [retirement requirements](../../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md#requirement-retire-cross-team-announcements).
+See the [direct Message delivery design](../2026-12-27-deliver-directly/proposal.md) and the [retirement requirements](../../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md#requirement-retire-cross-team-announcements).
 
 ## Why
 
@@ -41,4 +41,4 @@ CLI parsing and diagnostics, Formation entry authority, Message storage
 and receipts, and notice text. Reuse the existing ledger actor fields,
 mailbox, and Delivery for this path.
 
-Depends on [Add Team Messages](../../add-team-messages/proposal.md).
+Depends on [Add Team Messages](../2026-12-27-add-team-messages/proposal.md).

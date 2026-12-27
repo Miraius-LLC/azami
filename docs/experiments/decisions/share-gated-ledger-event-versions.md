@@ -27,5 +27,5 @@ That coverage applies to recording the deferral and retrying its
 command ID. A still-pending Delivery whose write was rejected can wait
 for Worker reconnection before it is offered again. Treat any earlier
 reoffer on reader retirement as a separate behavior to test. See
-[Delivery deferral](../../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md)
+[Delivery deferral](../../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md)
 and the [event registry](../../../packages/storage/src/ledger/event_registry.rs).

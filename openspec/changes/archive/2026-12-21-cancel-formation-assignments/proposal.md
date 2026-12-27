@@ -1,4 +1,4 @@
-Superseded by [Task cancellation and its notice contract](../../deliver-task-cancellation/proposal.md) and the [current cancellation handler](../../../../apps/server/src/run_commands.rs).
+Superseded by [Task cancellation and its notice contract](../2026-12-27-deliver-task-cancellation/proposal.md) and the [current cancellation handler](../../../../apps/server/src/run_commands.rs).
 
 ## Why
 

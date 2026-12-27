@@ -121,7 +121,7 @@ keyed by runtime ID. Introduce a minimum version into
 
 At handoff, the Worker resolves each typed route through its adapter
 registry and probes availability for the live session. The
-[Message Delivery route conditions](../../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+[Message Delivery route conditions](../../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
 govern route selection, including fallback and deferral.
 Keep endpoint discovery, invocation, receipts, and fallback policy in the
 adapters and Worker. Add hook and Monitor capabilities when a released

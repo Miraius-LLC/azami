@@ -363,7 +363,7 @@ Formation sends through MCP follow after v0.0.2 and use the same intent.
 The Message delivery path SHALL preserve the text submitted by agents.
 Both `[language].communication` and `[language].artifact` SHALL be
 language tags in the
-[repository policy](../../../../../docs/configuration.md#repository-policy).
+[repository policy](../../../../../../docs/configuration.md#repository-policy).
 Presentation language SHALL resolve independently through personal settings.
 
 #### Scenario: Preserve the submitted body when a reader changes language

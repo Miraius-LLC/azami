@@ -72,7 +72,7 @@ uncertainty. Expiry before input SHALL produce definitive non-submission.
 ### Requirement: Worker delivery route eligibility
 
 The Worker SHALL follow the
-[Message Delivery route conditions](../../../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+[Message Delivery route conditions](../../../archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
 for ordered native routes and Herdr text eligibility. A host that supports
 guarded submission provides a capability. Message Delivery decides when
 that capability is eligible. When no eligible route can hand off, the

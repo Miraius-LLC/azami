@@ -1,33 +1,21 @@
-# Tasks
+## Direct delivery
 
-## 1. Messages
-
-- [x] 1.1 Deliver the whole Message body to Claude Code and Codex
-- [x] 1.2 Add the delivery row and write it with the Message
-- [x] 1.3 Push committed Messages to the Worker and record the observed outcome
-- [x] 1.4 Submit from the Worker without bind and admission writes
-- [x] 1.5 Use the terminal host for agents that only support terminal input
-- [x] 1.6 Tell the sender about non-delivery
-- [x] 1.17 Reconcile uncertain Codex input by client ID or delivery reference without submitting it again
-- [x] 1.18 Show waiting, handed off, started, and unknown in Message receipts,
-  command lookup, and the sent list.
-- [x] 1.19 Add a Message to a running Codex turn, and queue it when Codex refuses
-- [x] 1.20 Check returned Claude Code Message offers against peer input and queue records for the original delivery reference. Preserve an unknown outcome when evidence is missing and avoid resubmission.
-- [x] 1.21 Keep a Bind or Begin refusal scoped to its delivery. Record the delivery ID, kind, and reason, and verify that a later delivery can use the same Worker connection.
-- [x] 1.22 Settle unoffered Messages as not delivered when their seat is removed. Settle an offered Message after definitive non-input evidence for the original offer. Verify temporary absence, preservation of closure notices, and refusal to send the original Message to a replacement conversation.
-
-## 2. Tasks and Reports
-
-- [ ] 2.1 Deliver Tasks and cancellations through the same path
-- [x] 2.2 Deliver Reports to the coordinator's conversation
-- [x] 2.3 Guide coordinators to end their turn when Reports arrive directly
-
-- [x] 2.4 Keep native Claude offers, Reports, and delivery notices on the
-  conversation recorded by the placement. Verify that stale TTY and Herdr
-  offers cannot write input and that explicit reseating restores delivery.
-
-## 3. Removal
-
-- [ ] 3.1 Remove the rate limit, notice caps, notice expiry, and Delivery scans
-- [ ] 3.2 Remove the earlier path after every Worker has been replaced
-- [ ] 3.3 Remove read-command and polling instructions from the Agent skills
+- [ ] 1. Route Tasks, Reports, Messages, and cancellation or closure notices through the same committed input permission and original-attempt reconciliation, while preserving purpose-specific eligibility. Test the cancellation route for reconnect and replacement, changed session, missing destination, Team end before admission, late Receipt, and no resend after uncertain input.
+- [ ] 2. Remove obsolete delivery caps, scans, and duplicate scheduling writes only where the current Ledger, claim, and retention rules cover the same work. Register Message delivery purpose or its skip reason with the write; verify bounded work under quota and capacity races, expiry, preservation of the Task queue, and the applicable storage and protocol checks.
+- [ ] 3. Retire the replaced delivery route after the matching CLI, Server, and Workers are installed; preserve the current Ledger commitments and Receipts across replacement.
+- [ ] 4. Remove polling or manual resend from normal agent guidance. Keep authorized inbox reading for deferred or unavailable native delivery and exact read or lookup when appropriate.
+- [ ] 5. Verify read-only native readiness and reconciliation: missing executable or socket, stale or busy session, invalid frames, oversized text, stale or unknown results, pre-input refusal, and ambiguous timeout. In fixtures and installed-provider checks, exercise visible deferral and replay after a crash with no proof of non-submission; require no new binding, permission, input, or fabricated Receipt.
+- [ ] 6. Verify durable admission before real input, Receipt correlation with the original attempt, and recovery after restart or disconnect with no second input. Cover cancellation, repeated or mismatched token/session evidence, token-like body text, permission expiry, explicit abandonment, reseating, and closure with unresolved input. Preserve earlier work Receipts and never infer acceptance from a transport write.
+- [ ] 7. Record available dispatch, handoff, and Receipt timestamps and submission counts on both installed native routes. Keep deterministic behavior and submission-count tests in CI.
+- [ ] 8. Verify that the intended local Codex endpoint and Claude socket use the pinned recipient, with session and generation fences. Exercise a moved recipient, stale coordinator, and lost acknowledgement. Keep body and token out of process arguments and diagnostics, do not affect read or Task state, and correlate only one possible submission.
+- [ ] 9. Use typed recovery reasons and persist definitive non-submission proof against the exact permission, Delivery, Node, attempt, and generation. Test each recoverable or blocked reason, unknown reasons, mismatches and lost responses; missing Receipt, timeout, disconnect, expiry, or abandonment alone must not prove non-submission.
+- [ ] 10. Retain durable attempt lineage on the original Delivery, including one successor per predecessor, stable retry identity, and head-aware admission. Verify replay on SQLite and PostgreSQL, duplicate and conflicting registrations, stale admission, unrelated intents, and races with Reports, cancellation, placement change, and closure.
+- [ ] 11. Recover committed but not yet dispatched items, including ordinary Messages and cancellations, through one conditional initial reservation or fenced reoffer. Stop before first reservation and after it but before dispatch; reopen and reconnect against the same Ledger. Race scans with normal dispatch, cover prior cursors, multiple batches, reconnect and same-connection capacity, expiry and invalidated recipients, and exclude prior binding, admission, Receipt, deferral, abandonment, or ended Teams from a new initial reservation. Use SQLite and PostgreSQL; count the original identities, reservation and input independently.
+- [ ] 12. Verify that read-only recovery and its typed result share the original offer/head/check identity and Worker generation. Test peers without the capability and check generated bindings if the current contract needs a change.
+- [ ] 13. Expose waiting, recovered, blocked, and uncertain attempt histories and counts to authorized readers with stable pagination and historical deferred counts. Update English, Japanese, JSON and operator guidance; distinguish queue insertion from the start Receipt and use existing inbox/status operations.
+- [ ] 14. Run disposable Server, Worker, and native recovery trials for capacity, route repair, disconnect after admission, late or conflicting evidence, duplicate wakeups, and process restart. Count input attempts, preserve the original Task or Message, and record skipped cases.
+- [ ] 15. Confirm the official host API can bind the target before text and submit together. Keep verification and submission in the plugin host service. On an established conversation, allow the guarded route only if the provider has no native route and the host can enforce the expected conversation; retain visible deferral if unsupported. For a window with no conversation, send the whole first item once through the official host API. Never use terminal input after native failure or possible input.
+- [ ] 16. Exercise guarded success, replacement, an unsupported host, and lost or ambiguous results. Require zero input before an unverified target, separate handoff from evidence of turn start, and preserve the same deferral meanings in status and inbox.
+- [ ] 17. If the supported guarded route is timed, keep the advisory p95 targets of 750 ms for Worker offer to adapter result, 2 s to handoff, and 3 s to evidenced turn start where measurable. Keep the behavior checks deterministic.
+- [ ] 18. Verify live Worker replacement after a real agent Task closes with an obsolete reservation still recorded.
+- [ ] 19. Verify ordinary Messages with proven non-submission are retried on existing heartbeats until the existing delivery deadline. Limit heartbeat retry of Team closure notices to five minutes and make later re-evaluation depend on connection or observation changes within the existing delivery lifetime. Recheck the current Message recipient or the frozen closure recipient on each conditional claim and preserve known queue acceptance and uncertain input without another write.

@@ -10,4 +10,4 @@ reason by themselves.
 
 Report explicit quota rejections in ledger-backed status or inbox and
 show any usable resume time. Keep notices independent of
-[Message Delivery Receipts](../add-message-delivery/specs/message-delivery/spec.md#requirement-record-receipt-stages-from-matching-evidence).
+[Message Delivery Receipts](../archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-record-receipt-stages-from-matching-evidence).

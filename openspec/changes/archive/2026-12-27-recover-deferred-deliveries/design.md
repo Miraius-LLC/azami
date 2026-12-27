@@ -269,4 +269,4 @@ unexecuted cases separately in the implementation verification record; this
 plan alone is not evidence that any check ran.
 
 Executed results and remaining verification are recorded in
-[the implementation verification record](../../../docs/reviews/deferred-delivery-recovery-verification.md).
+[the implementation verification record](../../../../docs/reviews/deferred-delivery-recovery-verification.md).

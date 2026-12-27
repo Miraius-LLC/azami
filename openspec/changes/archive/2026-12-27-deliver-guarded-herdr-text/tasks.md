@@ -31,5 +31,5 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   where the hook is available. Keep behavioral checks deterministic.
 
 The safety boundary is covered by the
-[Message Delivery route contract](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
-and [Worker delivery fixtures](../../../apps/worker/src/delivery.rs).
+[Message Delivery route contract](../2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
+and [Worker delivery fixtures](../../../../apps/worker/src/delivery.rs).

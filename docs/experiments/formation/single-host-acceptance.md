@@ -506,7 +506,7 @@ portions of
 Use [`establish-formation-run-lifecycle` 3.1, 3.3, and 3.4](../../../openspec/changes/archive/2026-12-24-establish-formation-run-lifecycle/tasks.md#3-assignment-delivery-reporting-and-closure)
 for dispatch, reporting, and coordinator closure. The live server must
 dispatch Assignments to the Worker and the
-[`add-message-delivery` 2.1 and 2.3](../../../openspec/changes/add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation)
+[`add-message-delivery` 2.1 and 2.3](../../../openspec/changes/archive/2026-12-27-add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation)
 native handoff and Receipt paths must be reachable. Task 2.4 is needed
 to verify turn start from matching agent-side hook evidence.
 
@@ -604,7 +604,7 @@ from another stage.
 
 **Prerequisites.** Use the working dispatch, native handoff, Receipt
 reconciliation and visible deferral paths in
-[`add-message-delivery` 2.1–2.3](../../../openspec/changes/add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation).
+[`add-message-delivery` 2.1–2.3](../../../openspec/changes/archive/2026-12-27-add-message-delivery/tasks.md#2-worker-handoff-and-reconciliation).
 Use the reconnect path in
 [`connect-workers-to-server` 2.1](../../../openspec/changes/archive/2026-12-25-connect-workers-to-server/tasks.md#2-connect-and-project)
 and the Run end and Delivery fencing work in

@@ -36,7 +36,7 @@
   Store the provider-verified native session ID in the Bind separately
   from the opaque destination binding. Keep older Bind events readable
   without using them to approve new input or hook receipts.
-- [ ] 2.2 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
+- [ ] 2.2 Use the [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) for live evidence.
   In delivery fixtures, cover native unavailability, pre-input rejection,
   stale or busy sessions, and ambiguous timeouts. Repeat `HAND_OFF` after
   a crash with no proof of non-submission and verify that it neither
@@ -58,7 +58,7 @@
   pre-input binding, matching native session and digest, refusal of
   mismatched evidence, and idempotent Receipt replay in fixtures.
 - [ ] 2.4.2 Exercise both installed hooks in the
-  [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks).
+  [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks).
   Capture durable binding before real input, the correlated hook Receipt,
   and recovery after a restart or disconnect without duplicate input.
   Retain the adversarial envelope check for body text resembling a token.
@@ -76,10 +76,10 @@
   inbox. Guide both native routes to that read with a bounded header.
 
 Native dispatch and native session binding are recorded by the Worker
-and server. The [Worker Receipt integration fixtures](../../../apps/azami/tests/worker_receipts.rs)
-and [CLI smoke fixtures](../../../apps/azami/tests/cli_smoke.rs) cover
+and server. The [Worker Receipt integration fixtures](../../../../apps/azami/tests/worker_receipts.rs)
+and [CLI smoke fixtures](../../../../apps/azami/tests/cli_smoke.rs) cover
 binding, hook transport, Receipt replay, and explicit abandonment.
-The [single-host acceptance record](../../../docs/experiments/formation/single-host-acceptance.md#acceptance-status)
+The [single-host acceptance record](../../../../docs/experiments/formation/single-host-acceptance.md#acceptance-status)
 contains live Receipts for both providers and isolated recovery results.
 Tasks 2.2, 2.4.2, and 4.3 still track their remaining route, restart,
 and timing evidence.
@@ -94,17 +94,17 @@ intent is tracked under task 3.1 for v0.0.3.
   and caller-owned rendering. New Delivery
   events start at `schema_version: 1`. Recorded guidance arguments,
   rendering deferral, cross-language parity, and picker display moved to
-  [workflow localization](../localize-formation-workflow/tasks.md).
+  [workflow localization](../../localize-formation-workflow/tasks.md).
 - [x] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability. See
-  [the CLI Delivery guidance](../../../docs/conventions/cli.md#failure-codes-and-recovery).
+  [the CLI Delivery guidance](../../../../docs/conventions/cli.md#failure-codes-and-recovery).
 
 ## 4. Delivery latency and evidence
 
-- [ ] 4.3 Use the [shared single-host acceptance](../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes. Record available dispatch, handoff, and Receipt timestamps alongside route, stage, and submission evidence. Keep deterministic behavior and submission-count tests in CI.
+- [ ] 4.3 Use the [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes. Record available dispatch, handoff, and Receipt timestamps alongside route, stage, and submission evidence. Keep deterministic behavior and submission-count tests in CI.
 
 See the controlled Delivery timing and recording plan in
-[Formation workflow measurements](../measure-formation-workflow/tasks.md#2-measure-native-delivery).
+[Formation workflow measurements](../../measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 ## Deferred after v0.0.2
 
@@ -118,9 +118,9 @@ See the controlled Delivery timing and recording plan in
   Verify that reusing the command ID for the same intent returns the same
   Message ID and recorded Delivery outcome.
 
-The guarded Herdr handoff is specified in [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).
+The guarded Herdr handoff is specified in [deliver-guarded-herdr-text](../2026-12-27-deliver-guarded-herdr-text/tasks.md).
 Session-bound quota notices are specified in
-[record-runtime-quota-notices](../record-runtime-quota-notices/tasks.md).
+[record-runtime-quota-notices](../../record-runtime-quota-notices/tasks.md).
 
 ## Native input and hook failure explanations
 

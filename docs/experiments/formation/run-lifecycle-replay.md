@@ -35,7 +35,7 @@ returns the original results and leaves the terminal history intact.
 Live Delivery checks depend on the write RPCs from
 [expose-formation-cli](../../../openspec/changes/archive/2026-12-24-expose-formation-cli/tasks.md)
 and the dispatch, Worker handoff, and durable Receipts from
-[add-message-delivery](../../../openspec/changes/add-message-delivery/tasks.md).
+[add-message-delivery](../../../openspec/changes/archive/2026-12-27-add-message-delivery/tasks.md).
 Integration verification depends on coordinator acceptance, Shipper handoff, and outcome
 recording from
 [record-manual-integration](../../../openspec/changes/archive/2026-12-15-record-manual-integration/tasks.md).

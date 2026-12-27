@@ -86,7 +86,7 @@ for migration and readiness checks.
   Task remains open at the same binding and the Ledger contains
   no input admission, Receipt, or deferral for that Delivery. The
   previous generation can no longer obtain input admission for the
-  replaced offer. [Recovery](../../openspec/changes/add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
+  replaced offer. [Recovery](../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
   bounds the wait between offers. Uncertain input stays unconfirmed until
   evidence or explicit Operator reconciliation resolves it.
 - **Deferred Delivery recovery.** A deferred Delivery remains terminal. The
@@ -99,7 +99,7 @@ for migration and readiness checks.
   Task/seat. Recovery checks record only changed classifications; counters and
   deadlines are rebuilt conservatively after restart. New Event kinds and the
   Worker recovery capability gate this extension. See the
-  [recovery change](../../openspec/changes/recover-deferred-deliveries/design.md).
+  [recovery change](../../openspec/changes/archive/2026-12-27-recover-deferred-deliveries/design.md).
 - **Receipt.** The Worker saves an accepted hook Receipt before
   acknowledging it locally. It can resend the saved evidence after
   reconnecting, using the original Command ID. See
@@ -199,7 +199,7 @@ exports such as OTLP and JSONL.
 The Codex native route passes the Message body and its correlation token
 as a process argument to `codex queue`. Other OS users on the same host
 may see both in `ps` while the command runs. Do not use the Codex native
-route on a host shared with other OS users. The [Delivery design](../../openspec/changes/add-message-delivery/design.md#queue-codex-input-through-the-bound-app-server-in-v003)
+route on a host shared with other OS users. The [Delivery design](../../openspec/changes/archive/2026-12-27-add-message-delivery/design.md#queue-codex-input-through-the-bound-app-server-in-v003)
 describes the direct App Server connection.
 
 
