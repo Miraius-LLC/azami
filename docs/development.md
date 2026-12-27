@@ -80,6 +80,8 @@ a workspace type check without default features, nextest, and documentation
 tests. On Linux and macOS it also runs the standalone Task and Message round
 trip once with default features disabled. Windows skips this runtime test
 because the fixture uses Unix terminals.
+On Linux and macOS, strict Windows Clippy checks Rust without linking native code.
+Install its optional target with `rustup target add x86_64-pc-windows-msvc`.
 `cargo xtask check` also works directly when the check tools are on the
 command path.
 For remote runs, redirect stdout and stderr to a regular file on the machine
