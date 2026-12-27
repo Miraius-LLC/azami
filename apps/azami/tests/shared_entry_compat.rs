@@ -14862,3 +14862,76 @@ async fn lost_short_report_reply_recovers_the_original_task_once() {
     stop(&mut fixture.server).await;
     herdr.abort();
 }
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn seated_reads_recover_a_dropped_local_lookup_after_server_replacement() {
+    use azami_worker::{hook_receipts::LocalHookReport, target_resolution::BUDGET};
+
+    let binary = Path::new(CURRENT);
+    let old_cli = std::env::var_os("AZAMI_TEST_SWAP_READ_CLI");
+    let cli = old_cli.as_deref().map_or(binary, Path::new);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let reads = [
+        &["task", "list", "--all"][..],
+        &["team", "show"][..],
+        &["member", "show"][..],
+    ];
+    for args in reads {
+        successful_member(&fixture, cli, PANE, args, None).await;
+    }
+
+    fixture.restart(binary).await;
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if fixture_seating_view(&fixture).await.is_some_and(|view| {
+                view.panes
+                    .iter()
+                    .any(|entry| entry.pane.pane_id == PANE && entry.binding_revision.is_some())
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the existing Worker republished the caller on the replacement Server");
+
+    let mut failures = Vec::new();
+    for args in reads {
+        let local = tempfile::tempdir_in("/tmp").unwrap();
+        fixture.member_runtime = Some(local.path().into());
+        let listener = fixture.bind_local_terminal();
+        let trace = fixture.trace.as_ref().unwrap();
+        trace.take();
+
+        let started = std::time::Instant::now();
+        let ((status, result), _local_worker) =
+            tokio::join!(fixture.invoke_from(cli, PANE, args, None, false), async {
+                let (request, peer) = listener.receive_hook(BUDGET).await.unwrap();
+                assert!(matches!(request, LocalHookReport::ResolveTargets(_)));
+                drop(peer);
+                receipt_socket::serve_fixture_targets(listener, &fixture.socket)
+            },);
+        let calls = trace.take();
+        println!(
+            "{args:?} exit={} elapsed_ms={} code={} reason={} Server={calls:?}",
+            status.code().unwrap(),
+            started.elapsed().as_millis(),
+            result["code"],
+            result["diagnostic"]["reason"],
+        );
+        if status.success() {
+            assert_eq!(calls, [PREPARE_ENTRY, EXECUTE_ENTRY]);
+        } else {
+            failures.push((args, status.code(), result));
+        }
+        drop(local_worker);
+        fixture.member_runtime = None;
+        successful_member(&fixture, cli, PANE, args, None).await;
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    assert!(failures.is_empty(), "{failures:?}");
+}
