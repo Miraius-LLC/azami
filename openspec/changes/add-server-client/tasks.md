@@ -28,7 +28,7 @@
   authentication, compatibility, and unknown server failures.
   Client tests cover the connection and redaction behavior. CLI mapping tests
   cover typed connection failures independently of command dispatch.
-- [ ] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
+- [x] 2.2 Exercise lost responses after commit, unsafe retries and conflicts,
   and deadline exhaustion through the shared client and CLI. Verify that an
   uncertain mutation without resend safety has no retry or retry command.
   Assert the distinct CLI exit status for each client failure. The conflict

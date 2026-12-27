@@ -21,7 +21,7 @@ Stage 2 is a separate change and is not an archive prerequisite.
 
 ## 4. Stage 1: completion
 
-- [ ] 4.1 Run focused identity/log/publication-guard checks and the workspace check on supported platforms; record failures/skips and verify unchanged protocol/Ledger contracts, OpenSpec strict validation and final diff. Stage 1 can close here without RC support.
+- [x] 4.1 Run focused identity/log/publication-guard checks and the workspace check on supported platforms; record failures/skips and verify unchanged protocol/Ledger contracts, OpenSpec strict validation and final diff. Stage 1 can close here without RC support.
 
 ## 5. Review corrections
 
