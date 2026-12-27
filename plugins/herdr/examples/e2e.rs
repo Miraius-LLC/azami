@@ -131,12 +131,44 @@ async fn main() -> azami_e2e::Result<()> {
             let binary = Path::new(&binary);
             let peer = base.join("azami-e2e-peer");
             match scenario {
-                MEMBER_ADD => member_add::run(binary, &peer, &herdr, &providers).await,
+                MEMBER_ADD => {
+                    member_add::run(binary, &peer, &herdr, &providers).await?;
+                    picker_add::cold(
+                        binary,
+                        &peer,
+                        &herdr,
+                        &providers,
+                        picker_add::ColdEntry::CliAdd,
+                    )
+                    .await
+                }
                 MEMBER_DELETE => member_delete::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
-                PICKER_ADD => picker_add::run(binary, &peer, &herdr, &providers).await,
-                PICKER_CREATE => picker_add::create(binary, &peer, &herdr, &providers).await,
+                PICKER_ADD => {
+                    picker_add::run(binary, &peer, &herdr, &providers).await?;
+                    if mode == AgentMode::Substitute {
+                        picker_add::cold(
+                            binary,
+                            &peer,
+                            &herdr,
+                            &providers,
+                            picker_add::ColdEntry::PickerAdd,
+                        )
+                        .await?;
+                    }
+                    Ok(())
+                }
+                PICKER_CREATE => {
+                    picker_add::cold(
+                        binary,
+                        &peer,
+                        &herdr,
+                        &providers,
+                        picker_add::ColdEntry::Create,
+                    )
+                    .await
+                }
                 PICKER_LIST => {
                     picker_list::run(binary, &peer, &herdr, [providers[0], providers[1]]).await
                 }

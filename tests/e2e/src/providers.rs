@@ -606,6 +606,26 @@ impl Provider {
         (self.host)(world, directory, direct, setup).await
     }
 
+    pub async fn prepare_shared_codex_host<'a>(
+        &self,
+        world: &'a World,
+        directory: &'a Path,
+        setup: &'a HostProfileSetup<'a>,
+    ) -> Result<crate::real::HostConversation> {
+        if self.id != "codex" {
+            return Err(io::Error::other("the shared Codex profile requires Codex").into());
+        }
+        codex::ordinary::prepare_host_with_profile(
+            world,
+            directory,
+            true,
+            setup,
+            world.root().join("home/.codex"),
+            true,
+        )
+        .await
+    }
+
     pub fn external_conversation(
         &self,
         window: crate::real::RealConversation<'static>,

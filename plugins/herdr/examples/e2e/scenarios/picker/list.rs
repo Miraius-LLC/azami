@@ -46,8 +46,8 @@ pub(super) async fn run(
     let remote_team = starts_team(&mut remote, remote_name).await?;
 
     let checked = async {
-        local.member.await_seating_target(&member_pane).await?;
-        let target = format!("reviewer@{member_pane}");
+        let target = local.member.await_adapter_seating_target(&member_pane).await?;
+        let target = format!("reviewer@{target}");
         let added = local.member.invoke(&["member", "add", "--new-role", &target], None).await?;
         let member = added["result"]["added"][0]["member_id"]
             .as_str()
@@ -74,8 +74,7 @@ pub(super) async fn run(
             .into());
         }
 
-        let picker = open_teams(&world, &host, &pane).await?;
-        let screen = picker_add::screen(&host, &picker).await?;
+        let (picker, screen) = open_teams(&world, &host, &pane).await?;
         if !names.iter().all(|name| screen.contains(name))
             || !screen.lines().any(|line| {
                 line.contains("Active Teams") && line.contains(&format!("{} teams", names.len()))
@@ -144,8 +143,10 @@ pub(super) async fn run(
         let picker = picker_add::open_picker_in(&world, &host, &pane, "ja").await?;
         picker_add::visible(&host, &picker, "--match", "席の選択").await?;
         host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
-        picker_add::visible(&host, &picker, "--regex", r"稼働中のチーム[^\n]*2件").await?;
-        let screen = picker_add::screen(&host, &picker).await?;
+        let screen = picker_add::completed_screen(
+            &host, &picker, "--regex", r"稼働中のチーム[^\n]*2件",
+        ).await?;
+        assert!(screen.lines().any(|line| line.contains("稼働中のチーム") && line.contains("2件")), "{screen}");
         assert!(screen.lines().any(|line| line.contains('❯') && line.contains(local_name)), "{screen}");
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
         picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*{japanese_status}")).await?;
@@ -162,8 +163,7 @@ pub(super) async fn run(
         {
             return Err(io::Error::other(format!("unseated CLI did not read only the local Team: {enrolled}")).into());
         }
-        let picker = open_teams(&world, &host, &vacant).await?;
-        let screen = picker_add::screen(&host, &picker).await?;
+        let (picker, screen) = open_teams(&world, &host, &vacant).await?;
         if !screen.contains(local_name) || screen.contains(remote_name)
             || !screen.lines().any(|line| line.contains("Active Teams") && line.contains("1 teams"))
         {
@@ -180,10 +180,12 @@ pub(super) async fn run(
         let picker = picker_add::open_picker_in(&world, &host, &member_pane, "ja").await?;
         picker_add::visible(&host, &picker, "--match", "席の選択").await?;
         host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
-        picker_add::visible(&host, &picker, "--regex", r"稼働中のチーム[^\n]*1件").await?;
-        let screen = picker_add::screen(&host, &picker).await?;
+        let screen = picker_add::completed_screen(
+            &host, &picker, "--regex", r"稼働中のチーム[^\n]*1件",
+        ).await?;
         if !screen.contains(local_name) || screen.contains(remote_name)
             || !screen.lines().any(|line| line.trim_start().starts_with("│ 自分のチーム "))
+            || !screen.lines().any(|line| line.contains("稼働中のチーム") && line.contains("1件"))
         {
             return Err(io::Error::other(format!("Member's Picker must show only their Team under its own heading:\n{screen}")).into());
         }
@@ -193,9 +195,15 @@ pub(super) async fn run(
         println!("Member directory: own Team only and its details, CLI directory refused.");
         host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
         picker_add::visible(&host, &picker, "--match", "ログイン時に起動する Worker").await?;
-        picker_add::visible(&host, &picker, "--regex", r"状態: (未設定|確認できません)").await?;
-        let screen = picker_add::screen(&host, &picker).await?;
-        assert!(!screen.contains("止まっています") && !screen.contains("azami node add"), "{screen}");
+        let screen = picker_add::completed_screen(
+            &host, &picker, "--regex", r"状態: (未設定|確認できません)",
+        ).await?;
+        assert!(
+            (screen.contains("状態: 未設定") || screen.contains("状態: 確認できません"))
+                && !screen.contains("止まっています")
+                && !screen.contains("azami node add"),
+            "{screen}",
+        );
         println!("Japanese Settings tab with a foreground Worker:\n{screen}");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
         assert_team_alive(
@@ -216,12 +224,14 @@ pub(super) async fn run(
         .and(world_stopped)
 }
 
-async fn open_teams(world: &World, host: &Session, source: &str) -> Result<String> {
+async fn open_teams(world: &World, host: &Session, source: &str) -> Result<(String, String)> {
     let picker = picker_add::open_picker(world, host, source).await?;
     picker_add::visible(host, &picker, "--match", "Picker").await?;
     // Enter through Settings while the opening seat read may still be in flight.
     host.invoke(&["pane", "send-keys", &picker, "left", "left"])
         .await?;
-    picker_add::visible(host, &picker, "--regex", r"Active Teams[^\n]*\d+ teams").await?;
-    Ok(picker)
+    let screen =
+        picker_add::completed_screen(host, &picker, "--regex", r"Active Teams[^\n]*\d+ teams")
+            .await?;
+    Ok((picker, screen))
 }

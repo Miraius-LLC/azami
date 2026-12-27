@@ -1234,8 +1234,7 @@ message ApplySeatingPlanRequest {
   // Absent for clients that retry with the same resolved changes.
   optional bytes seating_intent = 5;
   optional string formation_notice_language = 6;
-  // Local display language for CLI additions that notify only the newly seated Members.
-  optional string member_notice_language = 7;
+  reserved 7;
 }
 
 message ApplySeatingPlanResponse {

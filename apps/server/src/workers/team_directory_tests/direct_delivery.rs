@@ -6420,7 +6420,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
     use futures_util::FutureExt as _;
     use sha2::Digest as _;
 
-    for recovery in ["unchanged", "before-refusal", "after-refusal"] {
+    for recovery in ["unchanged", "before-refusal", "after-refusal", "parked"] {
         Fixture::sqlite(async |fixture| {
             let team = RunId("a".into());
             let target = RunId("run:receiver".into());
@@ -6509,6 +6509,16 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
             let delivery_id = format!("delivery:{}", recorded.receipt.id);
             transport.push_direct_to(&prepared.recipient).await;
             let original = next_for(&mut stream, &delivery_id).await;
+            let sender_row = async || {
+                storage
+                    .sent_messages(scope, false)
+                    .await
+                    .unwrap()
+                    .messages
+                    .into_iter()
+                    .find(|row| row.message_id == recorded.receipt.id)
+                    .unwrap()
+            };
             let report = async |offer: &Delivery, outcome: DirectDeliveryOutcome, reason: &str| {
                 fixture
                     .rpc(
@@ -6560,7 +6570,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                     .unwrap(),
                     0
                 );
-                if recovery == "unchanged" {
+                if matches!(recovery, "unchanged" | "parked") {
                     observe(2, true).await;
                 } else {
                     observe(2, false).await;
@@ -6575,7 +6585,27 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
             );
             assert_eq!(replacement.expected_session_id, target.0);
             assert_eq!(replacement.message.body.as_bytes(), body);
-            report(&replacement, DirectDeliveryOutcome::HandedOff, "").await;
+            if recovery == "parked" {
+                // The second offer is on the stream, but the fixture has not
+                // released its definitive pre-input outcome.
+                let row = sender_row().await;
+                assert_eq!(row.stage, "unknown");
+                assert_eq!(row.reason, None);
+                report(
+                    &replacement,
+                    DirectDeliveryOutcome::NotHandedOff,
+                    azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+                )
+                .await;
+                let row = sender_row().await;
+                assert_eq!(row.stage, "waiting");
+                assert_eq!(
+                    row.reason.as_deref(),
+                    Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
+                );
+            } else {
+                report(&replacement, DirectDeliveryOutcome::HandedOff, "").await;
+            }
             observe(4, true).await;
             transport.push_direct_to(&prepared.recipient).await;
             while let Some(Some(Ok(offer))) = stream.next().now_or_never() {

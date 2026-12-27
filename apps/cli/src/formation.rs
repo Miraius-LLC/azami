@@ -2652,10 +2652,14 @@ impl MemberAddRecovery<'_> {
         command
     }
 
-    /// Report a seating failure with the same-command guidance used by the CLI.
+    /// Inspect an unknown result before resolving any explicitly selected window again.
     pub fn failure(&self, error: ClientError) -> Failure {
         let failure = run_write_failure(error, "member-add", self.command_id, &self.actor.run);
-        if self.additions.iter().any(|item| item.target.is_some()) {
+        if self
+            .additions
+            .iter()
+            .any(|item| item.target.is_some() || !item.label.is_empty())
+        {
             failure
         } else {
             failure.with_same_command_retry(self.retry_command(), false)
@@ -2782,19 +2786,16 @@ impl MemberAddArgs {
                     label: item.label.clone(),
                 })
             });
-            let additions = resolve_seat_batch(selections, &view, "member-add")?;
+            let additions = resolve_seat_batch(selections, &view, "member-add", None)?;
             let result = apply_prepared_seating(
                 entry,
-                ApplySeatingPlanRequest {
-                    member_notice_language: Some(language.tag().into()),
-                    ..member_add_request(
-                        &self.actor,
-                        id.clone(),
-                        seating.seating_plan_revision.clone(),
-                        intent,
-                        additions,
-                    )
-                },
+                member_add_request(
+                    &self.actor,
+                    id.clone(),
+                    seating.seating_plan_revision.clone(),
+                    intent,
+                    additions,
+                ),
             )
             .await
             .map_err(|error| match error {
@@ -2884,6 +2885,7 @@ impl SeatSelection {
         self,
         view: &ReadPickerViewResponse,
         subcommand: &'static str,
+        allow_window_only: bool,
     ) -> Result<SeatAdd, Failure> {
         let target = if self.label.is_empty() {
             let mut candidates = unseated_targets(view);
@@ -2913,7 +2915,7 @@ impl SeatSelection {
             }
             target
         } else {
-            target_by_label(view, &self.label).map_err(|error| match error {
+            target_by_label(view, &self.label, allow_window_only).map_err(|error| match error {
                 TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
                 TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
                     subcommand,
@@ -2951,6 +2953,7 @@ fn resolve_seat_batch(
     seats: impl IntoIterator<Item = Result<SeatSelection, Failure>>,
     view: &ReadPickerViewResponse,
     subcommand: &'static str,
+    coordinator: Option<&str>,
 ) -> Result<Vec<SeatAdd>, Failure> {
     use std::collections::BTreeSet;
 
@@ -2965,7 +2968,8 @@ fn resolve_seat_batch(
             if !labels.insert(seat.label.clone()) {
                 return Err(invalid());
             }
-            let seat = seat.resolve(view, subcommand)?;
+            let allow_window_only = coordinator != Some(seat.role.as_str());
+            let seat = seat.resolve(view, subcommand, allow_window_only)?;
             if !panes.insert((seat.target.node_id.clone(), seat.target.pane_id.clone())) {
                 return Err(invalid());
             }
@@ -3668,7 +3672,12 @@ fn resolve_initial_seats(
     view: &ReadPickerViewResponse,
     caller: Option<(Option<&str>, &str, &str)>,
 ) -> Result<Vec<SeatAdd>, Failure> {
-    let mut seats = resolve_seat_batch(seats.into_iter().map(Ok), view, "start")?;
+    let mut seats = resolve_seat_batch(
+        seats.into_iter().map(Ok),
+        view,
+        "start",
+        Some(&definition.coordinator.0),
+    )?;
     if let Some((node, pane, session)) = caller
         && !seats
             .iter()
@@ -3986,7 +3995,7 @@ async fn seat_run_in_view(
     }
     for seat in seats {
         changes.push(SeatingChange {
-            action: seat.resolve(&view, subcommand)?.into(),
+            action: seat.resolve(&view, subcommand, false)?.into(),
             ..Default::default()
         });
     }
@@ -4792,9 +4801,14 @@ mod tests {
                 assert_eq!(canonical.exit_code, error.exit_code());
                 assert!(!canonical.retry_safe);
                 assert!(canonical.message.contains("fixture"));
-                assert_eq!(canonical.next_commands, [command]);
+                let expected = if subcommand == "start" && error == ClientError::OutcomeUnknown {
+                    vec![command, "azami team list"]
+                } else {
+                    vec![command]
+                };
+                assert_eq!(canonical.next_commands, expected);
                 let localized = failure.terminal_report(Language::Japanese);
-                assert_eq!(localized.next_commands, [command]);
+                assert_eq!(localized.next_commands, expected);
                 assert!(!localized.retry_safe);
             }
         }
@@ -4833,36 +4847,61 @@ mod tests {
             ("seat", "azami member add --help"),
         ] {
             let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
-            let failure = selection.resolve(&view, subcommand).unwrap_err();
+            let failure = selection.resolve(&view, subcommand, true).unwrap_err();
             let report = failure.report();
             assert_eq!(report.code, "seat_identity_pending");
             assert_eq!(report.exit_code, 5);
             assert!(!report.retry_safe);
             assert_eq!(report.next_commands, [next]);
-            assert_eq!(report.recovery_action, Some("interact_with_agent"));
-            let json = serde_json::to_value(&report).unwrap();
-            assert_eq!(json["recovery_action"], "interact_with_agent");
+            assert_eq!(report.recovery_action, None);
             assert!(report.message.contains("“reviewer” @ “Codex”"));
-            assert!(report.message.contains("Do not send input to these panes."));
-            assert!(
-                report
-                    .message
-                    .contains("Ask a human to complete the first turn")
-            );
+            assert!(report.message.contains("azami pane list"));
             let localized = failure.terminal_report(Language::Japanese).message;
-            assert!(localized.contains("窓には入力を送らないでください。"));
-            assert!(localized.contains("人に各窓で初回のやり取りをしてもらってから"));
+            assert!(localized.contains("窓を確認できません"));
+            assert!(localized.contains("azami pane list"));
         }
+
+        view.panes[0].pane = ObservedPane {
+            window_id: Some("window-lifetime".into()),
+            ..view.panes[0].pane.as_option().unwrap().clone()
+        }
+        .into();
+        view.panes[0].binding_revision = Some("revision".into());
+        let definition = azami_formation::FormationDefinition::from_toml(
+            "version = 1\nid = 'sample'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reviewer'\n",
+        ).unwrap();
+        let selected = super::resolve_initial_seats(
+            vec!["reviewer=member@Codex".parse().unwrap()],
+            &definition,
+            &view,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            selected[0].target.window_id.as_deref(),
+            Some("window-lifetime")
+        );
+        assert!(selected[0].target.session_id.is_empty());
+        let coordinator = super::resolve_initial_seats(
+            vec!["lead=lead@Codex".parse().unwrap()],
+            &definition,
+            &view,
+            None,
+        );
+        assert!(matches!(
+            coordinator,
+            Err(Failure::SeatingIdentityPending { .. })
+        ));
 
         view.panes[0].freshness = ObservationFreshness::Stale.into();
         let selection: SeatSelection = "reviewer=member@Codex".parse().unwrap();
         assert!(matches!(
-            selection.clone().resolve(&view, "seat"),
+            selection.clone().resolve(&view, "seat", true),
             Err(Failure::SeatingObservationStale { .. })
         ));
         view.panes.push(observation);
         assert!(matches!(
-            selection.resolve(&view, "seat"),
+            selection.resolve(&view, "seat", true),
             Err(Failure::InvalidSeatingSelection { .. })
         ));
     }
@@ -4871,7 +4910,7 @@ mod tests {
     fn initial_seating_without_a_matching_pane_points_to_pane_inventory() {
         let selection: SeatSelection = "lead=lead@Example".parse().unwrap();
         let failure = selection
-            .resolve(&ReadPickerViewResponse::default(), "start")
+            .resolve(&ReadPickerViewResponse::default(), "start", false)
             .unwrap_err();
         let en = failure.report();
         let ja = failure.terminal_report(Language::Japanese);
@@ -5081,17 +5120,9 @@ mod tests {
             rows[1]["seating"]["guidance"],
             render_run_message(Language::English, "cli-error-seat-identity-pending", &[]).unwrap()
         );
-        for (language, no_input, human) in [
-            (
-                Language::English,
-                "Do not send input to this pane.",
-                "Ask a human to complete the first turn there",
-            ),
-            (
-                Language::Japanese,
-                "窓には入力を送らないでください。",
-                "人にその窓で初回のやり取りをしてもらってから",
-            ),
+        for (language, unverified) in [
+            (Language::English, "could not verify the window"),
+            (Language::Japanese, "窓を確認できません"),
         ] {
             let mut output = Vec::new();
             write_observed_panes(&mut output, &view, true, language).unwrap();
@@ -5099,7 +5130,7 @@ mod tests {
             output.clear();
             write_observed_panes(&mut output, &view, false, language).unwrap();
             let text = String::from_utf8(output).unwrap();
-            assert!(text.contains(no_input) && text.contains(human), "{text}");
+            assert!(text.contains(unverified), "{text}");
             assert_eq!(text.matches(&pane_list_command(false, false)).count(), 3);
             assert_eq!(text.lines().count(), 5);
         }

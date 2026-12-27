@@ -4996,11 +4996,11 @@ mod worker_connection {
         assert_eq!(pending.status.code(), Some(5), "{pending:?}");
         let error: serde_json::Value = serde_json::from_slice(&pending.stderr).unwrap();
         assert_eq!(error["code"], "seat_identity_pending");
-        assert_eq!(error["recovery_action"], "interact_with_agent");
+        assert!(error["recovery_action"].is_null());
         let message = error["message"].as_str().unwrap();
         assert!(message.contains("“verify” @ “verify desk”, “observe” @ “observer desk”"));
-        assert!(message.contains("Do not send input to these panes."));
-        assert!(message.contains("Ask a human to complete the first turn"));
+        assert!(message.contains("could not verify the windows"));
+        assert!(message.contains("azami pane list"));
         assert!(!message.contains("lead desk"));
         let duplicate = invoke(
             &["--json"],

@@ -136,11 +136,15 @@ supports_websockets = false
             json!(project)
         ),
     )?;
+    configure_launch(launch, profile, project);
+    Ok(())
+}
+
+pub(super) fn configure_launch(launch: &mut Command, profile: &Path, project: &Path) {
     launch
         .env("CODEX_HOME", profile)
         .env("OPENAI_API_KEY", "local-fixture")
         .current_dir(project);
-    Ok(())
 }
 
 pub async fn trust_fixture_hook(

@@ -1022,11 +1022,8 @@ pub(super) async fn exercise(
     }
     let pane = "lead-pane";
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
-    let mut first = collect_notices(&mut deliveries, &["lead-pane", "verify-pane"]).await;
+    let mut first = collect_notices(&mut deliveries, &["lead-pane"]).await;
     let offer = first.remove("lead-pane").unwrap();
-    if let Some(welcome) = first.remove("verify-pane") {
-        assert_welcome(fixture, socket, &welcome, "verify", true).await;
-    }
     assert_eq!(offer.pane_id, pane);
     assert_eq!(offer.run_id, listed[0].id().0);
     assert_eq!(offer.member_id, "member-1");
@@ -1150,7 +1147,7 @@ pub(super) async fn exercise(
             "{review}"
         );
         assert!(
-            review.contains("The coordinator and 2 new Members will receive a notice."),
+            review.contains("The coordinator will receive a notice."),
             "{review}"
         );
         change_addition_window(true, false).await;
@@ -1207,8 +1204,7 @@ pub(super) async fn exercise(
         drop(lost.return_response);
         // Delivery offers are emitted only after the reservation Events commit.
         // Capture them before taking the Ledger sequence used to check replay.
-        let mut added_seats =
-            collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
+        let mut added_seats = collect_notices(&mut deliveries, &["lead-pane"]).await;
         let committed = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(committed.seated_roles, 4);
         change_addition_window(true, false).await;
@@ -1233,16 +1229,6 @@ pub(super) async fn exercise(
         assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
         change_addition_window(false, true).await;
         let delta = added_seats.remove("lead-pane").unwrap();
-        for (pane, role) in [("docs-pane", "member-2"), ("test-pane", "member-3")] {
-            assert_welcome(
-                fixture,
-                socket,
-                &added_seats.remove(pane).unwrap(),
-                role,
-                true,
-            )
-            .await;
-        }
         assert!(
             delta
                 .message
@@ -1299,15 +1285,6 @@ pub(super) async fn exercise(
         let result: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
         assert_eq!(result["result"]["added"][0]["role_id"], "package");
         assert!(from_coordinator(&add_args).await.unwrap().status.success());
-        let mut added_seats = collect_notices(&mut deliveries, &["operator-pane"]).await;
-        assert_welcome(
-            fixture,
-            socket,
-            &added_seats.remove("operator-pane").unwrap(),
-            "package",
-            true,
-        )
-        .await;
 
         let self_args = [
             "--json",
@@ -1325,15 +1302,6 @@ pub(super) async fn exercise(
         let result: serde_json::Value = serde_json::from_slice(&added.stdout).unwrap();
         assert_eq!(result["result"]["added"][0]["role_id"], "self");
         assert!(from_coordinator(&self_args).await.unwrap().status.success());
-        let mut added_seats = collect_notices(&mut deliveries, &["self-pane"]).await;
-        assert_welcome(
-            fixture,
-            socket,
-            &added_seats.remove("self-pane").unwrap(),
-            "self",
-            true,
-        )
-        .await;
         assert!(
             tokio::time::timeout(Duration::from_millis(1200), deliveries.receive())
                 .await
@@ -1341,15 +1309,95 @@ pub(super) async fn exercise(
         );
         let status = coordinator_status(fixture, team).await;
         assert_eq!(status.seated_roles, 6);
-        verify_notice_capacity(
-            fixture,
-            socket,
-            worker,
+        let sequence = next_observation();
+        let publish = |sequence, lifetime: &str| {
+            let pane = ObservedPane {
+                pane_id: "reused-pane".into(),
+                label: Some("reused desk".into()),
+                window_id: Some(lifetime.into()),
+                ..Default::default()
+            };
+            worker.report_observations(
+                sequence,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![
+                        ObservedPane {
+                            pane_id: "lead-pane".into(),
+                            session: ObservedSession {
+                                session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        },
+                        pane,
+                    ],
+                    ..Default::default()
+                })),
+            )
+        };
+        publish(sequence, "first-window").await.unwrap();
+        let args = [
+            "--json",
+            "member",
+            "add",
+            "--team",
             team,
-            &mut deliveries,
-            next_observation(),
-        )
-        .await;
+            "--command-id",
+            "lost-window-add",
+            "--new-role",
+            "replacement@reused desk",
+        ];
+        let hold = proxy
+            .unwrap()
+            .hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+        let (lost, ()) = tokio::join!(from_coordinator(&args), async {
+            tokio::time::timeout(Duration::from_secs(5), hold.arrived)
+                .await
+                .unwrap()
+                .unwrap();
+            drop(hold.forward);
+        });
+        let lost = lost.unwrap();
+        let diagnostic: serde_json::Value = serde_json::from_slice(&lost.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
+        publish(sequence + 1, "replacement-window").await.unwrap();
+        let advice = diagnostic["next_commands"].as_array().unwrap();
+        let follow =
+            if diagnostic["retry_same_command"]
+                .as_str()
+                .is_some_and(|command| command.starts_with("azami member add "))
+            {
+                from_coordinator(&args).await.unwrap()
+            } else {
+                assert!(
+                    advice.iter().any(|command| command
+                        .as_str()
+                        .is_some_and(|command| command.starts_with("azami team show ")
+                            && command.contains(team))),
+                    "{diagnostic}"
+                );
+                from_coordinator(&["--json", "team", "show", team])
+                    .await
+                    .unwrap()
+            };
+        assert!(follow.status.success(), "{follow:?}");
+        let after = coordinator_status(fixture, team).await;
+        assert_eq!(
+            after.seated_roles, status.seated_roles,
+            "following {diagnostic} seated the replacement window"
+        );
+        assert_eq!(
+            after.ledger_sequence, status.ledger_sequence,
+            "{diagnostic}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), deliveries.receive())
+                .await
+                .is_err()
+        );
+
+        verify_notice_capacity(fixture, socket, worker, team, &mut deliveries, sequence + 2).await;
     }
     println!("review {language}: {reviewed}\ncreated {language}: {success}");
 }
@@ -1375,40 +1423,6 @@ async fn collect_notices(
         assert!(notices.insert(notice.pane_id.clone(), notice).is_none());
     }
     notices
-}
-
-async fn assert_welcome(
-    fixture: &ServerFixture,
-    socket: &Path,
-    notice: &azami_client::Delivery,
-    role: &str,
-    japanese: bool,
-) {
-    let mut command = fixture.directory.azami();
-    command
-        .env("HERDR_PANE_ID", &notice.pane_id)
-        .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
-        .args([
-            "--lang",
-            "en",
-            "message",
-            "read",
-            &notice.message.message_id,
-            "--team",
-            &notice.run_id,
-        ]);
-    let output = tokio::process::Command::from(command)
-        .output()
-        .await
-        .unwrap();
-    assert!(output.status.success(), "{}: {output:?}", notice.pane_id);
-    let body = String::from_utf8(output.stdout).unwrap();
-    let expected = if japanese {
-        format!("azami: チーム「demo」に入りました。あなたは {role} です。")
-    } else {
-        format!("azami: You joined Team demo. Your role is {role}.")
-    };
-    assert!(body.contains(&expected), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1657,7 +1671,7 @@ async fn picker_formation_messages_use_the_actor_language_for_an_untagged_team()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn picker_does_not_reserve_a_window_waiting_for_a_conversation() {
+async fn picker_reviews_a_window_without_a_conversation_but_excludes_a_shell() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-pending-language"),
         Some(Scenario::PendingConversation),
@@ -2119,9 +2133,7 @@ pub(super) async fn exercise_pending_conversation(
     let mut popup = Popup::open(fixture, socket, "en");
     tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
     popup.press(b"\x1b[B");
-    let frame = tokio::task::block_in_place(|| {
-        popup.frame("Send the first message in this window to make it selectable.")
-    });
+    let frame = tokio::task::block_in_place(|| popup.frame("space role"));
     assert!(frame.contains("verify desk"), "{frame}");
     popup.press(b"\x1b[B");
     let shell = tokio::task::block_in_place(|| popup.frame("No agent is running in this window."));
@@ -2129,16 +2141,17 @@ pub(super) async fn exercise_pending_conversation(
     popup.press(b" ");
     tokio::task::block_in_place(|| popup.frame("No agent is running in this window."));
     popup.press(b"\x1b[A");
-    tokio::task::block_in_place(|| {
-        popup.frame("Send the first message in this window to make it selectable.")
-    });
+    tokio::task::block_in_place(|| popup.frame("space role"));
     popup.press(b"ndemo\r \t\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
     assert!(
         reviewed.contains("lead desk (lead) → Coordinator"),
         "{reviewed}"
     );
-    assert!(!reviewed.contains("verify desk ("), "{reviewed}");
+    assert!(
+        reviewed.contains("verify desk (verify) → Member"),
+        "{reviewed}"
+    );
     assert!(!reviewed.contains("docs desk ("), "{reviewed}");
     assert!(active_teams(fixture).await.is_empty());
     assert!(
@@ -2223,9 +2236,7 @@ pub(super) async fn exercise_legacy_language(
     );
     picker.press(b"\r");
     tokio::task::block_in_place(|| picker.frame("Seat changes applied."));
-    let mut notices = collect_notices(&mut deliveries, &["lead-pane", "verify-pane"]).await;
-    let welcome = notices.remove("verify-pane").unwrap();
-    assert_welcome(fixture, socket, &welcome, "verify", false).await;
+    let mut notices = collect_notices(&mut deliveries, &["lead-pane"]).await;
     let lead = notices.remove("lead-pane").unwrap();
     let mut command = fixture.directory.azami();
     command

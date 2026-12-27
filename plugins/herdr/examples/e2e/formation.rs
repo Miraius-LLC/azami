@@ -132,7 +132,10 @@ impl TeamPanes {
         let mut members = [String::new(), String::new()];
         for ((window, role), member_id) in self.members.iter().zip(roles).zip(&mut members) {
             if self.lead.member.agent_mode() == AgentMode::Substitute {
-                self.lead.member.await_seating_target(&window.pane).await?;
+                self.lead
+                    .member
+                    .await_adapter_seating_target(&window.pane)
+                    .await?;
             }
             let selection = format!("{role}@{}", window.label);
             let seating = Signal::begin(format!("Herdr Member seating in {name}: {selection}"));

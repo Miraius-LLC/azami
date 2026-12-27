@@ -293,7 +293,17 @@ pub(super) async fn prepare_host(
     direct: bool,
     setup: &crate::providers::HostProfileSetup<'_>,
 ) -> Result<crate::real::HostConversation> {
-    let profile = directory.join("profile");
+    prepare_host_with_profile(world, directory, direct, setup, directory.join("profile"), false).await
+}
+
+pub(crate) async fn prepare_host_with_profile(
+    world: &World,
+    directory: &Path,
+    direct: bool,
+    setup: &crate::providers::HostProfileSetup<'_>,
+    profile: std::path::PathBuf,
+    shared: bool,
+) -> Result<crate::real::HostConversation> {
     let model = LocalModel::start(codex::router).await?;
     let policy = sandbox(
         directory,
@@ -336,21 +346,29 @@ pub(super) async fn prepare_host(
             .args(["--lang", "en", "agent", "create", "codex"]);
         command
     };
-    codex::configure(&mut command, &profile, directory, model.address)?;
-    if direct && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some() {
-        fs::write(profile.join("fixture.config.toml"), "model = \"fixture\"\n")?;
-        command.args(["--profile", "fixture"]);
+    let cold_delivery = direct && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some();
+    let project = if shared { world.root().canonicalize()? } else { directory.to_path_buf() };
+    if !shared || !profile.join("config.toml").exists() {
+        codex::configure(&mut command, &profile, &project, model.address)?;
+        if cold_delivery {
+            fs::write(profile.join("fixture.config.toml"), "model = \"fixture\"\n")?;
+        } else {
+            // Keep the fixture's typed text separate from the Enter that submits it.
+            writeln!(
+                fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
+                "\n[tui]\ndisable_paste_burst = true"
+            )?;
+        }
+        install_hooks(world, &project, &profile, &policy, &command, Some(setup)).await?;
     } else {
-        // Separate the typed text and the Enter that submits it in the fixture.
-        use std::io::Write as _;
-        writeln!(
-            fs::OpenOptions::new()
-                .append(true)
-                .open(profile.join("config.toml"))?,
-            "\n[tui]\ndisable_paste_burst = true"
-        )?;
+        codex::configure_launch(&mut command, &profile, &project);
     }
-    install_hooks(world, directory, &profile, &policy, &command, Some(setup)).await?;
+    if cold_delivery {
+        command.args(["--profile", "fixture"]);
+    }
+    if shared {
+        command.args(["-c", &format!("model_providers.fixture.base_url=\"http://{}/v1\"", model.address)]);
+    }
     let mut ready = &[
         "Codex conversation ready",
         "OpenAI Codex",

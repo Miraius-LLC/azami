@@ -107,18 +107,12 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
                     }
                     peer_request(&mut socket, json!({"id":2,"method":"thread/start"})).await?;
                     peer_request(&mut socket, json!({
-                        "id":3, "method":"thread/queue/add",
+                        "id":3, "method":"turn/start",
                         "params":{
                             "threadId":thread, "clientUserMessageId":"picker-first-input",
                             "input":[{"type":"text","text":"Begin the first conversation."}]
                         }
                     })).await?;
-                    // The next request releases the acknowledged input. Read again after the hook.
-                    for id in [4, 5] {
-                        peer_request(&mut socket, json!({
-                            "id":id, "method":"thread/read", "params":{"threadId":thread}
-                        })).await?;
-                    }
                     Ok(json!({"accepted":true}))
                 }).await;
             }
@@ -359,6 +353,12 @@ async fn respond(
             "thread/start" => {
                 inventory.loaded.send_if_modified(|loaded| !std::mem::replace(loaded, true));
                 json!({"thread":{"id":session}})
+            }
+            "turn/start" if env::var_os(DEFER_THREAD).is_some() => {
+                let thread = params["threadId"].as_str().ok_or_else(invalid)?;
+                run_first_input_hook(&first_input, thread).await?;
+                add_turn(&turns, &params).await?;
+                json!({})
             }
             "thread/loaded/list" => json!({"data":threads}),
             "thread/read" => {

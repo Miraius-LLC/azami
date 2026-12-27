@@ -18750,10 +18750,6 @@ pub struct ApplySeatingPlanRequest {
     pub formation_notice_language: ::core::option::Option<
         ::buffa::alloc::string::String,
     >,
-    /// Local display language for CLI additions that notify only the newly seated Members.
-    ///
-    /// Field 7: `member_notice_language`
-    pub member_notice_language: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -18766,7 +18762,6 @@ impl ::core::fmt::Debug for ApplySeatingPlanRequest {
             .field("changes", &self.changes)
             .field("seating_intent", &self.seating_intent)
             .field("formation_notice_language", &self.formation_notice_language)
-            .field("member_notice_language", &self.member_notice_language)
             .finish()
     }
 }
@@ -18796,16 +18791,6 @@ impl ApplySeatingPlanRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.formation_notice_language = Some(value.into());
-        self
-    }
-    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
-    #[inline]
-    ///Sets [`Self::member_notice_language`] to `Some(value)`, consuming and returning `self`.
-    pub fn with_member_notice_language(
-        mut self,
-        value: impl Into<::buffa::alloc::string::String>,
-    ) -> Self {
-        self.member_notice_language = Some(value.into());
         self
     }
 }
@@ -18855,9 +18840,6 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         if let Some(ref v) = self.formation_notice_language {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
-        if let Some(ref v) = self.member_notice_language {
-            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -18890,9 +18872,6 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         }
         if let Some(ref v) = self.formation_notice_language {
             ::buffa::types::put_string_field(6u32, v, buf);
-        }
-        if let Some(ref v) = self.member_notice_language {
-            ::buffa::types::put_string_field(7u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -18964,18 +18943,6 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
                     buf,
                 )?;
             }
-            7u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::LengthDelimited,
-                )?;
-                ::buffa::types::merge_string(
-                    self
-                        .member_notice_language
-                        .get_or_insert_with(::buffa::alloc::string::String::new),
-                    buf,
-                )?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -18990,7 +18957,6 @@ impl ::buffa::Message for ApplySeatingPlanRequest {
         self.changes.clear();
         self.seating_intent = ::core::option::Option::None;
         self.formation_notice_language = ::core::option::Option::None;
-        self.member_notice_language = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -67535,10 +67501,6 @@ pub mod __buffa {
             pub seating_intent: ::core::option::Option<&'a [u8]>,
             /// Field 6: `formation_notice_language`
             pub formation_notice_language: ::core::option::Option<&'a str>,
-            /// Local display language for CLI additions that notify only the newly seated Members.
-            ///
-            /// Field 7: `member_notice_language`
-            pub member_notice_language: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ApplySeatingPlanRequestView<'a> {
@@ -67618,15 +67580,6 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
-                    7u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::LengthDelimited,
-                        )?;
-                        view.member_notice_language = Some(
-                            ::buffa::types::borrow_str(&mut cur)?,
-                        );
-                    }
                     4u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -67688,9 +67641,6 @@ pub mod __buffa {
                     formation_notice_language: self
                         .formation_notice_language
                         .map(|s| s.to_string()),
-                    member_notice_language: self
-                        .member_notice_language
-                        .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -67737,9 +67687,6 @@ pub mod __buffa {
                 if let Some(ref v) = self.formation_notice_language {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
-                if let Some(ref v) = self.member_notice_language {
-                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -67777,9 +67724,6 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.formation_notice_language {
                     ::buffa::types::put_string_field(6u32, v, buf);
-                }
-                if let Some(ref v) = self.member_notice_language {
-                    ::buffa::types::put_string_field(7u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -67919,13 +67863,6 @@ pub mod __buffa {
             #[must_use]
             pub fn formation_notice_language(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().formation_notice_language
-            }
-            /// Local display language for CLI additions that notify only the newly seated Members.
-            ///
-            /// Field 7: `member_notice_language`
-            #[must_use]
-            pub fn member_notice_language(&self) -> ::core::option::Option<&'_ str> {
-                self.0.reborrow().member_notice_language
             }
         }
         impl ::core::convert::From<
