@@ -86,6 +86,23 @@ Focused CLI Clippy and workflow syntax checks passed. The workspace-wide
 suite, the complete PostgreSQL suite, and the live Delivery below are
 unexecuted. No live Worker, server, or pane was used.
 
+## Seated command authority review
+
+The [authority matrix](../adr/0011-seated-run-authority.md#proposed-decision)
+was checked at `df1dc50a5`. The macOS and Linux workspace suites passed
+2,042 and 1,976 tests respectively.
+
+| Boundary | Checked evidence |
+| --- | --- |
+| CLI | `preserves_member_rejection_without_changing_the_credential_scope` and `rejects_a_missing_binding_and_an_unexpected_credential_scope` check that a missing or rejected seat cannot fall back to another credential. |
+| Verified caller and selected target | `issued_member_credentials_can_apply_seating_within_the_repository_scope` uses the production credential and repository checks. `team_mutations_reject_a_transferred_coordinator_before_and_after_prepare` fixes the transfer order and checks that both rejections preserve the SQLite history. |
+| Read scope and attribution | `sqlite_member_rebind_retains_tasks_and_private_messages` checks that pane inventory omits internal session and binding data. `records_the_verified_coordinator_as_the_end_actor` checks the writer's actor and refuses the stale seat. |
+| Commit-time authority | `prepared_coordinator_commands_recheck_authority_at_write` refuses stale SQLite seating, close and follow-on writes after a coordinator transfer and checks both affected histories. |
+
+The dedicated PostgreSQL 19 suite ran 139 cases and passed, including
+`postgres_prepared_coordinator_commands_recheck_authority_at_write`.
+The Role creation and live Delivery acceptance remain separate.
+
 ## One live native Delivery
 
 Pending. The coordinator opens the pane and performs this exercise. Use

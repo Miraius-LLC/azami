@@ -7,7 +7,7 @@
 
 ## 3. Acceptance for filling vacant Roles
 
-- [ ] 3.1 Review the command authority matrix and proposed ADR 0011 against code and negative authorization tests; validate OpenSpec, focused client/server/storage entry points and the workspace check, reporting actual failures/skips. Track acceptance for creating Roles with initial seats separately.
+- [x] 3.1 Review the command authority matrix and proposed ADR 0011 against code and negative authorization tests; validate OpenSpec, focused client/server/storage entry points and the workspace check, reporting actual failures/skips. Track acceptance for creating Roles with initial seats separately.
 
 Use the [Team CLI command table](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table) for the current verbs.
 

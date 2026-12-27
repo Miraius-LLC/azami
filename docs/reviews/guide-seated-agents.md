@@ -51,3 +51,14 @@ unexecuted.
 The review follow-up passed the bilingual rendering test and the seated
 SQLite CLI smoke test in the shared slot. The corresponding PostgreSQL
 smoke test was ignored. Strict validation of this OpenSpec change passed.
+
+## Acceptance record review
+
+At `df1dc50a5`, the macOS and Linux workspace suites passed
+`isolated_cli_lifecycle_and_offline_display` and the bundled-command
+parsing tests. These run the executable against an isolated home, check
+both languages and leave the home empty during offline display. The
+recorded SQLite CLI smoke also used fixtures. The fresh delivery-only
+and display-only sets, the release checks with each real provider and
+the second-Task and post-compaction checks remain open. Keep planned or
+blocked attempts in the separate provider records when those sets run.
