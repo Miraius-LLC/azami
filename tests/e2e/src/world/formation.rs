@@ -10,6 +10,9 @@ use crate::{
 
 #[cfg(not(windows))]
 use super::departure::ready_seating_target;
+#[cfg(not(windows))]
+#[path = "formation/replacement.rs"]
+pub(crate) mod replacement;
 #[cfg(windows)]
 use super::ready_target as ready_seating_target;
 
@@ -20,6 +23,23 @@ pub struct SeatedTeam {
 }
 
 impl SeatedTeam {
+    #[cfg(not(windows))]
+    pub(crate) async fn start_with_reviewer(
+        world: &World,
+        sender: &crate::providers::Provider,
+        verifier: &crate::providers::Provider,
+        reviewer: Member,
+        name: &str,
+    ) -> Result<(Self, [Member; crate::counts::TEAM_WINDOWS])> {
+        let mut windows = [
+            sender.start(world, &format!("{name}-lead")).await?,
+            reviewer,
+            verifier.start(world, &format!("{name}-verifier")).await?,
+        ];
+        let team = Self::create(world, &mut windows, name).await?;
+        Ok((team, windows))
+    }
+
     pub async fn create(
         world: &World,
         windows: &mut [Member; crate::counts::TEAM_WINDOWS],

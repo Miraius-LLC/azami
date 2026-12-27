@@ -22,7 +22,7 @@ const SCENARIOS: &[&str] = &[
     "message/write-reconnect-after-commit",
     "task/create-conversation-changed",
     "server/restart-receipt",
-    "worker/restart-receipt",
+    "worker/restart-late-start-receipt",
     "team/close",
     "worker/start",
     "worker/restart",
@@ -48,7 +48,10 @@ fn main() -> ExitCode {
             }
             if matches!(
                 *scenario,
-                "member/move" | "member/show" | "worker/start" | "worker/restart-receipt"
+                "member/move"
+                    | "member/show"
+                    | "worker/start"
+                    | "worker/restart-late-start-receipt"
             ) {
                 print!("\t@substitute");
             }
@@ -104,39 +107,38 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 if matches!(
                     selection,
                     "message/write-reconnect-before-commit" | "message/write-reconnect-after-commit"
-                    | "task/create-conversation-changed" | "server/restart-receipt" | "worker/restart-receipt"
+                    | "task/create-conversation-changed" | "server/restart-receipt" | "worker/restart-late-start-receipt"
                 ) {
                     use message::write::reconnect::Boundary;
-                    if selection.starts_with("message/write-reconnect-")
-                        && available.get(1).is_none_or(|recipient| recipient.queue_hold_prompt.is_none())
-                    {
-                        println!("SKIP {selection}: the recipient has no queue observation signal");
-                        return Ok(ExitCode::from(77));
-                    }
-                    let replacement = matches!(selection, "server/restart-receipt" | "worker/restart-receipt");
-                    if selection == "worker/restart-receipt" && mode != AgentMode::Substitute {
-                        println!("SKIP {selection}: requires the substitute's start Receipt gate");
-                        return Ok(ExitCode::from(77));
-                    }
-                    if replacement && available.get(1).is_none_or(|recipient| !recipient.defers_receipts()) {
-                        println!("SKIP {selection}: the recipient has no controllable Receipt");
-                        return Ok(ExitCode::from(77));
-                    }
-                    if selection == "task/create-conversation-changed"
-                        && mode == AgentMode::Substitute
-                        && available.get(1).is_none_or(|recipient| !recipient.supports_conversation_reset(mode))
-                    {
-                        println!("SKIP {selection}: the recipient has no conversation-reset signal");
+                    let [sender, recipient] = available.as_slice() else {
+                        return Err(std::io::Error::other("Select a sender and a recipient").into());
+                    };
+                    let worker = selection == "worker/restart-late-start-receipt";
+                    let replacement = worker || selection == "server/restart-receipt";
+                    let supported = match selection {
+                        "worker/restart-late-start-receipt" => mode == AgentMode::Substitute && recipient.defers_receipts(),
+                        "server/restart-receipt" => recipient.defers_receipts(),
+                        "task/create-conversation-changed" => mode == AgentMode::Real || recipient.supports_conversation_reset(mode),
+                        _ => recipient.queue_hold_prompt.is_some(),
+                    };
+                    if !supported {
+                        println!("SKIP {selection}: the recipient cannot signal the required boundary");
                         return Ok(ExitCode::from(77));
                     }
                     let previous = if replacement { env::var_os("AZAMI_E2E_PREVIOUS_AZAMI") } else { None };
                     let original = previous.as_deref().map_or(binary, std::path::Path::new);
-                    let mut world = World::start_with_rpc_faults(original, &peer, mode).await?;
+                    let candidate = previous.as_ref().map(|_| binary);
+                    let mut world = if worker {
+                        World::start(original, &peer).await?
+                    } else {
+                        World::start_with_rpc_faults(original, &peer, mode).await?
+                    };
                     let outcome = match selection {
-                        "message/write-reconnect-before-commit" => message::write::reconnect::run(&mut world, Boundary::BeforeWriter).await,
-                        "message/write-reconnect-after-commit" => message::write::reconnect::run(&mut world, Boundary::AfterCommit).await,
-                        "task/create-conversation-changed" => task::create::clear_before_input::run(&mut world).await,
-                        _ => server::restart::pending_receipt(&mut world, &available, selection == "server/restart-receipt", previous.as_ref().map(|_| binary)).await,
+                        "message/write-reconnect-before-commit" => message::write::reconnect::run(&mut world, sender, recipient, Boundary::BeforeWriter).await,
+                        "message/write-reconnect-after-commit" => message::write::reconnect::run(&mut world, sender, recipient, Boundary::AfterCommit).await,
+                        "task/create-conversation-changed" => task::create::clear_before_input::run(&mut world, sender, recipient).await,
+                        "server/restart-receipt" => server::restart::pending_receipt(&mut world, sender, recipient, candidate).await,
+                        _ => worker::restart::late_start_receipt(&mut world, sender, recipient, candidate).await,
                     };
                     let cleanup = world.finish().await;
                     outcome.and(cleanup)?;

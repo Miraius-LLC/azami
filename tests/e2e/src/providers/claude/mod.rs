@@ -40,7 +40,6 @@ pub(super) const PROVIDER: Provider = Provider {
     reset_real_while_held: |member| Box::pin(ordinary::reset_conversation(member)),
     queue_hold_prompt: None,
     peer,
-    task_prompt: None,
     held_launch: None,
     held_input_launch: Some(|world, name, prefix, reply, _| {
         Box::pin(async move {

@@ -21,6 +21,7 @@ use crate::{
 };
 
 pub use codex::HostedCodexStart;
+pub(crate) use codex::QUEUED_REASON as CODEX_QUEUED_REASON;
 pub(crate) use codex::confined::run as run_confined_provider;
 pub(crate) use codex::ordinary::reserve_native_root as reserve_codex_root;
 pub(crate) use codex::real::COMPACT_PROMPT as CODEX_COMPACT_PROMPT;
@@ -89,7 +90,6 @@ pub struct Provider {
     reset_real_while_held: ResetConversation,
     pub queue_hold_prompt: Option<(&'static str, &'static str)>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
-    task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
     held_input_launch: Option<HeldLaunch>,
     receipt_gate: Option<ReceiptGate>,
@@ -480,22 +480,29 @@ pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
 }
 
 pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
-    member.has_matching_input(|input| task_input_matches(member, input, task, summary))
+    crate::team::one_input(task_input_count(member, task, summary)?)
+}
+
+pub(crate) fn task_input_count(member: &Member, task: &str, summary: &str) -> Result<usize> {
+    Ok(member
+        .inputs()?
+        .iter()
+        .filter(|input| task_input_matches(member, input, task, summary))
+        .count())
 }
 
 pub(crate) fn task_input_matches(member: &Member, input: &str, task: &str, summary: &str) -> bool {
-    let prompt = PROVIDERS
-        .iter()
-        .find(|provider| Some(provider.id) == member.provider())
-        .and_then(|provider| provider.task_prompt)
-        .map(|prompt| prompt(task));
+    task_payload_matches(input_body(member, input), task, summary)
+}
+
+fn task_payload_matches(body: &str, task: &str, summary: &str) -> bool {
     let short = task
         .strip_prefix("task:assign-")
         .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .and_then(|id| id.get(..8));
-    let mut lines = input_body(member, input).lines();
+    let mut lines = body.lines();
     let header = lines.next().unwrap_or_default();
-    Some(header) == prompt.as_deref()
+    header == crate::codex_task_prompt(task)
         || (header
             .strip_prefix("Task ")
             .and_then(|header| header.split_whitespace().next())
@@ -689,4 +696,20 @@ impl Provider {
     ) -> Member {
         Member::external_real(self.id, window, pid, label, world)
     }
+}
+
+#[test]
+fn a_reading_instruction_is_task_input_without_the_summary() {
+    let task = "task:assign-ab038fa5000000000000000000000001";
+    let body = crate::codex_task_prompt(task);
+    assert!(task_payload_matches(
+        &body,
+        task,
+        "Summary absent from the input."
+    ));
+    assert!(!task_payload_matches(
+        &body,
+        "task:other",
+        "Summary absent from the input."
+    ));
 }

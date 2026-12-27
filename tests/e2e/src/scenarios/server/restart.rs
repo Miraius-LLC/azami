@@ -130,18 +130,10 @@ async fn keep_real_seats(
     order: Order<'_>,
 ) -> Result<()> {
     world.start_worker().await?;
-    let mut windows = [
-        sender.start(world, "coordinator").await?,
-        recipient.start(world, "reviewer").await?,
-        recipient.start(world, "verifier").await?,
-    ];
-    let team = SeatedTeam::create(world, &mut windows, "restart-team").await?;
-    let mut neighbors = [
-        sender.start(world, "neighbor-coordinator").await?,
-        recipient.start(world, "neighbor-reviewer").await?,
-        recipient.start(world, "neighbor-verifier").await?,
-    ];
-    let neighbor = SeatedTeam::create(world, &mut neighbors, "neighbor-team").await?;
+    let reviewer = recipient.start(world, "reviewer").await?;
+    let (team, mut windows) =
+        SeatedTeam::start_with_reviewer(world, sender, recipient, reviewer, "restart-team").await?;
+    let mut neighbor = crate::world::departure::Neighbor::start(world, sender, recipient).await?;
 
     order.stop(world).await?;
     assert_server_refuses_connections(world).await?;
@@ -153,10 +145,8 @@ async fn keep_real_seats(
         ready_target(world, verifier),
     )?;
 
-    let alive = team
-        .check_alive(&mut windows, &neighbors, &[&neighbor.id], &[], &[])
-        .await;
-    for window in windows.into_iter().chain(neighbors) {
+    let alive = neighbor.check(&team, &mut windows, &[]).await;
+    for window in windows.into_iter().chain(neighbor.windows) {
         window.stop().await?;
     }
     alive
@@ -459,179 +449,77 @@ fn expect_held_inputs(member: &Member, inputs: &[String], message: &str, task: &
     Ok(())
 }
 
-/// Keep the original Task input and start Receipt through one independent service restart.
+/// Keep one original Task and a Result whose write starts while the Server is down.
 pub async fn pending_receipt(
     world: &mut World,
-    providers: &[&Provider],
-    replace_server: bool,
+    sender: &Provider,
+    recipient: &Provider,
     candidate: Option<&Path>,
 ) -> Result<()> {
-    use crate::{
-        providers::{has_task_input, release_receipt},
-        team::task_delivery_status,
-        world::rpc_fault::{Boundary, PREPARE, RECEIPT},
+    use crate::world::{
+        formation::replacement::{DELIVERY, PendingTask},
+        rpc_fault::{Boundary, PREPARE, RECEIPT},
     };
-
-    let [sender, recipient] = providers else {
-        return Err(io::Error::other("Runner did not assign replacement seats").into());
-    };
+    const BODY: &str = "Keep the Result written during the Server outage.";
+    const REPORT: &str = "replacement-result";
     world.start_worker().await?;
-    let reviewer = if replace_server {
-        recipient.start(world, "reviewer").await?
-    } else {
-        recipient
-            .start_with_held_receipts(world, "reviewer", "Task ")
-            .await?
-    };
-    let mut windows = [
-        sender.start(world, "coordinator").await?,
-        reviewer,
-        sender.start(world, "verifier").await?,
-    ];
-    let team = SeatedTeam::create(world, &mut windows, "restart-receipt").await?;
-    let [lead, reviewer, _] = &mut windows;
-    let summary = "Deliver this Task once through a service restart.";
-    const TASK_COMMAND: &str = "assign-ab038fa5000000000000000000000001";
-    let reference = "ab038fa5";
     let relay = world.rpc_relay()?;
-    let held = replace_server
-        .then(|| relay.arm_matching(RECEIPT, Boundary::BeforeWriter, Some(reference)))
-        .transpose()?;
-    let reply = lead
+    let mut held = relay.arm(RECEIPT, Boundary::BeforeWriter, Some(DELIVERY))?;
+    let reviewer = recipient.start(world, "reviewer").await?;
+    let mut task = PendingTask::issue(world, sender, recipient, reviewer).await?;
+    held.arrived(world.deadline.at(), DELIVERY).await?;
+    let mut prepare = world
+        .rpc_relay()?
+        .arm(PREPARE, Boundary::BeforeWriter, Some(REPORT))?;
+    world.stop_server().await?;
+    held.release(false)?;
+    if let Some(candidate) = candidate {
+        world.replace_staged_binary(candidate)?;
+    }
+    let report = [
+        "task",
+        "write",
+        &task.id,
+        "--kind",
+        "result",
+        "--team",
+        &task.team.id,
+        "--command-id",
+        REPORT,
+    ];
+    let write = task.windows[1].invoke(&report, Some(BODY));
+    let restart = async {
+        prepare.arrived(world.deadline.at(), REPORT).await?;
+        prepare.release(false)?;
+        world.start_server().await
+    };
+    tokio::try_join!(write, restart)?;
+    task.check(world).await?;
+    let history = task.windows[0]
         .invoke(
             &[
                 "task",
-                "create",
-                &format!("id={}", team.reviewer_id),
+                "read",
+                &task.id,
                 "--team",
-                &team.id,
-                "--summary",
-                summary,
-                "--command-id",
-                TASK_COMMAND,
+                &task.team.id,
+                "--history",
             ],
             None,
         )
         .await?;
-    let task = task_id(&reply)?;
-    let delivery = task.replacen("task:", "delivery:", 1);
-    let report_body = "Keep the Result written during the Server outage.";
-    let command_id = "replacement-result";
-    if let Some(mut held) = held {
-        held.arrived(world.deadline.at()).await?;
-        Signal::begin("original input Receipt held before the Server").seen(&delivery);
-        let mut prepare = world.rpc_relay()?.arm(PREPARE, Boundary::BeforeWriter)?;
-        world.stop_server().await?;
-        held.release(false)?;
-        if let Some(candidate) = candidate {
-            world.replace_staged_binary(candidate)?;
-        }
-        let report = [
-            "task",
-            "write",
-            &task,
-            "--kind",
-            "result",
-            "--team",
-            &team.id,
-            "--command-id",
-            command_id,
-        ];
-        let write = reviewer.invoke(&report, Some(report_body));
-        let restart = async {
-            let request = prepare.arrived(world.deadline.at()).await?;
-            assert!(
-                request
-                    .windows(command_id.len())
-                    .any(|field| field == command_id.as_bytes()),
-                "a different command crossed the Server outage"
-            );
-            prepare.release(false)?;
-            world.start_server().await
-        };
-        tokio::try_join!(write, restart)?;
-    } else {
-        reviewer.await_task_input(&task, summary).await?;
-        wait_for_task_receipt(
-            lead,
-            &team.id,
-            &task,
-            &mut world.deadline.at(),
-            TaskReceipt::RECEIVED,
-        )
-        .await?;
-        let row = task_delivery_status(lead, &team.id, &task).await?;
-        assert_eq!(
-            start_receipts(&row, &delivery)?,
-            0,
-            "the fixture released the start Receipt before the Worker stopped"
-        );
-        world.stop_worker_for_restart().await?;
-        if let Some(candidate) = candidate {
-            world.replace_staged_binary(candidate)?;
-        }
-        world.start_worker().await?;
-        release_receipt(reviewer, summary).await?;
-    }
-    ready_target(world, lead).await?;
-    ready_target(world, reviewer).await?;
-    wait_for_task_receipt(
-        lead,
-        &team.id,
-        &task,
-        &mut world.deadline.at(),
-        TaskReceipt::STARTED,
-    )
-    .await?;
-    team.check_alive(&mut windows, &[], &[], &[], &[]).await?;
-    let [lead, reviewer, verifier] = &mut windows;
-    if replace_server {
-        let history = lead
-            .invoke(
-                &["task", "read", &task, "--team", &team.id, "--history"],
-                None,
-            )
-            .await?;
-        let reports = history["result"]["reports"]
-            .as_array()
-            .ok_or_else(|| io::Error::other("Task read has no Report list"))?;
-        assert_eq!(
-            reports
-                .iter()
-                .filter(|report| {
-                    report["report_id"] == format!("report:{command_id}")
-                        && report["body"] == report_body
-                })
-                .count(),
-            1,
-            "the Report started in the outage must be stored once under its original command"
-        );
-    }
-    let row = task_delivery_status(lead, &team.id, &task).await?;
-    assert_eq!(
-        start_receipts(&row, &delivery)?,
-        1,
-        "the original input must have exactly one start Receipt: {row}"
-    );
-    assert!(
-        has_task_input(reviewer, &task, summary)?
-            && !has_task_input(lead, &task, summary)?
-            && !has_task_input(verifier, &task, summary)?,
-        "the original Task must enter only the intended conversation"
-    );
-    Ok(())
-}
-
-fn start_receipts(row: &Value, delivery: &str) -> Result<usize> {
-    let starts = row["delivery_receipts"]
+    let mut matching = history["result"]["reports"]
         .as_array()
-        .ok_or_else(|| io::Error::other("Task has no Receipt list"))?
+        .expect("Task Reports")
         .iter()
-        .filter(|receipt| receipt["stage_code"] == "turn_started")
-        .collect::<Vec<_>>();
+        .filter(|row| row["body"] == BODY);
+    let row = matching
+        .next()
+        .expect("the Result written during the outage");
     assert!(
-        starts.iter().all(|start| start["delivery_id"] == delivery),
-        "another Delivery acquired a start Receipt: {row}"
+        matching.next().is_none(),
+        "the Result body must be stored once"
     );
-    Ok(starts.len())
+    assert_eq!(row["report_id"], format!("report:{REPORT}"));
+    Ok(())
 }

@@ -20,7 +20,7 @@ use crate::world::{AgentMode, PausedDelivery};
 
 pub struct Neighbor {
     team: SeatedTeam,
-    windows: [Member; 3],
+    pub(crate) windows: [Member; 3],
 }
 
 impl Neighbor {
@@ -28,13 +28,15 @@ impl Neighbor {
         Self { team, windows }
     }
 
-    async fn start(world: &World, sender: &Provider, receiver: &Provider) -> Result<Self> {
-        let mut windows = [
-            receiver.start(world, "near-a").await?,
-            sender.start(world, "near-b").await?,
-            receiver.start(world, "near-c").await?,
-        ];
-        let team = SeatedTeam::create(world, &mut windows, "neighboring").await?;
+    pub(crate) async fn start(
+        world: &World,
+        sender: &Provider,
+        receiver: &Provider,
+    ) -> Result<Self> {
+        let reviewer = sender.start(world, "neighbor-reviewer").await?;
+        let (team, windows) =
+            SeatedTeam::start_with_reviewer(world, receiver, receiver, reviewer, "neighboring")
+                .await?;
         Ok(Self { team, windows })
     }
 
@@ -57,16 +59,25 @@ impl Neighbor {
         previous: &[String],
         shutdown: impl AsyncFnOnce() -> Result<()>,
     ) -> Result<()> {
-        team.check_alive(&mut windows, &self.windows, &[&self.team.id], previous, &[])
-            .await?;
-        self.team
-            .check_alive(&mut self.windows, &windows, &[&team.id], &[], &[])
-            .await?;
+        self.check(&team, &mut windows, previous).await?;
         for window in windows.into_iter().chain(self.windows) {
             window.stop().await?;
         }
         shutdown().await?;
         world.finish().await
+    }
+
+    pub(crate) async fn check(
+        &mut self,
+        team: &SeatedTeam,
+        windows: &mut [Member; 3],
+        previous: &[String],
+    ) -> Result<()> {
+        team.check_alive(windows, &self.windows, &[&self.team.id], previous, &[])
+            .await?;
+        self.team
+            .check_alive(&mut self.windows, windows, &[&team.id], &[], &[])
+            .await
     }
 }
 

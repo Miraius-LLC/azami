@@ -19,6 +19,7 @@ test = false
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 axum.workspace = true
 axum-server.workspace = true
+buffa = "0.9.2"
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 futures-util = { version = "0.3", features = ["sink"] }

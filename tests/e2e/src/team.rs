@@ -506,13 +506,14 @@ pub(crate) async fn wait_for_task_receipt(
     task: &str,
     deadline: &mut Instant,
     expected: TaskReceipt<'_>,
-) -> Result<()> {
+) -> Result<Value> {
     let receipt = Signal::begin("public Task receipt");
     let args = ["task", "list", "--all", "--team", team];
     while let Some(listed) = read_receipt_page(sender, &args, deadline).await? {
-        if task_has_receipt(task_assignment(&listed, team, task)?, expected)? {
+        let row = task_assignment(&listed, team, task)?;
+        if task_has_receipt(row, expected)? {
             receipt.seen(&format!("sender sees the receipt for Task {task}"));
-            return Ok(());
+            return Ok(row.clone());
         }
         tokio::task::yield_now().await;
     }

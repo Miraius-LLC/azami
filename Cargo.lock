@@ -552,6 +552,7 @@ version = "0.0.3-dev"
 dependencies = [
  "axum",
  "axum-server",
+ "buffa",
  "futures-util",
  "process-wrap",
  "rcgen",

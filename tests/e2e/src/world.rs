@@ -155,6 +155,10 @@ impl SceneDeadline {
         self.budget.lock().unwrap().deadline
     }
 
+    pub(crate) fn within(&self, duration: Duration) -> Instant {
+        self.at().min(Instant::now() + duration)
+    }
+
     pub(crate) fn limit(&self) -> Instant {
         self.limit
     }

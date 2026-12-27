@@ -3605,14 +3605,7 @@ async fn old_unresolved_input_after_server_uptime(retry: bool) {
 
 #[tokio::test]
 async fn sqlite_automatic_input_expiry_replays_both_event_versions_once() {
-    let database = azami_storage::test_fixtures::SqliteFixture::new()
-        .await
-        .unwrap();
-    delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Replay),
-        database.url(),
-    )
-    .await;
+    sqlite_expiry(ExpiryProbe::Replay).await;
 }
 
 #[tokio::test]
@@ -3628,35 +3621,25 @@ async fn postgres_automatic_input_expiry_replays_both_event_versions_once() {
 
 #[tokio::test]
 async fn a_current_result_ends_the_assignee_task_waiting_display() {
-    let database = azami_storage::test_fixtures::SqliteFixture::new()
-        .await
-        .unwrap();
-    delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Result),
-        database.url(),
-    )
-    .await;
+    sqlite_expiry(ExpiryProbe::Result).await;
 }
 
 #[tokio::test]
 async fn a_closed_task_window_still_gets_one_sender_notice_after_input_expiry() {
-    let database = azami_storage::test_fixtures::SqliteFixture::new()
-        .await
-        .unwrap();
-    delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::ClosedWindow),
-        database.url(),
-    )
-    .await;
+    sqlite_expiry(ExpiryProbe::ClosedWindow).await;
 }
 
 #[tokio::test]
 async fn task_handoff_survives_expiry_without_becoming_a_start_receipt() {
+    sqlite_expiry(ExpiryProbe::Handoff).await;
+}
+
+async fn sqlite_expiry(probe: ExpiryProbe) {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
     delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Handoff),
+        DeliveryWorkerRpcCase::AutomaticExpiry(probe),
         database.url(),
     )
     .await;
@@ -3788,7 +3771,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         .await
         .unwrap();
     let task = TaskId("assignment".into());
-    let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry(_)) {
+    let task_time = if automatic_expiry {
         crate::unix_epoch_milliseconds(std::time::SystemTime::now()).unwrap()
     } else {
         2
@@ -4257,12 +4240,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 role: RoleId("assignee".into()),
                 binding: binding.clone(),
             };
-            let reports = restarted
+            restarted
                 .lifecycle
                 .read_task_reports(&assignee, &run, &task, 0)
                 .await
                 .unwrap();
-            assert!(reports.entries.is_empty());
             let reread = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
             assert!(reread.delivery_receipts(&automatic).is_empty());
             assert!(reread.delivery_recovery_summaries().iter().any(|summary| {

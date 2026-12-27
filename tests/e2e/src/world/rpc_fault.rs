@@ -11,7 +11,12 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
-    http::{Response, header},
+    http::{Response, StatusCode, header},
+    response::IntoResponse,
+};
+use buffa::{
+    DecodeContext, UnknownFieldData,
+    encoding::{Tag, decode_unknown_field, skip_field},
 };
 use tokio::{
     sync::oneshot,
@@ -21,10 +26,11 @@ use tokio::{
 
 use super::Result;
 
-const OUTCOME: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+pub const OUTCOME: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
 pub const RECEIPT: &str = "/azami.v1.WorkerService/RecordDeliveryReceipt";
 pub const PREPARE: &str = "/azami.v1.WorkerService/PrepareFormationEntry";
 pub const PERMIT: &str = "/azami.v1.WorkerService/BeginDeliveryInput";
+pub const DEFERRAL: &str = "/azami.v1.WorkerService/ReportDeliveryDeferral";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Boundary {
@@ -41,19 +47,20 @@ pub struct Relay {
 struct RelayState {
     backend: String,
     client: reqwest::Client,
-    armed: Mutex<Vec<Fault>>,
+    armed: Mutex<Option<Fault>>,
 }
 
 struct Fault {
     path: &'static str,
     marker: Option<&'static str>,
     boundary: Boundary,
-    observed: oneshot::Sender<Vec<u8>>,
+    observed: oneshot::Sender<Option<String>>,
     forward: oneshot::Receiver<bool>,
 }
 
 pub struct Gate {
-    observed: oneshot::Receiver<Vec<u8>>,
+    path: &'static str,
+    observed: oneshot::Receiver<Option<String>>,
     forward: oneshot::Sender<bool>,
 }
 
@@ -71,7 +78,7 @@ impl Relay {
         let state = Arc::new(RelayState {
             backend: backend.to_owned(),
             client,
-            armed: Mutex::new(Vec::new()),
+            armed: Mutex::default(),
         });
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
             root.join("cert.pem"),
@@ -92,15 +99,7 @@ impl Relay {
         })
     }
 
-    pub fn arm_queue_report(&self, boundary: Boundary) -> Result<Gate> {
-        self.arm(OUTCOME, boundary)
-    }
-
-    pub fn arm(&self, path: &'static str, boundary: Boundary) -> Result<Gate> {
-        self.arm_matching(path, boundary, None)
-    }
-
-    pub fn arm_matching(
+    pub fn arm(
         &self,
         path: &'static str,
         boundary: Boundary,
@@ -109,10 +108,10 @@ impl Relay {
         let (observed, arrival) = oneshot::channel();
         let (release, forward) = oneshot::channel();
         let mut slot = self.state.armed.lock().unwrap();
-        if slot.iter().any(|fault| fault.path == path) {
+        if slot.is_some() {
             return Err(io::Error::other("RPC fault still armed").into());
         }
-        slot.push(Fault {
+        *slot = Some(Fault {
             path,
             marker,
             boundary,
@@ -120,6 +119,7 @@ impl Relay {
             forward,
         });
         Ok(Gate {
+            path,
             observed: arrival,
             forward: release,
         })
@@ -133,10 +133,16 @@ impl Drop for Relay {
 }
 
 impl Gate {
-    pub async fn arrived(&mut self, deadline: Instant) -> Result<Vec<u8>> {
-        Ok(timeout_at(deadline, &mut self.observed)
+    pub async fn arrived(&mut self, deadline: Instant, id: &str) -> Result<()> {
+        let actual = timeout_at(deadline, &mut self.observed)
             .await
-            .map_err(|_| io::Error::other("configured RPC boundary was not reached"))??)
+            .map_err(|_| {
+                io::Error::other(format!("{} did not reach the gate for {id}", self.path))
+            })??;
+        if actual.as_deref() != Some(id) {
+            return Err(io::Error::other(format!("{} did not refer to {id}", self.path)).into());
+        }
+        Ok(())
     }
 
     pub fn release(self, forward: bool) -> Result<()> {
@@ -146,12 +152,21 @@ impl Gate {
     }
 }
 
+impl Fault {
+    async fn resume(self, body: &[u8]) -> bool {
+        let reference =
+            receipt_reference(self.path, body).and_then(|id| String::from_utf8(id).ok());
+        let _ = self.observed.send(reference);
+        self.forward.await == Ok(true)
+    }
+}
+
 async fn relay(State(state): State<Arc<RelayState>>, front: Request) -> Response<Body> {
     match forward(&state, front).await {
         Ok(response) => response,
         Err(error) => {
             eprintln!("isolated RPC relay: {error}");
-            Response::builder().status(502).body(Body::empty()).unwrap()
+            StatusCode::BAD_GATEWAY.into_response()
         }
     }
 }
@@ -165,31 +180,22 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
     }
     let path = parts.uri.path();
     let body = to_bytes(body, 1024 * 1024).await?;
-    let fault = {
-        let mut armed = state.armed.lock().unwrap();
-        let matches_queue = path != OUTCOME || body.windows(2).any(|field| field == [0x18, 7]);
-        let matched = armed.iter().position(|fault| {
-            matches_queue
-                && fault.path == path
-                && fault.marker.is_none_or(|marker| {
-                    body.windows(marker.len())
-                        .any(|field| field == marker.as_bytes())
-                })
-        });
-        matched.map(|index| armed.remove(index))
-    };
-    let mut after_commit = None;
-    if let Some(fault) = fault {
-        match fault.boundary {
-            Boundary::BeforeWriter => {
-                let _ = fault.observed.send(body.to_vec());
-                if fault.forward.await != Ok(true) {
-                    return Ok(lost_reply());
-                }
+    let fault = state.armed.lock().unwrap().take_if(|fault| {
+        fault.path == path
+            && (path != OUTCOME || field(&body, 3) == Some(UnknownFieldData::Varint(7)))
+            && fault.marker.is_none_or(|marker| {
+                receipt_reference(path, &body).as_deref() == Some(marker.as_bytes())
+            })
+    });
+    let after_commit = match fault {
+        Some(fault) if matches!(fault.boundary, Boundary::BeforeWriter) => {
+            if !fault.resume(&body).await {
+                return Ok(lost_reply());
             }
-            Boundary::AfterCommit => after_commit = Some(fault),
+            None
         }
-    }
+        fault => fault,
+    };
     let upstream = state
         .client
         .request(
@@ -204,28 +210,55 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
         .body(body.clone())
         .send()
         .await?;
-    let mut response = Response::builder().status(upstream.status());
-    *response.headers_mut().unwrap() = upstream.headers().clone();
-    response
-        .headers_mut()
-        .unwrap()
-        .remove(header::TRANSFER_ENCODING);
-    if let Some(fault) = after_commit {
+    let status = upstream.status();
+    let mut headers = upstream.headers().clone();
+    headers.remove(header::TRANSFER_ENCODING);
+    let response_body = if let Some(fault) = after_commit {
         let bytes = upstream.error_for_status()?.bytes().await?;
-        let _ = fault.observed.send(body.to_vec());
-        return if fault.forward.await == Ok(true) {
-            Ok(response.body(Body::from(bytes))?)
-        } else {
-            Ok(lost_reply())
-        };
+        if !fault.resume(&body).await {
+            return Ok(lost_reply());
+        }
+        Body::from(bytes)
+    } else {
+        Body::from_stream(futures_util::stream::try_unfold(
+            upstream,
+            |mut response| async {
+                Ok::<_, reqwest::Error>(response.chunk().await?.map(|chunk| (chunk, response)))
+            },
+        ))
+    };
+    Ok((status, headers, response_body).into_response())
+}
+
+fn receipt_reference(path: &str, body: &[u8]) -> Option<Vec<u8>> {
+    match path {
+        RECEIPT => bytes(&bytes(body, 2)?, 1),
+        PREPARE => bytes(body, 7),
+        DEFERRAL => bytes(body, 2),
+        _ => bytes(body, 1),
     }
-    let chunks = futures_util::stream::try_unfold(upstream, |mut response| async {
-        response
-            .chunk()
-            .await
-            .map(|chunk| chunk.map(|bytes| (bytes, response)))
-    });
-    Ok(response.body(Body::from_stream(chunks))?)
+}
+
+fn bytes(body: &[u8], number: u32) -> Option<Vec<u8>> {
+    let UnknownFieldData::LengthDelimited(bytes) = field(body, number)? else {
+        return None;
+    };
+    Some(bytes)
+}
+
+fn field(mut body: &[u8], number: u32) -> Option<UnknownFieldData> {
+    let limit = std::cell::Cell::new(64);
+    let context = DecodeContext::new(1, &limit);
+    let mut value = None;
+    while !body.is_empty() {
+        let tag = Tag::decode(&mut body).ok()?;
+        if tag.field_number() == number {
+            value = Some(decode_unknown_field(tag, &mut body, context).ok()?.data);
+        } else {
+            skip_field(tag, &mut body).ok()?;
+        }
+    }
+    value
 }
 
 fn lost_reply() -> Response<Body> {

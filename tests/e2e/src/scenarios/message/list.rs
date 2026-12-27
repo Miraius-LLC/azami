@@ -56,8 +56,7 @@ pub(super) async fn unknown(
     tokio::time::timeout_at(deadline, async {
         loop {
             polls.tick().await;
-            let output = sent(sender, team, false).await?;
-            let row = only_message(rows(&output, "/messages")?, id)?;
+            let row = sent_message(sender, team, id).await?;
             match row["delivery_stage"].as_str() {
                 Some("unknown") => return Ok(()),
                 Some("awaiting_confirmation" | "waiting") => {}
@@ -75,8 +74,7 @@ pub(super) async fn unknown(
 }
 
 pub(super) async fn has_not_started(sender: &mut Member, team: &str, id: &str) -> Result<()> {
-    let output = sent(sender, team, false).await?;
-    let row = only_message(rows(&output, "/messages")?, id)?;
+    let row = sent_message(sender, team, id).await?;
     assert!(
         matches!(
             row["delivery_stage"].as_str(),
@@ -85,6 +83,14 @@ pub(super) async fn has_not_started(sender: &mut Member, team: &str, id: &str) -
         "{row}"
     );
     Ok(())
+}
+
+pub(super) async fn sent_message(
+    sender: &mut Member,
+    team: &str,
+    id: &str,
+) -> Result<serde_json::Value> {
+    Ok(only_message(rows(&sent(sender, team, false).await?, "/messages")?, id)?.clone())
 }
 
 pub(super) async fn waiting(sender: &mut Member, envelope: &Envelope<'_>, id: &str) -> Result<()> {
