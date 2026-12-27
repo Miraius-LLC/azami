@@ -58,6 +58,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Latency | Keep eager clap command construction | Declined | The debug build's whole parsing interval was 0.559 ms median and 0.604 ms p95. The release construction interval was not measured. | [Record](../decisions/clap-command-construction.md) |
 | 2026-12-24 | Latency | Seated reads through the managed Worker | Declined | Writing the first request immediately after connecting brought live p95 below 100 ms with the existing checks. An earlier tool shell could still supply a previous conversation ID after clear. | [Record](../cli/startup/managed-caller-read-latency.md) |
 | Unknown | Wall | Standalone Rustls roots and plain HTTP client construction | Declined | Only the macOS client-construction case cleared the isolated screen. The observation did not establish faster CLI first output or justify changing transport verification for the release. | [Record](../decisions/cli-runtime-startup.md#trial-standalone-client) |
 
@@ -109,6 +110,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Keep eager clap command construction** — Reopen if a release probe of azami --json member show measures median eager construction at or above 1 ms. Require byte-for-byte English and Japanese help, diagnostics, and the command inventory before adopting defer. ([Record](../decisions/clap-command-construction.md))
 - **Survey Message and Member latency after the command cutover** — Repeat the seated reads, restored PostgreSQL writes and owned delivery under the same or a recorded busier workload if any successful p95 reaches 100 ms. ([Record](../cli/message/message-and-member-latency-survey.md))
 - **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
 - **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))

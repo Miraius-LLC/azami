@@ -140,6 +140,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | cli | Keep eager clap command construction | Declined | The debug build's whole parsing interval was 0.559 ms median and 0.604 ms p95. The release construction interval was not measured. | [Record](../decisions/clap-command-construction.md) |
 | 2026-12-27 | herdr | Return an observation error on the short pane deadline | Declined | All six delayed calls still failed, with exit 8 instead of exit 15. | [Record](../herdr/selected-window-read-budget.md#timeout-error) |
 | 2026-12-25 | herdr | Compare real Claude startup adoption with early Herdr reconciliation | Declined | The 20 baseline Claude launches had no five-second-scale adoption waits, and all ten stock Codex first inputs produced an ID-bearing notice across the two releases. | [Record](../herdr/claude-initial-adoption.md) |
 | 2026-12-24 | cli | Seated reads through the managed Worker | Declined | Writing the first request immediately after connecting brought live p95 below 100 ms with the existing checks. An earlier tool shell could still supply a previous conversation ID after clear. | [Record](../cli/startup/managed-caller-read-latency.md) |
@@ -390,6 +391,7 @@ for the source format.
 ## Revisit conditions
 
 - **Compare the AWS-LC and ring TLS providers** — Resume once verification capacity is available. Compare matched release builds on the same machine and exercise both the standard and restricted trust paths before interpreting performance. ([Record](../client/aws-lc-tls-provider.md))
+- **Keep eager clap command construction** — Reopen if a release probe of azami --json member show measures median eager construction at or above 1 ms. Require byte-for-byte English and Japanese help, diagnostics, and the command inventory before adopting defer. ([Record](../decisions/clap-command-construction.md))
 - **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
 - **Reread a selected window after an update** — Repeat the source-specific Worker lookup if a real working-window stream causes the two-second deadline to expire. ([Record](../herdr/selected-window-update-reread.md))
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
