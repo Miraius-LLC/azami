@@ -145,6 +145,16 @@ pub async fn first_task(
         }
         None => SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?,
     };
+    if explicit.as_deref() == Some("member")
+        && std::env::var_os("AZAMI_E2E_CODEX_FRESH_MOVE").is_some()
+    {
+        return crate::scenarios::verify_fresh_codex_move(
+            world,
+            [lead, reviewer, verifier],
+            seated,
+        )
+        .await;
+    }
     if explicit.is_some() && std::env::var_os("AZAMI_E2E_PLACEMENT_PROOF_TRAFFIC").is_some() {
         let recipient = format!("id={}", seated.reviewer_id);
         for index in 0..100 {
