@@ -399,18 +399,6 @@ pub(super) async fn run(
             .await
             .map_err(|_| Error::OwnedWorker)?
     };
-    #[cfg(target_os = "macos")]
-    let _executable_pin = member_launch
-        .as_ref()
-        .and_then(|_| std::env::current_exe().ok())
-        .and_then(|path| std::fs::File::open(path).ok());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let automatic = io::stdout().is_terminal()
-        && azami_client::suspend_aware_now().is_some()
-        && member_launch
-            .as_ref()
-            .is_some_and(crate::owned_mcp::Launch::task_delivery_supported);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let automatic = false;
     #[cfg(windows)]
     let mut command = {
@@ -445,13 +433,6 @@ pub(super) async fn run(
         crate::owned_mcp::configure_codex(&mut command).map_err(Error::Launch)?;
     }
     let deadline = Instant::now() + STARTUP;
-    #[cfg(unix)]
-    let (child, input, output) = {
-        let mut child = command.spawn().map_err(Error::Launch)?;
-        let input = child.stdin.take().ok_or(Error::Connection)?;
-        let output = child.stdout.take().ok_or(Error::Connection)?;
-        (child, input, output)
-    };
     #[cfg(windows)]
     let (child, input, output) = {
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
@@ -471,13 +452,8 @@ pub(super) async fn run(
         next_id: 0,
     };
     let result = async {
-        #[cfg(unix)]
-        let mut lifetime = lifetime;
         let mut worker = if let Some(launch) = &member_launch {
             let connection = timeout_at(deadline, async {
-                #[cfg(unix)]
-                let pid = lifetime.read_u32().await?;
-                #[cfg(windows)]
                 let pid = child.id().ok_or(io::ErrorKind::NotConnected)?;
                 let stream = launch.register(&random, pid, automatic).await?;
                 Ok::<_, io::Error>((stream, pid))
@@ -517,30 +493,15 @@ pub(super) async fn run(
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
-            if (cfg!(unix)
-                || automatic
-                || member_launch
-                    .as_ref()
-                    .is_some_and(crate::owned_mcp::Launch::message_delivery_supported))
+            if member_launch
+                .as_ref()
+                .is_some_and(crate::owned_mcp::Launch::message_delivery_supported)
                 && let Some((stream, provider_pid)) = worker.take()
             {
                 #[cfg(windows)]
                 let _ = provider_pid;
-                interact_with_worker(
-                    &mut connection,
-                    &thread,
-                    &mut output,
-                    stream,
-                    language,
-                    #[cfg(unix)]
-                    (
-                        member_launch.as_ref().expect("attached owner has a launch"),
-                        &random,
-                        provider_pid,
-                        automatic,
-                    ),
-                )
-                .await?;
+                interact_with_worker(&mut connection, &thread, &mut output, stream, language)
+                    .await?;
                 return Ok(thread);
             }
             interact(
@@ -595,16 +556,9 @@ async fn worker_disconnected(mut worker: Option<crate::owned_mcp::Stream>) {
 enum ConsoleEvent {
     Line(io::Result<String>),
     Closed,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Key(crossterm::event::Event),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Echo(Vec<u8>),
 }
 
 enum ConsoleAction {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Continue,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Interrupt,
     Line(String),
     Closed,
@@ -612,52 +566,20 @@ enum ConsoleAction {
 
 enum ConsoleInput {
     Lines(mpsc::Receiver<io::Result<String>>),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Typing(typing::Console),
 }
 
 impl ConsoleInput {
     async fn receive(&mut self) -> ConsoleEvent {
-        match self {
-            Self::Lines(lines) => lines
-                .recv()
-                .await
-                .map_or(ConsoleEvent::Closed, ConsoleEvent::Line),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.receive().await,
-        }
+        let Self::Lines(lines) = self;
+        lines
+            .recv()
+            .await
+            .map_or(ConsoleEvent::Closed, ConsoleEvent::Line)
     }
 
     fn close(&mut self) {
-        match self {
-            Self::Lines(lines) => lines.close(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.close(),
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn terminal(&mut self) -> Option<&mut typing::Console> {
-        match self {
-            Self::Typing(console) => Some(console),
-            Self::Lines(_) => None,
-        }
-    }
-
-    fn busy(&self) -> bool {
-        match self {
-            Self::Lines(_) => false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.busy(),
-        }
-    }
-
-    fn has_pending_prompt(&self) -> bool {
-        match self {
-            Self::Lines(_) => false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Self::Typing(console) => console.has_pending_prompt(),
-        }
+        let Self::Lines(lines) = self;
+        lines.close();
     }
 }
 
@@ -668,11 +590,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     disconnected: impl Future<Output = ()>,
     language: azami_i18n::Language,
 ) -> Result<(), Error> {
-    let input = open_console_input(
-        #[cfg(unix)]
-        display,
-        language,
-    )?;
+    let input = open_console_input(language)?;
     interact_with_console(
         connection,
         thread,
@@ -685,45 +603,21 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     .await
 }
 
-fn open_console_input(
-    #[cfg(unix)] display: &mut impl Write,
-    language: azami_i18n::Language,
-) -> Result<ConsoleInput, Error> {
+fn open_console_input(_language: azami_i18n::Language) -> Result<ConsoleInput, Error> {
     use std::io::BufRead as _;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use std::io::IsTerminal as _;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let interactive_display = io::stdout().is_terminal();
-    #[cfg(windows)]
-    let interactive_display = false;
-
-    let input = if interactive_display {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            let console = typing::Console::open(language).map_err(Error::Console)?;
-            console.status(display).map_err(Error::Console)?;
-            ConsoleInput::Typing(console)
-        }
-        #[cfg(windows)]
-        unreachable!("the Windows console still uses line input")
-    } else {
-        #[cfg(windows)]
-        let _ = language;
-        let (sender, input) = mpsc::channel(1);
-        std::thread::Builder::new()
-            .name("codex-terminal-input".into())
-            .spawn(move || {
-                for line in io::stdin().lock().lines() {
-                    if sender.blocking_send(line).is_err() {
-                        break;
-                    }
+    let (sender, input) = mpsc::channel(1);
+    std::thread::Builder::new()
+        .name("codex-terminal-input".into())
+        .spawn(move || {
+            for line in io::stdin().lock().lines() {
+                if sender.blocking_send(line).is_err() {
+                    break;
                 }
-            })
-            .map_err(Error::Console)?;
-        ConsoleInput::Lines(input)
-    };
-    Ok(input)
+            }
+        })
+        .map_err(Error::Console)?;
+    Ok(ConsoleInput::Lines(input))
 }
 
 #[cfg(all(test, windows))]
@@ -783,14 +677,9 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     display: &mut impl Write,
     stream: crate::owned_mcp::Stream,
     language: azami_i18n::Language,
-    #[cfg(unix)] (launch, id, pid, tasks): (&crate::owned_mcp::Launch, &[u8; 16], u32, bool),
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
-    let input = open_console_input(
-        #[cfg(unix)]
-        display,
-        language,
-    )?;
+    let input = open_console_input(language)?;
     interact_with_delivery_bridge(
         connection,
         thread,
@@ -799,14 +688,6 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         #[cfg(windows)]
         async {
             let _ = relay_worker_delivery(stream, offers).await;
-        },
-        #[cfg(unix)]
-        async {
-            let mut stream = stream;
-            loop {
-                let _ = relay_worker_delivery(stream, offers.clone()).await;
-                stream = launch.reattach(id, pid, tasks).await;
-            }
         },
         deliveries,
         azami_client::suspend_aware_now,
@@ -1317,11 +1198,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         // A line read from a pipe precedes the pipe's following line or EOF.
         let writing_piped_prompt = matches!(input, ConsoleInput::Lines(_))
             && write.as_ref().is_some_and(|write| !write.is_automatic());
-        let can_send_prompt = write.is_none()
-            && state.starting.is_none()
-            && state.turn.is_none()
-            && state.approval.is_none()
-            && input.has_pending_prompt();
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
@@ -1426,15 +1302,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     return Ok(());
                 }
                 state.interrupt(connection, thread).await?;
-            }
-            () = std::future::ready(()), if can_send_prompt => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if let Some(console) = input.terminal()
-                    && let Some(prompt) = console.take_prompt()
-                {
-                    write = Some(TurnWrite::manual(connection, thread, prompt.trim())?);
-                    console.status(display).map_err(Error::Console)?;
-                }
             }
             () = async {
                 match &steering {
@@ -1560,7 +1427,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
             }
             offer = delivery_offer(&mut deliveries), if !partial => {
                 let idle = write.is_none() && evidence.is_none() && steering.is_none() && state.starting.is_none()
-                    && state.turn.is_none() && state.approval.is_none() && !input.busy();
+                    && state.turn.is_none() && state.approval.is_none();
                 let admitted = match offer {
                     DeliveryOffer::CheckMessage(reference, reply) => {
                         let _ = reply.send(confirmed_messages.contains(&reference));

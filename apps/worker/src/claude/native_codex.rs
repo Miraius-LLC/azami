@@ -74,7 +74,7 @@ pub(super) fn prepare(root: PathBuf) -> io::Result<PathBuf> {
 }
 
 pub(super) fn clean(directory: &Path) {
-    if is_launch(directory) && private_directory(directory) {
+    if managed_directory(directory) && private_directory(directory) {
         let _ = fs::remove_file(directory.join(RECORD));
     }
 }
@@ -86,10 +86,16 @@ struct Launch {
     server: u32,
     tui_start: NonZeroU64,
     server_start: NonZeroU64,
+    selection: Option<std::ffi::OsString>,
 }
 
-pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()> {
-    if !is_launch(directory) || !private_directory(directory) {
+pub(super) fn publish(
+    directory: &Path,
+    server: u32,
+    tui: u32,
+    selection: Option<std::ffi::OsString>,
+) -> io::Result<()> {
+    if !managed_directory(directory) || !private_directory(directory) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let guardian = std::process::id();
@@ -105,6 +111,7 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
         server,
         tui_start: stamp(tui)?,
         server_start: stamp(server)?,
+        selection,
     };
     let mut file = OpenOptions::new()
         .write(true)
@@ -121,15 +128,42 @@ pub(super) struct Route {
 }
 
 fn read(directory: &Path) -> Option<Route> {
+    let launch = read_launch(directory)?;
+    let path = directory.join("app.sock");
+    let target = TargetId(TerminalWindow::foreground(launch.tui, uid())?.id());
+    let identity = NativeSessionIdentity {
+        target,
+        binding: SessionId(String::new()),
+        agent_label: "codex".into(),
+        id: String::new(),
+    };
+    Some(Route {
+        identity: identity.clone(),
+        socket: NativeSocket {
+            path,
+            process_id: launch.server,
+            process_generation: launch.server_start,
+            #[cfg(target_os = "macos")]
+            identity,
+        },
+        tui: launch.tui,
+    })
+}
+
+fn read_record(directory: &Path) -> Option<Launch> {
     if !private_directory(directory) {
         return None;
     }
     let record = directory.join(RECORD);
     let meta = fs::symlink_metadata(&record).ok()?;
-    if !meta.is_file() || meta.uid() != uid() || meta.mode() & 0o777 != 0o600 || meta.len() > 1024 {
+    if !meta.is_file() || meta.uid() != uid() || meta.mode() & 0o777 != 0o600 || meta.len() > 8192 {
         return None;
     }
-    let launch = serde_json::from_slice::<Launch>(&fs::read(record).ok()?).ok()?;
+    serde_json::from_slice(&fs::read(record).ok()?).ok()
+}
+
+fn read_launch(directory: &Path) -> Option<Launch> {
+    let launch = read_record(directory)?;
     let path = directory.join("app.sock");
     let address = format!("unix://{}", path.display());
     let tui_args = process_arguments(launch.tui)?;
@@ -149,24 +183,7 @@ fn read(directory: &Path) -> Option<Route> {
     {
         return None;
     }
-    let target = TargetId(TerminalWindow::foreground(launch.tui, uid())?.id());
-    let identity = NativeSessionIdentity {
-        target: target.clone(),
-        binding: SessionId(String::new()),
-        agent_label: "codex".into(),
-        id: String::new(),
-    };
-    Some(Route {
-        identity: identity.clone(),
-        socket: NativeSocket {
-            path,
-            process_id: launch.server,
-            process_generation: launch.server_start,
-            #[cfg(target_os = "macos")]
-            identity: identity.clone(),
-        },
-        tui: launch.tui,
-    })
+    Some(launch)
 }
 
 pub(super) async fn current_conversation(
@@ -205,24 +222,129 @@ pub(super) fn at(directory: &Path) -> Option<Route> {
 
 // The outer option identifies a dedicated launch. The inner option requires
 // that launch to belong to this scope and still match the process evidence.
-pub(super) fn caller(root: Option<&Path>, mut pid: u32) -> Option<Option<Route>> {
+pub(super) fn caller(root: Option<&Path>, pid: u32) -> Option<Option<Route>> {
+    let (args, child) = caller_guardian(pid)?;
+    let directory = Path::new(args.get(2)?);
+    is_launch(directory).then(|| {
+        root.filter(|root| directory.parent() == Some(*root))
+            .and_then(|_| read(directory))
+            .filter(|route| route.socket.process_id == child || route.tui == child)
+    })
+}
+
+fn managed_directory(directory: &Path) -> bool {
+    is_launch(directory)
+        || directory.parent() == Some(Path::new("/tmp"))
+            && directory
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"azami-codex-"))
+}
+
+fn caller_guardian(pid: u32) -> Option<(Vec<std::ffi::OsString>, u32)> {
+    find_guardian(pid, |child| {
+        let parent = parent_process(child)?;
+        Some((parent, process_arguments(parent)?))
+    })
+}
+
+fn find_guardian(
+    mut pid: u32,
+    parent_arguments: impl Fn(u32) -> Option<(u32, Vec<std::ffi::OsString>)>,
+) -> Option<(Vec<std::ffi::OsString>, u32)> {
     for _ in 0..12 {
-        let parent = parent_process(pid)?;
-        let args = process_arguments(parent)?;
+        let (parent, args) = parent_arguments(pid)?;
         if args
             .get(1)
             .is_some_and(|arg| arg == "--azami-codex-guardian")
+            && args
+                .get(2)
+                .is_some_and(|directory| managed_directory(Path::new(directory)))
         {
-            let directory = Path::new(args.get(2)?);
-            if is_launch(directory) {
-                return Some(
-                    root.filter(|root| directory.parent() == Some(*root))
-                        .and_then(|_| read(directory))
-                        .filter(|route| route.socket.process_id == pid || route.tui == pid),
-                );
-            }
+            return Some((args, pid));
         }
         pid = parent;
     }
     None
+}
+
+pub(super) fn caller_selection() -> io::Result<Option<super::codex_placement::LaunchSelection>> {
+    let Some((args, child)) = caller_guardian(std::process::id()) else {
+        return Ok(None);
+    };
+    let selection = super::codex_placement::LaunchSelection::from_guardian(&args)?;
+    if let Some(selection) = &selection
+        && !read_launch(&selection.directory)
+            .is_some_and(|launch| launch.server == child || launch.tui == child)
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(selection)
+}
+
+pub(super) fn socket_selection(
+    socket: &NativeSocket,
+) -> io::Result<Option<super::codex_placement::LaunchSelection>> {
+    let Some(directory) = socket
+        .path
+        .parent()
+        .filter(|directory| managed_directory(directory))
+    else {
+        return Ok(None);
+    };
+    // The host already verified the socket, its process generation and its window.
+    if let Some(launch) = read_record(directory) {
+        if launch.server != socket.process_id || launch.server_start != socket.process_generation {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        return super::codex_placement::LaunchSelection::from_record(
+            directory,
+            launch.selection.as_deref(),
+        );
+    }
+    // Older Herdr launches did not publish local records.
+    let args = parent_process(socket.process_id)
+        .and_then(process_arguments)
+        .ok_or(io::ErrorKind::NotFound)?;
+    if args.get(2).map(Path::new) != Some(directory) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    super::codex_placement::LaunchSelection::from_guardian(&args)
+}
+
+#[cfg(test)]
+#[test]
+fn unselected_inner_guardian_does_not_inherit_the_outer_selection() {
+    use super::codex_placement::LaunchSelection;
+
+    let outer = [
+        "azami".into(),
+        "--azami-codex-guardian".into(),
+        "/tmp/azami-codex-outer".into(),
+        "tty".into(),
+        super::codex_placement::launch_selection("run:outer".into(), None),
+    ];
+    let parent = |pid| match pid {
+        1 => Some((2, vec!["codex".into()])),
+        2 => Some((
+            3,
+            [
+                "azami",
+                "--azami-codex-guardian",
+                "/tmp/azami-codex-inner",
+                "tty",
+            ]
+            .map(Into::into)
+            .into(),
+        )),
+        3 => Some((4, outer.to_vec())),
+        _ => None,
+    };
+    let (args, child) = find_guardian(1, parent).unwrap();
+    assert_eq!(child, 2);
+    assert!(LaunchSelection::from_guardian(&args).unwrap().is_none());
+    let (args, _) = find_guardian(3, parent).unwrap();
+    assert_eq!(
+        LaunchSelection::from_guardian(&args).unwrap().unwrap().team,
+        "run:outer"
+    );
 }

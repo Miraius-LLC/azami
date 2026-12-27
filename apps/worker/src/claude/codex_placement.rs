@@ -1,23 +1,23 @@
 //! Apply the placement requested by a managed Codex launcher to verified seats.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write as _},
-    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
 use azami_client::formation_entry::FormationEntryActor;
-use azami_plugin::{
-    claude_process::{parent_process, process_arguments, process_stamp},
-    worker::NativeSocket,
-};
+use azami_plugin::worker::NativeSocket;
+
+use crate::delivery::DirectWindowError as Refusal;
+
+use super::native_codex;
 
 const OPTION: &str = "--azami-launch-selection=";
 const PIN: &str = "placement.json";
-const GUARDIAN: &str = "--azami-codex-guardian";
+const TEMP_PREFIX: &str = "placement.tmp-";
 
 /// Put a requested placement on the private launcher invocation, ahead of Codex arguments.
 pub fn launch_selection(team: String, member: Option<String>) -> OsString {
@@ -25,53 +25,41 @@ pub fn launch_selection(team: String, member: Option<String>) -> OsString {
 }
 
 /// Distinguish launcher selection metadata from arguments intended for Codex.
-pub fn is_launch_selection(value: &std::ffi::OsStr) -> bool {
+pub fn is_launch_selection(value: &OsStr) -> bool {
     value.as_encoded_bytes().starts_with(OPTION.as_bytes())
 }
 
 /// The requested scope of one live Codex launch, with its first verified seat.
 pub struct LaunchSelection {
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     pub team: String,
     pub member: Option<String>,
 }
 
 impl LaunchSelection {
-    fn from_guardian(parent: u32, child: u32) -> io::Result<Option<Self>> {
-        let Some(args) = process_arguments(parent) else {
+    pub(super) fn from_guardian(args: &[OsString]) -> io::Result<Option<Self>> {
+        let [_, marker, directory, _, selection, ..] = args else {
             return Ok(None);
         };
-        if args.get(1).is_none_or(|arg| arg != GUARDIAN) {
+        if marker != "--azami-codex-guardian" {
             return Ok(None);
         }
-        let Some(encoded) = args
-            .get(4)
-            .and_then(|argument| argument.to_str())
-            .and_then(|argument| argument.strip_prefix(OPTION))
+        Self::from_record(Path::new(directory), Some(selection))
+    }
+
+    pub(super) fn from_record(
+        directory: &Path,
+        selection: Option<&OsStr>,
+    ) -> io::Result<Option<Self>> {
+        let Some(selection) = selection
+            .and_then(OsStr::to_str)
+            .and_then(|arg| arg.strip_prefix(OPTION))
         else {
             return Ok(None);
         };
-        let directory = PathBuf::from(&args[2]);
-        let address = format!("unix://{}", directory.join("app.sock").display());
-        let child_args = process_arguments(child).ok_or(io::ErrorKind::NotFound)?;
-        let matches = match child_args.as_slice() {
-            [_, mode, listen, endpoint, ..] if mode == "app-server" => {
-                listen == "--listen" && endpoint == address.as_str()
-            }
-            [_, mode, endpoint, ..] if mode == "--remote" => endpoint == address.as_str(),
-            _ => false,
-        };
-        let uid = rustix::process::geteuid().as_raw();
-        if !matches
-            || !fs::symlink_metadata(&directory).is_ok_and(|info| {
-                info.is_dir() && info.uid() == uid && info.mode() & 0o777 == 0o700
-            })
-        {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let (team, member) = serde_json::from_str(encoded)?;
+        let (team, member) = serde_json::from_str(selection)?;
         Ok(Some(Self {
-            directory,
+            directory: directory.to_owned(),
             team,
             member,
         }))
@@ -82,38 +70,10 @@ impl LaunchSelection {
         static SELECTION: OnceLock<Result<Option<LaunchSelection>, io::ErrorKind>> =
             OnceLock::new();
         SELECTION
-            .get_or_init(|| Self::for_caller(std::process::id()).map_err(|error| error.kind()))
+            .get_or_init(|| native_codex::caller_selection().map_err(|error| error.kind()))
             .as_ref()
             .map(Option::as_ref)
             .map_err(|kind| (*kind).into())
-    }
-
-    fn for_caller(mut caller: u32) -> io::Result<Option<Self>> {
-        for _ in 0..12 {
-            let Some(parent) = parent_process(caller) else {
-                break;
-            };
-            if let Some(selection) = Self::from_guardian(parent, caller)? {
-                return Ok(Some(selection));
-            }
-            caller = parent;
-        }
-        Ok(None)
-    }
-
-    pub(crate) fn for_socket(socket: &NativeSocket) -> io::Result<Option<Self>> {
-        let Some(parent) = parent_process(socket.process_id) else {
-            return Err(io::ErrorKind::NotFound.into());
-        };
-        let scope = Self::from_guardian(parent, socket.process_id)?;
-        if scope.as_ref().is_some_and(|scope| {
-            socket.path != scope.directory.join("app.sock")
-                || process_stamp(socket.process_id, rustix::process::geteuid().as_raw())
-                    != Some((socket.process_generation, parent))
-        }) {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        Ok(scope)
     }
 
     pub(crate) fn matches(&self, team: &str, member: &str) -> bool {
@@ -132,7 +92,9 @@ impl LaunchSelection {
         let seat = (&actor.member_id, &actor.placement_event_id);
         let path = self.directory.join(PIN);
         if !path.exists() {
-            let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
+            let mut file = tempfile::Builder::new()
+                .prefix(TEMP_PREFIX)
+                .tempfile_in(&self.directory)?;
             file.write_all(&serde_json::to_vec(&seat)?)?;
             if let Err(error) = file.persist_noclobber(&path)
                 && error.error.kind() != io::ErrorKind::AlreadyExists
@@ -152,6 +114,15 @@ impl LaunchSelection {
 /// Forget the placement only when its launch owner reaps the listener.
 pub fn remove_pin(directory: &Path) {
     let _ = fs::remove_file(directory.join(PIN));
+    for file in fs::read_dir(directory).into_iter().flatten().flatten() {
+        if file
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(TEMP_PREFIX.as_bytes())
+        {
+            let _ = fs::remove_file(file.path());
+        }
+    }
 }
 
 /// Confirm the selected placement before the Worker tries to submit any input.
@@ -159,24 +130,50 @@ pub(crate) async fn permits_offer(
     socket: &NativeSocket,
     worker: &azami_client::ConnectedWorker,
     offer: &azami_client::Delivery,
-) -> bool {
-    let placement = match LaunchSelection::for_socket(socket) {
-        Ok(Some(placement)) => placement,
-        Ok(None) => return true,
-        Err(_) => return false,
+) -> Result<(), Refusal> {
+    let Some(placement) =
+        native_codex::socket_selection(socket).map_err(|_| Refusal::Unavailable)?
+    else {
+        return Ok(());
     };
     if !placement.matches(&offer.run_id, &offer.member_id) {
-        return false;
+        return Err(Refusal::Changed);
     }
-    worker
+    let actor = worker
         .native_placement(&offer.run_id, &offer.pane_id, &offer.expected_session_id)
         .await
-        .is_ok_and(|actor| actor.member_id == offer.member_id && placement.confirm(&actor).is_ok())
+        .map_err(|_| Refusal::Unavailable)?
+        .filter(|actor| actor.member_id == offer.member_id)
+        .ok_or(Refusal::Changed)?;
+    placement.confirm(&actor).map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            Refusal::Changed
+        } else {
+            Refusal::Unavailable
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_pin_cleans_up_an_interrupted_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let orphan = tempfile::Builder::new()
+            .prefix(TEMP_PREFIX)
+            .tempfile_in(directory.path())
+            .unwrap()
+            .keep()
+            .unwrap()
+            .1;
+        let unrelated = directory.path().join("keep");
+        fs::write(&unrelated, "").unwrap();
+        remove_pin(directory.path());
+        assert!(!orphan.exists());
+        assert!(unrelated.exists());
+    }
 
     #[test]
     fn a_launch_keeps_its_first_verified_placement() {

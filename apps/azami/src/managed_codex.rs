@@ -50,13 +50,14 @@ pub(crate) async fn run(
     language: azami_cli::Language,
     directory: impl Future<Output = Result<Option<PathBuf>, LaunchError>>,
 ) -> Result<(), LaunchError> {
-    if arguments.iter().any(|argument| {
-        if codex_placement::is_launch_selection(argument) {
-            return true;
-        }
-        let argument = argument.to_string_lossy();
-        argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
-    }) {
+    if arguments
+        .first()
+        .is_some_and(|argument| codex_placement::is_launch_selection(argument))
+        || arguments.iter().any(|argument| {
+            let argument = argument.to_string_lossy();
+            argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
+        })
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Azami sets the Codex socket for this launch",
@@ -261,12 +262,14 @@ async fn guard(
     arguments: impl Iterator<Item = OsString>,
 ) -> io::Result<ExitCode> {
     let mut arguments = arguments.peekable();
-    if arguments
+    let selection = if arguments
         .peek()
         .is_some_and(|arg| codex_placement::is_launch_selection(arg))
     {
-        arguments.next();
-    }
+        arguments.next()
+    } else {
+        None
+    };
     let mut closed = signal(SignalKind::hangup())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut child_changed = signal(SignalKind::child())?;
@@ -332,11 +335,9 @@ async fn guard(
                 .kill_on_drop(true)
                 .spawn()?,
         );
-        if azami_worker::claude::is_native_codex_launch(directory)
-            && let (Some(server), Some(tui)) = (child.id(), display.id())
-        {
+        if let (Some(server), Some(tui)) = (child.id(), display.id()) {
             // A missing launch record prevents seating but does not end the TUI.
-            let _ = azami_worker::claude::publish_native_codex(directory, server, tui);
+            let _ = azami_worker::claude::publish_native_codex(directory, server, tui, selection);
         }
         let display_pid = display
             .id()

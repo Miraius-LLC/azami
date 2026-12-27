@@ -212,14 +212,35 @@ pub async fn first_task(
         "{match_row}"
     );
     if explicit.is_some() {
+        let command_id = format!("start-{}", uuid::Uuid::new_v4().simple());
+        let current = lead.invoke(&["pane", "list"], None).await?;
+        let mut directory = coordinator
+            .start_selected(world, "directory", &format!("run:{command_id}"), None)
+            .await?;
+        lead.await_targets(target_rows(&current)?.len() + 1).await?;
+        directory
+            .invoke(
+                &["team", "create", "directory", "--command-id", &command_id],
+                None,
+            )
+            .await?;
         let mut refusals = Vec::new();
         for command in ["pane", "team", "member"] {
-            match reviewer.invoke(&[command, "list"], None).await {
+            let caller = if command == "team" {
+                &mut directory
+            } else {
+                &mut reviewer
+            };
+            match caller.invoke(&[command, "list"], None).await {
                 Ok(_) => println!("Selected launch {command} list passed"),
                 Err(error) => refusals.push(format!("{command} list: {error}")),
             }
         }
         assert!(refusals.is_empty(), "{}", refusals.join("\n"));
+        directory
+            .invoke(&["team", "close", &format!("run:{command_id}")], None)
+            .await?;
+        directory.stop().await?;
         let body = "Result from an explicitly selected Team";
         let report = super::write::report(&mut reviewer, &task, "result", body).await?;
         let history = lead

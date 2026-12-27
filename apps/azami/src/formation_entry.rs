@@ -102,17 +102,18 @@ pub(super) async fn prepare_entry(
         observed,
     } = entry;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let launch_selection = if pane.is_none() {
-        azami_worker::claude::codex_placement::LaunchSelection::current_caller().map_err(|_| {
-            Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
-        })?
-    } else {
-        None
-    };
+    let launch_selection =
+        if pane.is_none() && !matches!(intent, Intent::PaneList | Intent::TeamList(_)) {
+            azami_worker::claude::codex_placement::LaunchSelection::current_caller().map_err(
+                |_| Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch),
+            )?
+        } else {
+            None
+        };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let request_team = actor.run.as_str();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let request_team = if actor.run.is_empty() {
+    let request_team = if actor.run.is_empty() && !matches!(intent, Intent::MemberList) {
         launch_selection
             .as_ref()
             .map_or("", |selection| &selection.team)
@@ -319,14 +320,18 @@ pub(super) async fn prepare_entry(
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(selection) = launch_selection {
-            let [seat] = proof.scope.actors.as_slice() else {
+            let seat = proof
+                .scope
+                .actors
+                .iter()
+                .find(|seat| seat.team_id == selection.team);
+            if (proof.scope.actors.len() != 1 && !matches!(intent, Intent::MemberList))
+                || !seat.is_some_and(|seat| selection.confirm(seat).is_ok())
+            {
                 return Err(Failure::MemberSelection(
                     azami_cli::member_selection::SelectionError::NoMatch,
                 ));
-            };
-            selection.confirm(seat).map_err(|_| {
-                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
-            })?;
+            }
         }
         let _ = super::WAITING_INBOX.try_with(|hint| {
             let actors = &proof.scope.actors;
@@ -1970,7 +1975,7 @@ pub(super) async fn contexts(
     else {
         return Ok(None);
     };
-    let actors = prepared
+    let mut actors = prepared
         .scope
         .actors
         .iter()
@@ -1984,8 +1989,20 @@ pub(super) async fn contexts(
         Intent::TeamShow => Some("azami team show --help"),
         _ => None,
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let launch_team = if team.is_none() && !matches!(intent, Intent::PaneList | Intent::TeamList(_))
+    {
+        azami_worker::claude::codex_placement::LaunchSelection::current_caller()
+            .map_err(|_| incompatible())?
+            .map(|selection| selection.team.as_str())
+    } else {
+        None
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let launch_team: Option<&str> = None;
     if let Some(help) = positional_team_help
         && team.is_none()
+        && launch_team.is_none()
         && actors.len() > 1
     {
         let mut candidates: Vec<_> = actors.iter().map(|actor| actor.run.clone()).collect();
@@ -1996,23 +2013,14 @@ pub(super) async fn contexts(
             help,
         });
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let launch_team = if team.is_none() {
-        azami_worker::claude::codex_placement::LaunchSelection::current_caller()
-            .map_err(|_| incompatible())?
-            .map(|selection| selection.team.clone())
-    } else {
-        None
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let launch_team: Option<String> = None;
-    let scoped_team = if let Some(team) = launch_team {
-        team
-    } else if team.is_some_and(team_selector_is_name) {
-        actors.first().ok_or_else(incompatible)?.run.clone()
-    } else {
-        selector.run.clone()
-    };
+    let scoped_team =
+        if let Some(team) = launch_team.filter(|_| !matches!(intent, Intent::MemberList)) {
+            team.to_owned()
+        } else if team.is_some_and(team_selector_is_name) {
+            actors.first().ok_or_else(incompatible)?.run.clone()
+        } else {
+            selector.run.clone()
+        };
     let retry_selector = MemberArgs {
         run: scoped_team.clone(),
         as_member: selector.as_member,
@@ -2048,7 +2056,7 @@ pub(super) async fn contexts(
         observed,
     )
     .await?;
-    let views = match (intent, result) {
+    let mut views = match (intent, result) {
         (Intent::TaskList { cursor, .. }, WireResult::TaskList(pages))
             if pages.contexts.len() == actors.len()
                 && pages.contexts.iter().all(|page| {
@@ -2073,6 +2081,12 @@ pub(super) async fn contexts(
         (Intent::PaneList, WireResult::Panes(panes)) => ContextViews::Panes(*panes),
         _ => return Err(incompatible()),
     };
+    if let (Intent::MemberList, Some(team), ContextViews::Status(statuses)) =
+        (intent, launch_team, &mut views)
+    {
+        actors.retain(|actor| actor.run == team);
+        statuses.retain(|status| status.run_id == team);
+    }
     let origin = binding.as_ref().ok_or_else(incompatible)?.origin.clone();
     Ok(Some(PreparedContexts {
         actors,

@@ -1447,19 +1447,15 @@ pub mod native_input {
                     Some(Ok(Some(window))) => {
                         verify_window().await?;
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if let Some(worker) = worker
-                            && !matches!(
-                                until(
-                                    deadline,
-                                    crate::claude::codex_placement::permits_offer(
-                                        &window, worker, offer
-                                    )
-                                )
-                                .await,
-                                Some(true)
+                        if let Some(worker) = worker {
+                            until(
+                                deadline,
+                                crate::claude::codex_placement::permits_offer(
+                                    &window, worker, offer,
+                                ),
                             )
-                        {
-                            return Err(DirectWindowError::Changed);
+                            .await
+                            .unwrap_or(Err(DirectWindowError::Unavailable))?;
                         }
                         Ok(CodexQueue {
                             executable: PathBuf::new(),
@@ -2115,21 +2111,29 @@ pub mod native_input {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Endpoint::Codex(codex) = &endpoint
             && let Some(socket) = codex.window.as_ref()
-            && !matches!(
-                until(
-                    deadline,
-                    crate::claude::codex_placement::permits_offer(socket, worker, &offer)
-                )
-                .await,
-                Some(true)
+            && let Err(refusal) = until(
+                deadline,
+                crate::claude::codex_placement::permits_offer(socket, worker, &offer),
             )
+            .await
+            .unwrap_or(Err(DirectWindowError::Unavailable))
         {
-            if recovery_check {
-                return report_recovery(worker, offer, RecoveryOutcome::BindingChanged).await;
-            }
-            return OfferDeferralReason::BindingChanged
-                .report(worker, offer)
-                .await;
+            let (outcome, deferral) = if matches!(refusal, DirectWindowError::Changed) {
+                (
+                    RecoveryOutcome::BindingChanged,
+                    OfferDeferralReason::BindingChanged,
+                )
+            } else {
+                (
+                    RecoveryOutcome::ObservationUnavailable,
+                    OfferDeferralReason::ObservationUnavailable,
+                )
+            };
+            return if recovery_check {
+                report_recovery(worker, offer, outcome).await
+            } else {
+                deferral.report(worker, offer).await
+            };
         }
         let token = if recovery_check {
             "A".repeat(22)

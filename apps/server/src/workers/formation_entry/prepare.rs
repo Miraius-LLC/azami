@@ -1,5 +1,14 @@
 use super::*;
 
+fn placement_read(placements: &[MemberPlacement]) -> Response<PrepareFormationEntryResponse> {
+    Response::new(PrepareFormationEntryResponse {
+        version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
+        actors: placements.iter().map(formation_entry_actor).collect(),
+        ..Default::default()
+    })
+    .with_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))
+}
+
 impl WorkerTransport {
     fn with_formation_caller<T>(
         &self,
@@ -94,12 +103,19 @@ impl WorkerTransport {
         let placement_only =
             request.version == azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
         if placement_only {
-            if request.owned_actor.as_option().is_none() {
-                return Err(EntryError::Rejected.rpc_error());
-            }
             request.version = 1;
         }
         let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
+        let native_placement = placement_only && request.owned_actor.as_option().is_none();
+        if native_placement
+            && (scope.route != Route::TaskList
+                || scope.team.is_none()
+                || !ExternalSession::classify(&request.session_id).is_native()
+                || !request.owned_generation.is_empty()
+                || request.include_waiting_messages)
+        {
+            return Err(EntryError::Rejected.rpc_error());
+        }
         // The tool channel supplies its restricted actor. A verified CLI caller
         // uses the ordinary Member authorization for its current placement.
         scope.cli_owned = request.owned_actor.as_option().is_none()
@@ -370,6 +386,18 @@ impl WorkerTransport {
                      mut placements: Vec<MemberPlacement>,
                      unseated,
                      authorized| {
+            if native_placement {
+                return Ok(match self.caller_observation(&binding) {
+                    Ok(Some(_)) => Ok(placement_read(&placements)),
+                    Ok(None) => Err(ConnectError::unavailable(
+                        azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+                    )),
+                    Err(error) if error.code == connectrpc::ErrorCode::PermissionDenied => {
+                        Ok(placement_read(&[]))
+                    }
+                    Err(error) => Err(error),
+                });
+            }
             let observation = match observe(scope.route) {
                 Ok(observation) => observation,
                 Err(error) => return Ok(Err(error)),
@@ -538,7 +566,7 @@ impl WorkerTransport {
         let mut result = match replay {
             Some(command) => reconcile(scope, &command).await,
             None => {
-                let distinguish_unseated = matches!(
+                let distinguish_unseated = native_placement || matches!(
                     scope.route,
                     Route::TeamShow
                         | Route::MemberShow
@@ -551,7 +579,11 @@ impl WorkerTransport {
                     .with_member_entry_task_targets(
                         (query, if short_targets { &scope.targets } else { &[] }),
                         (origin, &digest),
-                        placement_access(scope.route),
+                        if native_placement {
+                            MemberEntryAccess::ReadSnapshot
+                        } else {
+                            placement_access(scope.route)
+                        },
                         distinguish_unseated,
                         |run, placement, short_targets| {
                             if scope.route == Route::TeamList {
@@ -780,15 +812,7 @@ impl WorkerTransport {
                         .filter(|current| current.generation == request.owned_generation)
                         .ok_or(LedgerError::SeatBindingChanged)?;
                     if placement_only {
-                        return Ok(Ok(Response::new(PrepareFormationEntryResponse {
-                            version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
-                            actors: vec![formation_entry_actor(placement)],
-                            ..Default::default()
-                        })
-                        .with_header(
-                            header::CACHE_CONTROL,
-                            HeaderValue::from_static("no-store"),
-                        )));
+                        return Ok(Ok(placement_read(std::slice::from_ref(placement))));
                     }
                     scope.team = Some(placement.seat.run.0.clone());
                     Ok(self.prepare_observed_scope(

@@ -88,8 +88,9 @@ pub fn publish_native_codex(
     directory: &std::path::Path,
     server: u32,
     tui: u32,
+    selection: Option<std::ffi::OsString>,
 ) -> std::io::Result<()> {
-    native_codex::publish(directory, server, tui)
+    native_codex::publish(directory, server, tui, selection)
 }
 
 /// Withdraw the local record owned by this launch.

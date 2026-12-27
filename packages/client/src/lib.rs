@@ -1126,7 +1126,7 @@ impl ConnectedWorker {
         team: &str,
         pane: &str,
         session: &str,
-    ) -> Result<azami_protocol::azami::v1::FormationEntryActor, ClientError> {
+    ) -> Result<Option<azami_protocol::azami::v1::FormationEntryActor>, ClientError> {
         use azami_protocol::azami::v1::{FormationEntryRoute, PrepareFormationEntryRequest};
         let deadline = deadline_after(self.unary_budget)?;
         let intent = azami_protocol::formation_entry::Intent::TaskList {
@@ -1137,7 +1137,7 @@ impl ConnectedWorker {
             deadline,
             self.client.prepare_formation_entry_with_options(
                 PrepareFormationEntryRequest {
-                    version: 1,
+                    version: azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION,
                     route: FormationEntryRoute::TaskList.into(),
                     team_id: team.into(),
                     pane_id: pane.into(),
@@ -1151,11 +1151,8 @@ impl ConnectedWorker {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map_err(delivery_rpc_error)?;
-        let mut actors = response.into_owned().actors;
-        if actors.len() != 1 {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(actors.remove(0))
+        let (headers, scope, _) = response.into_owned_parts();
+        formation_entry::placement_read(&headers, scope)
     }
 
     /// Whether both peers support Messages sent directly to the current pane.

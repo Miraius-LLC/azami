@@ -30,6 +30,19 @@ tokio::task_local! {
     static INVOCATION_DEADLINE: Instant;
 }
 
+pub(super) fn placement_read(
+    headers: &http::HeaderMap,
+    mut scope: PrepareFormationEntryResponse,
+) -> Result<Option<FormationEntryActor>, ClientError> {
+    if scope.version != OWNED_PLACEMENT_READ_VERSION
+        || headers.contains_key(FORMATION_PREPARATION_HEADER)
+        || scope.actors.len() > 1
+    {
+        return Err(ClientError::ProtocolIncompatible);
+    }
+    Ok(scope.actors.pop())
+}
+
 /// Share one absolute deadline across a Formation invocation and its fallback paths.
 pub async fn with_invocation_deadline<T>(
     deadline: Instant,
@@ -290,14 +303,8 @@ impl Client {
         .map_err(|error| {
             self.classify_formation_read_error(error, Some(MemberObservationStage::ServerPrepare))
         })?;
-        let (headers, mut scope, _) = reply.into_owned_parts();
-        if scope.version != OWNED_PLACEMENT_READ_VERSION
-            || headers.contains_key(FORMATION_PREPARATION_HEADER)
-            || scope.actors.len() != 1
-        {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(scope.actors.remove(0))
+        let (headers, scope, _) = reply.into_owned_parts();
+        placement_read(&headers, scope)?.ok_or(ClientError::ProtocolIncompatible)
     }
 
     fn finish_formation_preparation(
