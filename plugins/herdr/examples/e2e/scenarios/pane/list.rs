@@ -52,7 +52,12 @@ async fn lists_after_first_observation(
         )
         .await?;
         println!("pane/list conflict source={source} refusal={refusal}");
-        assert_eq!(refusal["code"], "client_member_credential_rejected");
+        let rejected_caller =
+            refusal["code"] == "client_member_credential_rejected" && refusal["exit_code"] == 15;
+        let rejected_actor = source == &pane
+            && refusal["code"] == "team_actor_required"
+            && refusal["exit_code"] == 6;
+        assert!(rejected_caller || rejected_actor, "{refusal}");
         assert_eq!(refusal["retry_safe"], false);
     }
 
@@ -124,7 +129,7 @@ async fn bare_shell(world: &World, host: &Session) -> Result<String> {
     host.launch(&pane, shell).await?;
     host.invoke(&[
         "pane",
-        "wait",
+        "wait-output",
         &pane,
         "--match",
         "pane-list-shell-finished",
