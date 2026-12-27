@@ -18,6 +18,7 @@ Experiments for the host provider in `plugins/herdr`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-27 | Latency | Use the lookup budget for one selected window | Adopted | Verified delayed Claude and Codex lookups while preserving rejection of a replaced conversation. | [Record](../herdr/selected-window-read-budget.md#lookup-budget) |
+| 2026-12-27 | Latency | Reuse qualified Claude evidence in a selected window lookup | Adopted | Removed one redundant Herdr foreground read per verified Claude lookup while preserving the live conversation and event checks. | [Record](../herdr/selected-window-read-cost.md) |
 | 2026-12-24 | Latency | Write the first Herdr API request before yielding | Adopted | The live CLI crossover reduced invocations at or above 100 ms from 107 of 300 to zero across five commands. All invocations exited successfully. | [Record](../herdr/first-request-write.md) |
 | 2026-12-21 | Latency | Wake Herdr observation after a Claude session start | Adopted | Bounded single-pane reads reduced median publication latency from 4,937.405 ms to 73.454 ms in the matched real-Herdr probe. | [Record](../herdr/pane-creation-notice-gap.md#claude-session-start-signals) |
 | 2026-12-15 | Latency | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
