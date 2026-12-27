@@ -212,6 +212,14 @@ pub async fn first_task(
         "{match_row}"
     );
     if explicit.is_some() {
+        let mut refusals = Vec::new();
+        for command in ["pane", "team", "member"] {
+            match reviewer.invoke(&[command, "list"], None).await {
+                Ok(_) => println!("Selected launch {command} list passed"),
+                Err(error) => refusals.push(format!("{command} list: {error}")),
+            }
+        }
+        assert!(refusals.is_empty(), "{}", refusals.join("\n"));
         let body = "Result from an explicitly selected Team";
         let report = super::write::report(&mut reviewer, &task, "result", body).await?;
         let history = lead
