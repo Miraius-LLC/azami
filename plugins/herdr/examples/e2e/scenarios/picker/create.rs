@@ -545,7 +545,7 @@ async fn answer_confirmation(
         "update" => keys(host, pane, &["Escape"]).await?,
         "login" => {
             keys(host, pane, &["Down", "Down", "Enter"]).await?;
-            visible(host, pane, "--regex", "(?i)use an API key").await?;
+            visible(host, pane, "--match", "Use an OpenAI API key").await?;
             keys(host, pane, &["Enter"]).await?;
             visible(host, pane, "--regex", "(?i)enter.*API key|paste.*API key").await?;
             host.invoke(&["pane", "send-text", pane, "sk-local-fixture-only"])
