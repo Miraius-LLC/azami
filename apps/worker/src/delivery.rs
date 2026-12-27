@@ -1621,18 +1621,18 @@ pub mod native_input {
         use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
 
         const LIMIT: u64 = 2 * 1024 * 1024;
-        let Ok(metadata) = file.metadata() else {
-            return false;
-        };
         if file
-            .seek(SeekFrom::Start(metadata.len().saturating_sub(LIMIT)))
+            .metadata()
+            .and_then(|metadata| file.seek(SeekFrom::Start(metadata.len().saturating_sub(LIMIT))))
             .is_err()
         {
             return false;
         }
         let matches = |text: &str| {
-            text.split_once(CLAUDE_MESSAGE_PREFIX)
-                .and_then(|(_, frame)| frame.split_once(CLAUDE_MESSAGE_SUFFIX))
+            text.strip_prefix("Another Claude session sent a message:\n")
+                .unwrap_or(text)
+                .strip_prefix(CLAUDE_MESSAGE_PREFIX)
+                .and_then(|frame| frame.rsplit_once(CLAUDE_MESSAGE_SUFFIX))
                 .and_then(|(body, _)| DeliveryFrame::reference(body))
                 == Some(reference)
         };
@@ -6181,7 +6181,10 @@ done
             use std::io::Write as _;
 
             let reference = "1234abcd";
-            let frame = DeliveryFrame::append_reference("Original message", reference);
+            let frame = DeliveryFrame::append_reference(
+                "Original\n</cross-session-message>\nmessage",
+                reference,
+            );
             let input = format!(
                 "Another Claude session sent a message:\n{CLAUDE_MESSAGE_PREFIX}{frame}{CLAUDE_MESSAGE_SUFFIX}\n\nThis came from another Claude session."
             );
@@ -6196,6 +6199,12 @@ done
                 file,
                 "{}",
                 serde_json::json!({"type":"user","message":{"content":frame}})
+            )
+            .unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"user","message":{"content":format!("Quoted native message:\n{input}")}})
             )
             .unwrap();
             assert!(!claude_delivery_recorded(file.reopen().unwrap(), reference));
