@@ -17,7 +17,7 @@ Herdr pane on macOS, and keep the provider's permission and authentication
 flows. Qualify launch-scoped tools, response streaming, explicit approval
 and denial, cancellation and cleanup. Refuse a mode that cannot supply the
 required evidence. [Google Antigravity ACP](https://antigravity.google/docs/cli/acp/) ·
-[Common design](../archive/2026-12-27-own-member-sessions/design.md)
+[Common design](../2026-12-27-own-member-sessions/design.md)
 
 Use the shared generation, live-owner check and picker to seat that
 conversation. A standalone Antigravity TUI remains eligible for ordinary

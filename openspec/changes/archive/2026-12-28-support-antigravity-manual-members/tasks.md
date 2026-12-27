@@ -11,7 +11,7 @@
 ## 2. Qualify the owned Antigravity Member
 
 - [ ] 2.1 Reuse the shared owner, Worker observation and picker. Complete the
-  [common acceptance](../archive/2026-12-27-own-member-sessions/tasks.md) on macOS with
+  [common acceptance](../2026-12-27-own-member-sessions/tasks.md) on macOS with
   Antigravity, including coordinator Task creation, Member Task list and
   Result, coordinator read and close, and old-generation and disconnect
   checks at read, dispatch and Ledger admission.
