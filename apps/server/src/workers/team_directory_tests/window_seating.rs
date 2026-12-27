@@ -80,6 +80,342 @@ async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
         .expect("remove the closed SQLite fixture");
 }
 
+use azami_protocol::azami::v1::{
+    ContinuationBinding, ObservedTargetKind, ReportObservationsResponse,
+    report_observations_request::Report as Observation, report_observations_response::Outcome,
+};
+
+const FOLLOW_OLD: &str = "follow-team";
+const FOLLOW_NEW: &str = "new-window";
+const FOLLOW_SESSION: &str = "claude:tty:41:100:conversation";
+
+struct WindowFollow<'a> {
+    fixture: &'a Fixture,
+    original: (String, String),
+}
+
+impl WindowFollow<'_> {
+    fn connect(&self, generation: &str) {
+        self.fixture.transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DIRECT_DELIVERY_CAPABILITY,
+            ]
+            .map(str::to_owned)
+            .into(),
+        );
+    }
+
+    async fn placement(&self) -> (String, String) {
+        let member = MemberId("leader".into());
+        let (run, event) = self
+            .fixture
+            .transport
+            .storage
+            .read_rebind_placement(
+                &RunId(FOLLOW_OLD.into()),
+                &azami_storage::RebindAuthority::Owner("owner"),
+                &member,
+            )
+            .await
+            .unwrap();
+        (run.seat_binding(&member).unwrap().pane_id.clone(), event)
+    }
+
+    async fn stays(&self) {
+        assert_eq!(self.placement().await, self.original);
+    }
+
+    async fn moves_once(&self, sequence: u64) {
+        self.view(sequence, vec![reopened(true, true)]).await;
+        let moved = self.placement().await;
+        assert_eq!(moved.0, FOLLOW_NEW);
+        assert_ne!(moved.1, self.original.1);
+        self.view(sequence + 1, vec![reopened(true, true)]).await;
+        assert_eq!(self.placement().await, moved);
+    }
+
+    fn send(
+        &self,
+        generation: &str,
+        sequence: u64,
+        panes: Vec<ObservedPane>,
+    ) -> impl Future<Output = ()> + use<> {
+        let request = self
+            .fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(Observation::Snapshot(Box::new(ObservationSnapshot {
+                        panes,
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+        async move {
+            let response = request.send().await.unwrap().error_for_status().unwrap();
+            let ack: ReportObservationsResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(ack.outcome, Some(Outcome::AcceptedSequence(sequence)));
+        }
+    }
+
+    async fn view(&self, sequence: u64, panes: Vec<ObservedPane>) {
+        self.send("first", sequence, panes).await;
+    }
+}
+
+fn pane(id: &str, pid: u32, conversation: &str, verified: bool, ended: bool) -> ObservedPane {
+    ObservedPane {
+        pane_id: id.into(),
+        window_id: Some(id.into()),
+        target_kind: ObservedTargetKind::NativeTerminal.into(),
+        session: ObservedSession {
+            session_id: format!("claude:tty:{pid}:100:{conversation}"),
+            agent_runtime_id: Some("claude-code".into()),
+            window_rebind_verified: verified,
+            ended_predecessor: ended
+                .then(|| ContinuationBinding {
+                    pane_id: FOLLOW_OLD.into(),
+                    session_id: FOLLOW_SESSION.into(),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+}
+
+fn original() -> ObservedPane {
+    pane(FOLLOW_OLD, 41, "conversation", true, false)
+}
+fn reopened(verified: bool, ended: bool) -> ObservedPane {
+    pane(FOLLOW_NEW, 42, "conversation", verified, ended)
+}
+fn second(verified: bool) -> ObservedPane {
+    pane("another", 43, "conversation", verified, false)
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_waits_when_the_old_source_may_be_alive() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original(), reopened(true, false)]).await;
+        test.view(2, vec![reopened(true, false)]).await;
+        test.stays().await;
+        test.view(3, vec![original(), reopened(true, false)]).await;
+        test.stays().await;
+        test.moves_once(4).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_waits_for_a_unique_conversation() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original(), reopened(true, false), second(true)])
+            .await;
+        test.view(2, vec![reopened(true, false), second(true)])
+            .await;
+        test.stays().await;
+        test.moves_once(3).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_waits_for_verified_destination() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        test.view(2, vec![reopened(false, true)]).await;
+        test.stays().await;
+        test.moves_once(3).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_reads_source_once_with_unrelated_panes() {
+    for count in [1, 16] {
+        follow_fixture(async |test| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let mut panes = vec![reopened(true, true)];
+            panes.extend((0..count).map(|id| {
+                pane(
+                    &format!("unrelated-{id}"),
+                    50 + id,
+                    &format!("other-{id}"),
+                    true,
+                    false,
+                )
+            }));
+            test.view(1, vec![original()]).await;
+            test.view(2, panes).await;
+            assert_eq!(test.placement().await.0, FOLLOW_NEW);
+            test.view(3, vec![reopened(true, true)]).await;
+            assert_eq!(test.fixture.transport.window_follow_reads.load(Relaxed), 1);
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_waits_after_worker_replacement() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original(), reopened(true, false)]).await;
+        test.connect("replacement");
+        test.send("replacement", 1, vec![reopened(true, false)])
+            .await;
+        test.stays().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_rechecks_current_candidates_before_commit() {
+    follow_race(
+        vec![
+            reopened(true, false),
+            pane(FOLLOW_OLD, 49, "conversation", true, false),
+        ],
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_accepts_exit_on_an_unchanged_destination() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        test.view(2, vec![reopened(true, false)]).await;
+        test.view(3, vec![reopened(true, false)]).await;
+        test.stays().await;
+        test.moves_once(4).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_counts_an_unverified_second_candidate() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        test.view(2, vec![reopened(true, true), second(false)])
+            .await;
+        test.stays().await;
+        test.moves_once(3).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_invalidates_the_old_attempt_when_competition_goes_away() {
+    follow_race(vec![reopened(true, false), second(true)], true).await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_does_not_carry_evidence_to_a_cleared_conversation() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        test.view(2, vec![reopened(true, true), second(false)])
+            .await;
+        test.view(3, vec![pane(FOLLOW_NEW, 42, "after-clear", true, true)])
+            .await;
+        test.stays().await;
+        test.moves_once(4).await;
+    })
+    .await;
+}
+
+async fn follow_race(replacement: Vec<ObservedPane>, restore: bool) {
+    follow_fixture(async |test| {
+        use std::sync::atomic::Ordering::Relaxed;
+        test.view(1, vec![original()]).await;
+        let transport = &test.fixture.transport;
+        let write =
+            azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
+                let write = tokio::spawn(test.send("first", 2, vec![reopened(true, true)]));
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while transport.window_follow_reads.load(Relaxed) == 0 && !write.is_finished() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(
+                    !write.is_finished(),
+                    "the original move must be waiting for the writer"
+                );
+                let _observations = transport.connections.create_observations.write().await;
+                let publish = |sequence, panes| {
+                    let ack = transport
+                        .connections
+                        .report_observations(
+                            "node",
+                            ReportObservationsRequest {
+                                connection_generation: "first".into(),
+                                sequence,
+                                report: Some(Observation::Snapshot(Box::new(
+                                    ObservationSnapshot {
+                                        panes,
+                                        ..Default::default()
+                                    },
+                                ))),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(ack.outcome, Some(Outcome::AcceptedSequence(sequence)));
+                };
+                publish(3, replacement.clone());
+                if restore {
+                    publish(4, vec![reopened(true, false)]);
+                }
+                write
+            })
+            .await
+            .unwrap();
+        write.await.unwrap();
+        test.stays().await;
+        test.moves_once(if restore { 5 } else { 4 }).await;
+    })
+    .await;
+}
+
+async fn follow_fixture(case: impl for<'a> AsyncFn(WindowFollow<'a>)) {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| {
+            fixture
+                .seed_at_session(FOLLOW_OLD, "owner", FOLLOW_SESSION)
+                .await;
+            fixture
+                .transport
+                .storage
+                .remember_direct_window("node", FOLLOW_OLD, FOLLOW_SESSION, FOLLOW_OLD)
+                .await
+                .unwrap();
+            let mut test = WindowFollow {
+                fixture,
+                original: (String::new(), String::new()),
+            };
+            test.original = test.placement().await;
+            test.connect("first");
+            case(test).await;
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn sqlite_owned_window_rebind_moves_only_the_confirmed_ended_launch() {
     use azami_protocol::azami::v1::{OwnedLaunchObservation, OwnedLaunchProvider};
