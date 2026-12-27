@@ -673,15 +673,6 @@ impl ObservationProjection {
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.window_id == pane.window_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
-                && previous
-                    .observation
-                    .session
-                    .as_ref()
-                    .map(|seen| (seen.window_rebind_verified, &seen.ended_predecessor))
-                    == pane
-                        .session
-                        .as_ref()
-                        .map(|seen| (seen.window_rebind_verified, &seen.ended_predecessor))
                 && previous.observation.owned_launch == pane.owned_launch
         });
         let revision = matching_binding.map_or_else(
