@@ -2144,6 +2144,7 @@ mod tests {
         let socket = directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let pane = PaneObservation {
+            alternate_target_id: None,
             kind: TargetKind::AdapterWithWindowSeating,
             target: TargetId("pane".into()),
             window_id: Some(window_identity(
@@ -2925,6 +2926,7 @@ mod tests {
                 },
             );
             let mut pane = PaneObservation {
+                alternate_target_id: None,
                 kind: azami_plugin::worker::TargetKind::Adapter,
                 target: target.clone(),
                 window_id: Some(window.clone()),
