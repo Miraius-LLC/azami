@@ -49,8 +49,8 @@ key with the fixture Server. From each Node's requesting terminal, run
 `azami node add "$AZAMI_SERVER_URL"` with the exact fixture origin. From a
 second fixture shell on the Server host, run
 `azami server node add --config server.toml`. Enter the request code, review
-the origin and effects, then enter the verification phrase displayed in the
-requesting terminal. Repeat registration once for each additional Node.
+the origin, machine name, and effects, then type `y` to approve.
+Repeat registration once for each additional Node.
 Follow the [Herdr and Worker walkthrough](../getting-started.md#register-with-a-live-approval-code)
 for panes and the separate coordinator. Use the supported coordinator path
 in a pane named `lead` and prepare a new shell pane named `receiver`.
@@ -133,7 +133,7 @@ bun "$script" ledger "$fixture" "$team" > acceptance-ledger.json
 
 Compare Task, Command, Delivery and Receipt IDs, event order and Command
 ranges before and after each replacement. Sanitize evidence before sharing.
-Keep codes, verification phrases, keys and private configuration outside captures.
+Keep approval codes, keys, and private configuration outside captures.
 
 Stop the fixture providers, Herdr, Worker and Server. Run `azami node delete`
 under the disposable login to remove its login service and local registration. Retain the

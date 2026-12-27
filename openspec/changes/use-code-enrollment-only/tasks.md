@@ -63,6 +63,8 @@ preflight does not dispatch Complete.
   Restore the prior settings, credentials and pending state, services,
   software, and Ledger together. Update English docs, English/Japanese
   help and diagnostics, completions, and applicable role guides.
+The completed check below records the enrollment commands and approval steps used at the time.
+
 - [x] 2.3 Replace the static-token success fixture in `server-image-check`
   with the actual release Server image on disposable PostgreSQL 19.
   Import the private CA for the HTTPS origin, start Client enrollment,
