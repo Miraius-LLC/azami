@@ -13,6 +13,8 @@ use crate::ClientError;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use tests::http2_unary_response_reset;
 
 #[allow(
     deprecated,
