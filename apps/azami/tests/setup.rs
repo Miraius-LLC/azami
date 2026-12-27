@@ -123,6 +123,7 @@ fn interactive_full_setup_offers_a_name_before_saving() {
     let prompt = format!("Name of this machine [{name}]");
     let screen = terminal.wait_output(&mut child, &prompt);
     assert!(screen.contains("Authorized readers on this Server can see this name."));
+    println!("{}", screen.replace(name, "Machine"));
     assert!(!worker.exists());
     terminal.send(b"\r");
     let output = terminal.finish(child);
@@ -164,7 +165,8 @@ fn interactive_full_setup_offers_a_name_before_saving() {
         stdout.contains("same command and configuration"),
         "{stdout}"
     );
-    assert!(!stdout.contains("azami node add"), "{stdout}");
+    assert!(!stdout.contains("Register this machine"), "{stdout}");
+    println!("{stdout}");
 }
 
 #[test]
@@ -621,7 +623,7 @@ fn accept_machine_name(
     child: &mut std::process::Child,
     language: &str,
 ) {
-    terminal.wait_output(
+    let screen = terminal.wait_output(
         child,
         if language == "ja" {
             "この機械の名前"
@@ -629,6 +631,7 @@ fn accept_machine_name(
             "Name of this machine"
         },
     );
+    assert!(screen.contains("\x1b[?1049l"), "{screen}");
     terminal.send(b"\r");
 }
 
@@ -667,7 +670,6 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(!plan.contains("フック (claude)"), "{plan}");
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
-    terminal.wait_output(&mut child, "\x1b[?1049l");
     accept_machine_name(&mut terminal, &mut child, "ja");
     let output = terminal.finish(child);
     terminal.assert_modes_restored();
@@ -1821,7 +1823,6 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
         assert!(plan.contains(skills), "{plan}");
         assert!(!plan.contains(hooks), "{plan}");
         terminal.send(b"\r");
-        terminal.wait_output(&mut child, "\x1b[?1049l");
         accept_machine_name(&mut terminal, &mut child, language);
         let output = terminal.finish(child);
         assert_eq!(output.status.code(), Some(5), "{output:?}");
