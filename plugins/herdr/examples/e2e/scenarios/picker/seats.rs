@@ -483,7 +483,34 @@ pub(crate) async fn create_from_shell(
         visible(&host, &picker, "--match", "Picker").await?;
         keys(&host, &picker, &["left", "left"]).await?;
         visible(&host, &picker, "--match", "Active Teams").await?;
-        visible(&host, &picker, "--match", "created-from-shell").await
+        visible(&host, &picker, "--match", "created-from-shell").await?;
+
+        coordinator
+            .member
+            .invoke(&["team", "close", &team], None)
+            .await?;
+        assert!(screen(&host, &picker).await?.contains("created-from-shell"));
+        let mut origin = Window::start(&world, &host, provider, "formation-shell", &shell).await?;
+        origin.member.await_seating_target(&shell).await?;
+
+        // Teams was opened as a shell. Keep this tab open and wait for the
+        // same popup to load the first page under the new conversation.
+        visible(
+            &host,
+            &picker,
+            "--match",
+            "No active Teams in this directory.",
+        )
+        .await?;
+        assert!(!screen(&host, &picker).await?.contains("created-from-shell"));
+        keys(&host, &picker, &["left"]).await?;
+        visible(
+            &host,
+            &picker,
+            "--regex",
+            r"formation-shell[^\n]*→ Coordinator",
+        )
+        .await
     }
     .await;
     result

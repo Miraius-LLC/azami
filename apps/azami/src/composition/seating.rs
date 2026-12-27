@@ -254,6 +254,8 @@ impl Backend for PopupBackend {
         {
             Ok(Ok((node, view))) => {
                 let _ = send.send(Update::Panes(node, observations(view)));
+                let _ = send.send(Update::Enrolled(None));
+                let _ = send.send(Update::Seats(Vec::new()));
                 None
             }
             Ok(Err(error)) => Some(create::refusal(error)),
@@ -811,7 +813,7 @@ async fn load_server(
                     .filter_map(Pane::vacancy)
                     .any(|binding| enrolled.is_source(binding));
                 let _ = send.send(Update::Panes(enrolled.node.clone(), panes));
-                let _ = send.send(Update::Enrolled(enrolled));
+                let _ = send.send(Update::Enrolled(Some(enrolled)));
                 Ok(vacant_source)
             }
             Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => Err(READ_TIMEOUT),

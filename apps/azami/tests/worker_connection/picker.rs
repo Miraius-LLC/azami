@@ -2081,42 +2081,40 @@ pub(super) async fn exercise_pending_conversation(
 ) {
     use azami_plugin::{TargetId, WorkerHost as _};
 
-    let target = TargetId("verify-pane".into());
     let host = azami_plugin_herdr::HerdrWorkerProvider::default()
         .host(Some(socket))
         .unwrap();
-    let window = host.window_id_at(&target).await.unwrap().unwrap();
-    let observed = |session: Option<&str>| {
-        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-            panes: vec![
-                ObservedPane {
-                    pane_id: "lead-pane".into(),
-                    label: Some("lead desk".into()),
-                    session: ObservedSession {
-                        session_id: r#"["fixture","codex","lead-session"]"#.into(),
-                        ..Default::default()
-                    }
-                    .into(),
-                    ..Default::default()
-                },
-                ObservedPane {
-                    pane_id: target.0.clone(),
-                    label: Some("verify desk".into()),
-                    window_id: Some(window.clone()),
-                    session: session
-                        .map(|id| ObservedSession {
-                            session_id: id.into(),
-                            ..Default::default()
-                        })
-                        .into(),
-                    ..Default::default()
-                },
-            ],
+    let mut panes = vec![ObservedPane {
+        pane_id: "lead-pane".into(),
+        label: Some("lead desk".into()),
+        session: ObservedSession {
+            session_id: r#"["fixture","codex","lead-session"]"#.into(),
             ..Default::default()
-        }))
-    };
+        }
+        .into(),
+        ..Default::default()
+    }];
+    // Both windows have no Server conversation. Only the first is a Codex window.
+    for (pane, label) in [("verify-pane", "verify desk"), ("docs-pane", "docs desk")] {
+        let target = TargetId(pane.into());
+        panes.push(ObservedPane {
+            pane_id: target.0.clone(),
+            label: Some(label.into()),
+            window_id: Some(host.window_id_at(&target).await.unwrap().unwrap()),
+            ..Default::default()
+        });
+    }
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
-    worker.report_observations(2, observed(None)).await.unwrap();
+    worker
+        .report_observations(
+            2,
+            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                panes,
+                ..Default::default()
+            })),
+        )
+        .await
+        .unwrap();
     let mut popup = Popup::open(fixture, socket, "en");
     tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
     popup.press(b"\x1b[B");
@@ -2124,6 +2122,15 @@ pub(super) async fn exercise_pending_conversation(
         popup.frame("Send the first message in this window to make it selectable.")
     });
     assert!(frame.contains("verify desk"), "{frame}");
+    popup.press(b"\x1b[B");
+    let shell = tokio::task::block_in_place(|| popup.frame("No agent is running in this window."));
+    assert!(shell.contains("docs desk"), "{shell}");
+    popup.press(b" ");
+    tokio::task::block_in_place(|| popup.frame("No agent is running in this window."));
+    popup.press(b"\x1b[A");
+    tokio::task::block_in_place(|| {
+        popup.frame("Send the first message in this window to make it selectable.")
+    });
     popup.press(b"ndemo\r \t\r");
     let reviewed = tokio::task::block_in_place(|| popup.frame("Review initial seating"));
     assert!(
@@ -2131,6 +2138,7 @@ pub(super) async fn exercise_pending_conversation(
         "{reviewed}"
     );
     assert!(!reviewed.contains("verify desk ("), "{reviewed}");
+    assert!(!reviewed.contains("docs desk ("), "{reviewed}");
     assert!(active_teams(fixture).await.is_empty());
     assert!(
         tokio::time::timeout(Duration::from_millis(100), deliveries.receive())

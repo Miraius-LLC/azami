@@ -60,6 +60,11 @@ impl<Row, Detail> Default for Directory<Row, Detail> {
 }
 
 impl<Row, Detail> Directory<Row, Detail> {
+    pub fn discard<Page>(&mut self, pending: &mut Option<Pending<Page>>) {
+        *self = Self::default();
+        *pending = None;
+    }
+
     pub fn apply_page(
         &mut self,
         more: bool,

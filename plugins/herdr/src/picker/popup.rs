@@ -440,7 +440,7 @@ impl<B: Backend> Popup<B> {
 
     fn refresh_unresolved(&mut self) {
         if self.pane_load.is_some()
-            || self.tab != Tab::Picker
+            || self.tab == Tab::Settings
             || self.review.is_some()
             || self.addition.is_some()
             || self.closure.is_some()
@@ -519,6 +519,7 @@ impl<B: Backend> Popup<B> {
     }
 
     fn apply_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
+        let reads_as_node = self.reads_as_node();
         match update {
             Update::Window { id, has_agent } => {
                 self.source_window = Some(id);
@@ -528,7 +529,7 @@ impl<B: Backend> Popup<B> {
                 self.pane_data.windows = windows;
                 self.pane_data.verified = verified;
             }
-            Update::Enrolled(enrolled) => self.enrolled = Some(enrolled),
+            Update::Enrolled(enrolled) => self.enrolled = enrolled,
             Update::Panes(node, panes) => {
                 self.pane_data.node = Some(node);
                 self.pane_data.server_panes = panes;
@@ -566,6 +567,9 @@ impl<B: Backend> Popup<B> {
                     self.read_teams(false);
                 }
             }
+        }
+        if reads_as_node != self.reads_as_node() {
+            self.teams.discard(&mut self.team_load);
         }
     }
 
