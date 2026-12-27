@@ -89,7 +89,7 @@ because repository tools own Git evidence and Integration.
 - [x] 6.1 Create `packages/application` in v0.0.2 for the shared lifecycle operations used by server entry points serving CLI and picker clients.
 
 The Model Context Protocol (MCP) lifecycle entry points are tracked in
-[MCP tools task 2.1](../../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
+MCP tools task 2.1.
 
 - [x] 6.2 Implement atomic initial seating and apply-plan commands with authenticated Operator and Member identities, per-seat observation checks, explicit transfers and reseats, and scoped seating-plan revisions. Exercise the Member identity boundary with test inputs.
 - [x] 6.2.1 Exercise seating with issued Member tokens, verified bindings, and repository authorization in a server integration test.

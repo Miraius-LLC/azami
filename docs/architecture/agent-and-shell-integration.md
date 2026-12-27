@@ -59,11 +59,11 @@ for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks
 for installation and removal.
 
 [First-run setup](#first-run-setup) installs agent skills and hooks.
-Owned Codex conversations have the task tools described below. The
-[standard Codex launch](#start-codex-with-a-dedicated-app-server) uses the CLI
-for those operations. General-purpose MCP tools and registration are deferred.
-See the [MCP specification](../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
-and the [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
+The owned Codex launcher serves `task_list` and `task_result` over stdio MCP.
+The verified launch supplies the Server, Team, Member, and placement for both
+tools. The [standard Codex launch](#start-codex-with-a-dedicated-app-server)
+uses the seated CLI for those operations. See the
+[plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
 ### Manual Tasks in an owned Codex conversation
 

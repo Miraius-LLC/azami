@@ -118,9 +118,6 @@ See the controlled Delivery timing and recording plan in
   Verify that reusing the command ID for the same intent returns the same
   Message ID and recorded Delivery outcome.
 
-The MCP send parity check is tracked in
-[MCP tools task 2.7](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
-
 The guarded Herdr handoff is specified in [deliver-guarded-herdr-text](../deliver-guarded-herdr-text/tasks.md).
 Session-bound quota notices are specified in
 [record-runtime-quota-notices](../record-runtime-quota-notices/tasks.md).

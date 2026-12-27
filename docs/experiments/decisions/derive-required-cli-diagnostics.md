@@ -8,5 +8,5 @@ result = "The CLI tests derive required keys and variables from diagnostic selec
 reason = "The CLI owns diagnostic selection, the client owns the recognized Run rejection codes, and the shared catalog check validates translations against those contracts."
 +++
 
-The [MCP tools plan](../../../openspec/changes/define-mcp-tools/tasks.md)
+The MCP tools plan
 records the work that remains for the deferred command.

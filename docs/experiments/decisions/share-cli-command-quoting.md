@@ -8,5 +8,5 @@ result = "The three entry points use one quoting function. Regression tests cove
 reason = "Keep escaping in one place and preserve the server help fallback and the typed hook installation failure."
 +++
 
-The [MCP tools plan](../../../openspec/changes/define-mcp-tools/tasks.md)
+The MCP tools plan
 records the work that remains for the deferred command.
