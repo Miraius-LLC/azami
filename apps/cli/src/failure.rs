@@ -1671,102 +1671,6 @@ impl fmt::Display for FailureReport<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod worker_diagnostics {
-    use super::*;
-
-    #[test]
-    fn worker_protocol_failure_renders_available_guidance_in_both_languages_and_json() {
-        let failure = Failure::Worker {
-            error: ClientError::ProtocolIncompatible,
-            retry_command: None,
-        };
-
-        for (language, message) in [
-            (
-                Language::English,
-                "The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.",
-            ),
-            (
-                Language::Japanese,
-                "サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。",
-            ),
-        ] {
-            assert_eq!(
-                failure.terminal_report(language).to_string(),
-                format!(
-                    "client_protocol_incompatible: {message}\nretry_safe: false\nnext: azami --version"
-                ),
-            );
-        }
-
-        let mut output = Vec::new();
-        crate::write_json(&mut output, &failure.report()).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["code"], "client_protocol_incompatible");
-        assert_eq!(json["exit_code"], 13);
-        assert_eq!(json["retry_safe"], false);
-        assert_eq!(
-            json["next_commands"],
-            serde_json::json!(["azami --version"])
-        );
-    }
-
-    #[test]
-    fn worker_failures_use_the_shared_client_classification() {
-        for (error, code, exit, retry, next) in [
-            (
-                ClientError::Unavailable,
-                "client_unavailable",
-                8,
-                true,
-                "azami worker start",
-            ),
-            (
-                ClientError::ProtocolIncompatible,
-                "client_protocol_incompatible",
-                13,
-                false,
-                "azami --version",
-            ),
-            (
-                ClientError::ServerErrorUnknown,
-                "client_server_error_unknown",
-                14,
-                false,
-                "azami --version",
-            ),
-            (
-                ClientError::AuthenticationFailed,
-                "client_authentication_failed",
-                12,
-                false,
-                "azami setup --help",
-            ),
-            (
-                ClientError::MemberCredentialRejected,
-                "client_member_credential_rejected",
-                15,
-                false,
-                "azami worker --help",
-            ),
-        ] {
-            let failure = Failure::Worker {
-                error,
-                retry_command: Some("azami worker start"),
-            };
-            let report = failure.report();
-            assert_eq!(report.code, code);
-            assert_eq!(report.exit_code, exit);
-            assert_eq!(report.retry_safe, retry);
-            assert_eq!(report.next_commands, [next]);
-        }
-    }
-}
-
 /// Redacted service lifecycle failures. Manager output and configuration values
 /// never become diagnostic text.
 #[derive(Clone, Debug, Error)]
@@ -1938,6 +1842,102 @@ impl EnrollmentFailure {
             Self::Inactive => ("enrollment_inactive", false, 5),
             Self::CodeExpired => ("enrollment_code_expired", false, 5),
             Self::ApprovalPending => ("enrollment_approval_pending", true, 5),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod worker_diagnostics {
+    use super::*;
+
+    #[test]
+    fn worker_protocol_failure_renders_available_guidance_in_both_languages_and_json() {
+        let failure = Failure::Worker {
+            error: ClientError::ProtocolIncompatible,
+            retry_command: None,
+        };
+
+        for (language, message) in [
+            (
+                Language::English,
+                "The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.",
+            ),
+            (
+                Language::Japanese,
+                "サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。",
+            ),
+        ] {
+            assert_eq!(
+                failure.terminal_report(language).to_string(),
+                format!(
+                    "client_protocol_incompatible: {message}\nretry_safe: false\nnext: azami --version"
+                ),
+            );
+        }
+
+        let mut output = Vec::new();
+        crate::write_json(&mut output, &failure.report()).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["code"], "client_protocol_incompatible");
+        assert_eq!(json["exit_code"], 13);
+        assert_eq!(json["retry_safe"], false);
+        assert_eq!(
+            json["next_commands"],
+            serde_json::json!(["azami --version"])
+        );
+    }
+
+    #[test]
+    fn worker_failures_use_the_shared_client_classification() {
+        for (error, code, exit, retry, next) in [
+            (
+                ClientError::Unavailable,
+                "client_unavailable",
+                8,
+                true,
+                "azami worker start",
+            ),
+            (
+                ClientError::ProtocolIncompatible,
+                "client_protocol_incompatible",
+                13,
+                false,
+                "azami --version",
+            ),
+            (
+                ClientError::ServerErrorUnknown,
+                "client_server_error_unknown",
+                14,
+                false,
+                "azami --version",
+            ),
+            (
+                ClientError::AuthenticationFailed,
+                "client_authentication_failed",
+                12,
+                false,
+                "azami setup --help",
+            ),
+            (
+                ClientError::MemberCredentialRejected,
+                "client_member_credential_rejected",
+                15,
+                false,
+                "azami worker --help",
+            ),
+        ] {
+            let failure = Failure::Worker {
+                error,
+                retry_command: Some("azami worker start"),
+            };
+            let report = failure.report();
+            assert_eq!(report.code, code);
+            assert_eq!(report.exit_code, exit);
+            assert_eq!(report.retry_safe, retry);
+            assert_eq!(report.next_commands, [next]);
         }
     }
 }
