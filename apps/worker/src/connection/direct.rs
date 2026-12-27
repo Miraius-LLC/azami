@@ -824,7 +824,7 @@ async fn submit_current(
         #[cfg(unix)]
         DirectInput::CodexBusy => (
             DirectDeliveryRoute::SessionQueue,
-            Err(DirectFailure::CodexAwaitingPickup),
+            Err(DirectFailure::CodexEndpointUnavailable),
         ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         DirectInput::SocketInputUnconfirmed => (
@@ -3385,21 +3385,16 @@ mod tests {
             }
             let worker = worker.clone();
             async move {
-                report_attempt(
-                    &worker,
-                    offer,
-                    retrying,
-                    &tracking,
-                    (
-                        DirectDeliveryRoute::SessionQueue,
-                        if retrying {
-                            last_read()
-                        } else {
-                            Err(DirectFailure::CodexEndpointUnavailable)
-                        },
-                    ),
-                )
-                .await
+                let result = if retrying {
+                    (DirectDeliveryRoute::SessionQueue, last_read())
+                } else {
+                    submit_current(
+                        std::future::ready(DirectInput::CodexBusy),
+                        std::future::pending(),
+                    )
+                    .await
+                };
+                report_attempt(&worker, offer, retrying, &tracking, result).await
             }
         };
         let mut offer = Delivery {

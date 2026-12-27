@@ -3742,6 +3742,7 @@ pub mod native_input {
                     delivery_id,
                     history.reference,
                     history.scans,
+                    checked.flatten(),
                 ),
             )
             .await
@@ -5697,7 +5698,7 @@ done
                 "items": [{"type": "userMessage", "clientId": delivery}],
             }]});
             use codex::QueueReply;
-            for (reads, expected, prior_scans) in [
+            for (mut reads, expected, prior_scans) in [
                 (vec![queued.clone()], QueueReply::AwaitingPickup, 0),
                 (
                     vec![
@@ -5765,11 +5766,35 @@ done
                     0,
                 ),
                 (
-                    vec![empty.clone(), empty.clone()],
+                    vec![empty.clone(), empty.clone(), idle.clone()],
                     QueueReply::ReconciliationIncomplete,
                     2,
                 ),
+                (
+                    vec![
+                        empty.clone(),
+                        empty.clone(),
+                        json!({"thread": {
+                            "id": "different-session", "status": {"type": "active"}
+                        }}),
+                    ],
+                    QueueReply::ReconciliationIncomplete,
+                    2,
+                ),
+                (
+                    vec![empty.clone(), empty.clone(), hook_running.clone()],
+                    QueueReply::Busy,
+                    2,
+                ),
+                (
+                    // Compaction can keep the thread active while a live queue
+                    // read fails. A later hook can still confirm this input.
+                    vec![empty.clone(), hook_running.clone(), Value::Null],
+                    QueueReply::Busy,
+                    0,
+                ),
             ] {
+                let status_after_scan_limit = (prior_scans == 2).then(|| reads.pop().unwrap());
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 let path = directory.path().join("codex.sock");
                 let endpoint = CodexQueue {
@@ -5874,6 +5899,25 @@ done
                         };
                         socket
                             .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                    if let Some(result) = status_after_scan_limit {
+                        let Some(Ok(Message::Text(frame))) = socket.next().await else {
+                            return;
+                        };
+                        let request: Value = serde_json::from_str(&frame).unwrap();
+                        assert_eq!(request["method"], "thread/read");
+                        assert_eq!(
+                            request["params"],
+                            json!({"threadId": SESSION, "includeTurns": false})
+                        );
+                        socket
+                            .send(Message::Text(
+                                json!({"id": request["id"], "result": result})
+                                    .to_string()
+                                    .into(),
+                            ))
                             .await
                             .unwrap();
                     }

@@ -385,6 +385,10 @@ pub(super) async fn held_turn(
 
     list::delivered_batch(sender, source.team, &[&message.id]).await?;
     check_delivery(recipient, envelope.body, &[sender, other]).await?;
+    assert!(
+        !sender.check_input_count(envelope.body)?,
+        "the sender received a delivery notice for the held Message"
+    );
     println!("PASS D2 a held turn left other delivery free and released the original once");
     Ok(())
 }
