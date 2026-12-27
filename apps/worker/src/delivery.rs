@@ -881,6 +881,7 @@ mod socket_fixture {
 pub mod native_input {
     use std::{
         borrow::Cow,
+        collections::{BTreeMap, BTreeSet},
         path::PathBuf,
         process::Stdio,
         sync::{OnceLock, atomic::AtomicU8},
@@ -3267,11 +3268,11 @@ pub mod native_input {
     pub(crate) async fn codex_only_loaded(
         socket: &NativeSocket,
         thread: &str,
-        verified_root: bool,
+        already_verified_root: bool,
     ) -> bool {
         until(
             Instant::now() + Duration::from_millis(150),
-            codex_loaded_conversation(socket, verified_root.then_some(thread), None),
+            codex_loaded_conversation(socket, already_verified_root.then_some(thread), None),
         )
         .await
         .flatten()
@@ -3311,11 +3312,16 @@ pub mod native_input {
                             .await
                             .ok()?;
                     }
-                    if selectable_codex_conversation(&mut connection, None, Some(&mut signals))
-                        .await
-                        .is_some()
-                    {
-                        return Some(());
+                    signals.0 = false;
+                    let observed = until(
+                        Instant::now() + Duration::from_millis(150),
+                        selectable_codex_conversation(&mut connection, None, Some(&mut signals)),
+                    )
+                    .await?;
+                    match observed {
+                        Some(_) => return Some(()),
+                        None if !signals.0 => return None,
+                        None => {}
                     }
                 }
             }));
@@ -3328,21 +3334,30 @@ pub mod native_input {
         expected: Option<&str>,
         mut signals: Option<&mut (bool, bool)>,
     ) -> Option<String> {
-        let mut reply = async |connection: &mut CodexConnection, id| {
+        let mut reply = async |connection: &mut CodexConnection,
+                               single: Option<u64>,
+                               reads: &BTreeMap<u64, &str>| {
+            // The caller bounds the probe by time. Busy children can emit many notifications.
             connection
-                .read_matching(32, |frame| {
+                .read_matching(usize::MAX, |frame| {
                     if let Some((_, started)) = signals.as_deref_mut() {
                         *started |= frame["method"] == "thread/started";
                     }
-                    frame["id"].as_u64() == Some(id)
+                    frame["id"]
+                        .as_u64()
+                        .is_some_and(|id| single == Some(id) || reads.contains_key(&id))
                 })
                 .await
                 .ok()
         };
         let mut conversation = None;
         let mut cursor = None;
-        let mut seen_cursors = std::collections::BTreeSet::new();
+        let mut seen_cursors = BTreeSet::new();
         let mut request_id = 19;
+        let mut checked = BTreeSet::new();
+        let mut missing = BTreeSet::new();
+        let mut confirming = false;
+        let mut root_still_loaded = false;
         loop {
             request_id += 1;
             connection
@@ -3353,45 +3368,74 @@ pub mod native_input {
                     .to_string(),
                 )
                 .await?;
-            let response = reply(connection, request_id).await?;
+            let mut reads = BTreeMap::new();
+            let response = reply(connection, Some(request_id), &reads).await?;
             let result = response.get("result")?;
             for id in result.get("data")?.as_array()? {
                 let id = id.as_str().filter(|id| codex_thread_id(id))?;
-                // Only callers that already verified a root can skip its read.
-                if expected != Some(id) {
-                    request_id += 1;
-                    connection
-                        .send(
-                            &serde_json::json!({
-                                "id":request_id, "method":"thread/read",
-                                "params":{"threadId":id,"includeTurns":false}
-                            })
-                            .to_string(),
-                        )
-                        .await?;
-                    let reply = reply(connection, request_id).await?;
-                    let thread = &reply["result"]["thread"];
-                    if thread["id"].as_str() != Some(id) {
+                if confirming {
+                    if missing.contains(id) || !checked.contains(id) {
                         return None;
                     }
-                    if thread["threadSource"] == "thread_title"
-                        || !thread["parentThreadId"].is_null()
-                        || thread["source"].get("subAgent").is_some()
-                    {
-                        continue;
+                    root_still_loaded |= conversation.as_deref() == Some(id);
+                    continue;
+                }
+                checked.insert(id.to_owned());
+                if expected == Some(id) {
+                    if conversation.replace(id.to_owned()).is_some() {
+                        return None;
                     }
+                    continue;
+                }
+                request_id += 1;
+                connection
+                    .send(
+                        &serde_json::json!({
+                            "id":request_id, "method":"thread/read",
+                            "params":{"threadId":id,"includeTurns":false}
+                        })
+                        .to_string(),
+                    )
+                    .await?;
+                reads.insert(request_id, id);
+            }
+            while !reads.is_empty() {
+                let response = reply(connection, None, &reads).await?;
+                let id = reads.remove(&response["id"].as_u64()?)?;
+                if response.get("error").is_some() {
+                    missing.insert(id.to_owned());
+                    continue;
+                }
+                let thread = &response["result"]["thread"];
+                if thread["id"].as_str() != Some(id) {
+                    return None;
+                }
+                let source = thread["threadSource"].as_str();
+                if matches!(source, Some("thread_title" | "tui_side_chat"))
+                    || !thread["parentThreadId"].is_null()
+                    || thread["source"].get("subAgent").is_some()
+                {
+                    continue;
                 }
                 if conversation.replace(id.to_owned()).is_some() {
                     return None;
                 }
             }
             match &result["nextCursor"] {
+                serde_json::Value::Null if !confirming && !missing.is_empty() => {
+                    confirming = true;
+                    seen_cursors.clear();
+                    cursor = None;
+                }
                 serde_json::Value::Null => break,
                 serde_json::Value::String(next) if seen_cursors.insert(next.clone()) => {
                     cursor = Some(next.clone());
                 }
                 _ => return None,
             }
+        }
+        if confirming && conversation.is_some() && !root_still_loaded {
+            return None;
         }
         if conversation.is_none()
             && let Some((empty, _)) = signals
@@ -3665,7 +3709,10 @@ pub mod native_input {
 
         async fn initialize(&mut self) -> Option<()> {
             self.send(r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"azami","version":"1"},"capabilities":{"experimentalApi":true}}}"#).await?;
-            let reply = self.reply(1).await?;
+            let reply = self
+                .read_matching(usize::MAX, |frame| frame["id"] == 1)
+                .await
+                .ok()?;
             if reply.get("result").is_none() || reply.get("error").is_some() {
                 return None;
             }
@@ -8320,11 +8367,14 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let path = directory.path().join("app.sock");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let second_root = "b0000000-0000-0000-0000-000000000000";
-            for (children, extra_root, selected) in [
-                (1, false, Some(SESSION)),
-                (2, false, Some(SESSION)),
-                (5, false, Some(SESSION)),
-                (5, true, None),
+            for (children, extra_root, transient_error, selected) in [
+                (1, false, None, Some(SESSION)),
+                (2, false, None, Some(SESSION)),
+                (5, false, None, Some(SESSION)),
+                (5, true, None, None),
+                (30, false, None, Some(SESSION)),
+                (5, false, Some("missing"), Some(SESSION)),
+                (5, false, Some("unexpected"), None),
             ] {
                 let children: Vec<_> = (1..=children)
                     .map(|n| format!("c0000000-0000-0000-0000-{n:012x}"))
@@ -8333,34 +8383,99 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     .iter()
                     .map(String::as_str)
                     .chain([SESSION])
+                    .chain(
+                        transient_error
+                            .is_some()
+                            .then_some("d0000000-0000-0000-0000-000000000000"),
+                    )
                     .chain(extra_root.then_some(second_root))
                     .collect();
                 let server = async {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut lists = 0;
                     while let Some(Ok(Message::Text(request))) = wire.next().await {
                         let request: serde_json::Value = serde_json::from_str(&request).unwrap();
                         let params = &request["params"];
                         let result = match request["method"].as_str().unwrap() {
+                            "initialize" => json!({}),
+                            "initialized" => continue,
                             "thread/loaded/list" => {
-                                if ids.len() <= 4 {
-                                    json!({"data": ids})
+                                lists += 1;
+                                let visible = if transient_error == Some("missing") && lists >= 3 {
+                                    &ids[1..]
+                                } else {
+                                    &ids[..]
+                                };
+                                if ids.len() == 31 || visible.len() <= 4 {
+                                    json!({"data": visible})
                                 } else if params["cursor"].is_null() {
-                                    json!({"data": &ids[..4], "nextCursor": "next"})
+                                    json!({"data": &visible[..4], "nextCursor": "next"})
                                 } else {
                                     assert_eq!(params["cursor"], "next");
-                                    json!({"data": &ids[4..]})
+                                    json!({"data": &visible[4..]})
                                 }
                             }
                             "thread/read" => {
                                 let id = params["threadId"].as_str().unwrap();
                                 assert!(ids.contains(&id));
+                                if ids.len() == 31 {
+                                    let mut requests = vec![request.clone()];
+                                    for _ in 1..ids.len() {
+                                        let next = wire
+                                            .next()
+                                            .await
+                                            .unwrap()
+                                            .unwrap()
+                                            .into_text()
+                                            .unwrap();
+                                        requests.push(serde_json::from_str(&next).unwrap());
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(10)).await;
+                                    for request in requests.into_iter().rev() {
+                                        let id = request["params"]["threadId"].as_str().unwrap();
+                                        let parent = (id != SESSION).then_some(SESSION);
+                                        wire.send(Message::Text(
+                                            json!({"id": request["id"], "result": {
+                                                "thread": {"id": id, "parentThreadId": parent}
+                                            }})
+                                            .to_string()
+                                            .into(),
+                                        ))
+                                        .await
+                                        .unwrap();
+                                    }
+                                    continue;
+                                }
+                                if let Some(error) = transient_error.filter(|_| id == children[0]) {
+                                    let error = if error == "missing" {
+                                        json!({"code": -32600, "message": format!("thread not loaded: {id}")})
+                                    } else {
+                                        json!({"code": -32603, "message": "App Server read failed"})
+                                    };
+                                    wire.send(Message::Text(
+                                        json!({"id": request["id"], "error": error})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                                    continue;
+                                }
                                 let parent =
                                     children.iter().any(|child| child == id).then_some(SESSION);
-                                json!({"thread": {"id": id, "parentThreadId": parent}})
+                                let source = id.starts_with('d').then_some("tui_side_chat");
+                                json!({"thread": {"id": id, "parentThreadId": parent, "threadSource": source}})
                             }
                             method => panic!("unexpected request {method}"),
                         };
+                        if transient_error.is_some() && request["method"] == "thread/loaded/list" {
+                            for _ in 0..40 {
+                                wire.send(Message::Text(r#"{"method":"turn/started"}"#.into()))
+                                    .await
+                                    .unwrap();
+                            }
+                        }
                         wire.send(Message::Text(
                             json!({"id": request["id"], "result": result})
                                 .to_string()
@@ -8371,14 +8486,22 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     }
                 };
                 let client = async {
-                    let mut connection = CodexConnection::connect_socket(&path).await.unwrap();
+                    let start = Instant::now();
+                    let selection = until(start + Duration::from_millis(150), async {
+                        let mut connection = CodexConnection::connect_socket(&path).await.ok()?;
+                        connection.initialize().await?;
+                        selectable_codex_conversation(&mut connection, None, None).await
+                    })
+                    .await;
                     assert_eq!(
-                        selectable_codex_conversation(&mut connection, None, None)
-                            .await
-                            .as_deref(),
+                        selection.as_ref().and_then(Option::as_deref),
                         selected,
                         "loaded threads: {ids:?}",
                     );
+                    assert!(selection.is_some(), "the probe timed out");
+                    if ids.len() == 31 {
+                        println!("30 Codex children; 10 ms replies: {:?}", start.elapsed());
+                    }
                 };
                 tokio::time::timeout(Duration::from_secs(3), async {
                     tokio::join!(server, client);
