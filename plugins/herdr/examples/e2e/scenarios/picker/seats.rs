@@ -77,7 +77,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     select_candidate(host, &picker, &first.label).await?;
     visible(host, &picker, "--match", "space role").await?;
     keys(host, &picker, &["space"]).await?;
-    visible(host, &picker, "--match", "→ Remove").await?;
+    visible(host, &picker, "--match", "→ Unselected").await?;
     select_candidate(host, &picker, &second.label).await?;
     keys(host, &picker, &["space", "enter"]).await?;
     visible(host, &picker, "--match", "→ Member").await?;
@@ -100,7 +100,7 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     select_candidate(host, &picker, &second.label).await?;
     visible(host, &picker, "--match", "space role").await?;
     keys(host, &picker, &["space"]).await?;
-    visible(host, &picker, "--match", "→ Remove").await?;
+    visible(host, &picker, "--match", "→ Unselected").await?;
     keys(host, &picker, &["space"]).await?;
     visible(host, &picker, "--match", "→ Coordinator").await?;
     keys(host, &picker, &["tab", "enter", "enter"]).await?;

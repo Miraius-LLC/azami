@@ -91,21 +91,28 @@ pub(super) fn draw(
     let settings = popup.settings.as_ref();
     let planned_role = |pane: &super::Pane| {
         if let Some(team) = current {
-            team.mark(pane).map(t)
+            team.mark(pane)
         } else if pane.source && pane.vacancy().is_some() {
-            Some(t("herdr-picker-mark-coordinator"))
+            Some("herdr-picker-mark-coordinator")
         } else {
-            let choice = popup.draft.choice(pane.vacancy()?)?;
-            if let Some(file) = &popup.draft.formation {
-                let role = file
-                    .roles
-                    .iter()
-                    .filter(|role| *role != &file.coordinator)
-                    .nth(choice)?;
-                Some(format!("→ {role}"))
-            } else {
-                Some(t("herdr-picker-mark-member"))
-            }
+            popup
+                .draft
+                .choice(pane.vacancy()?)
+                .map(|_| "herdr-picker-mark-member")
+        }
+    };
+    let planned_seat = |pane: &super::Pane| {
+        let file = popup.draft.formation.as_ref()?;
+        if current.is_some() {
+            None
+        } else if pane.source && pane.vacancy().is_some() {
+            Some(file.coordinator.as_str())
+        } else {
+            file.roles
+                .iter()
+                .filter(|role| **role != file.coordinator)
+                .nth(popup.draft.choice(pane.vacancy()?)?)
+                .map(String::as_str)
         }
     };
     let title = if matches!(popup.closure, Some(Closure::Review(_))) {
@@ -143,6 +150,7 @@ pub(super) fn draw(
                     .and_then(|team| team.member_at(pane))
                     .is_some_and(|member| !member.open_tasks.is_empty()),
                 planned_role: planned_role(pane),
+                planned_seat: planned_seat(pane),
             })
             .collect(),
         seats: popup
@@ -365,10 +373,11 @@ fn review(
             .iter()
             .map(|row| {
                 format!(
-                    "{}{} → {}",
+                    "{}{} ({}) → {}",
                     row_status(addition.additions_applied),
                     window_name(popup, &row.binding.node, &row.binding.pane),
-                    row.role
+                    row.role,
+                    label(view::role_key(false))
                 )
             })
             .collect::<Vec<_>>();
@@ -378,7 +387,7 @@ fn review(
                 .as_ref()
                 .is_some_and(|seats| seats.iter().all(|(member, _)| *member != row.member));
             format!(
-                "{}{}（{}）{}",
+                "{}{} ({}) {}",
                 row_status(absent),
                 window_name(popup, &row.node, &row.pane),
                 row.role,
@@ -386,17 +395,18 @@ fn review(
             )
         }));
         if let Some([old, new]) = &addition.changes.exchange {
-            for (from, to) in [(old, new), (new, old)] {
+            for (from, to, coordinator) in [(old, new, false), (new, old, true)] {
                 let observed = addition
                     .observed_roles
                     .iter()
                     .flatten()
                     .any(|(member, role)| *member == from.member && *role == to.role);
                 rows.push(format!(
-                    "{}{} → {}",
+                    "{}{} ({}) → {}",
                     row_status(observed),
                     window_name(popup, &from.node, &from.pane),
-                    to.role
+                    to.role,
+                    label(view::role_key(coordinator))
                 ));
             }
         }
@@ -445,9 +455,10 @@ fn review(
             .iter()
             .map(|seat| {
                 format!(
-                    "{} → {}",
+                    "{} ({}) → {}",
                     window_name(popup, &seat.binding.node, &seat.binding.pane),
-                    seat.role
+                    seat.role,
+                    (copy.label)(view::role_key(seat.role == intent.formation.coordinator))
                 )
             })
             .collect();

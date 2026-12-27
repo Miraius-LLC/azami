@@ -76,7 +76,8 @@ pub struct Pane<'a> {
     pub source: bool,
     pub visible: bool,
     pub blocked_by_task: bool,
-    pub planned_role: Option<String>,
+    pub planned_role: Option<&'static str>,
+    pub planned_seat: Option<&'a str>,
 }
 
 pub struct Seat<'a> {
@@ -836,7 +837,8 @@ fn picker(
             }
         }
     } else {
-        let role_width = (p.w / 6).clamp(15, 25);
+        let role_width = 15;
+        let seat_width = if p.w >= 92 { (p.w / 8).min(20) } else { 0 };
         let state_width = match p.w {
             76.. => 20,
             72.. => 18,
@@ -844,25 +846,21 @@ fn picker(
         };
         let agent_width = if p.w >= 68 { 16 } else { 0 };
         let role_x = p.x + p.w - role_width - 3;
-        let state_x = role_x - state_width;
+        let seat_x = role_x - seat_width;
+        let state_x = seat_x - state_width;
         let agent_x = state_x - agent_width;
         let name_x = p.x + 6 + popup.panes.len().max(1).ilog10() as u16;
-        let columns = [
-            (name_x, "herdr-picker-window"),
-            (state_x, "herdr-picker-state"),
-            (role_x, "herdr-picker-roles"),
-        ];
-        for (x, label) in columns {
+        for (x, label, shown) in [
+            (name_x, "herdr-picker-window", true),
+            (agent_x, "herdr-picker-agent", agent_width != 0),
+            (state_x, "herdr-picker-state", true),
+            (seat_x, "herdr-picker-seat", seat_width != 0),
+            (role_x, "herdr-picker-roles", true),
+        ] {
+            if !shown {
+                continue;
+            }
             canvas.text(x, p.y + 1, &t(label), Ink::Muted, Attribute::Bold)?;
-        }
-        if agent_width != 0 {
-            canvas.text(
-                agent_x,
-                p.y + 1,
-                &t("herdr-picker-agent"),
-                Ink::Muted,
-                Attribute::Bold,
-            )?;
         }
         for (offset, row) in rows.iter().enumerate() {
             let y = p.y + 2 + offset as u16;
@@ -887,8 +885,10 @@ fn picker(
                         .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
                 })
             });
-            let picked = pane.planned_role.as_deref();
+            let changed = pane.planned_role == Some("herdr-picker-seat-changed");
+            let picked = pane.planned_role.filter(|_| !changed);
             let (marker, activity, ink) = match (pane.state, pane.activity) {
+                _ if changed => ("?", "herdr-picker-seat-changed", Ink::Yellow),
                 (PaneState::Pending, _) => ("…", "herdr-picker-identity-pending", Ink::Title),
                 (PaneState::SessionChanged, _) => ("?", "herdr-picker-session-badge", Ink::Yellow),
                 (PaneState::RepoUnverified, _) => ("?", "herdr-picker-repo-badge", Ink::Yellow),
@@ -953,33 +953,41 @@ fn picker(
                 };
                 canvas.badge(agent_x, y, &agent, color)?;
             }
+            let mut status = format!("{marker} {}", t(activity));
+            if pane.blocked_by_task {
+                let mut badge = t("herdr-picker-seat-open-badge");
+                if cells(&status) + 3 + cells(&badge) > state_width - 2 {
+                    badge = t("herdr-picker-seat-open-short");
+                }
+                status = format!("{badge} · {status}");
+            }
             canvas.badge(
                 state_x,
                 y,
-                &shorten(
-                    canvas.display,
-                    &format!("{marker} {}", t(activity)),
-                    state_width - 2,
-                ),
+                &shorten(canvas.display, &status, state_width - 2),
                 ink,
             )?;
-            let (role, color) = if let Some(role) = picked {
-                (role.to_owned(), Ink::Yellow)
-            } else if let Some(member) = member {
-                let (role, ink) = role_label(member.role_id, member.is_coordinator);
-                if pane.blocked_by_task {
-                    let mut badge = t("herdr-picker-seat-open-badge");
-                    if cells(&role) + 3 + cells(&badge) > role_width {
-                        badge = t("herdr-picker-seat-open-short");
-                    }
-                    (format!("{role} · {badge}"), ink)
-                } else {
-                    (role, ink)
-                }
-            } else if pane.source
-                && let Some(seat) = team
+            let source_seat = team.filter(|_| pane.source);
+            if seat_width != 0
+                && let Some(name) = pane
+                    .planned_seat
+                    .or(member.map(|member| member.role_id))
+                    .or(source_seat.map(|seat| seat.role))
             {
-                role_label(seat.role, popup.can_close)
+                canvas.text(
+                    seat_x,
+                    y,
+                    &shorten(canvas.display, name, seat_width - 1),
+                    Ink::Text,
+                    attr,
+                )?;
+            }
+            let (role, color) = if let Some(role) = picked {
+                (t(role), Ink::Yellow)
+            } else if let Some(member) = member {
+                role_label(member.is_coordinator, t)
+            } else if source_seat.is_some() && roster.is_some() {
+                role_label(popup.can_close, t)
             } else if pane.state == PaneState::Pending {
                 (String::new(), Ink::Muted)
             } else {
@@ -1038,13 +1046,21 @@ fn picker(
             .directory
             .as_ref()
             .map_or(path, |directory| path.trim_prefix(directory));
-        let summary = format!(
+        let mut summary = format!(
             "{} {} · {} {}",
             t("herdr-picker-name"),
             popup.draft.name,
             t("herdr-picker-file"),
             path.display()
         );
+        if p.w < 92
+            && let Some(seat) = popup
+                .panes
+                .get(popup.draft.focus)
+                .and_then(|pane| pane.planned_seat)
+        {
+            summary = format!("{} {seat} · {summary}", t("herdr-picker-seat"));
+        }
         canvas.line(p, p.y + p.h - 2 - note_rows as u16, &summary, Ink::Title)?;
     }
     if lower == 3 {
@@ -1080,11 +1096,19 @@ fn picker(
     Ok(())
 }
 
-fn role_label(role: &str, coordinator: bool) -> (String, Ink) {
+pub(super) fn role_key(coordinator: bool) -> &'static str {
     if coordinator {
-        (format!("★ {role}"), Ink::Title)
+        "herdr-picker-coordinator"
     } else {
-        (role.to_owned(), Ink::Accent)
+        "herdr-picker-member"
+    }
+}
+
+fn role_label(coordinator: bool, t: &impl Fn(&str) -> String) -> (String, Ink) {
+    if coordinator {
+        (format!("★ {}", t(role_key(true))), Ink::Title)
+    } else {
+        (t(role_key(false)), Ink::Accent)
     }
 }
 
@@ -1191,13 +1215,24 @@ fn teams(
         let count = (canvas.display.count)("herdr-picker-seat-count", status.seated_roles, 0);
         canvas.panel(d, status.team_name.unwrap_or(status.run_id), &count)?;
         let state_x = d.x + d.w / 2;
+        let seat_width = if d.w >= 64 { d.w / 4 } else { 0 };
+        let role_x = d.x + 2 + seat_width;
         if d.h >= 4 {
             let state = if status.activity_visible {
                 "herdr-picker-state"
             } else {
                 "herdr-picker-team-state-unavailable"
             };
-            canvas.line(d, d.y + 1, &t("herdr-picker-roles"), Ink::Muted)?;
+            if seat_width != 0 {
+                canvas.line(d, d.y + 1, &t("herdr-picker-seat"), Ink::Muted)?;
+            }
+            canvas.text(
+                role_x,
+                d.y + 1,
+                &t("herdr-picker-roles"),
+                Ink::Muted,
+                Attribute::Reset,
+            )?;
             canvas.text(
                 state_x,
                 d.y + 1,
@@ -1216,21 +1251,32 @@ fn teams(
                     MemberActivity::Available(activity) => activity_badge(activity),
                     MemberActivity::Unavailable => ("?", "herdr-picker-unavailable", Ink::Muted),
                 });
-                (role_label(member.role_id, member.is_coordinator), state)
+                (member.role_id, role_label(member.is_coordinator, t), state)
             })
             .chain(status.vacant_roles.iter().map(|role| {
                 (
-                    (role.clone(), Ink::Muted),
+                    role.as_str(),
+                    (t("herdr-picker-unselected"), Ink::Muted),
                     Some(("○", "herdr-picker-vacant", Ink::Green)),
                 )
             }));
-        for (i, ((role, ink), state)) in roles.take(usize::from(d.h.saturating_sub(3))).enumerate()
+        for (i, (seat, (role, ink), state)) in
+            roles.take(usize::from(d.h.saturating_sub(3))).enumerate()
         {
             let y = d.y + 2 + i as u16;
+            if seat_width != 0 {
+                canvas.text(
+                    d.x + 2,
+                    y,
+                    &shorten(canvas.display, seat, seat_width - 1),
+                    Ink::Text,
+                    Attribute::Reset,
+                )?;
+            }
             canvas.text(
-                d.x + 2,
+                role_x,
                 y,
-                &shorten(canvas.display, &role, d.w / 2 - 3),
+                &shorten(canvas.display, &role, state_x - role_x - 1),
                 ink,
                 Attribute::Bold,
             )?;
@@ -1482,6 +1528,7 @@ mod tests {
             visible: true,
             blocked_by_task: false,
             planned_role: None,
+            planned_seat: None,
         }
     }
 

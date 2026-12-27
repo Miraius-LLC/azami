@@ -93,6 +93,9 @@ unfinished Tasks show the blocker. If a seat changes before confirmation,
 press R to refresh and select the affected row again. Other pending marks
 stay selected.
 
+The Seat column shows names such as `lead` and `reviewer`. Role shows
+Coordinator, Member, or Unselected. Narrow windows omit the Seat column.
+
 Choose Disband Team in the action frame and review the closure. If confirmation
 loses its reply, press Enter to check the outcome in Picker.
 
