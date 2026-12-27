@@ -283,9 +283,6 @@ cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
 cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
 cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete の後、{ -node-registration-command } SERVER で登録をやり直してください。
-cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
-cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
-cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami node add を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
 cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami node delete を実行し、短い XDG_RUNTIME_DIR を指定して azami node add SERVER を実行してください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
@@ -323,7 +320,9 @@ cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませ
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
-cli-error-client-role-addition-unsupported = 接続先の Azami サーバーは Role の追加（formation.role-addition）に対応していません。着席リクエストは送信されませんでした。Operator に Role の追加に対応した版へサーバーを更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
+cli-handshake-older = { $detail } を新しい版に入れ替えてください。更新前に版を確かめるには、その実行ファイルで下のコマンドを実行してください。対応できる通信の版は、こちらが { $local }、Server が { $peer } です。
+cli-handshake-missing = この Server は、この機能に対応していないか、設定で止めています（{ $detail }）。Server の実行ファイルで下のコマンドを実行してください。対応できる通信の版は、こちらが { $local }、Server が { $peer } です。
+cli-handshake-unknown = どちらが古いか特定できません。両方の実行ファイルで下のコマンドを実行してください。こちらが対応できる通信の版は { $local }、Server が返した版は { $peer } です。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
 cli-error-client-member-credential-rejected = Member の席を確認できませんでした。Worker の接続とセッションの結び付きを確認し、azami member show で再確認してください。
 
@@ -445,8 +444,7 @@ cli-repair-value = 引数に有効な値が必要です: { $arguments }。
 cli-repair-integer = { $option } には{ $minimum }以上{ $maximum }以下の整数を指定してください。
 cli-repair-equals = 値がハイフンで始まる場合は、{ $option }='--example' のように = で渡してください（例の文字は実際の本文に置き換えてください）。別の引数を引用符で囲むだけでは渡せません。
 cli-repair-candidate = 候補: { $candidate }。
-cli-repair-local-credential = Azami がこの端末で設定済みの Operator 資格情報を見つけられませんでした。Member の席から Operator 資格情報は得られません。準備したコマンドを渡し、設定済みの端末での実行を Operator に一度だけ頼んでください。Team 作成なら名前・Formation ファイル・初期配席を含めます。資格情報を探す、聞く、表示する、移すことはしないでください。
-cli-repair-remote-credential = サーバーが指定された資格情報を拒否しました。Operatorに、設定済みの端末で登録と権限を確認するよう依頼してください。
+cli-repair-remote-credential = Server が資格情報を受け付けませんでした。この端末が使いたい Server に設定されているか確認してください。
 cli-repair-missing-command = 必須のコマンドまたは引数がありません。コマンドのヘルプを確認してください。
 
 cli-repair-allowed-values = 指定できる値: { $values }。
@@ -459,16 +457,9 @@ cli-worker-stopping = Worker を停止しています…
 cli-worker-keep-open = この端末を開いたままにしてください。停止するには Ctrl+C を押してください。
 cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
 cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
-cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
-cli-operator-token-input-cancelled = Operator トークンの入力を取り消しました。要求は送信されていません。
-cli-operator-token-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。要求は送信されていません。端末設定を確認して非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。
 
 cli-error-worker-input-cancelled = Worker の登録入力を取り消しました。やり直す前に登録状態を確認してください。
 cli-error-worker-input-failed = Worker の登録入力の読み取り、または端末設定の復元に失敗しました。やり直す前に端末と登録状態を確認してください。
-
-cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
-cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
--worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami node add SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami server node delete NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
 
 cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
@@ -813,21 +804,8 @@ cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
 picker-role-added = （追加した Role）
 
-cli-join-existing-node = { $origin } に登録済みの Worker があります。Node ID は { $node } です。
-cli-join-no-active-seats = この Node に稼働中のチームの席はありません。
-cli-join-active-team = チーム { $team } に、この Node の席が { $count } つあります。
-cli-join-impact-unknown = { $origin } に既存の登録があります。Node と席を確認できませんでした。置き換える前に Operator に確認してください。
-cli-error-worker-replacement-required = 置き換える前に Task を片づけ、必要に応じて席を外すか移してください。同じ登録を使うには azami node add SERVER を実行してください。確認なしで置き換える場合は join に --replace を付けてください。
-cli-join-confirm-replacement = 既存の登録を置き換えますか。続けるには yes と入力して Enter を押してください。登録を保つには Enter だけを押してください（入力は表示されません）。
-cli-join-replacement-completed = Worker の登録を保存しました。既存の Task と席を片づけた後、以前の Node の取り消しを Operator に依頼してください。
-cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実行し、Operator のトークンを標準入力で渡してください。
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
-cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力または Operator トークンを標準入力に渡してください。
-cli-error-worker-stdin-unreadable = Worker の入力を標準入力から読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、やり直してください。
-cli-error-worker-input-encoding = 標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。
-cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。
-cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
 cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。再登録するには、サーバーを選んで azami node add を実行してください。
 cli-service-server-node-revoked = Node の資格を失効させました。
@@ -929,7 +907,6 @@ cli-message-rate = 送信回数の上限に達し、記録されませんでし�
 cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
 cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
 cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
-cli-message-exact-recipient-unsupported = 接続先の Azami Server は Member ID の完全一致指定に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました
@@ -1079,15 +1056,12 @@ cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待�
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
 cli-details-agent = 対象と権限: agent create は今の端末で Claude Code を起動します。Team の席は不要です。
 
-cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
-cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
-cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
 cli-error-node-credential-invalid = 空白や制御文字を含まないトークンを入力してください。
 cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
 cli-error-node-credential-save-failed = Node の資格情報を保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
 
 cli-error-macos-keychain-save =
-    Operator トークンを保存できませんでした。{ $stage ->
+    Node の資格情報を保存できませんでした。{ $stage ->
         [open] 既定のキーリングを開く
         [find] 項目を検索する
         [add] 項目を追加する
@@ -1345,8 +1319,6 @@ cli-error-result-seat-binding-changed =
     未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
     履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
 
-
-cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、{ -node-registration-command } で登録してください。
 
 cli-option-agent-create-team = この Codex の会話で使う Team を ID で選びます。
 

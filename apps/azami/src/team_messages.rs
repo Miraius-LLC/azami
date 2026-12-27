@@ -488,7 +488,6 @@ fn write_failure(
     let next = match error {
         Error::DestinationUnavailable | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
-        Error::Connection(ClientError::ExactMessageRecipientUnsupported) => "azami --version",
         Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,

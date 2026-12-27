@@ -206,9 +206,7 @@ pub enum Failure {
     },
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
-    MissingOperatorCredential,
-    LegacyOperatorTokenConfigured,
-    #[error("Could not save the Operator credential.")]
+    #[error("Could not save the Node credential.")]
     NodeCredentialSave {
         #[source]
         error: azami_config::CredentialError,
@@ -324,19 +322,12 @@ pub enum Failure {
         error: ClientError,
         retry_command: Option<&'static str>,
     },
-    OperatorTokenInputCancelled {
-        next_command: &'static str,
-    },
-    OperatorTokenInputFailed {
-        next_command: &'static str,
-    },
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerEnrollmentMissing,
     WorkerSavedCredentialRejected,
-    WorkerOriginSaveFailed(#[source] std::io::Error),
     HookInstallFailed,
     HookInstallUnsupported,
     CodexHookInstallFailedAfterClaude,
@@ -686,7 +677,9 @@ impl Failure {
             Some(MemberBindingFailure::ObservationUnavailable(Some(stage))) => Some(stage.as_str()),
             _ => None,
         };
-        let mut message = self.message(code, language);
+        let handshake = self.handshake_message(language);
+        let version_check = handshake.is_some();
+        let mut message = handshake.unwrap_or_else(|| self.message(code, language));
         if let Self::Enrollment {
             error:
                 EnrollmentFailure::ConfiguredOrigin { sources }
@@ -783,6 +776,7 @@ impl Failure {
                 _ => None,
             },
             next_commands: match self {
+                _ if version_check => vec!["azami --version"],
                 Self::Enrollment {
                     error: EnrollmentFailure::WorkerOriginSwitch { .. },
                     ..
@@ -824,9 +818,6 @@ impl Failure {
             },
             diagnostic: match self {
                 Self::ParseArguments(detail) => Some(detail.detail.clone()),
-                Self::MissingOperatorCredential => Some(crate::Diagnostic::credential(
-                    crate::DiagnosticReason::MissingLocalCredential,
-                )),
                 Self::UnseatedRead {
                     missing_pane: true, ..
                 } => Some(crate::Diagnostic::credential(
@@ -891,8 +882,8 @@ impl Failure {
         }
     }
 
-    fn remote_credential_rejected(&self) -> bool {
-        let error = match self {
+    fn client_error(&self) -> Option<&ClientError> {
+        match self {
             Self::Client { error, .. }
             | Self::OperatorConnection(error)
             | Self::MemberConnection(error)
@@ -905,8 +896,62 @@ impl Failure {
             | Self::RunStatus { error, .. } => Some(error),
             Self::RunEnd { error, .. } => Some(error.as_ref()),
             _ => None,
+        }
+    }
+
+    fn remote_credential_rejected(&self) -> bool {
+        self.client_error() == Some(&ClientError::RemoteAuthenticationRejected)
+    }
+
+    fn handshake_message(&self, language: Language) -> Option<String> {
+        use azami_client::team_messages::MessageCallError;
+        let error = match self {
+            Self::CodeEnrollment {
+                error: CodeEnrollmentError::Connection(error),
+                ..
+            } => error,
+            Self::Message(failure) if let MessageCallError::Connection(error) = &failure.error => {
+                error
+            }
+            _ => self.client_error()?,
         };
-        error == Some(&ClientError::RemoteAuthenticationRejected)
+        let ClientError::HandshakeMismatch {
+            local: (low, high),
+            peer,
+            missing,
+        } = *error
+        else {
+            return None;
+        };
+        let caller = match self {
+            Self::Worker { .. } => "Worker",
+            _ => "CLI",
+        };
+        let (key, detail) = match (peer, missing) {
+            (_, Some(capability)) => ("cli-handshake-missing", capability),
+            (Some((min, max)), None) if (1..=max).contains(&min) && max < low => {
+                ("cli-handshake-older", "Server")
+            }
+            (Some((min, max)), None) if min <= max && min > high => ("cli-handshake-older", caller),
+            _ => ("cli-handshake-unknown", ""),
+        };
+        let versions = |(min, max): (u32, u32)| {
+            if min == max {
+                min.to_string()
+            } else {
+                format!("{min}–{max}")
+            }
+        };
+        let peer = peer.map(versions);
+        Some(crate::diagnostics::render(
+            language,
+            key,
+            &[
+                ("detail", MessageValue::Text(detail)),
+                ("local", MessageValue::Text(&versions((low, high)))),
+                ("peer", MessageValue::Text(peer.as_deref().unwrap_or("—"))),
+            ],
+        ))
     }
 
     fn message_key(&self, code: &str) -> String {
@@ -961,10 +1006,6 @@ impl Failure {
                 error: EnrollmentFailure::WorkerOrigin,
                 ..
             } => "cli-error-enrollment-worker-origin-changed-windows".to_owned(),
-            Self::LegacyOperatorTokenConfigured => {
-                "cli-legacy-operator-token-configured".to_owned()
-            }
-            Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
             Self::TeamCreateSeatsWithoutFormation => {
@@ -991,10 +1032,6 @@ impl Failure {
                 "cli-error-task-close-input-active".to_owned()
             }
             Self::UnseatedRead { .. } => "cli-read-unseated-window".into(),
-            Self::OperatorTokenInputCancelled { .. } => {
-                "cli-operator-token-input-cancelled".to_owned()
-            }
-            Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::ReportTaskRequired => "cli-error-report-task-required".to_owned(),
             Self::MemberDisplayTargetNotFound { .. } => {
@@ -1042,10 +1079,6 @@ impl Failure {
             Self::MemberDeleteTargetNotFound { .. } => {
                 "cli-error-member-delete-target-not-found".to_owned()
             }
-            Self::RunWrite {
-                error: ClientError::RoleAdditionUnsupported,
-                ..
-            } => "cli-error-client-role-addition-unsupported".to_owned(),
             Self::RunWrite {
                 subcommand: "member-rebind",
                 ..

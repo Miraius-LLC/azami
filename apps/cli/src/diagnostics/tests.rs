@@ -136,42 +136,26 @@ fn submitted_text_never_reaches_diagnostics_or_debug_logs() {
 }
 
 #[test]
-fn local_and_remote_credentials_keep_classification_without_unavailable_commands() {
-    for (error, reason) in [
-        (
-            Failure::MissingOperatorCredential,
-            "missing_local_credential",
-        ),
-        (
-            Failure::OperatorConnection(azami_client::ClientError::RemoteAuthenticationRejected),
-            "remote_credential_rejected",
-        ),
+fn rejected_remote_credentials_keep_classification_and_point_to_settings() {
+    let error =
+        Failure::OperatorConnection(azami_client::ClientError::RemoteAuthenticationRejected);
+    for (language, expected) in [
+        (Language::English, "intended Server"),
+        (Language::Japanese, "使いたい Server"),
     ] {
-        let report = error.report();
+        let report = error.terminal_report(language);
         assert_eq!(report.code, "client_authentication_failed");
         assert_eq!(report.exit_code, 12);
         assert!(!report.retry_safe);
+        assert_eq!(report.next_commands, ["azami config show"]);
+        assert!(report.message.contains(expected));
+        assert!(!report.message.contains("Operator"));
         let json = serde_json::to_value(&report).unwrap();
-        assert_eq!(json["diagnostic"], serde_json::json!({"reason": reason}));
-        assert!(!json.to_string().contains("member show"));
+        assert_eq!(
+            json["diagnostic"],
+            serde_json::json!({"reason": "remote_credential_rejected"})
+        );
     }
-
-    let missing = Failure::MissingOperatorCredential;
-    let english = missing.report();
-    assert!(english.message.contains("once to run the prepared command"));
-    assert!(
-        english
-            .message
-            .contains("Never look for, request, display or transfer credentials")
-    );
-    assert_eq!(english.next_commands, ["azami config show"]);
-    let japanese = missing.terminal_report(Language::Japanese);
-    assert!(japanese.message.contains("一度だけ"));
-    assert!(
-        japanese
-            .message
-            .contains("資格情報を探す、聞く、表示する、移す")
-    );
 }
 
 #[test]
@@ -529,7 +513,6 @@ fn repair_next_commands_parse_against_the_integrated_command_tree() {
         failure(&["azami", "server", "start", "--bind-address=invalid-fixture"]),
         failure(&["azami", "task", "write", "--kind=invalid-fixture"]),
         failure(&["azami", "task", "list", "--after=invalid-fixture"]),
-        Failure::MissingOperatorCredential,
         Failure::MemberConnection(azami_client::ClientError::MemberCredentialRejected),
         Failure::OperatorConnection(azami_client::ClientError::RemoteAuthenticationRejected),
     ];

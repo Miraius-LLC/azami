@@ -459,7 +459,11 @@ async fn authenticates_and_negotiates_each_logical_connection() {
     assert_eq!(client.connect().await, Ok(1));
     assert_eq!(
         client.connect().await,
-        Err(ClientError::ProtocolIncompatible)
+        Err(ClientError::HandshakeMismatch {
+            local: (1, 1),
+            peer: Some((2, 2)),
+            missing: None,
+        })
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
@@ -1646,7 +1650,11 @@ async fn refuses_picker_reads_when_the_server_lacks_the_capability() {
         client(&server.origin)
             .read_picker_view(super::ReadPickerViewRequest::default())
             .await,
-        Err(ClientError::ProtocolIncompatible)
+        Err(ClientError::HandshakeMismatch {
+            local: (1, 1),
+            peer: Some((1, 1)),
+            missing: Some(azami_protocol::PICKER_VIEW_CAPABILITY),
+        })
     );
 }
 
@@ -1840,7 +1848,11 @@ async fn discovery_rejects_old_peers_without_sending_the_read() {
             })
             .await
             .unwrap_err(),
-        ClientError::ProtocolIncompatible
+        ClientError::HandshakeMismatch {
+            local: (1, 1),
+            peer: Some((1, 1)),
+            missing: Some(azami_protocol::MEMBER_IDENTITY_CAPABILITY),
+        }
     );
 }
 
@@ -2046,11 +2058,13 @@ async fn team_directory_is_capability_gated_without_actor_fallback() {
         if supported {
             assert_eq!(result.unwrap().teams[0].team_id, "team");
         } else {
-            assert_eq!(result, Err(ClientError::ProtocolIncompatible));
-            assert_eq!(
-                ClientError::ProtocolIncompatible.code(),
-                "client_protocol_incompatible"
-            );
+            let error = ClientError::HandshakeMismatch {
+                local: (1, 1),
+                peer: Some((1, 1)),
+                missing: Some(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY),
+            };
+            assert_eq!(result, Err(error));
+            assert_eq!(error.code(), "client_protocol_incompatible");
         }
     }
 }

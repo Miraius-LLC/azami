@@ -46,37 +46,67 @@ fn enrollment_approval_refusal_points_to_local_administration() {
 }
 
 #[test]
-fn missing_role_addition_guides_the_caller_to_update_the_server() {
-    let failure = |error| Failure::RunWrite {
-        error,
+fn missing_role_addition_names_the_capability_without_dating_the_server() {
+    let failure = Failure::RunWrite {
+        error: ClientError::HandshakeMismatch {
+            local: (1, 1),
+            peer: Some((1, 1)),
+            missing: Some("formation.role-addition"),
+        },
         subcommand: "member-add",
         command_id: Some("seat-fixture".into()),
         inspect_command: None,
     };
-    let missing = failure(ClientError::RoleAdditionUnsupported);
-    let generic = failure(ClientError::ProtocolIncompatible);
-    for (language, action, version) in [
-        (Language::English, "update the server", "local CLI version"),
+    for (language, action, older) in [
         (
-            Language::Japanese,
-            "サーバーを更新",
-            "手元の CLI のバージョン",
+            Language::English,
+            "or has disabled it in its settings",
+            "older",
         ),
+        (Language::Japanese, "設定で止めています", "古い"),
     ] {
-        let report = missing.terminal_report(language);
-        let generic = generic.terminal_report(language);
-        assert_eq!(report.code, generic.code);
+        let report = failure.terminal_report(language);
         assert_eq!(report.code, "client_protocol_incompatible");
         assert_eq!(report.exit_code, 13);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami --version"]);
         assert!(report.message.contains("formation.role-addition"));
         assert!(report.message.contains(action));
-        assert!(report.message.contains(version));
-        assert!(!generic.message.contains("formation.role-addition"));
+        assert!(!report.message.contains("1–1"));
+        assert!(!report.message.contains(older));
     }
-    let report = missing.report();
-    assert!(report.message.contains("No seating request was sent."));
+}
+
+#[test]
+fn handshake_version_guidance_requires_valid_disjoint_ranges() {
+    for (peer, english, japanese) in [
+        (
+            Some((1, 1)),
+            "Server is older",
+            "Server を新しい版に入れ替えてください",
+        ),
+        (Some((1, 2)), "Cannot tell", "特定できません"),
+        (Some((4, 3)), "Cannot tell", "特定できません"),
+        (None, "Cannot tell", "特定できません"),
+    ] {
+        let failure = Failure::MemberConnection(ClientError::HandshakeMismatch {
+            local: (2, 2),
+            peer,
+            missing: None,
+        });
+        for (language, expected) in [(Language::English, english), (Language::Japanese, japanese)] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, "client_protocol_incompatible");
+            assert_eq!(report.exit_code, 13);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, ["azami --version"]);
+            assert!(report.message.contains(expected), "{}", report.message);
+            assert!(!report.message.contains("2–2"));
+            if let Some((1, 2)) = peer {
+                assert!(report.message.contains("1–2"));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1375,7 +1405,13 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
         }),
         resume: Some(command.into()),
     };
-    for language in [Language::English, Language::Japanese] {
+    for (language, expected) in [
+        (Language::English, "Could not save the Node credentials."),
+        (
+            Language::Japanese,
+            "Node の資格情報を保存できませんでした。",
+        ),
+    ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "node_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
@@ -1383,6 +1419,7 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
         assert_eq!(report.next_commands, [command]);
         assert!(report.message.contains("-25307"));
         assert!(report.message.contains("HOME"));
+        assert!(report.message.contains(expected));
     }
 }
 

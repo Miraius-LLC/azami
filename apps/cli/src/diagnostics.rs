@@ -20,7 +20,6 @@ pub enum DiagnosticReason {
     UnknownArgument,
     UnknownCommand,
     InvalidValue,
-    MissingLocalCredential,
     RemoteCredentialRejected,
     MemberBindingRejected,
     MemberPaneContextMissing,

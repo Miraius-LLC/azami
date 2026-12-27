@@ -708,7 +708,9 @@ async fn run_connections(
             }
             Err(failure) => {
                 if let Some(control) = &control {
-                    control.report(if matches!(failure, ClientError::ProtocolIncompatible) {
+                    let incompatible = matches!(failure, ClientError::ProtocolIncompatible)
+                        || matches!(failure, ClientError::HandshakeMismatch { .. });
+                    control.report(if incompatible {
                         AdmissionProgress::ServerIncompatible
                     } else {
                         AdmissionProgress::ServerUnavailable

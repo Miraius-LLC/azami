@@ -167,12 +167,13 @@ pub enum ClientError {
     FormationReportReaderExpired,
     MemberBinding(MemberBindingFailure),
     ProtocolIncompatible,
-    /// The server negotiated a wire version but lacks support for adding Roles.
-    RoleAdditionUnsupported,
+    HandshakeMismatch {
+        local: (u32, u32),
+        peer: Option<(u32, u32)>,
+        missing: Option<&'static str>,
+    },
     #[error("The peer does not support reporting an oversized Delivery payload")]
     DeliveryPayloadSizeUnsupported,
-    #[error("The server does not support exact Message recipient selection")]
-    ExactMessageRecipientUnsupported,
     WorkerRetirement(WorkerRetirementRefusal),
     ServerErrorUnknown,
     RunRejected(RunRejection),
@@ -612,9 +613,8 @@ impl ClientError {
             }
             Self::MemberBinding(stage) => stage.classification().code(),
             Self::ProtocolIncompatible
-            | Self::RoleAdditionUnsupported
-            | Self::DeliveryPayloadSizeUnsupported
-            | Self::ExactMessageRecipientUnsupported => "client_protocol_incompatible",
+            | Self::HandshakeMismatch { .. }
+            | Self::DeliveryPayloadSizeUnsupported => "client_protocol_incompatible",
             Self::WorkerRetirement(reason) => reason.code(),
             Self::ServerErrorUnknown => "client_server_error_unknown",
             Self::RunRejected(rejection) => rejection.code,
@@ -661,9 +661,8 @@ impl ClientError {
             Self::TlsFailed => 11,
             Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => 12,
             Self::ProtocolIncompatible
-            | Self::RoleAdditionUnsupported
-            | Self::DeliveryPayloadSizeUnsupported
-            | Self::ExactMessageRecipientUnsupported => 13,
+            | Self::HandshakeMismatch { .. }
+            | Self::DeliveryPayloadSizeUnsupported => 13,
             Self::WorkerRetirement(_) => 5,
             Self::ServerErrorUnknown => 14,
             Self::RunRejected(rejection) => rejection.exit_code,
@@ -688,9 +687,9 @@ impl ClientError {
             Self::ProtocolIncompatible | Self::DeliveryPayloadSizeUnsupported => {
                 RecoveryAction::UpdateClient
             }
-            Self::RoleAdditionUnsupported
-            | Self::ExactMessageRecipientUnsupported
-            | Self::ServerErrorUnknown => RecoveryAction::CheckVersion,
+            Self::HandshakeMismatch { .. } | Self::ServerErrorUnknown => {
+                RecoveryAction::CheckVersion
+            }
             Self::DeadlineExceeded
             | Self::WaitPreparationDeadlineExceeded(_)
             | Self::FormationReportReaderExpired
@@ -1986,7 +1985,7 @@ impl Client {
 
     async fn member_channel(
         &self,
-        capability: &str,
+        capability: &'static str,
     ) -> Result<MemberCredentialExchange, ClientError> {
         if !matches!(self.credential, Credential::Worker(_)) {
             return Err(ClientError::AuthenticationFailed);
@@ -2344,7 +2343,7 @@ impl Client {
     async fn replay_formation_write<T, E>(
         &self,
         policy: ReplayPolicy,
-        capability: Option<&str>,
+        capability: Option<&'static str>,
         send: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
             CallOptions,
@@ -2606,7 +2605,7 @@ impl Client {
     async fn formation_unary<T>(
         &self,
         policy: ReplayPolicy,
-        required_capability: Option<&str>,
+        required_capability: Option<&'static str>,
         classify_error: impl Fn(ConnectError) -> ClientError,
         call: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
@@ -2631,7 +2630,7 @@ impl Client {
         &self,
         deadline: Instant,
         policy: ReplayPolicy,
-        required_capability: Option<&str>,
+        required_capability: Option<&'static str>,
         classify_error: &impl Fn(ConnectError) -> ClientError,
         call: &impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
@@ -2663,7 +2662,7 @@ impl Client {
         &self,
         deadline: Instant,
         policy: ReplayPolicy,
-        required_capability: Option<&str>,
+        required_capability: Option<&'static str>,
     ) -> Result<PreparedFormationAttempt, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2709,7 +2708,7 @@ impl Client {
         client: &HandshakeServiceClient<OriginTransport>,
         bearer: &HeaderValue,
         deadline: Instant,
-        required_capability: Option<&str>,
+        required_capability: Option<&'static str>,
     ) -> Result<u32, ClientError> {
         self.negotiate(client, bearer, deadline, required_capability, None, &[])
             .await
@@ -2721,7 +2720,7 @@ impl Client {
         client: &HandshakeServiceClient<OriginTransport>,
         bearer: &HeaderValue,
         deadline: Instant,
-        required_capability: Option<&str>,
+        required_capability: Option<&'static str>,
         worker: Option<WorkerHandshake>,
         optional_capabilities: &[&str],
     ) -> Result<(u32, HandshakeResponse), ClientError> {
@@ -2761,13 +2760,7 @@ impl Client {
                 .iter()
                 .any(|capability| capability == required)
         {
-            return Err(match required {
-                azami_protocol::ROLE_ADDITION_CAPABILITY => ClientError::RoleAdditionUnsupported,
-                azami_protocol::EXACT_MESSAGE_RECIPIENT_CAPABILITY => {
-                    ClientError::ExactMessageRecipientUnsupported
-                }
-                _ => ClientError::ProtocolIncompatible,
-            });
+            return Err(handshake_mismatch(&response, Some(required)));
         }
         Ok((version, response))
     }
@@ -3184,11 +3177,22 @@ fn validate_origin(origin: &str) -> Result<Uri, ClientError> {
         .map_err(|_| ClientError::EndpointRejected)
 }
 
+fn handshake_mismatch(response: &HandshakeResponse, missing: Option<&'static str>) -> ClientError {
+    ClientError::HandshakeMismatch {
+        local: (MINIMUM_WIRE_VERSION, HIGHEST_WIRE_VERSION),
+        peer: response
+            .peer
+            .as_option()
+            .map(|peer| (peer.minimum_supported_version, peer.version)),
+        missing,
+    }
+}
+
 fn negotiated_version(response: &HandshakeResponse) -> Result<u32, ClientError> {
     let peer = response
         .peer
         .as_option()
-        .ok_or(ClientError::ProtocolIncompatible)?;
+        .ok_or_else(|| handshake_mismatch(response, None))?;
     let minimum = MINIMUM_WIRE_VERSION.max(peer.minimum_supported_version);
     let highest = HIGHEST_WIRE_VERSION.min(peer.version);
 
@@ -3199,7 +3203,7 @@ fn negotiated_version(response: &HandshakeResponse) -> Result<u32, ClientError> 
     {
         Ok(highest)
     } else {
-        Err(ClientError::ProtocolIncompatible)
+        Err(handshake_mismatch(response, None))
     }
 }
 
@@ -3728,8 +3732,17 @@ async fn status_requires_the_fields_consumed_by_each_route() {
             let response = response.unwrap();
             assert_eq!(response.open_assignments, 3);
             assert_eq!(response.member_overview.scope, "run");
-        } else {
+        } else if advertised {
             assert_eq!(response.unwrap_err(), ClientError::ProtocolIncompatible);
+        } else {
+            assert_eq!(
+                response.unwrap_err(),
+                ClientError::HandshakeMismatch {
+                    local: (1, 1),
+                    peer: Some((1, 1)),
+                    missing: Some(azami_protocol::RUN_MEMBER_STATUS_CAPABILITY),
+                }
+            );
         }
         let recipients = client
             .read_run_status(ReadRunStatusRequest {
