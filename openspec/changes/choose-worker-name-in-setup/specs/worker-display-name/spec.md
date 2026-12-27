@@ -11,12 +11,16 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 - **AND** when the key is absent, the default is the OS machine name with a trailing `.local` removed, if the result is a valid nonempty display name
 - **AND** the user may enter a different valid nonempty name
 
-#### Scenario: Run setup without a prompt or without an OS name
+#### Scenario: Run setup with automatic consent
 
 - **WHEN** full setup runs with `-y` or `--yes`
 - **THEN** it saves the OS default only when the key is absent and the default is valid
-- **AND** when the key is absent and no OS default is usable, interactive setup offers an entry without a default
-- **AND** a blank answer without a default, or unattended setup in that case, leaves the key absent
+
+#### Scenario: There is no current name or usable OS name
+
+- **WHEN** the key is absent and setup cannot read a usable OS name
+- **THEN** interactive setup offers entry without a default
+- **AND** a blank answer, or setup with automatic consent, leaves the key absent
 
 ### Requirement: Save the chosen name for the selected Worker
 
