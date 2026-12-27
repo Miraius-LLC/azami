@@ -467,7 +467,7 @@ pub async fn pending_receipt(
     candidate: Option<&Path>,
 ) -> Result<()> {
     use crate::{
-        providers::has_task_input,
+        providers::{has_task_input, release_receipt},
         team::task_delivery_status,
         world::rpc_fault::{Boundary, PREPARE, RECEIPT},
     };
@@ -476,9 +476,16 @@ pub async fn pending_receipt(
         return Err(io::Error::other("Runner did not assign replacement seats").into());
     };
     world.start_worker().await?;
+    let reviewer = if replace_server {
+        recipient.start(world, "reviewer").await?
+    } else {
+        recipient
+            .start_with_held_receipts(world, "reviewer", "Task ")
+            .await?
+    };
     let mut windows = [
         sender.start(world, "coordinator").await?,
-        recipient.start(world, "reviewer").await?,
+        reviewer,
         sender.start(world, "verifier").await?,
     ];
     let team = SeatedTeam::create(world, &mut windows, "restart-receipt").await?;
@@ -486,10 +493,10 @@ pub async fn pending_receipt(
     let summary = "Deliver this Task once through a service restart.";
     const TASK_COMMAND: &str = "assign-ab038fa5000000000000000000000001";
     let reference = "ab038fa5";
-    let mut held =
-        world
-            .rpc_relay()?
-            .arm_matching(RECEIPT, Boundary::BeforeWriter, Some(reference))?;
+    let relay = world.rpc_relay()?;
+    let held = replace_server
+        .then(|| relay.arm_matching(RECEIPT, Boundary::BeforeWriter, Some(reference)))
+        .transpose()?;
     let reply = lead
         .invoke(
             &[
@@ -508,13 +515,11 @@ pub async fn pending_receipt(
         .await?;
     let task = task_id(&reply)?;
     let delivery = task.replacen("task:", "delivery:", 1);
-    held.arrived(world.deadline.at()).await?;
-    let boundary = Signal::begin("original input Receipt held before the Server");
-    boundary.seen(&delivery);
-    // Make the first attempt unavailable before the replacement can acknowledge it.
     let report_body = "Keep the Result written during the Server outage.";
     let command_id = "replacement-result";
-    if replace_server {
+    if let Some(mut held) = held {
+        held.arrived(world.deadline.at()).await?;
+        Signal::begin("original input Receipt held before the Server").seen(&delivery);
         let mut prepare = world.rpc_relay()?.arm(PREPARE, Boundary::BeforeWriter)?;
         world.stop_server().await?;
         held.release(false)?;
@@ -546,12 +551,27 @@ pub async fn pending_receipt(
         };
         tokio::try_join!(write, restart)?;
     } else {
+        reviewer.await_task_input(&task, summary).await?;
+        wait_for_task_receipt(
+            lead,
+            &team.id,
+            &task,
+            &mut world.deadline.at(),
+            TaskReceipt::RECEIVED,
+        )
+        .await?;
+        let row = task_delivery_status(lead, &team.id, &task).await?;
+        assert_eq!(
+            start_receipts(&row, &delivery)?,
+            0,
+            "the fixture released the start Receipt before the Worker stopped"
+        );
         world.stop_worker_for_restart().await?;
-        held.release(false)?;
         if let Some(candidate) = candidate {
             world.replace_staged_binary(candidate)?;
         }
         world.start_worker().await?;
+        release_receipt(reviewer, summary).await?;
     }
     ready_target(world, lead).await?;
     ready_target(world, reviewer).await?;
@@ -588,15 +608,9 @@ pub async fn pending_receipt(
         );
     }
     let row = task_delivery_status(lead, &team.id, &task).await?;
-    let receipts = row["delivery_receipts"]
-        .as_array()
-        .ok_or_else(|| io::Error::other("Task has no Receipt list"))?;
-    let starts = receipts
-        .iter()
-        .filter(|receipt| receipt["stage_code"] == "turn_started")
-        .collect::<Vec<_>>();
-    assert!(
-        matches!(starts.as_slice(), [start] if start["delivery_id"] == delivery),
+    assert_eq!(
+        start_receipts(&row, &delivery)?,
+        1,
         "the original input must have exactly one start Receipt: {row}"
     );
     assert!(
@@ -606,4 +620,18 @@ pub async fn pending_receipt(
         "the original Task must enter only the intended conversation"
     );
     Ok(())
+}
+
+fn start_receipts(row: &Value, delivery: &str) -> Result<usize> {
+    let starts = row["delivery_receipts"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("Task has no Receipt list"))?
+        .iter()
+        .filter(|receipt| receipt["stage_code"] == "turn_started")
+        .collect::<Vec<_>>();
+    assert!(
+        starts.iter().all(|start| start["delivery_id"] == delivery),
+        "another Delivery acquired a start Receipt: {row}"
+    );
+    Ok(starts.len())
 }

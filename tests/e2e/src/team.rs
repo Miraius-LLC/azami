@@ -455,7 +455,7 @@ pub(crate) struct TaskReceipt<'a> {
 }
 
 impl TaskReceipt<'_> {
-    const RECEIVED: Self = Self {
+    pub(crate) const RECEIVED: Self = Self {
         require_started: false,
         original_delivery: None,
     };

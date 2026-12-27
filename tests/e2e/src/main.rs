@@ -46,7 +46,10 @@ fn main() -> ExitCode {
             if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
                 print!("\t@members");
             }
-            if matches!(*scenario, "member/move" | "member/show" | "worker/start") {
+            if matches!(
+                *scenario,
+                "member/move" | "member/show" | "worker/start" | "worker/restart-receipt"
+            ) {
                 print!("\t@substitute");
             }
             if *scenario == "member/move" {
@@ -111,6 +114,10 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         return Ok(ExitCode::from(77));
                     }
                     let replacement = matches!(selection, "server/restart-receipt" | "worker/restart-receipt");
+                    if selection == "worker/restart-receipt" && mode != AgentMode::Substitute {
+                        println!("SKIP {selection}: requires the substitute's start Receipt gate");
+                        return Ok(ExitCode::from(77));
+                    }
                     if replacement && available.get(1).is_none_or(|recipient| !recipient.defers_receipts()) {
                         println!("SKIP {selection}: the recipient has no controllable Receipt");
                         return Ok(ExitCode::from(77));
