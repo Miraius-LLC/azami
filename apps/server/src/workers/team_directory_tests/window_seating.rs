@@ -339,50 +339,48 @@ async fn follow_race(replacement: Vec<ObservedPane>, restore: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         test.view(1, vec![original()]).await;
         let transport = &test.fixture.transport;
-        let write =
-            azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
-                let write = tokio::spawn(test.send("first", 2, vec![reopened(true, true)]));
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while transport.window_follow_reads.load(Relaxed) == 0 && !write.is_finished() {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                assert!(
-                    !write.is_finished(),
-                    "the original move must be waiting for the writer"
-                );
-                let _observations = transport.connections.create_observations.write().await;
-                let publish = |sequence, panes| {
-                    let ack = transport
-                        .connections
-                        .report_observations(
-                            "node",
-                            ReportObservationsRequest {
-                                connection_generation: "first".into(),
-                                sequence,
-                                report: Some(Observation::Snapshot(Box::new(
-                                    ObservationSnapshot {
-                                        panes,
-                                        ..Default::default()
-                                    },
-                                ))),
-                                ..Default::default()
-                            },
-                        )
-                        .unwrap();
-                    assert_eq!(ack.outcome, Some(Outcome::AcceptedSequence(sequence)));
-                };
-                publish(3, replacement.clone());
-                if restore {
-                    publish(4, vec![reopened(true, false)]);
+        let mut pending = None;
+        azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
+            let write = tokio::spawn(test.send("first", 2, vec![reopened(true, true)]));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while transport.window_follow_reads.load(Relaxed) == 0 && !write.is_finished() {
+                    tokio::task::yield_now().await;
                 }
-                write
             })
             .await
             .unwrap();
-        write.await.unwrap();
+            assert!(
+                !write.is_finished(),
+                "the original move must be waiting for the writer"
+            );
+            let _observations = transport.connections.create_observations.write().await;
+            let publish = |sequence, panes| {
+                let ack = transport
+                    .connections
+                    .report_observations(
+                        "node",
+                        ReportObservationsRequest {
+                            connection_generation: "first".into(),
+                            sequence,
+                            report: Some(Observation::Snapshot(Box::new(ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            }))),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(ack.outcome, Some(Outcome::AcceptedSequence(sequence)));
+            };
+            publish(3, replacement.clone());
+            if restore {
+                publish(4, vec![reopened(true, false)]);
+            }
+            pending = Some(write);
+        })
+        .await
+        .unwrap();
+        pending.unwrap().await.unwrap();
         test.stays().await;
         test.moves_once(if restore { 5 } else { 4 }).await;
     })
