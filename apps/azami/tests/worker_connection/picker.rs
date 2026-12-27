@@ -2279,7 +2279,7 @@ pub(super) async fn exercise_legacy_language(
     };
     let body = invoke(&["read", &lead.message.message_id]).await;
     assert!(String::from_utf8(body).unwrap().contains(guidance));
-    let inbox = invoke(&["list", "--json"]).await;
+    let inbox = invoke(&["read", "--history", "--json"]).await;
     let result: serde_json::Value = serde_json::from_slice(&inbox).unwrap();
     let messages = result["result"]["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "{result}");

@@ -4597,7 +4597,7 @@ mod worker_connection {
         feature = "bundled-herdr",
         any(target_os = "macos", target_os = "linux")
     ))]
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires the disposable PostgreSQL database supplied by CI"]
     async fn postgres_enrolled_team_create_uses_saved_origin() {
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
