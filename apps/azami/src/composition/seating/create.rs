@@ -26,6 +26,7 @@ pub(super) struct Enrolled {
 pub(super) struct Unconfirmed {
     pub(super) command: String,
     source: WorkerCreateSource,
+    client: Client,
 }
 
 pub(super) enum Outcome {
@@ -165,62 +166,75 @@ impl Enrolled {
         )
         .await
     }
+}
 
-    pub(super) async fn confirm(&self, intent: Intent) -> Result<Outcome, ClientError> {
-        let source = enrolled_create_source(
-            (&self.pane, &self.session),
-            &(&intent.name, &intent.formation_toml, &intent.seats, true),
-        )
-        .map_err(|_| ClientError::InvalidConfiguration)?;
-        let command = enrolled_create_id();
-        let seats = intent
-            .seats
-            .into_iter()
-            .map(|seat| SeatAdd {
-                role_id: seat.role,
-                member_id: seat.member,
-                target: SeatTarget {
-                    node_id: seat.binding.node,
-                    pane_id: seat.binding.pane,
-                    session_id: seat.binding.session,
-                    binding_revision: seat.binding.revision,
-                    ..Default::default()
-                }
-                .into(),
+pub(super) async fn confirm(client: Client, intent: Intent) -> Result<Outcome, ClientError> {
+    let coordinator = intent
+        .seats
+        .iter()
+        .find(|seat| seat.role == intent.formation.coordinator)
+        .ok_or(ClientError::InvalidConfiguration)?;
+    let source = enrolled_create_source(
+        (&coordinator.binding.pane, &coordinator.binding.session),
+        &(&intent.name, &intent.formation_toml, &intent.seats, true),
+    )
+    .map_err(|_| ClientError::InvalidConfiguration)?;
+    let command = enrolled_create_id();
+    let seats = intent
+        .seats
+        .into_iter()
+        .map(|seat| SeatAdd {
+            role_id: seat.role,
+            member_id: seat.member,
+            target: SeatTarget {
+                node_id: seat.binding.node,
+                pane_id: seat.binding.pane,
+                session_id: seat.binding.session,
+                binding_revision: seat.binding.revision,
                 ..Default::default()
-            })
-            .collect();
-        match submit_enrolled_create(
-            &self.client,
-            source.clone(),
-            &command,
-            &intent.name,
-            intent.formation_toml,
-            seats,
-            &intent.communication,
-        )
-        .await
-        {
-            Ok(result) => Ok(Outcome::Created {
-                result,
-                lookup: Unconfirmed { command, source },
-            }),
-            Err(
-                ClientError::OutcomeUnknown
-                | ClientError::DeadlineExceeded
-                | ClientError::Unavailable
-                | ClientError::ServerErrorUnknown,
-            ) => Ok(Outcome::Unknown(Unconfirmed { command, source })),
-            Err(error) => Err(error),
-        }
+            }
+            .into(),
+            ..Default::default()
+        })
+        .collect();
+    match submit_enrolled_create(
+        &client,
+        source.clone(),
+        &command,
+        &intent.name,
+        intent.formation_toml,
+        seats,
+        &intent.communication,
+    )
+    .await
+    {
+        Ok(result) => Ok(Outcome::Created {
+            result,
+            lookup: Unconfirmed {
+                command,
+                source,
+                client,
+            },
+        }),
+        Err(
+            ClientError::OutcomeUnknown
+            | ClientError::DeadlineExceeded
+            | ClientError::Unavailable
+            | ClientError::ServerErrorUnknown,
+        ) => Ok(Outcome::Unknown(Unconfirmed {
+            command,
+            source,
+            client,
+        })),
+        Err(error) => Err(error),
     }
+}
 
-    pub(super) async fn lookup(&self, pending: &Unconfirmed) -> Option<StartRunResponse> {
-        lookup_enrolled_create(&self.client, &pending.source, &pending.command)
-            .await
-            .ok()
-            .flatten()
-    }
+pub(super) async fn lookup(pending: &Unconfirmed) -> Option<StartRunResponse> {
+    lookup_enrolled_create(&pending.client, &pending.source, &pending.command)
+        .await
+        .ok()
+        .flatten()
 }
 
 pub(super) fn refusal(error: ClientError) -> &'static str {

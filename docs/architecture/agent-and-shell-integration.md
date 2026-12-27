@@ -457,8 +457,8 @@ The picker relies on that rule for the origin of keystrokes.
 
 ### Create a Team from Picker
 
-Open Picker from a vacant agent window on a machine with an active Worker
-enrollment. Picker uses that window for the coordinator. The default list
+Open Picker from an agent window or a shell on a machine with an active
+Worker enrollment. The default list
 shows windows in the same workspace and repository, including linked
 worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
@@ -469,8 +469,10 @@ it selectable when the conversation is verified. `azami pane list` shows
 the same waiting status. A managed Codex window can be ready before its
 first prompt when the Worker already knows its conversation.
 
-Press N to name a new Team. The opening window is selected as coordinator.
-Use Up and Down to select a window, then Space to mark it as a Member. Tab
+Press N to name a new Team. An eligible opening window is selected as
+coordinator by default. Use Up and Down to focus a verified vacant window
+and press C to select it as coordinator. Press Space on another vacant
+window to mark it as a Member. A shell cannot take a seat. Tab
 moves to the action frame. Select **Confirm** and press Enter to review the
 selection, then Enter to create the Team.
 

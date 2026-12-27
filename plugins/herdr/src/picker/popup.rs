@@ -304,6 +304,7 @@ struct Popup<B: Backend> {
     host: Option<Arc<HerdrWorkerHost>>,
     member_label: fn(&str) -> String,
     source_window: Option<String>,
+    shell_origin: bool,
     refresh_at: Instant,
     tab: Tab,
     draft: Draft,
@@ -351,6 +352,7 @@ impl<B: Backend> Popup<B> {
             host: host.map(Arc::new),
             member_label,
             source_window: None,
+            shell_origin: false,
             refresh_at: Instant::now(),
             tab: Tab::Picker,
             draft: Draft::default(),
@@ -494,13 +496,19 @@ impl<B: Backend> Popup<B> {
 
     fn apply_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
         match update {
-            Update::Window(window) => self.source_window = Some(window),
+            Update::Window { id, has_agent } => {
+                self.source_window = Some(id);
+                self.shell_origin = !has_agent;
+            }
             Update::Windows(windows, verified) => {
                 self.pane_data.windows = windows;
                 self.pane_data.verified = verified;
             }
             Update::Enrolled(enrolled) => self.enrolled = Some(enrolled),
-            Update::Panes(panes) => self.pane_data.server_panes = panes,
+            Update::Panes(node, panes) => {
+                self.pane_data.node = Some(node);
+                self.pane_data.server_panes = panes;
+            }
             Update::Seats(seats) => {
                 self.seats = seats;
                 self.team_index = self.team_index.min(self.seats.len().saturating_sub(1));
@@ -538,7 +546,7 @@ impl<B: Backend> Popup<B> {
     }
 
     fn refresh_displayed_panes(&mut self, completed: bool) {
-        let node = self.enrolled.as_deref().map(|source| source.node.as_str());
+        let node = self.pane_data.node.as_deref();
         let previous = self
             .panes
             .get(self.draft.focus)
@@ -786,6 +794,10 @@ impl<B: Backend> Popup<B> {
         );
     }
 
+    fn reads_as_node(&self) -> bool {
+        self.shell_origin || (self.pane_data.node.is_some() && self.enrolled.is_none())
+    }
+
     fn read_teams(&mut self, more: bool) {
         if !self.teams.loaded {
             if self.pane_refresh_interrupted {
@@ -815,7 +827,11 @@ impl<B: Backend> Popup<B> {
         let host = self.host.clone();
         let origin = self.origin.clone();
         let previous = self.source_window.clone();
+        let reads_as_node = self.reads_as_node();
         self.team_load = Some(Box::pin(async move {
+            if reads_as_node {
+                return (more, None, backend.node_page(page).await);
+            }
             let window = if let Some(window) = previous {
                 Ok(window)
             } else if let Some(host) = host {
@@ -873,6 +889,10 @@ impl<B: Backend> Popup<B> {
 
     async fn read_team(&mut self) {
         self.teams.detail = None;
+        if self.reads_as_node() {
+            self.message = Some("herdr-picker-team-status-denied");
+            return;
+        }
         if let (Some(source), Some(window), Some(row)) = (
             &self.origin.pane,
             &self.source_window,
@@ -882,6 +902,38 @@ impl<B: Backend> Popup<B> {
                 Ok(detail) if detail.run_id == row.team_id => self.teams.detail = Some(detail),
                 Ok(_) => self.message = Some("herdr-picker-read-error"),
                 Err(error) => self.message = Some(error),
+            }
+        }
+    }
+
+    fn coordinator(&self) -> Option<&Binding> {
+        if let Some(selected) = &self.draft.coordinator {
+            return self
+                .panes
+                .iter()
+                .filter_map(Pane::vacancy)
+                .find(|binding| *binding == selected);
+        }
+        self.panes
+            .iter()
+            .find(|pane| pane.source)
+            .and_then(Pane::vacancy)
+    }
+
+    fn select_coordinator(&mut self) {
+        if self.loading() {
+            self.message = Some("herdr-picker-role-reading");
+        } else if let Some(pane) = self.panes.get(self.draft.focus) {
+            if let Some(binding) = pane.vacancy().filter(|binding| binding.local.is_some()) {
+                self.draft
+                    .placements
+                    .retain(|(target, _)| target != binding);
+                self.draft.coordinator = Some(binding.clone());
+            } else {
+                self.message = pane
+                    .state
+                    .selection_help()
+                    .or(Some("herdr-picker-create-choose-coordinator"));
             }
         }
     }
@@ -905,12 +957,7 @@ impl<B: Backend> Popup<B> {
             source
         };
         let formation = B::parse(&formation_toml).map_err(|_| DraftError::Name)?;
-        let source = self
-            .panes
-            .iter()
-            .find(|pane| pane.source)
-            .and_then(|pane| pane.vacancy().cloned())
-            .ok_or(DraftError::Source)?;
+        let source = self.coordinator().cloned().ok_or(DraftError::Source)?;
         let roles = formation
             .roles
             .iter()
@@ -956,15 +1003,6 @@ impl<B: Backend> Popup<B> {
     fn begin_review(&mut self) {
         match self.review_intent() {
             Ok(mut intent) => {
-                if let Some(enrolled) = &self.enrolled
-                    && !intent.seats.iter().any(|seat| {
-                        seat.role == intent.formation.coordinator
-                            && enrolled.is_source(&seat.binding)
-                    })
-                {
-                    self.message = Some("herdr-picker-coordinator-local");
-                    return;
-                }
                 intent.communication = self.backend.communication(self.directory.as_deref());
                 self.review = Some(intent);
             }
@@ -973,21 +1011,17 @@ impl<B: Backend> Popup<B> {
                     DraftError::Inputs => "herdr-picker-required",
                     DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
-                    DraftError::Source => "herdr-picker-source-unavailable",
+                    DraftError::Source => "herdr-picker-create-choose-coordinator",
                 });
             }
         }
     }
 
     async fn confirm_create(&mut self) {
-        let Some(enrolled) = &self.enrolled else {
-            self.message = Some("herdr-picker-create-connect");
-            return;
-        };
         let Some(intent) = self.review.take() else {
             return;
         };
-        match self.backend.create(&enrolled.token, intent).await {
+        match self.backend.create(intent).await {
             Ok(outcome) => self.outcome = Some(outcome),
             Err(error) => self.message = Some(error),
         }
@@ -1118,11 +1152,11 @@ impl<B: Backend> Popup<B> {
             Action::CloseReview => self.review_closure().await,
             Action::ConfirmClose => self.confirm_closure().await,
             Action::LookupCreate => {
-                if let (Some(outcome), Some(enrolled)) = (self.outcome.take(), &self.enrolled) {
+                if let Some(outcome) = self.outcome.take() {
                     let lookup = match &outcome {
                         Outcome::Created { lookup, .. } | Outcome::Unknown { lookup, .. } => lookup,
                     };
-                    let found = self.backend.lookup(&enrolled.token, lookup).await;
+                    let found = self.backend.lookup(lookup).await;
                     self.outcome = Some(match (found, outcome) {
                         (
                             Some(result),
@@ -1189,6 +1223,7 @@ impl<B: Backend> Popup<B> {
                 self.team_index = (self.team_index + 1) % self.seats.len();
                 self.read_panes(false);
             }
+            Action::SelectCoordinator => self.select_coordinator(),
             Action::SelectRole => {
                 if self.loading() {
                     self.message = Some("herdr-picker-role-reading");
@@ -1196,9 +1231,14 @@ impl<B: Backend> Popup<B> {
                     if let Some(team) = &mut self.team {
                         self.message =
                             team.toggle(pane, self.panes.iter().find(|pane| pane.source));
-                    } else if pane.source {
-                        self.message = Some("herdr-picker-coordinator-local");
-                    } else if pane.vacancy().is_some() {
+                    } else if pane.vacancy().is_some() && pane.vacancy() == self.coordinator() {
+                        self.message = Some("herdr-picker-create-choose-coordinator");
+                    } else if self.coordinator().is_none() && pane.vacancy().is_some() {
+                        self.select_coordinator();
+                    } else if pane
+                        .vacancy()
+                        .is_some_and(|binding| binding.local.is_some())
+                    {
                         let count = self
                             .draft
                             .formation
@@ -1260,7 +1300,11 @@ async fn load<B: Backend>(
     else {
         return Some(reads::SOURCE_OBSERVATION);
     };
-    let _ = send.send(Update::Window(window.clone()));
+    let source_reports_agent = snapshot.source_reports_agent();
+    let _ = send.send(Update::Window {
+        id: window.clone(),
+        has_agent: source_reports_agent,
+    });
     let (publish, resolved) = tokio::sync::oneshot::channel::<Vec<Target>>();
     let (_, message) = tokio::join!(
         async {
@@ -1285,9 +1329,13 @@ async fn load<B: Backend>(
                 Err(_) => return Some(READ_TIMEOUT),
             };
             let _ = publish.send(targets);
-            backend
-                .read(source, window, team_index, deadline, send)
-                .await
+            if source_reports_agent {
+                backend
+                    .read(source, window, team_index, deadline, send)
+                    .await
+            } else {
+                backend.read_node(deadline, send).await
+            }
         },
     );
     message

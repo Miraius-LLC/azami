@@ -296,6 +296,12 @@ impl PickerSnapshot {
             .window_id
             .as_deref()
     }
+    pub(super) fn source_reports_agent(&self) -> bool {
+        self.snapshot.panes.iter().any(|pane| {
+            pane.pane_id == self.source && (pane.agent.is_some() || pane.agent_session.is_some())
+        })
+    }
+
     pub async fn windows(self, deadline: Instant) -> Vec<PickerWindow> {
         self.snapshot.windows(&self.source, deadline).await
     }
@@ -341,6 +347,8 @@ pub struct PickerWindow {
     pub nearby: bool,
     pub activity: Activity,
     pub agent: Option<PickerAgent>,
+    pub agent_reported: bool,
+    pub has_conversation: bool,
     pub window_id: Option<String>,
     pub repo_unverified: bool,
 }
@@ -497,6 +505,8 @@ impl Snapshot {
                     Some("codex") => Some(PickerAgent::Codex),
                     _ => None,
                 },
+                agent_reported: pane.agent.is_some() || pane.agent_session.is_some(),
+                has_conversation: pane.agent_session.is_some(),
                 window_id: pane.window_id.clone(),
                 repo_unverified,
             });

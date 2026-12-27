@@ -61,6 +61,7 @@ pub struct PaneData {
     pub windows: Vec<PickerWindow>,
     pub server_panes: Vec<Pane>,
     pub verified: bool,
+    pub node: Option<String>,
 }
 
 pub struct UnobservedSeat<'a, Details> {
@@ -140,6 +141,11 @@ pub fn place_windows(
             .as_ref()
             .map_or(window.id.as_str(), |(id, _)| id.as_str())
             == source.unwrap_or_default();
+        let no_agent = !window.agent_reported
+            && !window
+                .adopted
+                .as_ref()
+                .is_some_and(|(_, session)| session.is_some());
         let mut pane = if let Some(index) = index {
             observed.swap_remove(index)
         } else {
@@ -147,7 +153,11 @@ pub fn place_windows(
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
                 label: String::new(),
-                state: PaneState::Unavailable,
+                state: if window.agent.is_some() && !window.has_conversation {
+                    PaneState::Pending
+                } else {
+                    PaneState::Unavailable
+                },
                 binding: None,
                 activity: Activity::Unknown,
                 agent: None,
@@ -156,6 +166,9 @@ pub fn place_windows(
                 source: false,
             }
         };
+        if no_agent && pane.binding.is_none() && pane.agent.is_none() {
+            pane.state = PaneState::NoAgent;
+        }
         if pane.binding.as_ref().is_some_and(|binding| {
             window
                 .adopted
@@ -274,6 +287,8 @@ mod tests {
                 nearby: true,
                 activity: Activity::Unknown,
                 agent: None,
+                agent_reported: false,
+                has_conversation: false,
                 window_id: None,
                 repo_unverified: false,
             }],
@@ -294,5 +309,49 @@ mod tests {
         assert_eq!(panes.len(), 2);
         assert_eq!(panes[0].label, "Observed pane");
         assert_eq!(panes[1].label, "Missing pane");
+    }
+}
+
+#[cfg(test)]
+mod initial_window_tests {
+    use super::*;
+
+    #[test]
+    fn shell_and_unprompted_agent_are_distinct_even_when_both_observations_are_pending() {
+        let windows = [("shell", None), ("codex", Some(PickerAgent::Codex))].map(|(id, agent)| {
+            PickerWindow {
+                adopted: None,
+                id: id.into(),
+                name: id.into(),
+                group: String::new(),
+                group_id: String::new(),
+                nearby: true,
+                activity: Activity::Unknown,
+                agent,
+                agent_reported: agent.is_some(),
+                has_conversation: false,
+                window_id: Some(id.into()),
+                repo_unverified: false,
+            }
+        });
+        let observed = ["shell", "codex"]
+            .into_iter()
+            .map(|id| Pane {
+                node: "node".into(),
+                id: id.into(),
+                label: id.into(),
+                state: PaneState::Pending,
+                binding: None,
+                activity: Activity::Unknown,
+                agent: None,
+                group: None,
+                place: Place::Nearby,
+                source: false,
+            })
+            .collect();
+        let panes = place_windows(windows.into(), observed, Some("node"), Some("shell"));
+        assert!(panes[0].state == PaneState::NoAgent);
+        assert!(panes[1].state == PaneState::Pending);
+        assert!(panes.iter().all(|pane| pane.vacancy().is_none()));
     }
 }

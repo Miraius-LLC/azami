@@ -2549,12 +2549,12 @@ impl Client {
         let view = self
             .formation_unary(
                 ReplayPolicy::ReadOnly,
-                request
-                    .worker_create
-                    .as_option()
-                    .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY)
-                    .or_else(|| role_add_capability(request.seating_intent.as_deref()))
-                    .or(Some(PICKER_VIEW_CAPABILITY)),
+                (request.worker_create.is_set()
+                    || request.enrolled_current_panes
+                    || request.enrolled_team_directory.is_set())
+                .then_some(azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY)
+                .or_else(|| role_add_capability(request.seating_intent.as_deref()))
+                .or(Some(PICKER_VIEW_CAPABILITY)),
                 |error| {
                     if request.worker_create.is_set()
                         && error.code == ErrorCode::Unavailable
