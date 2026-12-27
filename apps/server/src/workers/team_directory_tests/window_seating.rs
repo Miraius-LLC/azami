@@ -5187,6 +5187,26 @@ async fn enrolled_create_reports_pending_proof_for_the_listed_caller() {
                 && pane.binding_revision.is_some()
         }));
         expect_denial(
+            read("directory-worker", "other-session", false).await,
+            StatusCode::FORBIDDEN,
+            "run_actor_required",
+        )
+        .await;
+        assert!(
+            fixture
+                .transport
+                .storage
+                .revoke_worker_registration("node")
+                .await
+                .unwrap()
+        );
+        expect_denial(
+            read("directory-worker", "a", false).await,
+            StatusCode::UNAUTHORIZED,
+            "Worker credential rejected",
+        )
+        .await;
+        expect_denial(
             waiting,
             StatusCode::SERVICE_UNAVAILABLE,
             azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
