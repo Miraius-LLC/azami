@@ -666,6 +666,12 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             command_id: Some("cmd-1".into()),
             inspect_command: None,
         },
+        Failure::RunWrite {
+            error: ClientError::OutcomeUnknown,
+            subcommand: "seat",
+            command_id: Some("cmd-1".into()),
+            inspect_command: None,
+        },
         Failure::RunEnd {
             command_id: "cmd-1".into(),
             inspect_command: "azami team show fixture".into(),
@@ -732,6 +738,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         "cli-error-report-input",
         worker_credential_store_key.as_str(),
         "cli-error-run-write-outcome-unknown",
+        "cli-error-seat-write-outcome-unknown",
         "cli-error-seating-plan-conflict",
     ] {
         let without_message = |source: &str| {
@@ -1026,7 +1033,10 @@ fn team_create_unknown_keeps_its_new_id_in_member_mode() {
     .for_member(&source);
     let report = failure.report();
     assert_eq!(report.actor.unwrap()["team_id"], "run:source");
-    assert_eq!(report.next_commands, ["azami team show 'run:new-team'"]);
+    assert_eq!(
+        report.next_commands,
+        ["azami team show 'run:new-team'", "azami team list"]
+    );
     assert!(report.message.contains("Node that created it"));
     assert!(report.message.contains("original Team ID"));
 
