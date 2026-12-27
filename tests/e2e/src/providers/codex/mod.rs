@@ -22,7 +22,7 @@ use tokio::{
     io::AsyncWriteExt as _,
     net::{UnixListener, UnixStream},
     process::Command,
-    sync::{Mutex, OnceCell},
+    sync::{Mutex, OnceCell, watch},
     task::JoinSet,
 };
 use tokio_tungstenite::{accept_async, client_async, tungstenite::Message};
@@ -142,7 +142,7 @@ const SERVER_DIAGNOSTIC: &str = "Azami E2E Codex App Server stderr";
 
 struct ThreadInventory {
     path: PathBuf,
-    loaded: AtomicBool,
+    loaded: watch::Sender<bool>,
 }
 
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
@@ -162,7 +162,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
     }
     let inventory = Arc::new(ThreadInventory {
         path: inventory,
-        loaded: AtomicBool::new(env::var_os(FRESH).is_none()),
+        loaded: watch::Sender::new(env::var_os(FRESH).is_none()),
     });
     let first_input = Arc::new(OnceCell::new());
     let turns = Arc::new(Mutex::new(Vec::new()));
@@ -229,13 +229,30 @@ async fn respond(
         return Ok(());
     };
     let mut queued = None;
-    while let Some(Ok(Message::Text(text))) = socket.next().await {
+    let mut loaded = inventory.loaded.subscribe();
+    let mut initialized = false;
+    loop {
+        let text = tokio::select! {
+            incoming = socket.next() => {
+                let Some(Ok(Message::Text(text))) = incoming else { break };
+                text
+            }
+            Ok(()) = loaded.changed(), if initialized => {
+                if *loaded.borrow_and_update() {
+                    socket.send(Message::Text(json!({
+                        "method": "thread/started",
+                        "params": {"thread": {"id": session}},
+                    }).to_string().into())).await.map_err(io::Error::other)?;
+                }
+                continue;
+            }
+        };
         let request: Value = serde_json::from_str(&text)?;
         let params = &request["params"];
         let threads: Vec<String> = match std::fs::read(&inventory.path) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if inventory.loaded.load(Ordering::Acquire) { vec![session.clone()] } else { Vec::new() }
+                if *inventory.loaded.borrow() { vec![session.clone()] } else { Vec::new() }
             }
             Err(error) => return Err(error),
         };
@@ -253,9 +270,12 @@ async fn respond(
             .any(|turn| turn["status"] == "inProgress");
         let result = match request["method"].as_str().ok_or_else(invalid)? {
             "initialized" => continue,
-            "initialize" => json!({}),
+            "initialize" => {
+                initialized = true;
+                json!({})
+            }
             "thread/start" => {
-                inventory.loaded.store(true, Ordering::Release);
+                inventory.loaded.send_if_modified(|loaded| !std::mem::replace(loaded, true));
                 json!({"thread":{"id":session}})
             }
             "thread/loaded/list" => json!({"data":threads}),
