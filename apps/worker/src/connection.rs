@@ -419,14 +419,21 @@ async fn run_connection_inner(
 
 #[derive(serde::Serialize)]
 #[serde(tag = "event")]
-#[rustfmt::skip]
 enum ConnectionEvent {
     #[serde(rename = "worker_connection_lost")]
     Lost { reason: &'static str },
     #[serde(rename = "worker_reconnect_attempt")]
-    Attempt { attempt: u64, backoff_ms: u128, prior_reason: &'static str },
+    Attempt {
+        attempt: u64,
+        backoff_ms: u128,
+        prior_reason: &'static str,
+    },
     #[serde(rename = "worker_reconnected")]
-    Recovered { disconnected_ms: u128, stages_ms: [Option<u128>; 4], prior_reason: Option<&'static str> },
+    Recovered {
+        disconnected_ms: u128,
+        stages_ms: [Option<u128>; 4],
+        prior_reason: Option<&'static str>,
+    },
 }
 
 fn log_connection_event(event: ConnectionEvent) {
