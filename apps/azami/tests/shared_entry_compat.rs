@@ -3395,16 +3395,15 @@ async fn writes_keep_the_local_observation_error_before_execute() {
         fixture.socket = local.path().join("cli-herdr");
         fixture.member_runtime = Some(local.path().into());
         let _local_worker = fixture.publish_local_terminal();
-        if stall {
-            std::fs::write(
-                fixture.directory.path().join("config/azami/config.toml"),
-                format!(
-                    "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 1200\n[plugins.herdr.worker]\nenabled = true\n",
-                    fixture.origin
-                ),
-            )
-            .unwrap();
-        }
+        // Let preparation exhaust its configured budget before the fixture watchdog.
+        std::fs::write(
+            fixture.directory.path().join("config/azami/config.toml"),
+            format!(
+                "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 1200\n[plugins.herdr.worker]\nenabled = true\n",
+                fixture.origin
+            ),
+        )
+        .unwrap();
         let local_herdr = start_fake_herdr(&fixture.socket);
         let trace = fixture.trace.as_ref().unwrap();
         let before = history(&storage).await;
