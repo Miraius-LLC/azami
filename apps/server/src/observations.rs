@@ -1209,6 +1209,42 @@ mod tests {
     }
 
     #[test]
+    fn activity_updates_publish_without_changing_the_binding_revision() {
+        let mut projection = current_projection();
+        let revision = projection
+            .current_binding_revision(NODE, PANE, SESSION)
+            .unwrap()
+            .clone();
+        for (sequence, activity) in [(2, Some("idle")), (3, Some("working")), (4, None)] {
+            let mut observation = observed_pane(SESSION);
+            observation.session.as_mut().unwrap().activity = activity.map(str::to_owned);
+            assert_eq!(
+                projection.report(
+                    NODE,
+                    GENERATION,
+                    sequence,
+                    ObservationReport::PaneUpdated(observation)
+                ),
+                ReportOutcome::Accepted
+            );
+            let PaneView::Current(current) = projection.pane(PANE) else {
+                panic!("the activity update did not keep a current observation");
+            };
+            assert_eq!(current.revision, revision);
+            assert_eq!(
+                current
+                    .observation
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .activity
+                    .as_deref(),
+                activity
+            );
+        }
+    }
+
+    #[test]
     fn another_node_cannot_claim_a_binding_or_advance_its_sequence() {
         let mut projection = current_projection();
         let revision = projection
