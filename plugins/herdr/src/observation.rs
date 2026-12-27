@@ -382,7 +382,7 @@ async fn verify_window_rebinds(
     let mut continuity_only = claude.continuity_only();
     let sessions = &mut dedicated_codex.sessions;
     sessions.retain(|id, _| current.contains_key(id));
-    dedicated_codex.waits.retain(|id, (window, _)| {
+    dedicated_codex.waits.retain(|id, (window, _, _)| {
         current.get(id).and_then(|pane| pane.window_id.as_ref()) == Some(window)
     });
     for (id, pane) in current {
@@ -445,17 +445,29 @@ struct DedicatedCodexSession {
 #[derive(Default)]
 struct DedicatedSessions {
     sessions: BTreeMap<String, DedicatedCodexSession>,
-    waits: BTreeMap<String, (String, HostFuture<'static, Option<()>>)>,
+    waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl DedicatedSessions {
+    fn needs_watch(&mut self, target: &str, process: SocketProcess) -> bool {
+        if self
+            .waits
+            .get(target)
+            .is_some_and(|(_, previous, _)| *previous == process)
+        {
+            return false;
+        }
+        self.waits.remove(target);
+        true
+    }
+
     async fn ready(&mut self) {
         use std::task::Poll;
         std::future::poll_fn(|cx| {
             let mut ready = false;
             self.waits
-                .retain(|_, (_, wait)| match wait.as_mut().poll(cx) {
+                .retain(|_, (_, _, wait)| match wait.as_mut().poll(cx) {
                     Poll::Pending => true,
                     Poll::Ready(verified) => {
                         ready |= verified.is_some();
@@ -474,7 +486,7 @@ async fn qualify_observed_dedicated_codex(
     pane: &mut PaneObservation,
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
-    observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
+    mut observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
 ) -> bool {
     let (Some(probe), Some(window)) = (probe, pane.window_id.as_deref()) else {
         return false;
@@ -494,9 +506,7 @@ async fn qualify_observed_dedicated_codex(
 
     let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
     let mut readiness = None;
-    let watch = observations
-        .as_ref()
-        .is_some_and(|(sessions, _)| !sessions.waits.contains_key(&pane.target.0));
+    let mut watched_process = None;
     let mut awaiting_reply = None;
     let mut verified = None;
     if Instant::now() < deadline {
@@ -504,6 +514,10 @@ async fn qualify_observed_dedicated_codex(
             let endpoint = discover().await.ok()??;
             let process = (endpoint.process_id, endpoint.process_generation);
             awaiting_reply = Some(process);
+            let watch = observations
+                .as_mut()
+                .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
+            watched_process = Some(process);
             let id = probe(&endpoint, watch.then_some(&mut readiness)).await;
             awaiting_reply = None;
             let id = id?;
@@ -528,8 +542,8 @@ async fn qualify_observed_dedicated_codex(
         );
         if id.is_some() {
             sessions.waits.remove(&pane.target.0);
-        } else if let Some(readiness) = readiness {
-            let wait = (window.to_owned(), readiness);
+        } else if let (Some(process), Some(readiness)) = (watched_process, readiness) {
+            let wait = (window.to_owned(), process, readiness);
             sessions.waits.insert(pane.target.0.clone(), wait);
         }
         id
@@ -3495,6 +3509,51 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn codex_wait_releases_the_previous_app_server_in_the_same_window() {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut sessions = DedicatedSessions::default();
+        let old = (1, NonZeroU64::MIN);
+        let new = (1, NonZeroU64::new(2).unwrap());
+        let (connection, mut old_peer) = tokio::net::UnixStream::pair().unwrap();
+        sessions.waits.insert(
+            "pane".into(),
+            (
+                "window".into(),
+                old,
+                Box::pin(async move {
+                    let mut connection = connection;
+                    let _ = connection.read_u8().await;
+                    None
+                }),
+            ),
+        );
+        assert!(!sessions.needs_watch("pane", old));
+        assert!(
+            sessions.needs_watch("pane", new),
+            "the old connection blocked the new watch"
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(1), old_peer.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        let (started, ready) = tokio::sync::oneshot::channel();
+        sessions.waits.insert(
+            "pane".into(),
+            ("window".into(), new, Box::pin(async { ready.await.ok() })),
+        );
+        started.send(()).unwrap();
+        timeout(Duration::from_secs(1), sessions.ready())
+            .await
+            .unwrap();
+        assert!(sessions.waits.is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn codex_readiness_uses_the_existing_observation_refresh() {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -3523,7 +3582,11 @@ mod tests {
         let (started, ready) = tokio::sync::oneshot::channel();
         updates.dedicated_codex.waits.insert(
             "w1:p1".into(),
-            ("window".into(), Box::pin(async { ready.await.ok() })),
+            (
+                "window".into(),
+                (1, NonZeroU64::MIN),
+                Box::pin(async { ready.await.ok() }),
+            ),
         );
         let start = Instant::now();
         let (change, requested) = timeout(Duration::from_secs(6), async {

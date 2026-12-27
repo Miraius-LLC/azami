@@ -3121,28 +3121,28 @@ pub mod native_input {
                 .await
                 .ok()?;
         connection.initialize().await?;
-        let mut empty = None;
+        let mut signals = (false, false);
         let conversation = selectable_codex_conversation(
             &mut connection,
             expected,
-            readiness.is_some().then_some(&mut empty),
+            readiness.is_some().then_some(&mut signals),
         )
         .await;
-        if let (Some(readiness), Some(mut started)) = (readiness, empty) {
+        if let Some(readiness) = readiness.filter(|_| signals.0) {
             *readiness = Some(Box::pin(async move {
                 loop {
-                    if started
-                        && selectable_codex_conversation(&mut connection, None, None)
+                    if !std::mem::take(&mut signals.1) {
+                        connection
+                            .read_matching(usize::MAX, |frame| frame["method"] == "thread/started")
                             .await
-                            .is_some()
+                            .ok()?;
+                    }
+                    if selectable_codex_conversation(&mut connection, None, Some(&mut signals))
+                        .await
+                        .is_some()
                     {
                         return Some(());
                     }
-                    connection
-                        .read_matching(usize::MAX, |frame| frame["method"] == "thread/started")
-                        .await
-                        .ok()?;
-                    started = true;
                 }
             }));
         }
@@ -3152,19 +3152,23 @@ pub mod native_input {
     async fn selectable_codex_conversation(
         connection: &mut CodexConnection,
         expected: Option<&str>,
-        empty: Option<&mut Option<bool>>,
+        mut signals: Option<&mut (bool, bool)>,
     ) -> Option<String> {
+        let mut reply = async |connection: &mut CodexConnection, id| {
+            connection
+                .read_matching(32, |frame| {
+                    if let Some((_, started)) = signals.as_deref_mut() {
+                        *started |= frame["method"] == "thread/started";
+                    }
+                    frame["id"].as_u64() == Some(id)
+                })
+                .await
+                .ok()
+        };
         connection
             .send(r#"{"id":20,"method":"thread/loaded/list","params":{"limit":4}}"#)
             .await?;
-        let mut started = false;
-        let response = connection
-            .read_matching(32, |frame| {
-                started |= empty.is_some() && frame["method"] == "thread/started";
-                frame["id"] == 20
-            })
-            .await
-            .ok()?;
+        let response = reply(connection, 20).await?;
         let result = response.get("result")?;
         if !result
             .get("nextCursor")
@@ -3173,10 +3177,11 @@ pub mod native_input {
             return None;
         }
         let ids = result.get("data")?.as_array()?;
-        if ids.is_empty()
-            && let Some(empty) = empty
-        {
-            *empty = Some(started);
+        if ids.is_empty() {
+            if let Some((empty, _)) = signals {
+                *empty = true;
+            }
+            return None;
         }
         let mut conversation = None;
         for (offset, id) in ids.iter().enumerate() {
@@ -3192,7 +3197,7 @@ pub mod native_input {
                         .to_string(),
                     )
                     .await?;
-                let reply = connection.reply(request_id).await?;
+                let reply = reply(connection, request_id).await?;
                 let thread = &reply["result"]["thread"];
                 if thread["id"].as_str() != Some(id) {
                     return None;
@@ -7754,7 +7759,13 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             use std::os::unix::fs::PermissionsExt as _;
             use tokio_tungstenite::tungstenite::Message;
 
-            for (notification_first, loaded) in [(true, true), (false, true), (false, false)] {
+            for (notification_first, loaded, during) in [
+                (true, true, None),
+                (false, true, None),
+                (false, false, None),
+                (false, true, Some("thread/loaded/list")),
+                (false, true, Some("thread/read")),
+            ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
                     .unwrap();
@@ -7812,6 +7823,35 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                             .await
                             .unwrap();
                     }
+                    if let Some(during) = during {
+                        let title = "b0000000-0000-0000-0000-000000000000";
+                        let mut stale = vec![(
+                            "thread/loaded/list",
+                            if during == "thread/read" {
+                                json!({"id":20,"result":{"data":[title]}})
+                            } else {
+                                json!({"id":20,"result":{"data":[]}})
+                            },
+                        )];
+                        if during == "thread/read" {
+                            stale.push(("thread/read", json!({"id":21,"result":{"thread":{"id":title,"threadSource":"thread_title"}}})));
+                        }
+                        for (method, response) in stale {
+                            let request: serde_json::Value = serde_json::from_str(
+                                &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], method);
+                            if method == during {
+                                wire.send(Message::Text(r#"{"method":"thread/started"}"#.into()))
+                                    .await
+                                    .unwrap();
+                            }
+                            wire.send(Message::Text(response.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                    }
                     let ids = if loaded { json!([SESSION]) } else { json!([]) };
                     let mut replies =
                         vec![("thread/loaded/list", json!({"id":20,"result":{"data":ids}}))];
@@ -7847,7 +7887,9 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     tokio::join!(serve, observe);
                 })
                 .await
-                .unwrap();
+                .unwrap_or_else(|_| {
+                    panic!("readiness stalled with notification during {during:?}")
+                });
             }
         }
 
