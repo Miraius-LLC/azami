@@ -15,7 +15,7 @@
 - **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
 - **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a verified resume in another window after the old window closes. See the [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
-- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
+- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. Startup failures preserve the Codex error in the terminal. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
 
 ### Tasks and Messages
 
