@@ -66,8 +66,7 @@ impl PaneState {
 }
 
 pub struct Pane<'a> {
-    pub node: &'a str,
-    pub id: &'a str,
+    pub member: Option<&'a super::bundled::Member>,
     pub label: &'a str,
     pub state: PaneState,
     pub activity: Activity,
@@ -88,8 +87,6 @@ pub struct Seat<'a> {
 }
 
 pub struct MemberPlace<'a> {
-    pub node_id: &'a str,
-    pub pane_id: &'a str,
     pub node_display_name: Option<&'a str>,
 }
 
@@ -722,14 +719,7 @@ fn picker(
         popup
             .panes
             .get(popup.draft.focus)
-            .filter(|pane| {
-                !roster.into_iter().flatten().any(|member| {
-                    member
-                        .seat
-                        .as_ref()
-                        .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
-                })
-            })
+            .filter(|pane| pane.member.is_none())
             .and_then(|pane| pane.state.selection_help())
     });
     let mut notes = warning.map_or_else(Vec::new, |key| (canvas.display.wrap)(&t(key), area.w - 4));
@@ -863,14 +853,7 @@ fn picker(
                 }
             };
             let focus = index == popup.draft.focus;
-            let member = roster.and_then(|members| {
-                members.iter().find(|member| {
-                    member
-                        .seat
-                        .as_ref()
-                        .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
-                })
-            });
+            let member = pane.member;
             let changed = pane.planned_role == Some("herdr-picker-seat-changed");
             let picked = pane.planned_role.filter(|_| !changed);
             let (marker, activity, ink) = match (pane.state, pane.activity) {
@@ -957,7 +940,7 @@ fn picker(
             if seat_width != 0
                 && let Some(name) = pane
                     .planned_seat
-                    .or(member.map(|member| member.role_id))
+                    .or(member.map(|member| member.role_id.as_str()))
                     .or(source_seat.map(|seat| seat.role))
             {
                 canvas.text(
@@ -1597,8 +1580,7 @@ mod tests {
 
     fn pane<'a>(name: &'a str, group: Option<(&'a str, &'a str)>) -> Pane<'a> {
         Pane {
-            node: "",
-            id: name,
+            member: None,
             label: name,
             state: PaneState::Ready,
             activity: Activity::Idle,
@@ -1970,6 +1952,10 @@ mod tests {
 
     #[test]
     fn picker_keeps_seat_names_out_of_roles_at_both_widths() {
+        let reviewer = super::super::bundled::Member {
+            role_id: "reviewer".into(),
+            ..Default::default()
+        };
         let mut popup = empty_view();
         popup.panes = vec![
             pane("source", None),
@@ -1977,6 +1963,7 @@ mod tests {
             pane("free", None),
         ];
         popup.panes[0].source = true;
+        popup.panes[1].member = Some(&reviewer);
         popup.can_close = true;
         popup.seats.push(Seat {
             run_id: "team",
@@ -1994,8 +1981,6 @@ mod tests {
                 member_id: "member-2",
                 is_coordinator: false,
                 seat: Some(MemberPlace {
-                    node_id: "",
-                    pane_id: "other",
                     node_display_name: None,
                 }),
                 activity: MemberActivity::Available(Activity::Idle),

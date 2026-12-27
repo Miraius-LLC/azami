@@ -148,8 +148,7 @@ pub(super) fn draw(
             .panes
             .iter()
             .map(|pane| view::Pane {
-                node: &pane.node,
-                id: &pane.id,
+                member: current.and_then(|team| team.member_at(pane)),
                 label: &pane.label,
                 state: pane.state,
                 activity: pane.activity,
@@ -271,8 +270,6 @@ fn team_view(status: &Status) -> view::Team<'_> {
                     role_id: &member.role_id,
                     is_coordinator: member.is_coordinator,
                     seat: member.seat.as_ref().map(|seat| view::MemberPlace {
-                        node_id: &seat.node_id,
-                        pane_id: &seat.pane_id,
                         node_display_name: seat.node_display_name.as_deref(),
                     }),
                     activity: member.activity,

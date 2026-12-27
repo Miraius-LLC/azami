@@ -56,6 +56,7 @@ pub struct LocalWindow {
 pub struct Pane {
     pub node: String,
     pub id: String,
+    pub window_id: Option<String>,
     pub label: String,
     pub state: PaneState,
     pub binding: Option<Binding>,
@@ -85,6 +86,7 @@ pub struct PaneData {
 pub struct UnobservedSeat<'a, Details> {
     pub node: &'a str,
     pub id: &'a str,
+    pub window_id: Option<&'a str>,
     pub details: Details,
 }
 
@@ -124,6 +126,7 @@ impl PaneData {
             panes.push(Pane {
                 node: seat.node.into(),
                 id: seat.id.into(),
+                window_id: seat.window_id.map(str::to_owned),
                 label,
                 state: PaneState::Unavailable,
                 binding: None,
@@ -175,6 +178,7 @@ pub fn place_windows(
             Pane {
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
+                window_id: None,
                 label: String::new(),
                 state: PaneState::Unavailable,
                 binding: None,
@@ -212,7 +216,7 @@ pub fn place_windows(
             pane.state = PaneState::RepoUnverified;
         }
         if let Some(binding) = &mut pane.binding {
-            binding.local = window.window_id.map(|id| LocalWindow {
+            binding.local = window.window_id.clone().map(|id| LocalWindow {
                 source: window.id,
                 window: id,
             });
@@ -222,6 +226,7 @@ pub fn place_windows(
             }
         }
         pane.source = is_source;
+        pane.window_id = window.window_id;
         pane.activity = window.activity;
         pane.agent = pane.agent.or(window.agent);
         pane.group = Some((window.group_id, window.group));
@@ -335,6 +340,7 @@ mod tests {
             .map(|id| UnobservedSeat {
                 node: "node",
                 id,
+                window_id: None,
                 details: move || {
                     assert_eq!(id, "missing");
                     ("Missing pane".into(), Activity::Unknown)
@@ -374,6 +380,7 @@ mod initial_window_tests {
             .map(|id| Pane {
                 node: "node".into(),
                 id: id.into(),
+                window_id: Some(id.into()),
                 label: id.into(),
                 state: PaneState::Ready,
                 binding: Some(Binding {
