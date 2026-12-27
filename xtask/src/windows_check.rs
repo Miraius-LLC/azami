@@ -7,6 +7,9 @@ const TARGET: &str = "x86_64-pc-windows-msvc";
 pub(super) const STUB: &str = "AZAMI_XTASK_WINDOWS_CHECK_STUB";
 
 pub(super) fn run() -> bool {
+    if !cfg!(unix) {
+        return true;
+    }
     let Some(libdir) = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
         .args(["--print", "target-libdir", "--target", TARGET])
         .output()
@@ -16,12 +19,22 @@ pub(super) fn run() -> bool {
         eprintln!("Could not locate the {TARGET} Rust target.");
         return false;
     };
-    if !Path::new(String::from_utf8_lossy(&libdir.stdout).trim()).is_dir() {
-        println!("Windows Clippy skipped. Install the target with `rustup target add {TARGET}`.");
+    let libdir = String::from_utf8_lossy(&libdir.stdout);
+    let libdir = Path::new(libdir.trim());
+    if !libdir.is_dir() {
+        let toolchain = libdir.ancestors().nth(4).filter(|path| {
+            path.parent()
+                .is_some_and(|parent| parent.ends_with("toolchains"))
+        });
+        let option = toolchain
+            .and_then(Path::file_name)
+            .map_or_else(String::new, |name| {
+                format!(" --toolchain {}", name.to_string_lossy())
+            });
+        println!("Windows Clippy skipped. Install with `rustup target add {TARGET}{option}`.");
         return true;
     }
     let Ok(exe) = std::env::current_exe() else {
-        eprintln!("Could not locate xtask for Windows Clippy.");
         return false;
     };
     // Keep placeholder native artifacts out of any real cross-build.
@@ -51,13 +64,10 @@ pub(super) fn stub() -> ExitCode {
                 .find_map(|prefix| arg.strip_prefix(prefix).map(str::to_owned)),
         };
         if let Some(output) = output {
-            return match std::fs::write(output, []) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => {
-                    eprintln!("Could not create a Windows Clippy placeholder ({error}).");
-                    ExitCode::FAILURE
-                }
-            };
+            let written = std::fs::write(output, []).inspect_err(|error| {
+                eprintln!("Could not create a Windows Clippy placeholder ({error}).")
+            });
+            return ExitCode::from(u8::from(written.is_err()));
         }
     }
     ExitCode::SUCCESS

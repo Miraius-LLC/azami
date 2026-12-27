@@ -13,7 +13,6 @@ mod release_version;
 mod release_workflow;
 mod skill_revisions;
 mod trial;
-#[cfg(unix)]
 mod windows_check;
 #[cfg(windows)]
 mod windows_test_temp;
@@ -29,14 +28,6 @@ fn run(args: &[&str]) -> bool {
         .args(args)
         .status()
         .is_ok_and(|status| status.success())
-}
-
-#[cfg(unix)]
-use windows_check::run as check_windows;
-
-#[cfg(not(unix))]
-fn check_windows() -> bool {
-    true
 }
 
 fn workspace_root() -> &'static Path {
@@ -83,8 +74,7 @@ fn validate_openspec() -> bool {
 }
 
 fn main() -> ExitCode {
-    #[cfg(unix)]
-    if std::env::var_os(windows_check::STUB).is_some() {
+    if cfg!(unix) && std::env::var_os(windows_check::STUB).is_some() {
         return windows_check::stub();
     }
     let mut args = std::env::args().skip(1);
@@ -138,7 +128,7 @@ fn main() -> ExitCode {
                 && check_figures(false)
                 && validate_openspec()
                 && run(&["fmt", "--all", "--check"])
-                && check_windows()
+                && windows_check::run()
                 && run(&[
                     "clippy",
                     "--workspace",
