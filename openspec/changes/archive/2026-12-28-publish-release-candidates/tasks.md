@@ -26,3 +26,7 @@
 
 - Each actual RC tag, Release, workflow dispatch and stable promotion needs separate publication authorization. Record real public metadata and stable-channel invariants after the authorized publication; fixtures alone are not a production release claim.
 - Rebuild stable artifacts after acceptance and perform version/readiness/Worker smoke verification before declaring the stable release complete.
+
+Task 3.4 is an open acceptance gate for the exact release build. Track it in
+the [v0.0.3 completion criteria](../../../../docs/roadmap/v0-0-3.md#completion-criteria)
+after archiving this implementation change.

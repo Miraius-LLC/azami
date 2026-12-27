@@ -116,7 +116,7 @@ already have taken effect.
 
 #### Scenario: Check an incompatible protocol version
 
-- **WHEN** the CLI cannot use the server protocol or a required capability
+- **WHEN** a protocol incompatibility is reported without a received handshake
 - **THEN** it suggests the available `azami --version` command and directs the operator to use the original installation channel to update the incompatible component
 
 ### Requirement: Abbreviate home paths in shared configuration diagnostics
@@ -544,3 +544,26 @@ Windows setup SHALL report receipt hooks as unavailable and continue installing 
 - **WHEN** the user tries to install receipt hooks directly on Windows
 - **THEN** the CLI refuses installation and leaves the settings unchanged
 - **AND** the user can still uninstall existing hooks
+
+### Requirement: Explain handshake incompatibility using received compatibility data
+
+The CLI SHALL preserve the failure code, exit status, retry safety, and JSON fields when reporting an incompatible handshake. Received compatibility information SHALL NOT grant authority. The terminal diagnostic SHALL support English and Japanese.
+
+#### Scenario: Valid wire ranges are disjoint
+
+- **WHEN** the CLI or Worker receives a Server wire range that does not overlap the local wire range
+- **AND** both ranges are valid
+- **THEN** the diagnostic identifies the component whose maximum wire version is below the other's minimum and shows both ranges
+- **AND** it suggests running `azami --version` for that component
+
+#### Scenario: A negotiated Server omits a required capability
+
+- **WHEN** the wire version is negotiated but the Server does not advertise a capability required for the operation
+- **THEN** the diagnostic names the missing capability without inferring that either component is older
+- **AND** it suggests running `azami --version` for the Server
+
+#### Scenario: The handshake cannot establish the older component
+
+- **WHEN** the handshake is incompatible and its available data does not establish which side is older or identify a missing capability
+- **THEN** the diagnostic says the older side cannot be identified and shows the available wire ranges
+- **AND** it suggests checking both installations with `azami --version`

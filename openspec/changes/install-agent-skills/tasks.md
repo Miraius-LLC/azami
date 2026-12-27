@@ -2,8 +2,7 @@
 
 ## 1. Canonical content and command alignment
 
-- [ ] 1.1 Verify naming/identity prerequisites and reconcile guide-seated-agents stage 3/help/spec/tasks to skills read, with no unavailable command advertisement; review ADR 0006's concrete update guidance and document ownership.
-- [ ] 1.3 Implement skills read and localized role/CLI presentation; verify offline stdout/exit zero and absence of identity/config writes, and document Japanese response handling and explicit invocation examples.
+- [ ] 1.3 Implement skills read and localized role/CLI presentation; verify offline stdout/exit zero and absence of identity/config writes, and document Japanese response handling and explicit invocation examples. Verify help advertises only available commands.
 
 ## 2. Safe local installation
 

@@ -72,3 +72,27 @@ SHALL preserve the original admission and avoid issuing a second input.
 - **WHEN** the queue accepted input but no exact pickup evidence is available, or the only evidence belongs to another Delivery or conversation
 - **THEN** the Worker does not infer a Receipt or issue a second input
 - **AND** the Delivery remains unconfirmed until matching evidence arrives
+
+### Requirement: Advance deferred Task recovery after observation returns
+
+After a Task's recovery check reports unavailable observation, the
+Server SHALL advance the next read-only check when newer evidence
+verifies the same window and conversation. The Task SHALL still use
+the existing recovery and input admission rules.
+
+#### Scenario: The original destination is verified again before the retry is due
+
+- **WHEN** the Worker verifies the original window and conversation with a new binding revision
+- **THEN** the Server can recheck readiness before the prior retry deadline
+- **AND** further observations do not advance another check for that Delivery before that deadline
+- **AND** at most one successor is authorized under the existing rules
+
+#### Scenario: The Worker observes a different destination
+
+- **WHEN** the new observation identifies a different window or conversation
+- **THEN** that observation does not advance the original Task's recovery check
+
+#### Scenario: Observations arrive while recovery scans earlier Tasks
+
+- **WHEN** windows are updated while the Server scans deferred Tasks
+- **THEN** observation updates do not restart the scan or keep later pages from being read

@@ -10,7 +10,7 @@ the published tag identifies the version users install.
 ### Requirement: Match release tags to committed versions
 
 The pre-push hook SHALL check each destination release tag of the form
-`vMAJOR.MINOR.PATCH` against the workspace version in `Cargo.toml` and the
+`vMAJOR.MINOR.PATCH` or `vMAJOR.MINOR.PATCH-rc.N` (positive N, no leading zeros) against the workspace version in `Cargo.toml` and the
 workspace package versions in `Cargo.lock` at the commit identified by the
 object being pushed. The check SHALL use version equality.
 
@@ -28,6 +28,11 @@ object being pushed. The check SHALL use version equality.
 
 - **WHEN** the destination tag matches `Cargo.toml` and a workspace package in `Cargo.lock` has a different version
 - **THEN** the hook rejects the push and identifies the package and its locked version in English
+
+#### Scenario: Candidate version mismatch
+
+- **WHEN** a numbered RC destination tag differs from its committed workspace or lock version
+- **THEN** the pre-push check rejects it with the conflicting file or package named
 
 ### Requirement: Route version checks and workspace checks by ref
 
@@ -78,7 +83,7 @@ The release workflow SHALL require validation before any release-creation step. 
 
 #### Scenario: Numbered candidate tag
 - **WHEN** a supported numbered candidate tag exactly matches the workspace and all workspace lock entries
-- **THEN** validation permits the candidate workflow to continue
+- **THEN** validation permits the candidate workflow to continue with prerelease classification
 - **AND** it rejects a different candidate number or a mismatched workspace lock entry before publication
 
 #### Scenario: Nonpublishing development plan
@@ -88,3 +93,8 @@ The release workflow SHALL require validation before any release-creation step. 
 #### Scenario: Stable publication
 - **WHEN** a stable tag exactly matches the workspace and all workspace lock entries
 - **THEN** validation permits the existing publishing workflow to continue
+
+#### Scenario: Stable selection remains stable
+
+- **WHEN** RC tags exist alongside stable tags
+- **THEN** Homebrew comparison and plugin stable-baseline selection exclude the RCs
