@@ -390,27 +390,11 @@ async fn verify_window_rebinds(
     });
     // Explicit selections are already fenced by a lifecycle subscription.
     let single_selection = !read.recheck && current.len() == 1;
-    let mut targets: Vec<_> = current.keys().cloned().collect();
-    let mut probe_deadline = deadline;
-    if targets.len() > 1 && !dedicated_codex.history.is_empty() {
-        targets.sort_by_cached_key(|id| {
-            let pane = &current[id];
-            let session = pane.session.as_ref().map(|session| &session.id.0);
-            let directory = pane.window_id.as_deref().and_then(codex_launch_directory);
-            (
-                !session.is_some_and(|id| dedicated_codex.history.contains_key(id)),
-                !directory.is_some_and(|directory| directory.is_dir()),
-            )
-        });
-        let available = deadline.saturating_duration_since(Instant::now());
-        probe_deadline -= (available / 2).min(Duration::from_millis(150));
-    }
-    for id in &targets {
-        let pane = current.get_mut(id).unwrap();
+    for (id, pane) in current.iter_mut() {
         let limit = if single_selection {
             deadline
         } else {
-            probe_deadline.min(Instant::now() + Duration::from_millis(150))
+            deadline.min(Instant::now() + Duration::from_millis(150))
         };
         if !qualify_observed_dedicated_codex(
             read,
@@ -3175,39 +3159,23 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_waits_for_a_reopened_source_with_an_unreadable_conversation() {
-        assert_dedicated_follow(false, false, None).await;
+        assert_dedicated_follow_keeps_source(false, false).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_rereads_the_source_after_probing_a_destination() {
-        assert_dedicated_follow(true, false, None).await;
+        assert_dedicated_follow_keeps_source(true, false).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_discards_source_proof_invalidated_by_a_lifecycle_event() {
-        assert_dedicated_follow(true, true, None).await;
+        assert_dedicated_follow_keeps_source(true, true).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
-    async fn dedicated_follow_keeps_its_budget_when_an_unrelated_probe_stalls() {
-        assert_dedicated_follow(true, false, Some(true)).await;
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
-    async fn dedicated_follow_moves_when_the_source_keeps_its_other_conversation() {
-        assert_dedicated_follow(true, false, Some(false)).await;
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn assert_dedicated_follow(
-        source_readable: bool,
-        invalidated: bool,
-        transfer: Option<bool>,
-    ) {
+    async fn assert_dedicated_follow_keeps_source(source_readable: bool, invalidated: bool) {
         use azami_plugin::worker::{NativeSocket, TargetKind};
         let fixture = tempfile::tempdir_in("/tmp").unwrap();
         let window = |target: &str| {
@@ -3217,9 +3185,7 @@ mod tests {
         };
         let old_window = window("A");
         let new_window = window("B");
-        let unrelated = window("C");
-        let directories =
-            [&old_window, &new_window, &unrelated].map(|id| codex_launch_directory(id).unwrap());
+        let directories = [&old_window, &new_window].map(|id| codex_launch_directory(id).unwrap());
         for directory in &directories {
             std::fs::create_dir(directory).unwrap();
         }
@@ -3270,9 +3236,6 @@ mod tests {
             ("A".into(), make_pane("A", &old_window)),
             ("B".into(), make_pane("B", &new_window)),
         ]);
-        if transfer == Some(true) {
-            current.insert("C".into(), make_pane("C", &unrelated));
-        }
         let scope = fixture.path().join("herdr.sock");
         let a = |label| {
             Some((
@@ -3287,17 +3250,12 @@ mod tests {
         let mut server = None;
         let event = Arc::new(tokio::sync::Notify::new());
         if source_readable {
-            let later = if transfer.is_some() {
-                "A-stable"
-            } else if invalidated {
+            let later = if invalidated {
                 "A-changed"
             } else {
                 "A-resumed"
             };
             replies.extend([a("A"), b(), b()]);
-            if transfer == Some(true) {
-                replies.push_back(a("C"));
-            }
             replies.extend([a(later), a(later)]);
             let listener = UnixListener::bind(&scope).unwrap();
             let event = event.clone();
@@ -3328,24 +3286,16 @@ mod tests {
                         },
                         &mut current,
                         &mut ClaudeReconciliation::default(),
-                        Instant::now()
-                            + if transfer == Some(true) {
-                                Duration::from_millis(125)
-                            } else {
-                                Duration::from_secs(2)
-                            },
+                        Instant::now() + Duration::from_secs(2),
                         Some(if source_readable {
                             |endpoint, _| {
                                 Box::pin(async move {
-                                    if endpoint.path == Path::new("C") {
-                                        std::future::pending::<()>().await;
-                                    }
                                     if endpoint.path == Path::new("A-changed") {
                                         SOURCE_PROOF_EVENT.with(Arc::clone).notified().await;
                                     }
                                     Some(
                                         match endpoint.path.to_str().unwrap() {
-                                            "A" | "A-changed" | "A-stable" => "different",
+                                            "A" | "A-changed" => "different",
                                             _ => "original",
                                         }
                                         .into(),
@@ -3382,20 +3332,10 @@ mod tests {
         );
         let b = current["B"].session.as_ref().unwrap();
         assert_eq!(b.id, conversation);
-        if transfer.is_some() {
-            assert_eq!(
-                b.ended_predecessor
-                    .as_ref()
-                    .map(|source| source.pane_id.as_str()),
-                Some("A"),
-                "B must follow once A is verified in its other conversation"
-            );
-        } else {
-            assert!(
-                b.ended_predecessor.is_none(),
-                "B cannot take the seat on an unreadable or stale source"
-            );
-        }
+        assert!(
+            b.ended_predecessor.is_none(),
+            "B cannot take the seat on an unreadable or stale source"
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
