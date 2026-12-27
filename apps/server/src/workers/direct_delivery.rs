@@ -1095,12 +1095,6 @@ impl DirectDispatcher {
                             (Some(pane), window, session),
                             (&message.recipient.member, window_kind),
                             &reference,
-                            || {
-                                self.connections.unpublished_tasks_for_conversation(
-                                    (node, generation),
-                                    (pane, window, session),
-                                )
-                            },
                         )
                         .await
                 }

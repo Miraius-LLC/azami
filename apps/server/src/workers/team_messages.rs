@@ -175,7 +175,10 @@ impl WorkerTransport {
                             let reason = self
                                 .offline_reason(item.unoffered_node.as_deref())
                                 .or_else(|| {
-                                    item.reason.filter(|_| stage != "awaiting_confirmation")
+                                    item.reason.filter(|reason| {
+                                        stage != "awaiting_confirmation"
+                                            || reason == azami_storage::messages::CODEX_QUEUED
+                                    })
                                 });
                             SentTeamMessage {
                                 receipt: TeamMessageReceipt {

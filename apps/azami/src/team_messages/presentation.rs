@@ -73,7 +73,12 @@ pub(super) fn write_sent(
             let agent_unavailable = stage == "waiting"
                 && reason == Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE);
             let issue = reason.and_then(DeliveryIssue::from_legacy_reason);
-            if let Some(reason) = reason.filter(|reason| *reason != "worker_offline") {
+            if let Some(reason) = reason.filter(|reason| {
+                !matches!(
+                    (stage, *reason),
+                    (_, "worker_offline") | ("awaiting_confirmation", "codex_queued")
+                )
+            }) {
                 let localized = match reason {
                     _ if agent_unavailable => {
                         render(language, "cli-message-delivery-agent-unavailable", &[])
@@ -233,6 +238,9 @@ fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
 
 #[cfg(any(test, unix, windows))]
 fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str> {
+    if stage == "awaiting_confirmation" && reason == Some("codex_queued") {
+        return Some(delivery_reason(DeliveryIssue::CodexAwaitingPickup));
+    }
     if matches!(stage, "waiting" | "handed_off") && reason == Some("codex_queued") {
         return Some("cli-message-delivery-codex-queued");
     }
@@ -263,6 +271,7 @@ pub(super) fn render_message_notice(
     if matches!(
         label,
         "cli-message-delivery-awaiting-confirmation"
+            | "formation-delivery-reason-codex-awaiting-pickup"
             | "cli-message-delivery-worker-offline"
             | "cli-message-delivery-not-delivered"
     ) {

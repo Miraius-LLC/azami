@@ -2319,6 +2319,22 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             Some("handed_off")
         );
 
+        let assert_expired_pickup = async |id: &str, delivery: &str| {
+            let row = lookup(id).await;
+            assert_eq!(row.delivery_stage.as_deref(), Some("awaiting_confirmation"));
+            assert_eq!(row.notice_reason.as_deref(), Some("codex_queued"));
+            let page = list_sent("a", false).await;
+            let sent = page.messages.iter().find(|item| item.receipt.message_id == id).unwrap();
+            assert_eq!(sent.receipt.delivery_stage, row.delivery_stage);
+            assert_eq!(sent.receipt.notice_reason, row.notice_reason);
+            assert_eq!(
+                azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, delivery)
+                    .await
+                    .unwrap(),
+                0,
+                "expiry must not create an unknown delivery notice",
+            );
+        };
         for (sequence, queued, label) in [
             (2, false, "Lose the initial Codex reply"),
             (4, true, "Close after Codex acknowledged the queue"),
@@ -2440,16 +2456,45 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     assert!(frame.message.as_option().is_none());
                 }
             }
-            let row = lookup(&id).await;
             if queued {
-                assert_eq!(row.delivery_stage.as_deref(), Some("waiting"));
-                assert_eq!(row.notice_reason.as_deref(), Some("codex_queued"));
+                assert_expired_pickup(&id, &offer.delivery_id).await;
+                storage.sweep_messages_with_notices().await.unwrap();
+                let notices = storage.waiting_direct_messages("node", Some("a")).await.unwrap();
+                let notice = notices
+                    .iter()
+                    .find(|row| row.delivery_id == format!("non-delivery:{}", offer.delivery_id))
+                    .and_then(|row| row.notice.as_ref())
+                    .expect("the sender receives a notice when the body expires");
+                assert_eq!(notice.issue, Some(azami_storage::messages::DeliveryIssue::CodexAwaitingPickup));
+                assert!(!notice.input_unknown);
+                assert!(notice.excerpt.is_empty());
             } else {
-                assert_eq!(row.delivery_stage.as_deref(), Some("unknown"));
+                assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
             }
         }
 
         observe("codex-after-input", 6, "run:b", "run:b", "recipient-window").await;
+        let legacy = send("run:b", "Queue acceptance recorded as a handoff").await;
+        let legacy_offer = next_for(&mut replacement, &format!("delivery:{legacy}")).await;
+        assert!(
+            storage
+                .record_direct_message_outcome(
+                    &legacy_offer.delivery_id,
+                    "node",
+                    ("recipient-window", None),
+                    (&fixture.origin, &digest("directory-worker")),
+                    azami_storage::messages::DirectMessageOutcome::CodexQueued,
+                )
+                .await
+                .unwrap()
+                .0
+        );
+        assert_eq!(lookup(&legacy).await.delivery_stage.as_deref(), Some("handed_off"));
+        azami_storage::test_fixtures::expire_fixture_message(storage, &legacy_offer.delivery_id)
+            .await
+            .unwrap();
+        assert_expired_pickup(&legacy, &legacy_offer.delivery_id).await;
+
         let id = send("run:b", "The final outcome is never accepted").await;
         let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
         let reference = offer.direct_offer_reference.as_deref();
@@ -7352,18 +7397,12 @@ async fn mixed_delivery_order_keeps_acceptance_after_unknown_pickup() {
     mixed_delivery_order(MixedLead::Accepted).await;
 }
 
-#[tokio::test]
-async fn mixed_delivery_order_preserves_an_earlier_task_before_a_new_message() {
-    mixed_delivery_order(MixedLead::Task).await;
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MixedLead {
     Refused,
     Unknown,
     Elapsed,
     Accepted,
-    Task,
 }
 
 async fn mixed_delivery_order(lead: MixedLead) {
@@ -7476,14 +7515,6 @@ async fn mixed_delivery_order(lead: MixedLead) {
             (message_delivery, recorded.receipt.id)
         };
 
-        if lead == MixedLead::Task {
-            create_task().await;
-            let (message_delivery, _) = send().await;
-            assert_eq!(next(&mut stream).await.delivery_id, task_delivery);
-            transport.push_direct_node("node", None).await;
-            assert_eq!(next(&mut stream).await.delivery_id, message_delivery);
-            return;
-        }
         let (message_delivery, message_id) = send().await;
         let first = next_for(&mut stream, &message_delivery).await;
 

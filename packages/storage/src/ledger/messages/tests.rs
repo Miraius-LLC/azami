@@ -1011,7 +1011,6 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
                 ),
                 (member, DirectWindowKind::Adapter),
                 "abcdef34",
-                Vec::new,
             )
             .await
             .unwrap()
@@ -1043,8 +1042,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
                     node,
                     (Some(wrong_pane), wrong_window, wrong_session),
                     (lead_member, DirectWindowKind::Adapter),
-                    "abcdef12",
-                    Vec::new,
+                    "abcdef12"
                 )
                 .await
                 .unwrap()
@@ -1058,8 +1056,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
                 node,
                 (Some(pane), "lead-window", session),
                 (lead_member, DirectWindowKind::Adapter),
-                "abcdef12",
-                Vec::new,
+                "abcdef12"
             )
             .await
             .unwrap()
@@ -1090,7 +1087,6 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
             (Some(pane), "lead-window", session),
             (lead_member, DirectWindowKind::Adapter),
             "different-reference",
-            Vec::new,
         )
         .await
         .unwrap()

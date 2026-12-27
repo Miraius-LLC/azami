@@ -125,7 +125,6 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
                 (None, window, session),
                 (member, kind),
                 "abcdef01",
-                Vec::new,
             )
             .await
             .unwrap()
