@@ -121,6 +121,22 @@ fn configure_child_process(command: &mut Command) {
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
 const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HostedCodexStart {
+    New,
+    #[default]
+    Resume,
+}
+
+impl HostedCodexStart {
+    pub(super) fn environment(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::New => &[(FRESH, "1")],
+            Self::Resume => &[],
+        }
+    }
+}
 pub(crate) const STARTUP_THREADS: &str = "AZAMI_E2E_CODEX_STARTUP_THREADS";
 const SERVER_DIAGNOSTIC: &str = "Azami E2E Codex App Server stderr";
 
@@ -397,9 +413,13 @@ pub(super) async fn start(
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
     let managed = ["agent", "create", "codex"];
     let resume = ["agent", "create", "codex", "--", "resume", &session];
-    let fresh = requested_session.is_none() && terminal.is_none();
+    let hosted = matches!(terminal, Some(LaunchTerminal::External(_)));
+    let new_conversation = environment.contains(&(FRESH, "1"));
+    let fresh = requested_session.is_none() && (terminal.is_none() || new_conversation);
     let arguments = if fresh {
-        environment.push((FRESH, "1"));
+        if !new_conversation {
+            environment.push((FRESH, "1"));
+        }
         managed.as_slice()
     } else {
         resume.as_slice()
@@ -413,7 +433,7 @@ pub(super) async fn start(
             terminal,
         )
         .await?;
-    if fresh {
+    if fresh && !hosted {
         let window = world.root().join(name);
         let marker: (u32, std::path::PathBuf) =
             serde_json::from_slice(&std::fs::read(window.join("provider-socket"))?)?;

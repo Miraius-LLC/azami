@@ -20,6 +20,7 @@ use crate::{
     world::{AgentMode, LaunchTerminal, Terminal, TerminalLauncher},
 };
 
+pub use codex::HostedCodexStart;
 pub(crate) use codex::confined::run as run_confined_provider;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
@@ -318,6 +319,18 @@ impl Provider {
             session,
         )
         .await
+    }
+
+    /// Start a hosted substitute with the selected Codex conversation lifecycle.
+    pub async fn start_in_with_codex_start<'a>(
+        &'a self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        start: HostedCodexStart,
+    ) -> Result<Member> {
+        self.start_in_with(world, name, launcher, start.environment())
+            .await
     }
 
     pub fn terminal_agent(&self) -> &'static str {

@@ -15,9 +15,17 @@ pub(crate) async fn run(
         .first()
         .ok_or_else(|| io::Error::other("missing Picker provider"))?;
     let member = providers.get(1).unwrap_or(lead);
-    let mut world = World::start(binary, peer).await?;
+    use azami_e2e::{providers::HostedCodexStart, world::AgentMode};
+
+    let mut world = match AgentMode::selected()? {
+        AgentMode::Substitute => World::start(binary, peer).await?,
+        AgentMode::Real => World::start_real(binary, peer).await?,
+    };
     init_repository(&world).await?;
-    let host = Session::start(herdr, &world).await?;
+    let mut host = Session::start(herdr, &world).await?;
+    if !cli {
+        host = host.with_codex_start(HostedCodexStart::New);
+    }
     host.enable_worker(&world)?;
     world.start_worker().await?;
     let mut windows = TeamPanes::start(&world, &host, "seat-cycle", lead, member).await?;
