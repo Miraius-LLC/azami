@@ -189,8 +189,7 @@ To move the Worker socket, run `azami hooks uninstall` with the original
 environment, then run `azami hooks install` with the new environment and
 review the Codex hook.
 
-Use `azami skills install` separately to refresh managed skills. It retains
-locally edited skills and reports conflicts.
+For skill updates and local edits, see [bundled role skills](#bundled-role-skills).
 
 Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
