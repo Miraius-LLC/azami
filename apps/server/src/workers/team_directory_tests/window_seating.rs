@@ -274,6 +274,44 @@ async fn sqlite_window_follow_waits_when_the_old_source_may_be_alive() {
 }
 
 #[tokio::test]
+async fn sqlite_window_follow_retries_a_failed_write_on_heartbeat() {
+    follow_fixture(async |test| {
+        let storage = &test.fixture.transport.storage;
+        test.view(1, vec![original()]).await;
+        azami_storage::test_fixtures::reject_fixture_observed_rebind(storage, true)
+            .await
+            .unwrap();
+        test.view(2, vec![reopened(true, true)]).await;
+        test.stays().await;
+        azami_storage::test_fixtures::reject_fixture_observed_rebind(storage, false)
+            .await
+            .unwrap();
+
+        test.fixture
+            .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: "first".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        let moved = test.placement().await;
+        assert_eq!(moved.0, FOLLOW_NEW);
+        assert_ne!(moved.1, test.original.1);
+        test.view(3, vec![reopened(true, true)]).await;
+        assert_eq!(test.placement().await, moved);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_window_follow_requires_the_ended_window_identity() {
     follow_fixture(async |test| {
         test.view(1, vec![original()]).await;

@@ -328,6 +328,19 @@ impl WorkerTransport {
             }
         };
         let mut rebound = std::collections::HashSet::new();
+        for (pane, window) in &windows {
+            let ((true, Some(old)), Some(session)) = (&window.follow, &window.session) else {
+                continue;
+            };
+            if pending.iter().any(|(pane, window, session)| {
+                pane == &old.pane_id && window == &old.window_id && session == &old.session_id
+            }) && rebound.insert(pane.clone())
+            {
+                self.rebind_observed_window(node, generation, pane, session, credential)
+                    .await;
+                self.push_direct_node(node, Some(pane)).await;
+            }
+        }
         for (pane, window_id, saved_session) in pending {
             let Some(window) = windows.get(&pane) else {
                 continue;
