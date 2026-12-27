@@ -72,6 +72,12 @@ Experiments for the Worker in `apps/worker`.
 | 2026-12-12 | Diagnosis | Measure the installed Codex Receipt hook deadline margin | On hold | Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle. | [Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record) |
 | 2026-12-12 | Diagnosis | Use the connected Worker deadline for Delivery recovery | On hold | A Worker override can diverge from the recovery estimate. Define how to share the effective budget and bound the wait before changing behavior. | [Record](../decisions/use-worker-deadline-for-delivery-recovery.md#trial-record) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Latency | Observe Task cancellation in ordinary agent terminals | In progress | The shipping build needs a state-by-state check of cancellation input and the next Task in the original conversation. | [Record](../worker/cancellation-notice-pty.md) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |

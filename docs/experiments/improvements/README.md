@@ -341,6 +341,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | worker | Observe Task cancellation in ordinary agent terminals | In progress | The shipping build needs a state-by-state check of cancellation input and the next Task in the original conversation. | [Record](../worker/cancellation-notice-pty.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
