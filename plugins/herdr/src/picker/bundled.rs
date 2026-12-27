@@ -145,6 +145,12 @@ impl MemberPlace {
     pub(super) fn window_id(&self) -> Option<&str> {
         self.evidence.as_ref()?.window.as_deref()
     }
+
+    pub(super) fn session(&self) -> &str {
+        self.evidence
+            .as_ref()
+            .map_or("", |proof| proof.session.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]

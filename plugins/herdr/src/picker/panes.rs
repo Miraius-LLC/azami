@@ -58,6 +58,7 @@ pub struct Pane {
     pub node: String,
     pub id: String,
     pub window_id: Option<String>,
+    pub session: String,
     pub label: String,
     pub state: PaneState,
     pub binding: Option<Binding>,
@@ -69,10 +70,19 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub(super) fn matches_window(&self, node: &str, pane: &str, window: Option<&str>) -> bool {
+    pub(super) fn matches_window(
+        &self,
+        node: &str,
+        pane: &str,
+        window: Option<&str>,
+        session: &str,
+    ) -> bool {
         self.node == node
             && self.id == pane
-            && window.is_none_or(|id| self.window_id.as_deref() == Some(id))
+            && window.map_or_else(
+                || session.is_empty() || self.session == session,
+                |id| self.window_id.as_deref() == Some(id),
+            )
     }
 
     pub fn vacancy(&self) -> Option<&Binding> {
@@ -94,6 +104,7 @@ pub struct UnobservedSeat<'a, Details> {
     pub node: &'a str,
     pub id: &'a str,
     pub window_id: Option<&'a str>,
+    pub session: &'a str,
     pub details: Details,
 }
 
@@ -120,7 +131,7 @@ impl PaneData {
         for seat in fallback {
             if panes
                 .iter()
-                .any(|pane| pane.matches_window(seat.node, seat.id, seat.window_id))
+                .any(|pane| pane.matches_window(seat.node, seat.id, seat.window_id, seat.session))
             {
                 continue;
             }
@@ -134,6 +145,7 @@ impl PaneData {
                 node: seat.node.into(),
                 id: seat.id.into(),
                 window_id: seat.window_id.map(str::to_owned),
+                session: seat.session.to_owned(),
                 label,
                 state: PaneState::Unavailable,
                 binding: None,
@@ -186,6 +198,7 @@ pub fn place_windows(
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
                 window_id: None,
+                session: String::new(),
                 label: String::new(),
                 state: PaneState::Unavailable,
                 binding: None,
@@ -218,6 +231,10 @@ pub fn place_windows(
             pane.binding = None;
             pane.state = PaneState::SessionChanged;
         }
+        pane.session = pane
+            .binding
+            .as_ref()
+            .map_or_else(String::new, |binding| binding.session.clone());
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
@@ -287,21 +304,26 @@ pub fn focus_place(panes: &[Pane], include: impl Fn(&Pane) -> bool + Copy) -> us
 pub fn restore_focus(
     panes: &[Pane],
     include: impl Fn(&Pane) -> bool + Copy,
-    previous: Option<(String, String, Option<String>, Place)>,
+    previous: Option<&Pane>,
 ) -> usize {
     previous
-        .and_then(|(node, id, window, previous_place)| {
+        .and_then(|previous| {
             visible(panes, include)
                 .find(|(_, pane)| {
-                    let node = if previous_place != Place::Remote
+                    let node = if previous.place != Place::Remote
                         && pane.place != Place::Remote
-                        && (node.is_empty() || pane.node.is_empty())
+                        && (previous.node.is_empty() || pane.node.is_empty())
                     {
                         &pane.node
                     } else {
-                        &node
+                        &previous.node
                     };
-                    pane.matches_window(node, &id, window.as_deref())
+                    pane.matches_window(
+                        node,
+                        &previous.id,
+                        previous.window_id.as_deref(),
+                        &previous.session,
+                    )
                 })
                 .map(|(index, _)| index)
         })
@@ -352,6 +374,7 @@ mod tests {
                 node: "node",
                 id,
                 window_id: None,
+                session: "",
                 details: move || {
                     assert_eq!(id, "missing");
                     ("Missing pane".into(), Activity::Unknown)
@@ -392,6 +415,7 @@ mod initial_window_tests {
                 node: "node".into(),
                 id: id.into(),
                 window_id: Some(id.into()),
+                session: String::new(),
                 label: id.into(),
                 state: PaneState::Ready,
                 binding: Some(Binding {

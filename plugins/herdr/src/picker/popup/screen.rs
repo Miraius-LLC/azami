@@ -286,6 +286,9 @@ fn review(
     height: usize,
     width: u16,
 ) -> Option<(Vec<String>, String)> {
+    let window_caption = |node: &str, pane: &str, window: Option<&str>, session: &str| {
+        window_name(&popup.panes, node, pane, window, session).unwrap_or_else(|| "—".into())
+    };
     let modal = if let Some(closure) = &popup.closure {
         let state = match closure {
             Closure::Review(review) => {
@@ -305,21 +308,22 @@ fn review(
                             (current.member_id == member.member_id
                                 && current_seat.node_id == seat.node_id
                                 && current_seat.pane_id == seat.pane_id
-                                && current_seat.evidence.is_some())
+                                && (current_seat.window_id().is_some()
+                                    || !current_seat.session().is_empty()))
                             .then_some(current_seat)
                         })
                     });
-                    observed_seat.map_or_else(
-                        || (popup.member_label)(&member.member_id),
-                        |seat| {
+                    observed_seat
+                        .and_then(|seat| {
                             window_name(
                                 &popup.panes,
                                 &seat.node_id,
                                 &seat.pane_id,
                                 seat.window_id(),
+                                seat.session(),
                             )
-                        },
-                    )
+                        })
+                        .unwrap_or_else(|| (popup.member_label)(&member.member_id))
                 };
                 modal::Close::Review(modal::CloseReview {
                     name: status.team_name.as_deref().unwrap_or(&status.run_id),
@@ -396,11 +400,11 @@ fn review(
                 format!(
                     "{}{} ({}) → {}",
                     row_status(addition.additions_applied),
-                    window_name(
-                        &popup.panes,
+                    window_caption(
                         &row.binding.node,
                         &row.binding.pane,
-                        row.binding.window_id()
+                        row.binding.window_id(),
+                        &row.binding.session,
                     ),
                     row.role,
                     label(view::role_key(false))
@@ -415,11 +419,11 @@ fn review(
             format!(
                 "{}{} ({}) {}",
                 row_status(absent),
-                window_name(
-                    &popup.panes,
+                window_caption(
                     &row.node,
                     &row.pane,
-                    row.evidence.window.as_deref()
+                    row.evidence.window.as_deref(),
+                    &row.evidence.session,
                 ),
                 row.role,
                 (copy.label)("herdr-picker-mark-remove")
@@ -435,11 +439,11 @@ fn review(
                 rows.push(format!(
                     "{}{} ({}) → {}",
                     row_status(observed),
-                    window_name(
-                        &popup.panes,
+                    window_caption(
                         &from.node,
                         &from.pane,
-                        from.evidence.window.as_deref()
+                        from.evidence.window.as_deref(),
+                        &from.evidence.session,
                     ),
                     to.role,
                     label(view::role_key(coordinator))
@@ -492,11 +496,11 @@ fn review(
             .map(|seat| {
                 format!(
                     "{} ({}) → {}",
-                    window_name(
-                        &popup.panes,
+                    window_caption(
                         &seat.binding.node,
                         &seat.binding.pane,
-                        seat.binding.window_id()
+                        seat.binding.window_id(),
+                        &seat.binding.session,
                     ),
                     seat.role,
                     (copy.label)(view::role_key(seat.role == intent.formation.coordinator))
@@ -528,13 +532,11 @@ pub(super) fn window_name(
     node: &str,
     pane: &str,
     id: Option<&str>,
-) -> String {
-    let Some(window) = panes
+    session: &str,
+) -> Option<String> {
+    let window = panes
         .iter()
-        .find(|window| window.matches_window(node, pane, id))
-    else {
-        return "—".into();
-    };
+        .find(|window| window.matches_window(node, pane, id, session))?;
     if panes
         .iter()
         .filter(|other| other.label == window.label)
@@ -542,8 +544,8 @@ pub(super) fn window_name(
         .count()
         > 1
     {
-        format!("{} ({pane})", window.label)
+        Some(format!("{} ({pane})", window.label))
     } else {
-        window.label.clone()
+        Some(window.label.clone())
     }
 }
