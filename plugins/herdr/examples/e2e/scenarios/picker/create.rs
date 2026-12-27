@@ -324,7 +324,8 @@ async fn exercise(
                             body: &str,
                             sent: tokio::time::Instant| {
             let mut poll = tokio::time::interval(Duration::from_millis(20));
-            tokio::time::timeout(Duration::from_secs(8), async {
+            let deadline = if modal.is_some() { 14 } else { 8 };
+            let result = tokio::time::timeout(Duration::from_secs(deadline), async {
                 loop {
                     let evidence = host.invoke(&["pane", "get", pane]).await?;
                     if let Some(session) =
@@ -336,8 +337,18 @@ async fn exercise(
                     poll.tick().await;
                 }
             })
-            .await
-            .map_err(|_| {
+            .await;
+            if result.is_err() {
+                let explanation = host.invoke(&["agent", "explain", pane, "--json"]).await?;
+                eprintln!(
+                    "{pane} at the delivery deadline: idle={:?}, rule={:?}, transcript_match={:?}\n{}",
+                    explanation["visible_idle"],
+                    explanation["matched_rule"],
+                    member.check_input_count(body),
+                    screen(host, pane).await?
+                );
+            }
+            result.map_err(|_| {
                 io::Error::other(format!("cold conversation did not receive {body:?}"))
             })??;
             println!(
@@ -545,11 +556,13 @@ async fn answer_confirmation(
         "update" => keys(host, pane, &["Escape"]).await?,
         "login" => {
             keys(host, pane, &["Down", "Down", "Enter"]).await?;
-            visible(host, pane, "--regex", "(?i)use an API key").await?;
-            keys(host, pane, &["Enter"]).await?;
-            visible(host, pane, "--regex", "(?i)enter.*API key|paste.*API key").await?;
+            visible(host, pane, "--match", "Use an OpenAI API key").await?;
+            // The onboarding step suppresses repeated activation by the same key.
+            keys(host, pane, &["1"]).await?;
+            visible(host, pane, "--match", "Paste or type").await?;
             host.invoke(&["pane", "send-text", pane, "sk-local-fixture-only"])
                 .await?;
+            visible(host, pane, "--match", "sk-local-fixture").await?;
             keys(host, pane, &["Enter"]).await?;
         }
         _ => return Err(io::Error::other(format!("unknown confirmation {modal}")).into()),
