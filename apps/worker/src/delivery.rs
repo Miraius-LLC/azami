@@ -6222,6 +6222,40 @@ done
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn claude_history_confirms_each_busy_delivery_record() {
+            use std::io::Write as _;
+
+            let reference = "1234abcd";
+            let body = DeliveryFrame::append_reference("Original message", reference);
+            let frame = format!("{CLAUDE_MESSAGE_PREFIX}{body}{CLAUDE_MESSAGE_SUFFIX}");
+            let notice = format!(
+                "Another Claude session sent a message while you were working:\n{frame}\n\nThis came from another Claude session."
+            );
+            let records = [
+                serde_json::json!({"type":"user","isMeta":true,"message":{"content":notice}}),
+                serde_json::json!({"type":"queue-operation","operation":"enqueue","content":frame}),
+                serde_json::json!({"type":"queue-operation","operation":"remove","content":frame}),
+                serde_json::json!({"type":"attachment","attachment":{
+                    "type":"queued_command","commandMode":"prompt","origin":{"kind":"peer"},"prompt":frame
+                }}),
+            ];
+            let missing: Vec<_> = records
+                .iter()
+                .filter(|record| {
+                    let mut file = tempfile::NamedTempFile::new().unwrap();
+                    writeln!(file, "{record}").unwrap();
+                    !claude_delivery_recorded(file.reopen().unwrap(), reference)
+                })
+                .map(|record| (&record["type"], &record["operation"]))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "unrecognized Claude records: {missing:?}"
+            );
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
         async fn direct_claude_reoffer_checks_receipt_without_repeating_input() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
