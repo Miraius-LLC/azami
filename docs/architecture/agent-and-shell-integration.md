@@ -116,13 +116,13 @@ publishes Linux and macOS archives.
    Once the Windows conversation is ready, follow
    [Create a Team from Picker](#create-a-team-from-picker) from that
    coordinator window. Assign the Windows pane to a Member Role and keep
-   the Team ID shown by Picker.
-5. From the coordinator seat, run `azami team show TEAM_ID` and find
+   the Team name shown by Picker.
+5. From the coordinator seat, run `azami team show TEAM_NAME` and find
    the Member ID for the Windows pane's Role. Create a Task for that Member
    and keep the returned `result.task_id`.
 
    ```sh
-   azami --json task create --team TEAM_ID MEMBER_ID \
+   azami --json task create --team TEAM_NAME MEMBER_ID \
      --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.' \
      --command-id windows-first-task
    ```
@@ -480,7 +480,8 @@ worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
 response and is distinct from **idle**. A window marked **Waiting for
 conversation** stays visible while the Worker waits for its first verified
-conversation. Send the first message in that window. Picker keeps refreshing unresolved rows while it stays open. Verified
+conversation. Send the first message in that window. Picker keeps refreshing
+unresolved rows while it stays open. Verified
 windows become selectable and existing choices and focus are preserved.
 `azami pane list` shows the same waiting status. A dedicated Codex window
 can be ready before its first prompt. When the Worker can verify readiness
@@ -497,10 +498,11 @@ selection, then Enter to create the Team.
 If the invoking directory has a valid `formation.toml`, Picker preselects it.
 Press F to choose another [Formation TOML](../formation-file.md#minimal-example)
 or clear the path to use the default Formation. With a selected file,
-Space cycles through its non-coordinator Roles for the focused window. The result shows
-the Team name and ID. If the outcome is unknown, press Enter to check the
-original submission while the popup is open. Keep the Team ID for
-inspection if you close the popup first.
+Space cycles through its non-coordinator Roles for the focused window. After
+creation, Picker shows the Team name without the full Team ID. If the
+creation outcome is unknown, press Enter while the popup is open to check
+the original submission. After closing a successful result, use the Team
+name with `azami team show`.
 
 Picker sends the committed initial seats as one Message to the selected
 coordinator, including when the opening window is a shell.
@@ -526,9 +528,10 @@ independently of the Picker or CLI display. Earlier Teams without a recorded
 language use the caller's display language. An unavailable translation
 falls back to English.
 
-Press R on the result screen to check Message delivery. A failed delivery
-leaves the Team and its seats in place. The coordinator can read
-`azami skills read coordinator` directly.
+Press R on the result screen to check Message delivery. For a queued or
+unconfirmed formation notice, Picker directs you to `azami message list`.
+A failed delivery leaves the Team and its seats in place. The coordinator
+can read `azami skills read coordinator` directly.
 
 ### Auto Title coexistence
 

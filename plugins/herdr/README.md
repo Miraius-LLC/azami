@@ -63,7 +63,8 @@ window and press C to select the coordinator. Press L to switch to
 **Other locations on this machine** and find the reviewer. Focus the
 reviewer and press Space, then review and confirm. The shell can open
 Picker. The selected agent window takes the coordinator seat and receives
-the seating notice.
+the seating notice. Picker shows the Team name and gives the delivery
+check command for a queued or unconfirmed notice.
 
 Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
 with its empty-input placeholder. If the notice is skipped, send your first

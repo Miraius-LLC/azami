@@ -109,6 +109,22 @@ reconciliation. If the seat needs recovery, the coordinator can
 A coordinator can
 [restore their seat from the new window](#restore-the-coordinators-seat).
 
+## Resume Claude Code in another ordinary terminal
+
+On macOS and Linux, exit the original Claude Code process, then resume the
+same conversation in another ordinary terminal on the same machine. Once
+the Worker verifies that the original process ended and finds one eligible
+window for the resumed conversation, the existing seat and future Messages
+follow the new window. Check the seat there with `azami member show`.
+
+While the original process is running, the seat stays in its original
+window. A Worker replacement can lose the observation of that process. In
+that case, delivery waits on the recorded seat until the coordinator can
+[restore the seat](#restore-a-members-seat). An uncertain previous offer
+still needs its own delivery evidence before it can be submitted again.
+This automatic move applies only to ordinary Claude Code terminals. Herdr
+and Codex are outside this path.
+
 ## Restore delivery after a machine restarts
 
 If the same conversation returns in the same pane after a machine restart,
