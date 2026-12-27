@@ -21,7 +21,7 @@ use azami_plugin::{
 };
 use tokio::sync::Notify;
 
-use super::{LocalClaudeStart, terminal::TerminalWindow, window_pins::Alias};
+use super::{LocalClaudeStart, terminal::TerminalWindow};
 use azami_plugin::claude_process::{
     ProcessConversation, RegisteredConversation, claude_process_config,
     claude_process_config_in_home, connect_claude_peer, parent_process, process_ids, process_stamp,
@@ -423,33 +423,20 @@ impl PlainClaude {
             .unwrap_or_default()
     }
 
-    pub(super) fn remember_address(&self, owner: &ProcessConversation, alias: &Alias) {
-        let mut history = self.history.lock().unwrap();
-        if let Some(source) = history.get_mut(&("claude", owner.session_id.clone())) {
-            source.remember_address(
-                alias.process,
-                EndedWindow {
-                    destination_alias: None,
-                    pane_id: alias.target.clone(),
-                    session_id: alias.binding.clone(),
-                    window_id: alias.window.clone(),
-                },
-            );
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_source(
+    pub(super) fn follow_published(
         &self,
+        conversation: &str,
         process: (u32, NonZeroU64),
-        initial: Option<EndedWindow>,
-    ) -> Option<EndedWindow> {
-        let mut history = self.history.lock().unwrap();
-        let key = ("claude", "conversation".into());
-        if let Some(initial) = initial {
-            follow_window(&mut history, key.clone(), process, || initial, false, 0);
-        }
-        history.get(&key)?.source(process).cloned()
+        binding: impl FnOnce() -> EndedWindow,
+    ) -> Option<Box<EndedWindow>> {
+        follow_window(
+            &mut self.history.lock().unwrap(),
+            ("claude", conversation.into()),
+            process,
+            binding,
+            true,
+            worker_effective_uid()?,
+        )
     }
 
     pub(super) fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
@@ -479,6 +466,7 @@ impl PlainClaude {
 
     pub(super) fn observe(
         &self,
+        mixed: bool,
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         Box::pin(async move {
             self.recover_configs().await?;
@@ -490,6 +478,7 @@ impl PlainClaude {
                 &routes,
                 &duplicates,
                 &mut panes,
+                mixed,
             );
             self.retain_pending(&mut panes).await?;
             #[cfg(target_os = "linux")]
@@ -506,6 +495,7 @@ impl PlainClaude {
                 },
                 updates: Box::new(Updates {
                     host: self.clone(),
+                    mixed,
                     #[cfg(target_os = "linux")]
                     hangups,
                     routes,
@@ -683,6 +673,7 @@ fn follow(
     routes: &HashMap<TargetId, Route>,
     duplicates: &HashSet<String>,
     panes: &mut HashMap<TargetId, PaneObservation>,
+    mixed: bool,
 ) {
     let Some(uid) = worker_effective_uid() else {
         return;
@@ -699,8 +690,8 @@ fn follow(
                 foreground.process,
                 foreground.resume.as_deref() == Some(session.id.0.as_str()),
             )
-        } else if let Some(current) =
-            PlainClaudeSession::parse(&session.id.0).filter(|_| session.window_rebind_verified)
+        } else if let Some(current) = PlainClaudeSession::parse(&session.id.0)
+            .filter(|_| !mixed && session.window_rebind_verified)
         {
             (
                 "claude",
@@ -736,6 +727,7 @@ fn follow(
 
 struct Updates {
     host: PlainClaude,
+    mixed: bool,
     #[cfg(target_os = "linux")]
     hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
@@ -818,6 +810,7 @@ impl ObservationUpdates for Updates {
                     &next,
                     &duplicates,
                     &mut current,
+                    self.mixed,
                 );
                 self.host
                     .retain_pending(&mut current)
@@ -879,7 +872,7 @@ mod tests {
     #[tokio::test]
     async fn startup_hook_learns_a_configuration_after_observation_subscribes() {
         let host = PlainClaude::default();
-        let mut subscription = host.observe().await.unwrap();
+        let mut subscription = host.observe(false).await.unwrap();
         assert!(subscription.initial.panes.is_empty());
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let config = directory.path();
@@ -941,7 +934,7 @@ mod tests {
         let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
         let (terminal, record) = register("first.sock", session);
         let host = PlainClaude::from_test_config(root.path().to_owned());
-        let mut subscription = host.observe().await.unwrap();
+        let mut subscription = host.observe(false).await.unwrap();
         let [original] = subscription.initial.panes.as_slice() else {
             panic!("the original terminal was not observed");
         };
@@ -998,7 +991,7 @@ mod tests {
         assert!(host.socket(&other).await.is_ok());
 
         drop(subscription);
-        let mut subscription = host.observe().await.unwrap();
+        let mut subscription = host.observe(false).await.unwrap();
         assert!(
             subscription.initial.panes.iter().any(|pane| {
                 pane.target == original.target
@@ -1055,7 +1048,7 @@ mod tests {
         // The registration can also disappear before the old subscription notices.
         std::fs::rename(&record, &hidden).unwrap();
         drop(subscription);
-        let mut subscription = host.observe().await.unwrap();
+        let mut subscription = host.observe(false).await.unwrap();
         assert!(subscription.initial.panes.iter().any(|pane| {
             pane.target == original.target
                 && pane.window_id == original.window_id

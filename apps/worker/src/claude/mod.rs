@@ -491,7 +491,7 @@ impl WorkerHost for ClaudeHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         match &self.terminal {
             Some(terminal) => Box::pin(self.windows.observe(&self.plain, terminal.clone())),
-            None => self.plain.observe(),
+            None => self.plain.observe(false),
         }
     }
 

@@ -696,6 +696,12 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                     "claude:tty:52:200:mixed-a",
                     "claude:tty:52:200:mixed-b",
                 ),
+                (
+                    "mixed-reverse",
+                    "claude:tty:53:100:reverse-a",
+                    r#"["adapter","claude","reverse-a"]"#,
+                    r#"["adapter","claude","reverse-b"]"#,
+                ),
             ];
             transport.connections.connect(
                 "node",
@@ -742,7 +748,7 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                 resumed.push(observation(format!("resumed-{pane}"), after));
                 unrelated.push(observation(format!("resumed-{pane}"), other));
             }
-            let check = async |sequence, panes, moved: &[&str]| {
+            let publish = async |sequence, panes| {
                 fixture
                     .rpc("WorkerService/ReportObservations", "directory-worker")
                     .body(
@@ -764,6 +770,9 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                     .unwrap()
                     .error_for_status()
                     .unwrap();
+            };
+            let check = async |sequence, panes, moved: &[&str]| {
+                publish(sequence, panes).await;
                 for (pane, before, after, _) in cases {
                     let team = RunId(pane.into());
                     let (run, _) = store
@@ -910,6 +919,90 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                 &["plain", "native-codex", "codex", "claude", "mixed"],
             )
             .await;
+            let earlier = ["plain", "native-codex", "codex", "claude", "mixed"];
+            let mut reverse = with_alias(Some(old_binding));
+            reverse[5]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ContinuationBinding {
+                pane_id: cases[5].0.into(),
+                session_id: cases[5].1.into(),
+                window_id: format!("window-{}", cases[5].0),
+                ..Default::default()
+            })
+            .into();
+            let mut unrelated = reverse.clone();
+            unrelated[5].session.as_option_mut().unwrap().session_id = cases[5].3.into();
+            check(17, unrelated, &earlier).await;
+            let mut old_live = reverse.clone();
+            old_live.push(original[5].clone());
+            check(18, old_live, &earlier).await;
+            let mut duplicate = reverse.clone();
+            duplicate.push(observation(
+                "duplicate-adapter".into(),
+                r#"["adapter","claude","reverse-a"]"#,
+            ));
+            check(19, duplicate, &earlier).await;
+            check(
+                20,
+                reverse.clone(),
+                &[
+                    "plain",
+                    "native-codex",
+                    "codex",
+                    "claude",
+                    "mixed",
+                    "mixed-reverse",
+                ],
+            )
+            .await;
+
+            // The same Member follows the adapter → native → adapter sequence.
+            let destination = "second-adapter";
+            let native_pane = "resumed-mixed";
+            let (_, adapter_binding, native_binding, _) = cases[4];
+            let mut final_pane = observation(destination.into(), adapter_binding);
+            final_pane
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ContinuationBinding {
+                pane_id: native_pane.into(),
+                session_id: native_binding.into(),
+                window_id: format!("window-{native_pane}"),
+                ..Default::default()
+            })
+            .into();
+            reverse[4] = final_pane;
+            let team = RunId(cases[4].0.into());
+            for sequence in [21, 22] {
+                publish(sequence, reverse.clone()).await;
+                let (run, _) = store
+                    .read_rebind_placement(
+                        &team,
+                        &azami_storage::RebindAuthority::Owner("owner"),
+                        &leader,
+                    )
+                    .await
+                    .unwrap();
+                let binding = run.seat_binding(&leader).unwrap();
+                assert_eq!(binding.pane_id, destination);
+                assert_eq!(binding.session_id, adapter_binding);
+            }
+            assert_eq!(
+                store
+                    .read_run_events(&team)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|row| matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::MemberRebound { .. }
+                    ))
+                    .count(),
+                2,
+            );
         })
         .await;
     database.close().unwrap();

@@ -1970,6 +1970,14 @@ impl WorkerConnections {
     }
 
     pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
+        fn claude_conversation(binding: &str) -> Option<std::borrow::Cow<'_, str>> {
+            if let Some(native) = PlainClaudeSession::parse(binding) {
+                return Some(native.conversation.into());
+            }
+            let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(binding).ok()?;
+            (agent == PlainClaudeSession::ADAPTER_AGENT).then(|| conversation.into())
+        }
+
         self.with_active_projection(&destination.node_id, |_, view| {
             let PaneView::Current(pane) = view.pane(&destination.pane_id) else {
                 return None;
@@ -1977,50 +1985,46 @@ impl WorkerConnections {
             let session = pane.observation.session.as_ref()?;
             let ended = session.ended_predecessor.as_deref()?;
             let alias = ended.destination_alias.as_ref();
-            if let Some(alias) = alias {
-                let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(alias).ok()?;
-                let native = PlainClaudeSession::parse(&destination.session_id)?;
-                (agent == PlainClaudeSession::ADAPTER_AGENT && native.conversation == conversation)
-                    .then_some(())?;
-            }
             let binding = alias.unwrap_or(&destination.session_id);
-            let same_conversation = if &ended.session_id == binding {
-                !view.panes().any(|candidate| {
+            let from_native = PlainClaudeSession::parse(&ended.session_id).is_some();
+            let to_native = PlainClaudeSession::parse(&destination.session_id).is_some();
+            let identity = (from_native || to_native)
+                .then(|| claude_conversation(&destination.session_id))
+                .flatten();
+            let same_claude = |seen: &str| {
+                identity
+                    .as_ref()
+                    .is_some_and(|id| claude_conversation(seen).as_ref() == Some(id))
+            };
+            let same_conversation = if alias.is_some() {
+                to_native && !from_native && &ended.session_id == binding && same_claude(binding)
+            } else {
+                &ended.session_id == binding || from_native && same_claude(&ended.session_id)
+            };
+            let cross_address = from_native != to_native;
+            let unique = from_native && to_native && &ended.session_id != binding
+                || !view.panes().any(|candidate| {
                     let old = &candidate.observation;
                     let window = old.window_id.as_ref();
-                    let unreadable_source = alias.is_some()
+                    let unreadable_source = cross_address
                         && !old.can_seat_or_deliver()
                         && (window == Some(&ended.window_id)
                             || window.is_none() && old.pane_id == ended.pane_id);
                     candidate.observation.pane_id != destination.pane_id
                         && candidate.observation.session.as_ref().is_some_and(|seen| {
-                            &seen.session_id == binding
-                                || alias.is_some()
-                                    && PlainClaudeSession::parse(&seen.session_id)
-                                        .zip(PlainClaudeSession::parse(&destination.session_id))
-                                        .is_some_and(|(other, current)| {
-                                            other.conversation == current.conversation
-                                        })
+                            &seen.session_id == binding || same_claude(&seen.session_id)
                         })
                         || unreadable_source
-                })
-            } else {
-                alias.is_none()
-                    && PlainClaudeSession::parse(&ended.session_id)
-                        .zip(PlainClaudeSession::parse(&destination.session_id))
-                        .is_some_and(|(old, current)| old.conversation == current.conversation)
-            };
+                });
             (session.window_rebind_verified
-                && (pane.observation.target_kind
-                    == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
-                    || ended.session_id == destination.session_id)
                 && ended.pane_id != destination.pane_id
                 && pane
                     .observation
                     .window_id
                     .as_deref()
                     .is_some_and(|window| window != ended.window_id)
-                && same_conversation)
+                && same_conversation
+                && unique)
                 .then(|| SeatBinding {
                     node_id: destination.node_id.clone(),
                     pane_id: ended.pane_id.clone(),

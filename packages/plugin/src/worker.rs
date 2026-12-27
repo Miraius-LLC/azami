@@ -883,13 +883,6 @@ impl WindowFollow {
         Self(source, None, None)
     }
 
-    /// Preserve the address published for the verified foreground.
-    pub fn remember_address(&mut self, process: (u32, std::num::NonZeroU64), binding: EndedWindow) {
-        if self.1 == Some(process) {
-            self.0 = binding;
-        }
-    }
-
     /// The old window whose absence must still be checked for this foreground.
     pub fn source(&self, process: (u32, std::num::NonZeroU64)) -> Option<&EndedWindow> {
         if self.1 == Some(process) {
