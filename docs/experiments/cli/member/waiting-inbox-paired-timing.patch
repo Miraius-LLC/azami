@@ -1,0 +1,114 @@
+--- a/tests/e2e/src/scenarios/message/read.rs
++++ b/tests/e2e/src/scenarios/message/read.rs
+@@ -62,6 +62,9 @@
+ }
+ 
+ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
++    if let Some(binary) = std::env::var_os("AZAMI_INBOX_TIMING_RIGHT") {
++        return time_pair(world, std::path::Path::new(&binary)).await;
++    }
+     use crate::{
+         providers,
+         team::{Seat, TeamCheck, assert_team_alive},
+@@ -306,5 +309,89 @@
+         assert!(check_private_read_refused(&json!({"code": "message_not_found"})).is_ok());
+         let leaked = json!({"result": {"messages": [{"body": "Private fixture Message."}]}});
+         assert!(check_private_read_refused(&leaked).is_err());
++    }
++}
++
++async fn timing_fixture(
++    world: &mut crate::World,
++) -> Result<(Member, Member, Member, Box<dyn crate::providers::HeldTurn>)> {
++    let providers = crate::providers::available(world.agents())?;
++    let [sending, receiving, ..] = providers.as_slice() else {
++        return Err(std::io::Error::other("Timing requires two providers").into());
++    };
++    let mut lead = sending.start(world, "lead").await?;
++    let (mut reviewer, turn) = start_inbox_member(world, receiving, "reviewer").await?;
++    let turn = turn.ok_or_else(|| std::io::Error::other("Reviewer must support holding a turn"))?;
++    let mut author = receiving.start(world, "author").await?;
++    let seated = super::seat_team(world, &mut lead, &mut reviewer, &mut author).await?;
++    let target = format!("id={}", seated.reviewer_id);
++    for body in [
++        "Waiting inbox: first timing Message.",
++        "Waiting inbox: second timing Message.",
++    ] {
++        lead.invoke(
++            &[
++                "message",
++                "write",
++                "member",
++                &target,
++                "--team",
++                &seated.team,
++            ],
++            Some(body),
++        )
++        .await?;
++        let queued = turn.wait_for_queue().await?;
++        assert!(queued.lines().any(|line| line == body), "{queued}");
++        super::window_has_no_input(&reviewer, body)?;
++    }
++    Ok((lead, reviewer, author, turn))
++}
++
++async fn time_pair(world: &mut crate::World, right_binary: &std::path::Path) -> Result<()> {
++    let name = std::env::var("AZAMI_INBOX_TIMING_COMMAND")?;
++    let arm = std::env::var("AZAMI_INBOX_TIMING_ARM")?;
++    let (args, body) = match name.as_str() {
++        "member" => (["member", "show"].as_slice(), None),
++        "tasks" => (["task", "list"].as_slice(), None),
++        "write" => (
++            ["message", "write", "coordinator"].as_slice(),
++            Some("Timing fixture Message."),
++        ),
++        _ => return Err(std::io::Error::other(format!("Unknown timing command: {name}")).into()),
++    };
++    let mut other = crate::World::start(right_binary, &world.peer).await?;
++    let outcome = async {
++        other.start_worker().await?;
++        let (_lead, mut left, _author, left_turn) = timing_fixture(world).await?;
++        let (_other_lead, mut right, _other_author, right_turn) =
++            timing_fixture(&mut other).await?;
++        let mut valid = true;
++        for pair in 0..205 {
++            let start = std::time::Instant::now();
++            let first = left.invoke_text(args, "en", body).await?;
++            let first_us = start.elapsed().as_micros();
++            let start = std::time::Instant::now();
++            let second = right.invoke_text(args, "en", body).await?;
++            let second_us = start.elapsed().as_micros();
++            valid &= first["status"] == 0 && second["status"] == 0;
++            if pair >= 5 {
++                println!(
++                    "PAIR\t{arm}\t{name}\t{}\t{first_us}\t{second_us}\t{}\t{}",
++                    pair - 4,
++                    first["status"],
++                    second["status"]
++                );
++            }
++        }
++        left_turn.release().await?;
++        right_turn.release().await?;
++        if !valid {
++            return Err(std::io::Error::other("At least one timing command failed").into());
++        }
++        Ok(())
+     }
++    .await;
++    let cleanup = other.finish().await;
++    outcome.and(cleanup)
+ }
+--- a/tests/e2e/src/world.rs
++++ b/tests/e2e/src/world.rs
+@@ -1262,9 +1262,6 @@
+         };
+         let request = json!({"args": args, "json": false, "stdin": stdin, "language": language});
+         let output = exchange_with_peer(&mut window.cli, self.deadline, request, args).await?;
+-        if output["status"] != 0 {
+-            return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+-        }
+         Ok(output)
+     }
+ 

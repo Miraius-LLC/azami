@@ -4,9 +4,8 @@ date = "2026-12-27"
 topic = "cli"
 trial_kind = "latency"
 title = "Project waiting Message counts into Formation Prepare"
-status = "On hold"
-reason = "The two-Message write p95 exceeded the baseline range on a busy host; this does not establish a repeatable latency regression."
-revisit_when = "Compare 200 adjacent before/after pairs per command against before/before differences after the release checks finish."
+status = "Adopted"
+reason = "The two-Message follow-up met the paired latency limit for all three commands and kept the existing RPC exchange."
 anchor = "results"
 +++
 
@@ -91,21 +90,70 @@ for the fixture seat, it counted exactly two. Confirmed, expired,
 swept and retired rows, another seat's rows, and a pending Task
 did not count. PostgreSQL plan verification is pending.
 
+### Two-Message paired follow-up
+
+Compare the same baseline, `689e01dc91dc994b559a6d2502ad28121341d610`,
+with `9541100678b37cc5e0d0e0901fcd32150cfd626c`, which also excludes
+legacy Messages with a confirmed Receipt. Use two identically prepared
+SQLite deployments on an Apple M1 Max with 10 logical CPUs, macOS
+27.3 arm64, and Rust 1.100.1 release builds. Use the shared check slot
+and issue one CLI invocation at a time. One-minute load was 6.24–8.67
+at trial starts. Normal desktop activity continued after the release build
+finished.
+
+Apply the [paired fixture](waiting-inbox-paired-timing.patch) and build the
+runner. Use the baseline binary as the positional argument to
+`azami-e2e <baseline> message/read`, with the same SQLite, ordinary-terminal
+substitute settings and Claude coordinator/Codex Member pair as above. Set
+`AZAMI_INBOX_TIMING_COMMAND` to `member`, `tasks`, or `write`, in that
+order. For each command, run A/A first with the baseline as
+`AZAMI_INBOX_TIMING_RIGHT`, then A/B with the candidate as that variable.
+Set `AZAMI_INBOX_TIMING_ARM` to `AA` or `AB`. The runner confirms each
+of the two queued Message bodies by the held-input signal before issuing
+five warm pairs and then 200 measured pairs. Each pair measures the old
+command first and the comparison command immediately afterward.
+
+The first fixture check omitted the hold prefix for the Message bodies.
+It stopped at the hold acknowledgment with zero samples. Its log is
+retained with the run evidence. After correcting the prefix, all six runs
+returned exit 0 and all 2,400 measured CLI invocations succeeded. The
+[paired journal](waiting-inbox-paired-samples.tsv) contains 1,200 pairs
+and both exit codes. SHA-256:
+`b071d5e4c5865ff39f101fb3703f34a4c2255736f366fe79d92c20981c61465b`.
+The new binary SHA-256 was
+`99c087667979bfd83c8b965b9c3fe011d38cf5e93ed0e6ea57e9f5c4d6ad0380`.
+The old binary hash matches the initial trial.
+
+All values are in ms. Command percentiles use the 200 A/B pairs. The
+paired delta is the median of each new time minus its adjacent old time.
+The old/old range uses the minimum and maximum of the 200 A/A pair
+differences for that command.
+
+| Command | Old median / p95 | New median / p95 | Median paired delta | Old/old delta range |
+| --- | ---: | ---: | ---: | ---: |
+| member | 16.676 / 22.433 | 17.088 / 25.283 | +0.279 | −12.671 to +18.590 |
+| tasks | 16.005 / 21.252 | 16.452 / 22.302 | +0.388 | −7.147 to +6.354 |
+| write | 26.137 / 33.142 | 26.518 / 32.249 | −0.078 | −14.305 to +27.370 |
+
 ## Decision
 
-On hold pending a quieter paired measurement. With two held Messages,
-the pooled median differences were +0.330 ms for write, +1.242 ms
-for tasks, and +0.659 ms for member. Both candidate write p95 values
-exceeded the largest before p95 of 22.230 ms. The 20-sample tails
-and background load do not establish a repeatable regression or
-equivalent performance. Machine dependence is undetermined.
+The initial trial left the decision open. With two held Messages, its
+pooled median differences were +0.330 ms for write, +1.242 ms for tasks,
+and +0.659 ms for member. Both candidate write p95 values exceeded the
+largest before p95 of 22.230 ms.
+
+The paired follow-up met both conditions for all three commands. Each
+median difference was within the old/old range and below 1 ms. Keep
+the projection in the existing Prepare call at
+`apps/server/src/workers/formation_entry/prepare.rs:124`. The member
+show and task list p95s were higher on this run, and the write p95 was
+lower. The adoption criterion was the paired median. Machine dependence
+and PostgreSQL command latency remain undetermined.
 
 ## Revisit conditions
 
-After the release checks finish and the host is quiet, run one follow-up
-with only the two-Message condition. Alternate before then after for
-200 adjacent pairs of each command, against 200 before/before pairs.
-Compare the median of the paired differences with the before/before
-difference range. Accept a median difference within that range or
-no greater than 1 ms. If it exceeds both limits, attribute the
-difference to the CLI, the Prepare RPC or the SQL projection.
+If the count projection or the inbox lookup changes, repeat the
+two-Message workload with 200 adjacent pairs for each command. Compare
+the paired median with the old/old range and the 1 ms limit. If it
+exceeds both, attribute the difference to the CLI, Prepare RPC or SQL
+projection before changing the design.

@@ -7,5 +7,5 @@
   editing product code.
 - [x] Expose the Member-scoped count through the existing Prepare path
   and render the hint and duplicate-reading guidance.
-- [ ] Show the scenario passes, verify recipient isolation and direct
+- [x] Show the scenario passes, verify recipient isolation and direct
   pickup, and measure the before/after command and query costs.

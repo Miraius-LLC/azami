@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | cli | Project waiting Message counts into Formation Prepare | Adopted | The two-Message follow-up met the paired latency limit for all three commands and kept the existing RPC exchange. | [Record](../cli/member/waiting-inbox-hint.md#results) |
 | 2026-12-27 | cli | Attribute the time in one member show invocation | Adopted | Normal invocations skip localized help construction and retain the same help and failure output. | [Record](../cli/member-show-phases.md) |
 | 2026-12-27 | cli | Keep Picker Settings reads out of the first list | Adopted | Deferred Settings details stayed within the registered first-list timing tolerance. | [Record](../cli/pane/picker-settings-opening.md) |
 | 2026-12-27 | herdr | Observe visible idle before the first Codex input | Adopted | The idle control became visibly idle, while none of twelve startup trials reported visible idle before or during a confirmation. | [Record](../herdr/codex-first-input-readiness.md) |
@@ -169,7 +170,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-27 | cli | Project waiting Message counts into Formation Prepare | On hold | The two-Message write p95 exceeded the baseline range on a busy host; this does not establish a repeatable latency regression. | [Record](../cli/member/waiting-inbox-hint.md#results) |
 | 2026-12-27 | herdr | Reread a selected window after an update | On hold | All 12 title-triggered lookups finished within the existing budget. The steady working windows emitted no selected updates during sampling. | [Record](../herdr/selected-window-update-reread.md) |
 | 2026-12-25 | check | Compare warm E2E job counts on Linux | On hold | The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early. | [Record](../check/e2e-scene-parallelism.md#linux-warm-sweep) |
 | 2026-12-25 | check | Compare warm E2E job counts on macOS | On hold | The repeated one-job sample gained one failed scene. Two and four jobs shortened wall time while changing which scenes failed. | [Record](../check/e2e-scene-parallelism.md#macos-warm-sweep) |
@@ -388,7 +388,6 @@ for the source format.
 
 ## Revisit conditions
 
-- **Project waiting Message counts into Formation Prepare** — Compare 200 adjacent before/after pairs per command against before/before differences after the release checks finish. ([Record](../cli/member/waiting-inbox-hint.md#results))
 - **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
 - **Reread a selected window after an update** — Repeat the source-specific Worker lookup if a real working-window stream causes the two-second deadline to expire. ([Record](../herdr/selected-window-update-reread.md))
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
