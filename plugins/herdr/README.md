@@ -47,10 +47,9 @@ for member in lead reviewer; do
 done
 ```
 
-Follow any Codex hook trust prompts. If Picker shows **Waiting for
-conversation**, send the first message in that window, such as “Reply ready”.
-Leave Picker open. It refreshes the row as the Worker verifies the
-conversation and keeps your existing selections.
+Follow any Codex hook trust prompts. Choose a coordinator with a verified
+conversation. An eligible Codex Member window can be selected before its
+conversation starts. Picker keeps your choices while it refreshes.
 
 <a id="start-a-formation-run"></a>
 
@@ -66,13 +65,18 @@ Picker. The selected agent window takes the coordinator seat and receives
 the seating notice. Picker shows the Team name and gives the delivery
 check command for a queued or unconfirmed notice.
 
-Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
-with its empty-input placeholder. If the notice is skipped, send your first
-message in that window to attach it to the seat. The
-[Worker log](../../docs/operations/server.md#read-worker-logs) records why the notice
-waited. Tasks and Messages then use native delivery.
-Typing after the screen check or a paste that is still in progress can be
-submitted with the notice.
+Creation and Member addition send a seating notice only to the coordinator.
+The Member windows receive no input from seating. For an eligible Codex
+window without a conversation on macOS or Linux, Azami uses Herdr to deliver
+one first Task or Message with its full body when Herdr reports the window
+visibly idle. If the window is waiting for your confirmation, delivery waits
+for you to respond. A confirmation can still appear between Herdr's readiness
+check and submission. Azami attaches the first verified conversation to the
+same seat and sends later work directly to it.
+
+With stock `codex --no-daemon`, a later delivery can take close to ten seconds
+even when the conversation is idle. During an active turn, it can wait until
+the turn ends.
 
 To create the same Team from the CLI, ask the agent in the `lead` pane to
 run the following command there. The saved Worker enrollment supplies
@@ -84,8 +88,9 @@ azami team create first-review --formation formation.toml \
   --command-id first-review-team
 ```
 
-If Azami cannot verify a pane, check both agent turns and the Worker connection
-before retrying the CLI command with the same Command ID.
+If Azami reports an unknown result, follow the suggested `azami team show`
+or `azami team list` read to inspect the Team. If the Team is absent, check
+the Worker and verify the selected windows before starting another creation.
 
 ### Change the seats or disband
 
@@ -104,7 +109,9 @@ loses its reply, press Enter to check the outcome in Picker.
 ### Find Teams and check Worker settings
 
 Use Left or Right while the window list has focus to switch views. Teams
-groups visible Teams by the coordinator's machine. Settings shows the local
+groups visible Teams by the coordinator's machine. From a Team you coordinate,
+you can add an eligible Codex window even before its conversation starts.
+Settings shows the local
 machine name, whether the Worker is running and starts at login, the Worker
 build, and agent Hook and skill status.
 

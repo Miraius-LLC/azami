@@ -6,8 +6,7 @@ evidence in the linked change, review, or experiment.
 ## Rebuild from the end-to-end baseline
 
 - [ ] Continue rebuilding against the [end-to-end baseline](docs/independent-e2e.md#read-the-results).
-  Verify that windows already open when the Worker starts can be seated and
-  receive their first Task. Finish the remaining
+  Finish the remaining
   [Picker command wiring](openspec/changes/isolate-terminal-host-boundary/tasks.md#4-move-bundled-integration-behavior-behind-public-contracts).
   Then consolidate seat authority, seating changes, and conversation recovery
   before consolidating Task delivery and cancellation and resolving uncertain
@@ -22,7 +21,7 @@ This comes before every release item.
 
 - [ ] Deliver Messages, Tasks, and Reports with their whole body and notify the sender when handoff fails. Close when the [delivery cases](openspec/changes/deliver-directly/tasks.md) pass on installed builds, including queued Codex Report pickup, receipt verification after a lost acknowledgement, and withdrawal of undelivered failure notices. Resolve unknown Claude Code outcomes only when the original delivery has conclusive evidence. A full working day across repositories and machines must need no resends, polls, or manual checks.
 - [ ] Finish cross-window seat recovery for Herdr and Codex. Close when the installed-build [continuation cases](openspec/changes/own-member-sessions/tasks.md) show that the seat and pending work reach the verified resumed conversation, the old window can no longer act for the seat, and `member move --fresh` transfers the seat to the new Member.
-- [ ] Verify Team creation through the first Task from one [Picker review](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker). Close when an installed-build run verifies the coordinator's roster and each newly seated Member's Role and first Task, including an already-open dedicated Codex window when the Worker starts.
+- [ ] Verify [Picker seating](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker) across Worker startup. Close when an installed-build run seats an already-open dedicated Codex window after the Worker starts, verifies the chosen Role in the coordinator's roster, and delivers the first Task to that window.
 - [ ] Start the first Task automatically for a verified Codex seat in an ordinary Windows terminal. Close when the Member receives its first Task and returns a Result without Herdr or manual Task pickup. [Windows acceptance](openspec/changes/support-native-windows-worker/tasks.md)
 - [ ] Tell the coordinator when a verified Member turn ends without a Report for its Task. Close when the [turn completion cases](openspec/changes/notify-member-turn-ended/tasks.md) confirm that the coordinator receives one notice without polling.
 

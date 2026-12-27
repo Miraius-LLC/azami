@@ -66,10 +66,11 @@ Picker SHALL list eligible windows on the enrolled Node even when the opening wi
 - **THEN** Picker shows the Team name and where to check the notice's delivery
 - **AND** a notice reported as undelivered remains distinct from one awaiting delivery
 
-#### Scenario: An agent has no conversation yet
+#### Scenario: A verified Member window has no conversation yet
 
-- **WHEN** a local agent is running without a conversation
-- **THEN** its window is not selectable and Picker explains that sending the first input makes it eligible once verified
+- **WHEN** an eligible local Codex Member window has no verified conversation yet
+- **THEN** Picker offers it using the same Member controls as a window with a conversation
+- **AND** only an eligible window with a verified conversation can take the coordinator seat
 
 #### Scenario: Herdr detects an agent after Picker opens
 

@@ -6,7 +6,7 @@
 
 ### Theme
 
-- **Create and manage a Team in Herdr Picker.** Open Picker from an agent window or shell and select a verified coordinator and Members. Use the same review to change seats or disband. Waiting windows become selectable as their conversations are verified. Picker keeps your focus and selections as it refreshes. After creation, it shows the Team name and how to check the formation notice.
+- **Create and manage a Team in Herdr Picker.** Open Picker from an agent window or shell and select a verified coordinator and Members. Seat eligible Codex Members before their conversations start, including when adding them from Teams or with `member add`. On macOS and Linux, Herdr can deliver the full body of the first Task or Message when the window is visibly idle. Review additions, seat changes, and disbanding in Picker. Refreshes keep your focus and selections. Creation and addition send seating notices only to the coordinator. After creation, it shows the Team name and how to check the formation notice.
 - **Find Teams and check setup in Picker.** Seat names and Roles appear in separate columns. Teams shows the same directory as the CLI, grouped by the coordinator's machine. Settings shows the local machine name, Worker state and builds, login startup, Hooks, and skills.
 - **Upgrade to v0.0.3 on a fresh Ledger.** Use matching Server, Worker, and CLI builds and a fresh SQLite or PostgreSQL 19 database. The Server checks migration history and active Event versions before opening a Ledger. Retained development deployments have a separate replacement procedure. A replacement may activate Event versions before readiness even when the migration files are unchanged. Keep the previous database, build, and configuration together for access or rollback. Follow the [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Register with live approval codes over HTTPS.** Use [node add SERVER](docs/getting-started.md#register-with-a-live-approval-code) to register a machine. The Server administrator approves the request with `server node add`. Run the same command to resume interrupted enrollment. If the Server rejects a saved Node credential, confirm in the terminal to start a new approval request. To switch Servers, clear any conflicting Server URL setting, run `node delete`, and register at the requested origin. HTTPS uses the operating system’s trusted roots.
@@ -56,7 +56,7 @@
 
 - **Select a seat by its exact window ID.** Use the ID shown by `azami pane list` when several windows share a label.
 
-- **Send a first message before seating an unused window.** When a conversation has not started, the CLI now refuses with `seat_identity_pending` and names the window instead of reserving a seat that cannot receive work. Picker already asks for the same step. Windows opened with `azami agent create codex` are ready without it.
+- **Add an unprompted Codex window by label or ID.** Select the verified Herdr window explicitly with `azami member add`. When the conversation starts, it attaches to the existing seat.
 
 - **Remove unused Client credential status and revocation code.** Node enrollment and recovery continue to use live approval codes.
 
@@ -79,7 +79,7 @@
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Stop or restart a local Server.** On Linux and macOS, use `server stop` or `server restart` with the running Server’s deployment configuration and local enrollment socket. Startup applies supported Ledger migrations. See [Server operations](docs/operations/server.md#stop-or-restart-a-local-server).
-- **Distinguish completed turns from idle windows.** Picker and seating notices show **Turn complete** when the last turn has finished.
+- **Distinguish completed turns from idle windows.** Picker shows **Turn complete** when the last turn has finished.
 - **Use less memory for an idle dedicated Codex launcher.** On macOS and Linux, the launcher releases memory after setup and restores the shell’s terminal state when the job is suspended.
 - **Keep SQLite writes moving during reads.** File-backed Servers use write-ahead logging so a Ledger read can hold its snapshot while a write commits.
 - **Check a write before resending.** The first terminal error line shows the original Command ID when the outcome is unknown. Use it to look up a recorded or pending Message, Report, or other write. A recorded Task or Team keeps its ID even when Delivery or printing the result cannot be confirmed. Before a write is dispatched, eligible commands can retry a temporary observation or Server interruption for the same verified seat.

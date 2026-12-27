@@ -34,7 +34,7 @@ Creating a Team SHALL notify only its coordinator. Adding a Member SHALL send no
 
 ### Requirement: Attach the first verified conversation once
 
-The Server SHALL attach the currently verified conversation of the selected window and placement when the pending seat is committed to a conversation. It SHALL keep work and its body recorded, report the waiting reason in text and JSON, and withhold input authorization and Receipts until attachment. If a write fails temporarily, a subsequent Worker heartbeat SHALL retry while the window and its conversation are verifiable and the seat is still pending.
+The Server SHALL attach the currently verified conversation of the selected window and placement when the pending seat is committed to a conversation. It SHALL keep work and its body recorded and report waiting reasons in text and JSON. Normal input authorization and Receipts SHALL require attachment. If a write fails temporarily, a subsequent Worker heartbeat SHALL retry while the window and its conversation are verifiable and the seat is still pending.
 
 #### Scenario: Observe the conversation after seating
 
@@ -50,7 +50,7 @@ The Server SHALL attach the currently verified conversation of the selected wind
 
 - **WHEN** conversation A was observed but the same window has switched to conversation B before the attachment is committed
 - **THEN** the Server attaches B once and resumes delivery to that window
-- **AND** the pending placement grants no Member authority or Delivery to A
+- **AND** the pending placement grants no Member authority or normal Delivery to A
 
 #### Scenario: The window changes before the conversation is known
 

@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Run `azami team create TEAM` from a verified, unseated window to become `lead`. Team names: 1–63 lowercase ASCII letters or digits, single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with a ready target from `azami --json pane list` (Windows Codex seating needs Herdr). One eligible window: `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
+Run `azami team create TEAM` from a verified, unseated window to become `lead`. Team names: 1–63 lowercase ASCII letters or digits, single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with an eligible target from `azami --json pane list`. Name a Herdr Codex window explicitly if its conversation has not started. Windows Codex seating needs Herdr. One eligible conversation: `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
 Use your verified coordinator seat. Never seek or share credentials.
 
 Verify your seat with `azami member show` and the Formation. Select the intended conversation or use `--team`.

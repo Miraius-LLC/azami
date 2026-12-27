@@ -12,8 +12,9 @@ disable-model-invocation: true
   Check the Team and Member before acting. A pane label selects a target and
   does not establish your identity.
 - Open a workspace and select the intended source pane. Run `herdr plugin action invoke azami.open`, then leave review and confirmation to the person using the screen.
-- If the intended pane is missing or ambiguous, check the Worker connection
-  and the current conversation before retrying.
+- An eligible Codex Member window can be selected before its conversation
+  starts. If a pane is missing or ambiguous, check the Worker connection
+  and verify the window before trying again.
 - Use Azami Tasks and Messages to reach other agents. Use Herdr pane controls
   for navigation and inspection. Send agent instructions through Azami.
 - After a conversation change or pane replacement, verify the acting seat
