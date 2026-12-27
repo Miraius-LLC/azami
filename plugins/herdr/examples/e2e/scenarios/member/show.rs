@@ -354,6 +354,12 @@ pub(super) async fn resume_coordinator(
     windows.await_windows().await?;
     let team = windows.form("coordinator-recovery").await?;
     let old_pane = windows.lead.pane.clone();
+    let original = windows
+        .lead
+        .member
+        .invoke(&["member", "show", "--team", &team.id], None)
+        .await?;
+    println!("Original coordinator proof: {original}");
     let session = if real {
         let evidence = host.invoke(&["pane", "get", &old_pane]).await?;
         evidence["result"]["pane"]["agent_session"]["value"]
@@ -363,6 +369,12 @@ pub(super) async fn resume_coordinator(
         windows.lead.member.session_id().map(str::to_owned)
     }
     .ok_or_else(|| io::Error::other("original coordinator has no saved conversation"))?;
+    let old_target = original["result"]["contexts"][0]["result"]["member_overview"]["members"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["member_id"] == "lead"))
+        .and_then(|row| row["seat"]["pane_id"].as_str())
+        .ok_or_else(|| io::Error::other("original coordinator has no published seat"))?;
+    let gate_missing = !real && std::env::var_os("AZAMI_E2E_GATE_MISSING_REPORT").is_some();
     let new_pane = host.workspace_pane(world.root()).await?;
     let outcome: Result<()> = async {
         let worker = &mut windows.members[0].member;
@@ -383,12 +395,18 @@ pub(super) async fn resume_coordinator(
             await_shell(&host, &old_pane, &world).await?;
         }
         host.invoke(&["pane", "close", &old_pane]).await?;
-        wait_for_departure(worker, world.deadline.at(), &old_pane).await?;
+        wait_for_departure(worker, world.deadline.at(), old_target).await?;
+        let departed = std::time::Instant::now();
         let body = "Result recorded while the Herdr coordinator was closed.";
         let report = worker
             .invoke(&["task", "write", task, "-k", "result"], Some(body))
             .await?;
-        println!("Closed coordinator Result recorded: {report}");
+        let recorded = std::time::Instant::now();
+        println!("Closed coordinator Result recorded after {} ms: {report}", departed.elapsed().as_millis());
+        if gate_missing {
+            worker.conversation_shows_once(body).await?;
+            println!("Sender received the missing-window notice after {} ms; successor not yet launched", recorded.elapsed().as_millis());
+        }
 
         host.invoke(&["pane", "rename", &new_pane, "recovered"])
             .await?;
@@ -398,13 +416,14 @@ pub(super) async fn resume_coordinator(
         } else {
             host.resume_member(&world, coordinator, "recovered", &new_pane, &session).await?
         };
+        let ready = std::time::Instant::now();
         if let Err(error) = lead.conversation_shows_once(body).await {
             let seat = ["member", "show", "--team", &team.id];
             let panes = ["pane", "list"];
             let process = ["pane", "process-info", "--pane", &new_pane];
             match timeout_at(world.deadline.at(), async {
                 tokio::join!(
-                    lead.invoke(&seat, None),
+                    lead.invoke_failure(&seat, None),
                     worker.invoke(&panes, None),
                     host.invoke(&process),
                 )
@@ -420,6 +439,7 @@ pub(super) async fn resume_coordinator(
             }
             return Err(error);
         }
+        println!("Original Result received {} ms after successor CLI readiness, {} ms after report commit", ready.elapsed().as_millis(), recorded.elapsed().as_millis());
         let shown = lead
             .invoke(&["member", "show", "--team", &team.id], None)
             .await?;
