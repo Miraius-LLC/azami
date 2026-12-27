@@ -17,7 +17,7 @@ passing test count or signed-in acceptance, and the fixture was not
 rerun for this record.
 
 Keep this result as evidence for the offline route boundary. The
-[manual Member design](../../openspec/changes/support-antigravity-manual-members/design.md)
+[manual Member design](../../openspec/changes/archive/2026-12-28-support-antigravity-manual-members/design.md)
 uses a controlled ACP session. The invocation prototype leaves live
 seat identity, idle input, signed-in Task and Report delivery, and
 mixed-provider operation open.
