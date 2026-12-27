@@ -98,10 +98,10 @@ impl Pane {
             return WindowMatch::Different;
         }
         if let Some(window) = window {
-            return if self.window_id.as_deref() == Some(window) {
-                WindowMatch::Same
-            } else {
-                WindowMatch::Different
+            return match self.window_id.as_deref() {
+                Some(current) if current == window => WindowMatch::Same,
+                Some(_) => WindowMatch::Different,
+                None => WindowMatch::Unconfirmed,
             };
         }
         if session.is_empty() || self.session == session {
