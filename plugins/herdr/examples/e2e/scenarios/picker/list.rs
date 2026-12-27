@@ -25,6 +25,10 @@ pub(super) async fn run(
     picker_add::init_repository(&world).await?;
     let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
+    std::fs::write(
+        world.root().join("config/azami/worker.toml"),
+        "[worker]\ndisplay_name = 'Primary workstation'\n",
+    )?;
     world.start_worker().await?;
     let other = world
         .join_node()
@@ -84,7 +88,8 @@ pub(super) async fn run(
         }
 
         assert!(screen.lines().any(|line| line.contains('❯') && line.contains(local_name)), "{screen}");
-        assert_eq!(screen.matches("Unnamed machine").count(), 2, "{screen}");
+        assert_eq!(screen.matches("Primary workstation").count(), 1, "{screen}");
+        assert_eq!(screen.matches("Unnamed machine").count(), 1, "{screen}");
         host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
         picker_add::visible(&host, &picker, "--regex", r"❯[^\n]*picker-remote").await?;
         host.invoke(&["pane", "send-keys", &picker, "r"]).await?;
