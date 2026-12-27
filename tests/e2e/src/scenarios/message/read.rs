@@ -115,7 +115,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
                 match shown["stderr"].as_str() {
                     Some("") => return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(()),
                     Some(
-                        "You have 1 unread Message. Use azami message read --history to read it.\n",
+                        "Receipt is unconfirmed for 1 Message. Use azami message read --history to read it.\n",
                     ) => {}
                     _ => {
                         return Err(std::io::Error::other(format!(
@@ -160,7 +160,8 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     for (output, japanese, history) in waiting {
         let signal = crate::trace::Signal::begin("waiting inbox hint");
         let line = output["stderr"].as_str().unwrap_or_default().lines().last();
-        let expected = "You have 2 unread Messages. Use azami message read --history to read them.";
+        let expected =
+            "Receipt is unconfirmed for 2 Messages. Use azami message read --history to read them.";
         if line != Some(expected) {
             signal.product_failed(
                 "readable Messages were queued but the final hint had the wrong count",
@@ -174,7 +175,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
             .last();
         assert_eq!(
             ja,
-            Some("未読の便りが 2 通あります。azami message read --history で読めます。"),
+            Some(
+                "受け取りを確認できていない便りが 2 通あります。本文は azami message read --history で読めます。"
+            ),
             "{japanese}"
         );
         assert_eq!(
