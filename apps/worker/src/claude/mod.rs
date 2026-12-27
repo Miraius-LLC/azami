@@ -1,5 +1,6 @@
 //! Ordinary Claude terminals and their union with optional plugin observations.
 
+pub mod codex_placement;
 mod mixed;
 mod native_codex;
 mod plain;

@@ -55,6 +55,8 @@
 
 ### Improvements
 
+- **Use standard Codex for explicit placements on macOS and Linux.** Launch with `--team` and, if needed, `--member`, then use the seated CLI for Tasks and Results in place of the launcher’s MCP tools.
+
 - **Avoid a mistaken window notice while a conversation attaches.** A Message that is about to arrive no longer tells its sender that the recipient window could not be found when the conversation attaches at the same moment.
 - **Find Teams on other Nodes from a coordinator seat.** `azami team list` shows active Teams for the same owner across registered Nodes.
 

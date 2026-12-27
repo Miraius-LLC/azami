@@ -1294,11 +1294,12 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+        (deadline, reconciliation, codex_unconfirmed, history_scans, worker): (
             Instant,
             CodexReconciliation,
             bool,
             &AtomicU8,
+            Option<&ConnectedWorker>,
         ),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1311,7 +1312,13 @@ pub mod native_input {
             offer,
             target,
             text,
-            (deadline, reconciliation, codex_unconfirmed, history_scans),
+            (
+                deadline,
+                reconciliation,
+                codex_unconfirmed,
+                history_scans,
+                worker,
+            ),
             (codex_queue, watch, check_receipt),
         )
         .await
@@ -1324,11 +1331,12 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, history_scans): (
+        (deadline, reconciliation, codex_unconfirmed, history_scans, worker): (
             Instant,
             CodexReconciliation,
             bool,
             &AtomicU8,
+            Option<&ConnectedWorker>,
         ),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
@@ -1438,6 +1446,21 @@ pub mod native_input {
                 {
                     Some(Ok(Some(window))) => {
                         verify_window().await?;
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if let Some(worker) = worker
+                            && !matches!(
+                                until(
+                                    deadline,
+                                    crate::claude::codex_placement::permits_offer(
+                                        &window, worker, offer
+                                    )
+                                )
+                                .await,
+                                Some(true)
+                            )
+                        {
+                            return Err(DirectWindowError::Changed);
+                        }
                         Ok(CodexQueue {
                             executable: PathBuf::new(),
                             socket: Some(window.path.clone()),
@@ -2089,6 +2112,25 @@ pub mod native_input {
             }
             return defer_native_selection(worker, offer, rejection).await;
         };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Endpoint::Codex(codex) = &endpoint
+            && let Some(socket) = codex.window.as_ref()
+            && !matches!(
+                until(
+                    deadline,
+                    crate::claude::codex_placement::permits_offer(socket, worker, &offer)
+                )
+                .await,
+                Some(true)
+            )
+        {
+            if recovery_check {
+                return report_recovery(worker, offer, RecoveryOutcome::BindingChanged).await;
+            }
+            return OfferDeferralReason::BindingChanged
+                .report(worker, offer)
+                .await;
+        }
         let token = if recovery_check {
             "A".repeat(22)
         } else {
@@ -5056,6 +5098,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         reconciliation,
                         already_possible,
                         &AtomicU8::default(),
+                        None,
                     ),
                     (
                         async |session: &str, _| {
@@ -5110,6 +5153,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         CodexReconciliation::None,
                         false,
                         &AtomicU8::default(),
+                        None,
                     ),
                     (
                         async |session: &str, _: Instant| {
@@ -5166,6 +5210,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     CodexReconciliation::None,
                     false,
                     &AtomicU8::default(),
+                    None,
                 ),
                 (
                     async |_: &str, _: Instant| {
@@ -5358,6 +5403,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &AtomicU8::default(),
+                            None,
                         ),
                         (
                             async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
@@ -6474,6 +6520,7 @@ done
                         CodexReconciliation::Check,
                         true,
                         &history_scans,
+                        None,
                     ),
                     (
                         |_, _| panic!("a Claude reoffer must not mark another input"),
@@ -6554,6 +6601,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &history_scans,
+                            None,
                         ),
                         (
                             |session: &str, route| {
@@ -6598,6 +6646,7 @@ done
                     CodexReconciliation::None,
                     false,
                     &history_scans,
+                    None,
                 ),
                 (
                     |_: &str, _| panic!("an uncertain Task notice must not start another input"),
@@ -6628,6 +6677,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &history_scans,
+                            None,
                         ),
                         (|_: &str, _| true, || std::future::ready(Ok(()))),
                     ),

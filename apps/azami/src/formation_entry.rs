@@ -101,6 +101,24 @@ pub(super) async fn prepare_entry(
         seating_lookup,
         observed,
     } = entry;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let launch_selection = if pane.is_none() {
+        azami_worker::claude::codex_placement::LaunchSelection::current_caller().map_err(|_| {
+            Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
+        })?
+    } else {
+        None
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let request_team = actor.run.as_str();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let request_team = if actor.run.is_empty() {
+        launch_selection
+            .as_ref()
+            .map_or("", |selection| &selection.team)
+    } else {
+        &actor.run
+    };
     let fresh_write = !reconcile_only
         && matches!(
             intent,
@@ -165,7 +183,7 @@ pub(super) async fn prepare_entry(
     let mut candidates = Vec::new();
     let mut recipient_selection = None;
     let mut close_candidates = Vec::new();
-    let use_name = team_selector_is_name(&actor.run);
+    let use_name = team_selector_is_name(request_team);
     let prepares_message = message.is_some();
     let prepared = client
         .prepare_formation_entry_until_with_candidates(
@@ -175,9 +193,9 @@ pub(super) async fn prepare_entry(
                 team_id: if use_name {
                     String::new()
                 } else {
-                    actor.run.clone()
+                    request_team.to_owned()
                 },
-                team_name: use_name.then(|| actor.run.clone()),
+                team_name: use_name.then(|| request_team.to_owned()),
                 pane_id: selected.pane.0.clone(),
                 session_id: selected.session.0.clone(),
                 owned_generation: selected.owned_generation.clone(),
@@ -298,6 +316,17 @@ pub(super) async fn prepare_entry(
                 }
                 _ => error,
             });
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(selection) = launch_selection {
+            let [seat] = proof.scope.actors.as_slice() else {
+                return Err(Failure::MemberSelection(
+                    azami_cli::member_selection::SelectionError::NoMatch,
+                ));
+            };
+            selection.confirm(seat).map_err(|_| {
+                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
+            })?;
         }
         let _ = super::WAITING_INBOX.try_with(|hint| {
             let actors = &proof.scope.actors;
@@ -1967,7 +1996,19 @@ pub(super) async fn contexts(
             help,
         });
     }
-    let scoped_team = if team.is_some_and(team_selector_is_name) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let launch_team = if team.is_none() {
+        azami_worker::claude::codex_placement::LaunchSelection::current_caller()
+            .map_err(|_| incompatible())?
+            .map(|selection| selection.team.clone())
+    } else {
+        None
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let launch_team: Option<String> = None;
+    let scoped_team = if let Some(team) = launch_team {
+        team
+    } else if team.is_some_and(team_selector_is_name) {
         actors.first().ok_or_else(incompatible)?.run.clone()
     } else {
         selector.run.clone()

@@ -17,9 +17,6 @@ use tokio::{
 
 use tokio::io::AsyncReadExt as _;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod typing;
-
 const STARTUP: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(2);
 const TURN_START_CORRELATION: Duration = Duration::from_secs(5);
@@ -415,9 +412,6 @@ pub(super) async fn run(
             .is_some_and(crate::owned_mcp::Launch::task_delivery_supported);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let automatic = false;
-    #[cfg(unix)]
-    let (mut command, lifetime) =
-        crate::managed_codex::qualification::supervised_stdio().map_err(Error::Launch)?;
     #[cfg(windows)]
     let mut command = {
         let executable = member_launch.as_ref().map_or(
@@ -565,10 +559,6 @@ pub(super) async fn run(
     drop(connection);
     #[cfg(windows)]
     finish_windows_provider(child).await?;
-    #[cfg(unix)]
-    crate::managed_codex::qualification::reap(child)
-        .await
-        .map_err(Error::Launch)?;
     let thread = result?;
     if json_output {
         writeln!(

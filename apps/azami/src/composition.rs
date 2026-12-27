@@ -150,25 +150,6 @@ pub(super) fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
     active_provider_socket(&socket_path().ok()?).ok().flatten()
 }
 
-#[cfg(all(
-    feature = "bundled-herdr",
-    any(target_os = "linux", target_os = "macos")
-))]
-pub(super) async fn terminal_pane() -> Option<(std::path::PathBuf, azami_plugin::TargetId)> {
-    azami_plugin_herdr::current_unix_pane(active_terminal_endpoint()?).await
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) async fn owned_codex_target(json: bool) -> Option<azami_plugin::TargetId> {
-    #[cfg(feature = "bundled-herdr")]
-    if !json {
-        return terminal_pane().await.map(|(_, target)| target);
-    }
-    #[cfg(not(feature = "bundled-herdr"))]
-    let _ = json;
-    None
-}
-
 #[cfg(windows)]
 pub(super) fn windows_codex_launch_target()
 -> Result<Option<azami_plugin::TargetId>, azami_cli::Failure> {

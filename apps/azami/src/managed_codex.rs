@@ -24,6 +24,7 @@ use azami_plugin::{
     claude_process::{process_arguments, process_ids},
     unix_process::process_info,
 };
+use azami_worker::claude::codex_placement;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
     io::AsyncReadExt as _,
@@ -45,10 +46,14 @@ const RUNNING_LOG: &str = "app-server-running.stderr.log";
 
 pub(crate) async fn run(
     arguments: Vec<OsString>,
+    selection: Option<OsString>,
     language: azami_cli::Language,
     directory: impl Future<Output = Result<Option<PathBuf>, LaunchError>>,
 ) -> Result<(), LaunchError> {
     if arguments.iter().any(|argument| {
+        if codex_placement::is_launch_selection(argument) {
+            return true;
+        }
         let argument = argument.to_string_lossy();
         argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
     }) {
@@ -68,6 +73,7 @@ pub(crate) async fn run(
         .arg(OWNER)
         .arg(directory)
         .arg(language.tag())
+        .args(selection)
         .args(arguments)
         .exec()
         .into())
@@ -254,6 +260,13 @@ async fn guard(
     input: &Path,
     arguments: impl Iterator<Item = OsString>,
 ) -> io::Result<ExitCode> {
+    let mut arguments = arguments.peekable();
+    if arguments
+        .peek()
+        .is_some_and(|arg| codex_placement::is_launch_selection(arg))
+    {
+        arguments.next();
+    }
     let mut closed = signal(SignalKind::hangup())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut child_changed = signal(SignalKind::child())?;
@@ -488,6 +501,7 @@ fn remove_listener(directory: &Path) {
         }
     }
     azami_worker::claude::withdraw_native_codex(directory);
+    codex_placement::remove_pin(directory);
     let _ = std::fs::remove_file(alias);
     let _ = std::fs::remove_file(directory.join(SERVER_LOG));
     let _ = std::fs::remove_dir(directory);

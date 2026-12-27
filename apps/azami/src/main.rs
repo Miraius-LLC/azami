@@ -65,7 +65,7 @@ mod managed_claude;
 mod managed_codex;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(windows)]
 mod owned_codex;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_mcp;
@@ -1656,37 +1656,41 @@ async fn run_command(
                 });
             }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if !json && team.is_none() {
-                return managed_codex::run(
+            {
+                if team.is_some() && !arguments.is_empty() {
+                    return Err(Failure::InvalidArguments);
+                }
+                let selection = team.map(|team| {
+                    azami_worker::claude::codex_placement::launch_selection(team, member)
+                });
+                managed_codex::run(
                     arguments,
+                    selection,
                     language,
                     composition::managed_codex_directory(),
                 )
                 .await
                 .map_err(|error| Failure::AgentLaunch {
                     diagnostic: error.to_string(),
-                });
-            }
-            if !arguments.is_empty() {
-                return Err(Failure::InvalidArguments);
-            }
-            let selection = azami_client::formation_entry::FormationEntryActor {
-                team_id: team.unwrap_or_default(),
-                member_id: member.unwrap_or_default(),
-                ..Default::default()
-            };
-            if json && !selection.team_id.is_empty() {
-                return Err(Failure::InvalidArguments);
-            }
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let target = composition::owned_codex_target(json).await;
-            #[cfg(windows)]
-            let target = composition::windows_codex_launch_target()?;
-            owned_codex::run(json, language, selection, target)
-                .await
-                .map_err(|error| Failure::AgentLaunch {
-                    diagnostic: error.to_string(),
                 })
+            }
+            #[cfg(windows)]
+            {
+                if !arguments.is_empty() || (json && team.is_some()) {
+                    return Err(Failure::InvalidArguments);
+                }
+                let selection = azami_client::formation_entry::FormationEntryActor {
+                    team_id: team.unwrap_or_default(),
+                    member_id: member.unwrap_or_default(),
+                    ..Default::default()
+                };
+                let target = composition::windows_codex_launch_target()?;
+                owned_codex::run(json, language, selection, target)
+                    .await
+                    .map_err(|error| Failure::AgentLaunch {
+                        diagnostic: error.to_string(),
+                    })
+            }
         }
         Command::Help { .. } => Err(Failure::InvalidArguments),
         Command::Hooks {

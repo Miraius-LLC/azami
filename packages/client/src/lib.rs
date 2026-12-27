@@ -1120,6 +1120,44 @@ fn filter_worker_observations(
 }
 
 impl ConnectedWorker {
+    /// Read the current placement of a verified native launch within one Team.
+    pub async fn native_placement(
+        &self,
+        team: &str,
+        pane: &str,
+        session: &str,
+    ) -> Result<azami_protocol::azami::v1::FormationEntryActor, ClientError> {
+        use azami_protocol::azami::v1::{FormationEntryRoute, PrepareFormationEntryRequest};
+        let deadline = deadline_after(self.unary_budget)?;
+        let intent = azami_protocol::formation_entry::Intent::TaskList {
+            cursor: None,
+            open_only: true,
+        };
+        let response = timeout_at(
+            deadline,
+            self.client.prepare_formation_entry_with_options(
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: FormationEntryRoute::TaskList.into(),
+                    team_id: team.into(),
+                    pane_id: pane.into(),
+                    session_id: session.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                },
+                call_options(&self.bearer, deadline)?,
+            ),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map_err(delivery_rpc_error)?;
+        let mut actors = response.into_owned().actors;
+        if actors.len() != 1 {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(actors.remove(0))
+    }
+
     /// Whether both peers support Messages sent directly to the current pane.
     pub const fn supports_direct_delivery(&self) -> bool {
         self.direct_delivery_supported

@@ -682,6 +682,7 @@ async fn submit_body(
                     || (reconciliation != CodexReconciliation::None
                         && message.message_id.starts_with("message:")),
                 &tracking.history_scans,
+                Some(worker),
             ),
             (
                 |session: &str, route| {

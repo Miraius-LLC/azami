@@ -216,18 +216,19 @@ impl Provider {
         }
     }
 
-    pub(crate) async fn start_for_team(
+    pub(crate) async fn start_selected(
         &self,
         world: &World,
         name: &str,
         team: &str,
+        member: Option<&str>,
     ) -> Result<Member> {
         if self.id != "codex" || world.agents() != AgentMode::Substitute {
             return Err(
                 io::Error::other("the explicit Team fixture requires substitute Codex").into(),
             );
         }
-        codex::start_for_team(world, name, team).await
+        codex::start_selected(world, name, team, member).await
     }
 
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {

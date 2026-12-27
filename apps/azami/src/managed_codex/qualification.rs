@@ -8,7 +8,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{AsyncReadExt as _, BufReader},
     process::{Child, Command},
     time::timeout,
 };
@@ -16,7 +16,7 @@ use tokio::{
 use crate::codex_stdio::{Connection, Error};
 
 const SHUTDOWN: Duration = Duration::from_secs(2);
-const SUPERVISE: &str = "--azami-owned-codex-supervisor";
+const SUPERVISE: &str = "--azami-codex-qualification";
 
 pub(crate) fn supervised_stdio() -> io::Result<(Command, tokio::net::UnixStream)> {
     let (lifetime, peer) = UnixStream::pair()?;
@@ -114,15 +114,8 @@ pub(crate) fn supervisor_invocation() -> Option<std::process::ExitCode> {
         let Ok(mut lifetime) = tokio::net::UnixStream::from_std(lifetime) else {
             return;
         };
-        let selected = std::env::var_os(crate::owned_mcp::CODEX_IMAGE);
-        let with_member_tools = selected.is_some();
-        let mut command = Command::new(selected.unwrap_or_else(|| "codex".into()));
-        command.env_remove(crate::owned_mcp::CODEX_IMAGE);
-        command.args(["app-server", "--listen", "stdio://"]);
-        if with_member_tools && crate::owned_mcp::configure_codex(&mut command).is_err() {
-            return;
-        }
-        let Ok(mut provider) = command
+        let Ok(mut provider) = Command::new("codex")
+            .args(["app-server", "--listen", "stdio://"])
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -130,14 +123,6 @@ pub(crate) fn supervisor_invocation() -> Option<std::process::ExitCode> {
         else {
             return;
         };
-        if with_member_tools {
-            let Some(pid) = provider.id() else {
-                return;
-            };
-            if lifetime.write_u32(pid).await.is_err() {
-                return;
-            }
-        }
         let Some(mut input) = provider.stdin.take() else {
             return;
         };

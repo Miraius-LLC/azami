@@ -508,28 +508,38 @@ pub(super) async fn start(
     terminal: Option<LaunchTerminal<'_>>,
     requested_session: Option<&str>,
 ) -> Result<Member> {
-    start_with_team(world, name, environment, terminal, requested_session, None).await
+    start_with_selection(world, name, environment, terminal, requested_session, None).await
 }
 
-pub(super) async fn start_for_team(world: &World, name: &str, team: &str) -> Result<Member> {
-    start_with_team(world, name, &[], None, None, Some(team)).await
+pub(super) async fn start_selected(
+    world: &World,
+    name: &str,
+    team: &str,
+    member: Option<&str>,
+) -> Result<Member> {
+    start_with_selection(world, name, &[], None, None, Some((team, member))).await
 }
 
-async fn start_with_team(
+async fn start_with_selection(
     world: &World,
     name: &str,
     environment: &[(&str, &str)],
     terminal: Option<LaunchTerminal<'_>>,
     requested_session: Option<&str>,
-    team: Option<&str>,
+    selection: Option<(&str, Option<&str>)>,
 ) -> Result<Member> {
     let session = requested_session
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
-    let managed = ["agent", "create", "codex"];
-    let selected = ["agent", "create", "codex", "--team", team.unwrap_or_default()];
+    let mut managed = vec!["agent", "create", "codex"];
+    if let Some((team, member)) = selection {
+        managed.extend(["--team", team]);
+        if let Some(member) = member {
+            managed.extend(["--member", member]);
+        }
+    }
     let resume = ["agent", "create", "codex", "--", "resume", &session];
     let hosted = matches!(terminal, Some(LaunchTerminal::External(_)));
     let new_conversation = environment.contains(&(FRESH, "1"));
@@ -538,11 +548,7 @@ async fn start_with_team(
         if !new_conversation {
             environment.push((FRESH, "1"));
         }
-        if team.is_some() {
-            selected.as_slice()
-        } else {
-            managed.as_slice()
-        }
+        managed.as_slice()
     } else {
         resume.as_slice()
     };

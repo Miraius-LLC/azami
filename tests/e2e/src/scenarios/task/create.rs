@@ -63,7 +63,7 @@ pub async fn first_task(
     use tokio::time::{Duration, Instant, timeout_at};
 
     use crate::world::{
-        departure::{ready_target, target_rows},
+        departure::{ready_target, target_rows, wait_for_departure},
         formation::{SeatedTeam, starts_team},
     };
 
@@ -72,11 +72,30 @@ pub async fn first_task(
     ready_target(world, &mut lead).await?;
     let verifier_target = ready_target(world, &mut verifier).await?;
     let team = starts_team(&mut lead, "first-task").await?;
+    let explicit = std::env::var("AZAMI_E2E_FIRST_TASK_EXPLICIT_TEAM").ok();
+    let existing = if explicit.as_deref() == Some("member") {
+        let mut previous = recipient.start(world, "previous-reviewer").await?;
+        let previous_target = ready_target(world, &mut previous).await?;
+        let seated =
+            SeatedTeam::add_members(&mut lead, team.clone(), &previous_target, &verifier_target)
+                .await?;
+        previous.close_terminal().await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &previous_target).await?;
+        Some(seated)
+    } else {
+        None
+    };
     let before = lead.invoke(&["pane", "list"], None).await?;
     let known = target_rows(&before)?;
-    let explicit_team = std::env::var_os("AZAMI_E2E_FIRST_TASK_EXPLICIT_TEAM").is_some();
-    let mut reviewer = if explicit_team {
-        recipient.start_for_team(world, "reviewer", &team).await?
+    let mut reviewer = if explicit.is_some() {
+        recipient
+            .start_selected(
+                world,
+                "reviewer",
+                &team,
+                existing.as_ref().map(|seated| seated.reviewer_id.as_str()),
+            )
+            .await?
     } else {
         recipient.start_unprompted(world, "reviewer").await?
     };
@@ -108,7 +127,24 @@ pub async fn first_task(
         reviewer.inputs()?.is_empty(),
         "the recipient received input before seating"
     );
-    let seated = SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?;
+    let seated = match existing {
+        Some(seated) => {
+            lead.invoke(
+                &[
+                    "member",
+                    "move",
+                    &seated.reviewer_id,
+                    &target,
+                    "--team",
+                    &team,
+                ],
+                None,
+            )
+            .await?;
+            seated
+        }
+        None => SeatedTeam::add_members(&mut lead, team, &target, &verifier_target).await?,
+    };
     let without_listener = recipient.first_task_route.is_some()
         && std::env::var_os("AZAMI_E2E_FIRST_TASK_WITHOUT_LISTENER").is_some();
     let parked = without_listener
@@ -175,7 +211,7 @@ pub async fn first_task(
         match_row["assignee_member_id"], seated.reviewer_id,
         "{match_row}"
     );
-    if explicit_team {
+    if explicit.is_some() {
         let body = "Result from an explicitly selected Team";
         let report = super::write::report(&mut reviewer, &task, "result", body).await?;
         let history = lead

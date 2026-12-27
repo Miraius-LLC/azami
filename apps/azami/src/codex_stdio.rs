@@ -13,6 +13,7 @@ const MAX_FRAME: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
+    #[cfg(windows)]
     #[error("The Codex foreground client requires a terminal.")]
     Terminal,
     #[error("Could not start Codex App Server. Check that codex is installed and on PATH.")]
@@ -21,6 +22,7 @@ pub(super) enum Error {
     Startup,
     #[error("The Codex App Server connection ended or returned an unsupported response.")]
     Connection,
+    #[cfg(windows)]
     #[error("Could not verify the Codex conversation and its tools with the Worker.")]
     OwnedWorker,
     #[error("Could not read or write the terminal.")]
