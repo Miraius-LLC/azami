@@ -16,6 +16,9 @@ use url::Url;
 #[cfg(not(windows))]
 use std::env;
 
+#[cfg(target_os = "linux")]
+use keyring_core as keyring;
+
 use crate::{protected_file, schema::parse_origin};
 
 /// Retired Client environment input, checked by credential-resolving commands.
@@ -231,10 +234,16 @@ pub trait CredentialKeyring {
 #[derive(Default)]
 pub struct OsKeyring;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 impl OsKeyring {
     fn entry(target: &CredentialTarget) -> Result<keyring::Entry, KeyringError> {
-        #[cfg(target_os = "linux")]
+        use std::sync::{Arc, LazyLock};
+
+        static STORE: LazyLock<Option<Arc<keyring::CredentialStore>>> = LazyLock::new(|| {
+            zbus_secret_service_keyring_store::Store::new()
+                .ok()
+                .map(|store| store as Arc<_>)
+        });
         if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
             && !env::var_os("XDG_RUNTIME_DIR")
                 .is_some_and(|directory| Path::new(&directory).join("bus").exists())
@@ -242,6 +251,15 @@ impl OsKeyring {
             return Err(KeyringError::Unavailable);
         }
 
+        let store = STORE.as_ref().ok_or(KeyringError::Unavailable)?;
+        keyring::Entry::new_in_store(store, KEYRING_SERVICE, &target.account())
+            .map_err(keyring_access_error)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl OsKeyring {
+    fn entry(target: &CredentialTarget) -> Result<keyring::Entry, KeyringError> {
         keyring::Entry::new(KEYRING_SERVICE, &target.account()).map_err(keyring_access_error)
     }
 }
