@@ -233,6 +233,12 @@ activate or refresh an integration and `azami plugin uninstall <id>`
 - **THEN** Azami keeps the existing registration source, enables it if needed, and saves the Worker approval
 - **AND** it reports the preserved registration and the installation result separately
 
+#### Scenario: Homebrew removes a previously linked release
+
+- **WHEN** Homebrew replaces Azami and removes the keg used at registration
+- **THEN** a managed Herdr registration prepared by Azami still loads its manifest and opens the Picker through the current Azami on PATH
+- **AND** running `azami plugin install herdr` refreshes the bundled plugin files and migrates a registration that still points to an old Azami keg
+
 #### Scenario: Uninstall while the adapter is serving a running Worker
 
 - **WHEN** the user uninstalls a plugin with an active subscription

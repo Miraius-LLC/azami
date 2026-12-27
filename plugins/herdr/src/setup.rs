@@ -319,6 +319,108 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn packaged_registration_survives_removed_kegs_and_refreshes_on_install() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("herdr");
+        let registry = root.path().join("registry");
+        let assets = ["open.sh", "open-claude.sh", "herdr-plugin.toml"];
+        let keg = |version: &str| {
+            let bundle = root
+                .path()
+                .join(format!("Cellar/azami/{version}/share/azami/herdr"));
+            fs::create_dir_all(&bundle).unwrap();
+            for asset in assets {
+                fs::write(bundle.join(asset), version).unwrap();
+            }
+            bundle.canonicalize().unwrap()
+        };
+        let old = keg("old");
+        let current = keg("current");
+        crate::setup::executable_fixture::write_executable(
+            &executable,
+            r#"#!/bin/sh
+root=${0%/*}
+case "$1:$2" in
+  plugin:list)
+    read -r manifest < "$root/registry" || exit 1
+    printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":true,"source":{"kind":"local"}}]}}
+' "$manifest"
+    ;;
+  plugin:link) printf '%s
+' "$3" > "$root/registry" ;;
+  plugin:reload)
+    read -r manifest < "$root/registry" || exit 1
+    test -r "${manifest%/*}/open.sh" && test -r "${manifest%/*}/open-claude.sh" &&
+      /bin/cat "$manifest"
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+            0o700,
+        );
+        let reload = || {
+            std::process::Command::new(&executable)
+                .args(["plugin", "reload"])
+                .output()
+                .unwrap()
+        };
+        fs::write(&registry, format!("{}\n", old.join(assets[2]).display())).unwrap();
+        for asset in assets {
+            fs::remove_file(old.join(asset)).unwrap();
+        }
+        assert!(
+            !reload().status.success(),
+            "the old registry lost its manifest"
+        );
+        let registration = HerdrRegistration {
+            executable: executable.clone(),
+            manifest: current.join(assets[2]),
+            minimum: None,
+        };
+        assert!(matches!(
+            registration.apply(Action::Enable, true).await.unwrap(),
+            Applied::Managed
+        ));
+        let reloaded = reload();
+        assert!(reloaded.status.success());
+        assert_eq!(reloaded.stdout, b"current");
+        for asset in assets {
+            fs::remove_file(current.join(asset)).unwrap();
+        }
+        let reloaded = reload();
+        assert!(
+            reloaded.status.success(),
+            "the refreshed registration must survive removal of the next keg"
+        );
+        assert_eq!(reloaded.stdout, b"current");
+
+        let next = keg("next");
+        let refreshed = HerdrRegistration {
+            manifest: next.join(assets[2]),
+            ..registration
+        };
+        assert!(matches!(
+            refreshed.apply(Action::Enable, true).await.unwrap(),
+            Applied::Managed
+        ));
+        assert_eq!(reload().stdout, b"next");
+
+        let external = root.path().join("custom/herdr-plugin.toml");
+        fs::create_dir(external.parent().unwrap()).unwrap();
+        fs::write(&external, "user link").unwrap();
+        fs::write(&registry, format!("{}\n", external.display())).unwrap();
+        assert!(matches!(
+            refreshed.apply(Action::Enable, true).await.unwrap(),
+            Applied::Preserved { .. }
+        ));
+        assert_eq!(
+            fs::read_to_string(&registry).unwrap().trim(),
+            external.to_str().unwrap()
+        );
+        assert_eq!(fs::read_to_string(external).unwrap(), "user link");
+    }
+
+    #[tokio::test]
     async fn managed_registration_respects_external_disablement_and_can_be_removed() {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("herdr");
