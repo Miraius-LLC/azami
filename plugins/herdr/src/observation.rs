@@ -204,6 +204,7 @@ async fn subscribe(
     let mut claude = {
         let mut claude = ClaudeReconciliation::default();
         if let Some(qualifier) = &mut qualifier {
+            claude.provider_sessions = reported_claude_sessions(&current);
             let evidence = qualifier
                 .reconcile(&mut current, &Panes::new(), deadline.into_std())
                 .await;
@@ -443,6 +444,7 @@ async fn verify_window_rebinds(
                     let resume = foreground.resume.as_deref()?;
                     Some(session_binding("herdr:codex", "codex", resume).0)
                 })
+                // An unfinished Claude probe can still veto a competing move.
                 .or_else(|| Some(claude.provider_sessions.get(id)?.as_ref()?.0.clone()))
         })
         .filter(|id| !seen.insert(id.clone()))
@@ -1030,6 +1032,7 @@ impl Updates {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if let Some(qualifier) = &mut self.qualifier {
+                self.claude.provider_sessions = reported_claude_sessions(&refreshed);
                 let evidence = qualifier
                     .reconcile(&mut refreshed, &self.current, deadline.into_std())
                     .await;
@@ -1264,16 +1267,7 @@ impl ClaudeReconciliation {
     ) {
         const DISCOVERY_BATCH: usize = 8;
         const PANE_BUDGET: Duration = Duration::from_millis(225);
-        let provider_sessions: BTreeMap<_, _> = panes
-            .iter()
-            .filter(|(_, pane)| claude_candidate(pane))
-            .map(|(id, pane)| {
-                (
-                    id.clone(),
-                    pane.session.as_ref().map(|session| session.id.clone()),
-                )
-            })
-            .collect();
+        let provider_sessions = reported_claude_sessions(panes);
         let cold = previous.is_empty();
         let earlier = std::mem::take(&mut self.evidence);
         let (mut known, unknown): (Vec<_>, Vec<_>) = provider_sessions.keys().partition(|id| {
@@ -1370,6 +1364,20 @@ impl ClaudeReconciliation {
         }
         self.provider_sessions = provider_sessions;
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reported_claude_sessions(panes: &Panes) -> BTreeMap<String, Option<SessionId>> {
+    panes
+        .iter()
+        .filter(|(_, pane)| claude_candidate(pane))
+        .map(|(id, pane)| {
+            (
+                id.clone(),
+                pane.session.as_ref().map(|session| session.id.clone()),
+            )
+        })
+        .collect()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
