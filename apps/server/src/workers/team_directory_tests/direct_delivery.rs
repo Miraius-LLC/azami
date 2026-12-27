@@ -6366,7 +6366,7 @@ async fn postgres_committed_seating_cleanup_respects_the_placement_after_restart
 async fn verify_committed_seating_cleanup(url: &str) {
     use azami_formation::message::MessageRoute;
     use azami_protocol::azami::v1::EndRunRequest;
-    use azami_storage::messages::MessageScope;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
     use sha2::Digest as _;
 
     let team = RunId("run:cleanup-placement".into());
@@ -6437,7 +6437,11 @@ async fn verify_committed_seating_cleanup(url: &str) {
 
         transport.connections.connect(
             "node", "cleanup-generation", WorkerResources::default(),
-            vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into(), WORKER_OBSERVATIONS_CAPABILITY.into()],
+            vec![
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
+            ],
         );
         let mut stream = transport.connections.subscribe("node", "cleanup-generation").unwrap();
         let (_, gate) = transport.connections.direct_gate("node").unwrap();
@@ -6459,7 +6463,8 @@ async fn verify_committed_seating_cleanup(url: &str) {
         issue(closing_notice, first_placement.clone(), &original);
         assert_eq!(next(&mut stream).await.delivery_id, closing_notice);
         issue(&old, first_placement, &original);
-        assert_eq!(next(&mut stream).await.delivery_id, old);
+        let old_offer = next(&mut stream).await;
+        assert_eq!(old_offer.delivery_id, old);
 
         let held = gate.lock().await;
         let backup = RoleId("backup".into());
@@ -6533,6 +6538,50 @@ async fn verify_committed_seating_cleanup(url: &str) {
         drop(after_dispatch);
         release_notice.resume.send(()).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
+
+        let new_conversation = [SeatingChange::Reseat {
+            source: review.clone(),
+            destination: RoleId("backup".into()),
+            member: replacement.clone(),
+            binding: SeatBinding { session_id: "different-conversation".into(), ..binding("review") },
+        }];
+        transport.lifecycle.apply_seating_plan(
+            &SeatingCommand { run: &team, command_id: "cleanup-different-conversation", occurred_at: 4, actor: &actor },
+            &returned.projection.seating_revision(&new_conversation), &new_conversation, |_| true,
+        ).await.unwrap();
+        remember_window(&replacement).await;
+        let id = old.strip_prefix("delivery:").unwrap();
+        let command = id.strip_prefix("message:").unwrap();
+        let stage = async || {
+            let sent = storage.sent_messages(scope, false).await.unwrap();
+            sent.messages.into_iter().find(|row| row.message_id == id).unwrap().stage
+        };
+        assert_eq!(stage().await, "unknown");
+        let refusal = async |reference| {
+            fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: old.clone(),
+                    connection_generation: "cleanup-generation".into(),
+                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                    route: DirectDeliveryRoute::SessionSocket.into(),
+                    reason: "Stopped before input".into(),
+                    window_id: old_offer.window_id.clone(),
+                    direct_offer_reference: reference,
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+        };
+        refusal(Some("a different offer".into())).await;
+        assert_eq!(stage().await, "unknown");
+        refusal(old_offer.direct_offer_reference.clone()).await;
+        refusal(old_offer.direct_offer_reference.clone()).await;
+        assert_eq!(stage().await, "not_delivered");
+        let MessageOutcome::Recorded(recorded) = storage.lookup_message(scope, command).await.unwrap() else {
+            panic!("the original Message must remain available");
+        };
+        assert!(matches!(recorded.notice, MessageNotice::Direct { stage: "not_delivered", .. }));
+        assert!(storage.claim_direct_offer(&old, "node", "same-window", "different-conversation", &replacement, "unused-ref").await.unwrap().is_none(), "the retired Message cannot be offered again");
 
         pending_at_restart = send(&replacement).await;
         let held = gate.lock().await;
