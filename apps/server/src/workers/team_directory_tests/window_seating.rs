@@ -16,6 +16,86 @@ use azami_protocol::{
 };
 
 #[tokio::test]
+async fn worker_handshake_keeps_its_connection_when_terminal_placements_cannot_be_read() {
+    use azami_protocol::azami::v1::WorkerHandshake;
+    use azami_storage::test_fixtures::hide_fixture_terminal_placements;
+
+    Fixture::sqlite(async |fixture| {
+        let storage = &fixture.transport.storage;
+        fixture
+            .seed_at_session("fixture-team", "owner", "fixture-session")
+            .await;
+        storage
+            .remember_direct_window("node", "fixture-team", "fixture-session", "tty::11:2:3")
+            .await
+            .unwrap();
+
+        let payload = encode_proto(&HandshakeRequest {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: vec![WORKER_CONNECTION_CAPABILITY.into()],
+                ..Default::default()
+            }
+            .into(),
+            worker: WorkerHandshake {
+                heartbeat_interval_ms: 500,
+                recover_ended_terminals: true,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let handshake = || {
+            fixture
+                .rpc("HandshakeService/Handshake", "directory-worker")
+                .body(payload.clone())
+                .send()
+        };
+
+        hide_fixture_terminal_placements(storage, true)
+            .await
+            .unwrap();
+        let response = handshake().await.unwrap();
+        hide_fixture_terminal_placements(storage, false)
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success(),
+            "{}",
+            response.text().await.unwrap()
+        );
+        let response: HandshakeResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let worker = response.worker.into_option().unwrap();
+        assert_eq!(worker.node_id, "node");
+        assert!(worker.terminal_placements.is_empty());
+        assert!(!worker.generation.is_empty());
+        fixture
+            .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: worker.generation,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        let response = handshake().await.unwrap().error_for_status().unwrap();
+        let response: HandshakeResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let worker = response.worker.into_option().unwrap();
+        assert_eq!(worker.terminal_placements.len(), 1);
+        assert_eq!(worker.terminal_placements[0].window_id, "tty::11:2:3");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_window_seating_waits_and_attaches_once() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await

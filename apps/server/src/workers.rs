@@ -842,7 +842,10 @@ impl HandshakeService for WorkerTransport {
                 self.storage
                     .observed_window_seats(&node_id)
                     .await
-                    .map_err(|_| ConnectError::unavailable("Could not read terminal placements"))?
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "Could not read terminal placements");
+                        Vec::new()
+                    })
                     .into_iter()
                     .filter(|(_, window, _)| window.starts_with("tty::"))
                     .map(|(pane_id, window_id, session_id)| {

@@ -806,6 +806,34 @@ pub async fn reject_fixture_observed_rebind(
     tx.finish(result).await
 }
 
+/// Temporarily hide the SQLite seat projection from recovery reads.
+///
+/// # Errors
+/// Returns a storage error if the fixture cannot rename the projection.
+pub async fn hide_fixture_terminal_placements(
+    storage: &Storage,
+    hide: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let result = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let statement = if hide {
+            "ALTER TABLE azami_delivery_seats RENAME TO hidden_fixture_delivery_seats"
+        } else {
+            "ALTER TABLE hidden_fixture_delivery_seats RENAME TO azami_delivery_seats"
+        };
+        sqlx::query(statement)
+            .execute(connection)
+            .await
+            .map(|_| ())
+            .map_err(|_| LedgerError::Write)
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Expire the fixture's reader and make its subsequent explicit retirement fail.
 ///
 /// # Errors
