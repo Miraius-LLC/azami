@@ -16,7 +16,7 @@ use azami_protocol::{
 };
 
 #[tokio::test]
-async fn worker_handshake_keeps_its_connection_when_terminal_placements_cannot_be_read() {
+async fn worker_start_survives_unavailable_terminal_placements_without_retrying_on_reconnect() {
     use azami_protocol::azami::v1::WorkerHandshake;
     use azami_storage::test_fixtures::hide_fixture_terminal_placements;
 
@@ -30,34 +30,34 @@ async fn worker_handshake_keeps_its_connection_when_terminal_placements_cannot_b
             .await
             .unwrap();
 
-        let payload = encode_proto(&HandshakeRequest {
-            peer: PeerCompatibility {
-                version: 1,
-                minimum_supported_version: 1,
-                capabilities: vec![WORKER_CONNECTION_CAPABILITY.into()],
+        let handshake = |recover_ended_terminals| {
+            let payload = encode_proto(&HandshakeRequest {
+                peer: PeerCompatibility {
+                    version: 1,
+                    minimum_supported_version: 1,
+                    capabilities: vec![WORKER_CONNECTION_CAPABILITY.into()],
+                    ..Default::default()
+                }
+                .into(),
+                worker: WorkerHandshake {
+                    heartbeat_interval_ms: 500,
+                    recover_ended_terminals,
+                    ..Default::default()
+                }
+                .into(),
                 ..Default::default()
-            }
-            .into(),
-            worker: WorkerHandshake {
-                heartbeat_interval_ms: 500,
-                recover_ended_terminals: true,
-                ..Default::default()
-            }
-            .into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let handshake = || {
+            })
+            .unwrap();
             fixture
                 .rpc("HandshakeService/Handshake", "directory-worker")
-                .body(payload.clone())
+                .body(payload)
                 .send()
         };
 
         hide_fixture_terminal_placements(storage, true)
             .await
             .unwrap();
-        let response = handshake().await.unwrap();
+        let response = handshake(true).await.unwrap();
         hide_fixture_terminal_placements(storage, false)
             .await
             .unwrap();
@@ -86,7 +86,20 @@ async fn worker_handshake_keeps_its_connection_when_terminal_placements_cannot_b
             .error_for_status()
             .unwrap();
 
-        let response = handshake().await.unwrap().error_for_status().unwrap();
+        // The connected Worker does not request recovery again when it reconnects.
+        let response = handshake(false).await.unwrap().error_for_status().unwrap();
+        let response: HandshakeResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+        assert!(
+            response
+                .worker
+                .into_option()
+                .unwrap()
+                .terminal_placements
+                .is_empty()
+        );
+
+        // A new Worker process may request recovery on startup.
+        let response = handshake(true).await.unwrap().error_for_status().unwrap();
         let response: HandshakeResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
         let worker = response.worker.into_option().unwrap();
         assert_eq!(worker.terminal_placements.len(), 1);

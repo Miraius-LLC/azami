@@ -118,10 +118,11 @@ window for the resumed conversation, the existing seat and future Messages
 follow the new window. Check the seat there with `azami member show`.
 
 While the original process is running, the seat stays in its original
-window. A Worker replacement can lose the observation of that process. In
-that case, delivery waits on the recorded seat until the coordinator can
-[restore the seat](#restore-a-members-seat). An uncertain previous offer
-still needs its own delivery evidence before it can be submitted again.
+window. If the old terminal closes while the Worker is stopped, automatic
+recovery on macOS requires proof that the saved terminal ended. If Azami
+cannot prove that, delivery waits on the recorded seat until it can be
+[restored](#restore-a-members-seat). An uncertain previous offer still
+needs its own delivery evidence before it can be submitted again.
 This Claude Code path applies to ordinary terminals.
 
 ## Resume managed Codex in another window
@@ -132,7 +133,8 @@ same registered machine. Use `--team TEAM-ID` and, if needed,
 `--member MEMBER-ID` before `--` to keep the launch scoped to that seat.
 This works in ordinary terminals and Herdr. Check the new window with
 `azami member show` after the Worker verifies the continuation and that the
-original window has ended.
+original window has ended. In an ordinary macOS terminal, the Worker can
+also verify that the old terminal ended while the Worker was stopped.
 
 The resumed conversation keeps its Member, open Tasks, and pending work
 that Azami knows was not submitted. An earlier delivery with an unknown
