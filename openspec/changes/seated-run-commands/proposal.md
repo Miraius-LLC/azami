@@ -37,4 +37,4 @@ facts remain unchanged.
 Role addition affects `member add` parser/help, client/protocol, application, server,
 and ledger projection/replay. The command layout and selector behavior follow
 [rename-run-to-team](../archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table).
-See [implementation evidence and remaining acceptance checks](tasks.md#role-addition-implementation-evidence).
+See the [implementation evidence](../../../docs/reviews/stage-b-seated-team-acceptance.md#automated-acceptance) and [remaining acceptance check](tasks.md#5-create-roles-with-initial-seats).

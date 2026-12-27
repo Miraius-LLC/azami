@@ -203,6 +203,12 @@ first Task before a human prompt. With a registered terminal adapter, you
 can open Codex before starting the Worker. Check readiness in `azami pane list`
 and use `azami task list` and `azami task write` from the seated conversation.
 
+For a Codex window you open yourself and seat as a Member, consider setting
+`hide_rate_limit_model_nudge = true` under `[notice]` in `~/.codex/config.toml`
+to avoid a model-switch prompt near a usage limit that can cover the input box
+and wait for your response. This optional setting is unnecessary for windows
+opened with `azami agent create codex`, and Azami leaves your file unchanged.
+
 On macOS and Linux, when you start a fresh conversation with `/new` in a
 seated Codex window, the seat stays with the previous conversation.
 The window can be absent from `azami pane list` for about a minute after the switch.
