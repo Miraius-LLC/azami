@@ -302,10 +302,15 @@ pub(super) async fn stop(paths: &Paths, manager: &impl Manager) -> Result<(), Er
     // SendSIGKILL=no in the verified unit also protects manager-driven stops.
     manager.action(&["stop".into(), "--no-block".into(), paths.label.clone()])?;
     let deadline = tokio::time::Instant::now() + STOP_BUDGET;
+    let mut reset = false;
     loop {
         let observed = owned(paths, manager)?.1;
         if tokio::time::Instant::now() >= deadline {
             return Err(Error::StopTimeout);
+        }
+        if !reset && matches!(&observed, Some(job) if job.pid.is_none() && job.state == "failed") {
+            manager.action(&["reset-failed".into(), paths.label.clone()])?;
+            reset = true;
         }
         if observed.is_none_or(|job| job.pid.is_none() && job.state == "stopped") {
             return Ok(());
@@ -520,6 +525,14 @@ mod tests {
                 "stop" if !self.stubborn.get() => {
                     if let Some(job) = self.job.borrow_mut().as_mut() {
                         job.pid = None;
+                        job.state = "stopped".into();
+                    }
+                }
+                "reset-failed" => {
+                    if let Some(job) = self.job.borrow_mut().as_mut()
+                        && job.state == "failed"
+                        && job.pid.is_none()
+                    {
                         job.state = "stopped".into();
                     }
                 }
@@ -897,6 +910,84 @@ mod tests {
                 paths.label.clone()
             ]]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn uninstall_clears_an_owned_failed_unit_without_a_pid() {
+        let (_temp, paths, plan) = fixture();
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        enable(&paths).unwrap();
+        let manager = loaded(&paths, &plan);
+        manager.job.borrow_mut().as_mut().unwrap().state = "failed".into();
+        manager.stubborn.set(true);
+
+        let retained = uninstall(&paths, &manager).await.unwrap();
+
+        assert_eq!(retained.len(), 3);
+        assert!(!paths.plist.exists() && !paths.manifest().exists());
+        assert!(!link_exists(&paths).unwrap());
+        assert_eq!(
+            manager
+                .actions
+                .borrow()
+                .iter()
+                .map(|args| args[0].as_str())
+                .collect::<Vec<_>>(),
+            ["stop", "reset-failed", "daemon-reload"]
+        );
+        assert_eq!(
+            manager.actions.borrow()[1],
+            ["reset-failed", paths.label.as_str()]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn uninstall_keeps_waiting_for_a_live_or_transitioning_unit() {
+        for (state, pid) in [("failed", Some(123)), ("transitioning", None)] {
+            let (_temp, paths, plan) = fixture();
+            let _lock = lock(&paths).unwrap();
+            prepare_files(&paths, &plan).unwrap();
+            let manager = loaded(&paths, &plan);
+            {
+                let mut job = manager.job.borrow_mut();
+                let observed = job.as_mut().unwrap();
+                observed.state = state.into();
+                observed.pid = pid;
+            }
+            manager.stubborn.set(true);
+
+            assert!(matches!(
+                uninstall(&paths, &manager).await,
+                Err(Error::StopTimeout)
+            ));
+            assert!(paths.plist.exists() && paths.manifest().exists());
+            assert_eq!(
+                manager.actions.borrow().as_slice(),
+                &[["stop", "--no-block", paths.label.as_str()]]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn uninstall_does_not_reset_a_foreign_failed_unit() {
+        let (_temp, paths, plan) = fixture();
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        let manager = loaded(&paths, &plan);
+        {
+            let mut job = manager.job.borrow_mut();
+            let observed = job.as_mut().unwrap();
+            observed.state = "failed".into();
+            observed.path = paths.home.join("foreign.service");
+        }
+
+        assert!(matches!(
+            uninstall(&paths, &manager).await,
+            Err(Error::DefinitionConflict)
+        ));
+        assert!(manager.actions.borrow().is_empty());
+        assert!(paths.plist.exists() && paths.manifest().exists());
     }
 
     #[tokio::test]
