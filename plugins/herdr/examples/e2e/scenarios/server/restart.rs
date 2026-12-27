@@ -96,8 +96,13 @@ async fn restart(
                     }
                     println!("Server restart {round}");
                 }
-                main.await_windows().await?;
-                neighbor.await_windows().await?;
+                if mode == Restart::HerdrAutomatic {
+                    main.await_restored_windows(&team).await?;
+                    neighbor.await_restored_windows(&other).await?;
+                } else {
+                    main.await_windows().await?;
+                    neighbor.await_windows().await?;
+                }
                 main.check(&team, &neighbor, Some(&other), &[], &[]).await?;
             }
             neighbor.check(&other, &main, Some(&team), &[], &[]).await?;
