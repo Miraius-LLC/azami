@@ -1,0 +1,3 @@
+cohort	pair	position	arm	start_utc	load_1	exit	cli_ns	ready_ns	ready_rss_kib	auth_ns	auth_wall_ns	auth_rss_kib	tls_ns	tls_prep_ns	protocol	group	version	pg_ns	error
+pilot-revised	0	1	A	2026-12-27T12:49:04.833+00:00	5.898	1	12642833	29064916	21680										auth: 1  Error: RemoteAuthenticationRejected
+pilot-revised	0	2	B	2026-12-27T12:49:05.189+00:00	5.898	1	641840667	33456958	21936										auth: 1  Error: RemoteAuthenticationRejected
