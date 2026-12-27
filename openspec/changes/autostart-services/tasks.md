@@ -43,7 +43,7 @@
 The implementation and disposable LaunchAgent fixture are present. See
 [the verification record](../../../docs/reviews/worker-autostart-macos.md).
 Task 1.4 passed with the actual Worker at `be6374f`, which includes the
-[build-identity change](../identify-prerelease-builds/proposal.md). Revision
+[build-identity change](../archive/2026-12-27-identify-prerelease-builds/proposal.md). Revision
 `d383211` includes the repository-fixture isolation repair. The review revision passed the full workspace check
 (640 passed, 35 skipped), strict validation, targeted checks and the
 explicit isolated Worker log-retention test. An operator reported a reboot and login on macOS 27.2 on 2026-12-14.

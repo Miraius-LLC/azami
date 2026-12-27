@@ -5,7 +5,7 @@
 See the [candidate publication proposal](proposal.md). The read-only survey on
 2026-12-14 used repository revision `48ccc5b7163c6fc1133d7cb26eb4a964d37b7ea1`
 and the then-uncommitted
-[build-identity publication guard](../identify-prerelease-builds/proposal.md),
+[build-identity publication guard](../archive/2026-12-27-identify-prerelease-builds/proposal.md),
 which was later integrated at `1004a86`. Workflow execution, publishing and runtime compatibility trials were not performed. Source inspection predicts
 behavior; it does not certify a deployed release or current registry contents.
 
