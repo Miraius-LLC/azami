@@ -7172,7 +7172,7 @@ mod worker_connection {
                 ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 ("task read", 11, 4),
-                ("task list", 7, 2),
+                ("task list", 5, 2),
                 ("member show", 7, 3),
                 ("team show", 5, 2),
                 ("task wait", 12, 5),
