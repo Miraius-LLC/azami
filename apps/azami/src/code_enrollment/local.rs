@@ -204,7 +204,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         #[cfg(not(windows))]
         {
             let parent = worker.parent().ok_or(LocalError::Store)?;
-            std::fs::create_dir_all(parent).map_err(|_| LocalError::Store)?;
+            azami_config::create_private_directories(parent).map_err(|_| LocalError::Store)?;
             tempfile::NamedTempFile::new_in(parent).map_err(|_| LocalError::Store)?;
         }
         let secret = pending.bearer()?;

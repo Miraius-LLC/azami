@@ -1,7 +1,7 @@
 //! Owner-only files shared by credential and Worker trust storage.
 
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{DirBuilder, File},
     io::Write as _,
     os::unix::fs::DirBuilderExt as _,
     path::Path,
@@ -27,7 +27,7 @@ pub(crate) fn open_directory(
 ) -> Result<Option<Directory>, CredentialError> {
     if create {
         let parent = path.parent().ok_or(CredentialError::MissingDirectory)?;
-        fs::create_dir_all(parent).map_err(|_| CredentialError::FileOperation)?;
+        crate::create_private_directories(parent).map_err(|_| CredentialError::FileOperation)?;
         match DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -156,6 +156,7 @@ pub(crate) fn remove_file(root: &Directory, name: &str) -> Result<bool, Credenti
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;

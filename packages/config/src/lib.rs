@@ -639,6 +639,14 @@ fn editable_user_config(path: PathBuf) -> io::Result<(PathBuf, String, Option<fs
     }
 }
 
+/// Create missing configuration or state directories with owner-only permissions on Unix.
+pub fn create_private_directories(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(path)
+}
+
 fn write_config_atomically(
     path: &Path,
     bytes: &[u8],
@@ -650,7 +658,7 @@ fn write_config_atomically(
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid configuration path"))?;
-    fs::create_dir_all(parent)?;
+    create_private_directories(parent)?;
     let staged = path.with_extension(format!("new-{}", std::process::id()));
     let mut file = fs::OpenOptions::new()
         .create_new(true)
