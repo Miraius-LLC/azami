@@ -986,24 +986,7 @@ impl Session {
     }
 
     pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {
-        self.invoke(&["pane", "send-text", pane, text]).await?;
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        timeout_at(deadline, async {
-            let mut screen_changed = tokio::time::interval(Duration::from_millis(20));
-            loop {
-                let screen = self
-                    .output(&["pane", "read", pane, "--lines", "20"])
-                    .await?;
-                if screen.status.success() && String::from_utf8_lossy(&screen.stdout).contains(text)
-                {
-                    return Ok::<_, io::Error>(());
-                }
-                screen_changed.tick().await;
-            }
-        })
-        .await??;
-        self.invoke(&["pane", "send-keys", pane, "Enter"]).await?;
-        Ok(())
+        send_prompt(&self.root, &self.executable, pane, text, self.deadline).await
     }
 }
 
@@ -1014,22 +997,19 @@ async fn send_prompt(
     text: &str,
     deadline: Instant,
 ) -> Result<()> {
-    for arguments in [
-        ["pane", "send-text", pane, text],
-        ["pane", "send-keys", pane, "Enter"],
-    ] {
-        let output = timeout_at(
-            deadline,
-            command_at(root, executable).args(arguments).output(),
-        )
-        .await??;
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "Herdr input failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ))
-            .into());
-        }
+    let output = timeout_at(
+        deadline,
+        command_at(root, executable)
+            .args(["agent", "prompt", pane, text])
+            .output(),
+    )
+    .await??;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "Herdr agent prompt failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+        .into());
     }
     Ok(())
 }
