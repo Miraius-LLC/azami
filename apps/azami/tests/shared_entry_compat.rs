@@ -3292,6 +3292,90 @@ async fn postgres_message_write_recovers_pre_dispatch_gate_and_uncertain_submit(
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn report_local_lookup_rejects_socket_permission_without_retrying() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let local = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.bind_local_terminal();
+    let socket = azami_worker::hook_receipts::socket_path_for_runtime(Some(local.path())).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        tokio::net::UnixStream::connect(&socket)
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let (status, failure) = timeout(
+        Duration::from_secs(3),
+        fixture.invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false),
+    )
+    .await
+    .expect("a socket permission refusal must return before the retry deadline");
+    println!("socket permission refusal: {status}: {failure}");
+    assert_eq!(status.code(), Some(15), "{failure}");
+    assert_eq!(failure["code"], "client_member_credential_rejected");
+    assert_eq!(failure["retry_safe"], false);
+    assert!(trace.take().is_empty());
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn report_local_lookup_recovers_after_one_attempt_times_out() {
+    use azami_worker::{hook_receipts::LocalHookReport, target_resolution::BUDGET};
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let local = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local.path().into());
+    let listener = fixture.bind_local_terminal();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+
+    let ((status, result), (_local_worker, _held)) = tokio::join!(
+        fixture.invoke_from(binary, REVIEW_PANE, WRITE, Some(REPORT), false),
+        async {
+            let (request, held) = listener.receive_hook(BUDGET).await.unwrap();
+            assert!(matches!(request, LocalHookReport::ResolveTargets(_)));
+            // Leave this request unanswered for its entire socket budget.
+            sleep(BUDGET).await;
+            (
+                receipt_socket::serve_fixture_targets(listener, &fixture.socket),
+                held,
+            )
+        },
+    );
+    println!("Report after one socket timeout: {status}: {result}");
+    assert!(status.success(), "{result}");
+    assert_eq!(result["result"]["report_id"], "report:matrix-report");
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    assert_eq!(
+        history(&storage)
+            .await
+            .iter()
+            .filter(|event| event.entry.command_id.as_deref() == Some("matrix-report"))
+            .count(),
+        1
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn writes_keep_the_local_observation_error_before_execute() {
     let binary = Path::new(CURRENT);
     let close = ["task", "close", "task:matrix-task", "--team", TEAM];
