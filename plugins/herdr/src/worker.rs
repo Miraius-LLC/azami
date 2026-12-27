@@ -618,7 +618,7 @@ async fn window_codex_socket(
     let expected = codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
     let processes = crate::observation::foreground_processes(socket, &identity.target).await?;
     let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-    let mut ordinary = false;
+    let mut ordinary_parents = Vec::new();
     let mut client = None;
     let mut listener = None;
     let mut single_listener_args = None;
@@ -631,7 +631,8 @@ async fn window_codex_socket(
         if process_stamp(process.pid, uid) != Some((stamp, parent)) {
             return Err(Rejection::ProcessGenerationMismatch);
         }
-        let (path, matched) = if args.get(1).is_some_and(|arg| arg == "app-server") {
+        let is_app_server = args.get(1).is_some_and(|arg| arg == "app-server");
+        let (path, matched) = if is_app_server {
             let path = args
                 .get(2)
                 .filter(|arg| *arg == "--listen")
@@ -640,7 +641,9 @@ async fn window_codex_socket(
             (path, &mut listener)
         } else {
             let path = codex_remote_socket(&args)?;
-            ordinary |= path.is_none();
+            if path.is_none() {
+                ordinary_parents.push(parent);
+            }
             (path, &mut client)
         };
         let Some(path) = path else {
@@ -650,7 +653,7 @@ async fn window_codex_socket(
             return Err(Rejection::ForegroundMismatch);
         }
         if let Some((previous, _, previous_parent)) = *matched {
-            if args.get(1).is_none_or(|arg| arg != "app-server")
+            if !is_app_server
                 || single_listener_args.take().as_ref() != Some(&args)
                 || (previous != parent && previous_parent != process.pid)
             {
@@ -659,13 +662,13 @@ async fn window_codex_socket(
             if previous == parent {
                 continue;
             }
-        } else if args.get(1).is_some_and(|arg| arg == "app-server") {
+        } else if is_app_server {
             single_listener_args = Some(args);
         }
         *matched = Some((process.pid, stamp, parent));
     }
     if client.is_none() && listener.is_none() {
-        return if ordinary {
+        return if !ordinary_parents.is_empty() {
             Ok(None)
         } else {
             Err(Rejection::ForegroundEmpty)
@@ -693,7 +696,11 @@ async fn window_codex_socket(
     else {
         return Err(Rejection::ForegroundMismatch);
     };
-    if ordinary || parent != listener_parent || process_stamp(parent, uid).is_none() {
+    // Herdr may briefly label a direct hook or tool child as Codex.
+    if parent != listener_parent
+        || process_stamp(parent, uid).is_none()
+        || ordinary_parents.iter().any(|parent| *parent != process_id)
+    {
         return Err(Rejection::ForegroundMismatch);
     }
     Ok(Some(NativeSocket {
@@ -836,6 +843,7 @@ else
     exec 3<&0
     LISTENER_CHILD=exact /bin/sh "$0" "$@" <&3 &
     LISTENER_CHILD=different /bin/sh "$0" "$@" --different-args <&3 &
+    /bin/sh -c 'printf "notification %d\n" "$$"; read -r unused' <&3 &
     wait
 fi
 "#,
@@ -876,7 +884,7 @@ fi
     let mut children = std::collections::BTreeMap::new();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         let mut output = BufReader::new(listener.stdout.take().unwrap()).lines();
-        for _ in 0..2 {
+        for _ in 0..3 {
             let line = output.next_line().await.unwrap().unwrap();
             let (kind, pid) = line.split_once(' ').unwrap();
             children.insert(kind.to_owned(), pid.parse::<u32>().unwrap());
@@ -962,6 +970,23 @@ fi
     let [client, parent] = dedicated;
     let exact = children["exact"];
     let different = children["different"];
+    // Herdr still labels the listener's notification child as Codex.
+    let notification = children["notification"];
+    for candidates in [
+        vec![client, parent, notification],
+        vec![notification, client, parent],
+    ] {
+        assert_eq!(
+            inspect(candidates).await,
+            Ok(Some(selected.clone())),
+            "the same listener must remain observable while its notification child is held"
+        );
+    }
+    assert_eq!(
+        inspect(vec![client, parent, std::process::id()]).await,
+        Err(Rejection::ForegroundMismatch),
+        "an unrelated foreground candidate still conflicts"
+    );
     let unrelated = unrelated.id().unwrap();
     assert_eq!(
         inspect(vec![client, parent, unrelated]).await,
