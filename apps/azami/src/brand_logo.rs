@@ -238,6 +238,7 @@ mod tests {
     use super::*;
 
     const SETUP: &str = include_str!("../../../assets/brand/terminal-horizontal-setup.txt");
+    #[cfg(feature = "bundled-herdr")]
     const PICKER: &str = include_str!("../../../assets/brand/terminal-horizontal-picker.txt");
 
     fn plain_text(line: &str) -> String {
@@ -264,7 +265,9 @@ mod tests {
                 24,
                 14,
             ),
+            #[cfg(feature = "bundled-herdr")]
             (PICKER, 13, 3),
+            #[cfg(feature = "bundled-herdr")]
             (
                 include_str!("../../../assets/brand/terminal-stacked-picker.txt"),
                 5,
@@ -312,6 +315,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-herdr")]
     #[test]
     fn truecolor_uses_the_wordmark_from_the_matching_svg() {
         let logo = Logo::new(PICKER);
@@ -326,6 +330,10 @@ mod tests {
             assert!(rendered.contains(wordmark), "{rendered:?}");
             assert!(rendered.contains("\x1b[38;2;217;43;183m"));
         }
+    }
+
+    #[test]
+    fn petal_gradient_preserves_its_color_stops() {
         for (index, stops) in PETAL_STOPS.iter().enumerate() {
             assert_eq!(petal_color(index, 0, 20, 20), stops[0]);
             assert_eq!(petal_color(index, 0, 20, 7), stops[1]);
@@ -333,6 +341,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-herdr")]
     #[test]
     fn narrow_or_short_surfaces_fall_back_to_the_wordmark() {
         let logo = Logo::new(PICKER);
