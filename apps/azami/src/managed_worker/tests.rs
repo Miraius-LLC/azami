@@ -501,6 +501,40 @@ async fn a_blocked_lookup_does_not_hold_up_reconnect_or_stop() {
 }
 
 #[tokio::test]
+async fn control_finishes_a_partially_written_lookup_before_sending_its_frame() {
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    let mut link = Link::<FromChild>::new(stream);
+    let (size, bytes) = encode_frame(&ToChild::ResolveTargets {
+        attempt: 1,
+        generation: "old-generation".into(),
+        request: target_resolution::Request {
+            sources: vec!["pane".into()],
+        },
+    })
+    .unwrap();
+    link.writer
+        .as_mut()
+        .unwrap()
+        .write_all(&size[..2])
+        .await
+        .unwrap();
+    let mut frame = io::Cursor::new([size.as_slice(), bytes.as_slice()].concat());
+    frame.set_position(2);
+    link.lookup = Some((Instant::now() + target_resolution::BUDGET, frame));
+
+    link.send(&ToChild::Stop).await.unwrap();
+
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::ResolveTargets { attempt: 1, request, .. } if request.sources == ["pane"]
+    ));
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::Stop
+    ));
+}
+
+#[tokio::test]
 async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
     let fixture = Fixture::new();
     let (_installs, mut requests) = mpsc::channel(1);

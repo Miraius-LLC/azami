@@ -561,6 +561,7 @@ async fn write_frame(
 
 struct Link<In> {
     writer: Option<OwnedWriteHalf>,
+    lookup: Option<(Instant, io::Cursor<Vec<u8>>)>,
     incoming: mpsc::Receiver<In>,
     closed: watch::Receiver<bool>,
     reader: tokio::task::JoinHandle<()>,
@@ -590,6 +591,7 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
         });
         Self {
             writer: Some(writer),
+            lookup: None,
             incoming,
             closed,
             reader,
@@ -601,14 +603,27 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
         // A timeout or cancellation may leave a partial frame in the peer's
         // reader. Dropping the write half makes that peer see EOF.
         let mut writer = self.writer.take().ok_or(Error::Protocol)?;
-        timeout(Duration::from_secs(2), write_frame(&mut writer, frame))
-            .await
-            .map_err(|_| Error::Timeout)??;
+        // A control frame can overtake a lookup until its first byte is written.
+        timeout(Duration::from_secs(2), async {
+            if let Some((deadline, mut lookup)) =
+                self.lookup.take_if(|(_, lookup)| lookup.position() != 0)
+            {
+                tokio::time::timeout_at(deadline, writer.write_all_buf(&mut lookup))
+                    .await
+                    .map_err(|_| Error::Timeout)??;
+            }
+            write_frame(&mut writer, frame).await.map_err(Error::from)
+        })
+        .await
+        .map_err(|_| Error::Timeout)??;
         self.writer = Some(writer);
         Ok(())
     }
 
     fn try_send_hint(&mut self, value: &ToChild) -> Result<(), Error> {
+        if matches!(&self.lookup, Some((_, frame)) if frame.position() != 0) {
+            return Ok(());
+        }
         let Ok((size, bytes)) = encode_frame(value) else {
             return Ok(());
         };
@@ -1964,6 +1979,19 @@ async fn serve_host(
     let mut tick = tokio::time::interval(Duration::from_millis(150));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let lookup_idle = child
+            .as_ref()
+            .is_none_or(|current| current.link.lookup.is_none());
+        let (incoming, lookup_write) = child
+            .as_mut()
+            .map(|current| {
+                let link = &mut current.link;
+                (
+                    Some(&mut link.incoming),
+                    link.writer.as_mut().zip(link.lookup.as_mut()),
+                )
+            })
+            .unwrap_or_default();
         tokio::select! {
             biased;
             () = stopping(&activation.stop) => break,
@@ -1981,8 +2009,8 @@ async fn serve_host(
                 let _ = timeout(Duration::from_millis(250), send(&mut connection, &result)).await;
             }
             message = async {
-                match child.as_mut() {
-                    Some(child) => child.link.incoming.recv().await,
+                match incoming {
+                    Some(incoming) => incoming.recv().await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -2072,21 +2100,35 @@ async fn serve_host(
                     current.disconnect(activation.receipts);
                 }
             }
-            Some(TargetLookup { generation, request, reply, queued_slot }) = target_lookups.recv() => {
+            keep_link = async {
+                let Some((writer, (deadline, frame))) = lookup_write else {
+                    return std::future::pending().await;
+                };
+                let outcome = tokio::time::timeout_at(*deadline, writer.write_all_buf(frame)).await;
+                matches!(outcome, Ok(Ok(()))) || outcome.is_err() && frame.position() == 0
+            } => {
+                let current = child.as_mut().ok_or(Error::Protocol)?;
+                current.link.lookup = None;
+                if !keep_link {
+                    current.link.writer = None;
+                    current.link.reader.abort();
+                }
+            }
+            Some(TargetLookup { generation, request, reply, queued_slot }) = target_lookups.recv(), if lookup_idle => {
                 if !reply.is_closed()
                     && let Some(current) = child.as_mut().filter(|current| current.owns_generation(&generation))
                 {
                     reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
                     let attempt = reconnect_attempt;
                     let key = (generation.clone(), attempt);
-                    {
-                        let mut replies = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        replies.retain(|_, waiting| waiting.pending());
-                        replies.insert(key.clone(), LocalReply::Targets(reply));
-                    }
-                    if current.link.send(&ToChild::ResolveTargets { attempt, generation, request }).await.is_err() {
-                        current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
-                    }
+                    let Ok((size, bytes)) = encode_frame(&ToChild::ResolveTargets { attempt, generation, request }) else {
+                        continue;
+                    };
+                    let frame = io::Cursor::new([size.as_slice(), bytes.as_slice()].concat());
+                    current.link.lookup = Some((Instant::now() + target_resolution::BUDGET, frame));
+                    let mut replies = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    replies.retain(|_, waiting| waiting.pending());
+                    replies.insert(key, LocalReply::Targets(reply));
                 }
                 drop(queued_slot);
             }
