@@ -166,7 +166,10 @@ fn read(directory: &Path) -> Option<Route> {
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        foreground: ManagedForeground::codex((launch.tui, launch.tui_start), &tui_args),
+        foreground: ManagedForeground::from_launcher(
+            (launch.tui, launch.tui_start),
+            &guardian_args,
+        ),
     })
 }
 

@@ -588,7 +588,7 @@ async fn window_codex_socket(
     socket: &Path,
     identity: &NativeSessionIdentity,
     window_id: &str,
-) -> Result<Option<(NativeSocket, ManagedForeground)>, NativeRouteRejection> {
+) -> Result<Option<(NativeSocket, (u32, std::num::NonZeroU64))>, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
     let expected = codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
     let processes = crate::observation::foreground_processes(socket, &identity.target).await?;
@@ -596,7 +596,6 @@ async fn window_codex_socket(
     let mut ordinary_parents = Vec::new();
     let mut unreadable = Vec::new();
     let mut client = None;
-    let mut foreground = None;
     let mut listener = None;
     let mut single_listener_args = None;
     #[cfg(test)]
@@ -653,8 +652,6 @@ async fn window_codex_socket(
             }
         } else if is_app_server {
             single_listener_args = Some(args);
-        } else {
-            foreground = Some(ManagedForeground::codex((process.pid, stamp), &args));
         }
         *matched = Some((process.pid, stamp, parent));
     }
@@ -687,8 +684,10 @@ async fn window_codex_socket(
             _ => return Err(Rejection::SocketPermissions),
         }
     }
-    let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
-        (client, listener)
+    let (
+        Some((tui, tui_generation, parent)),
+        Some((process_id, process_generation, listener_parent)),
+    ) = (client, listener)
     else {
         return Err(Rejection::ForegroundMismatch);
     };
@@ -707,7 +706,7 @@ async fn window_codex_socket(
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        foreground.ok_or(Rejection::ForegroundMismatch)?,
+        (tui, tui_generation),
     )))
 }
 
@@ -750,7 +749,10 @@ pub(crate) async fn dedicated_codex_socket(
     {
         return Err(Rejection::ForegroundMismatch);
     }
-    Ok(Some((socket, foreground)))
+    Ok(Some((
+        socket,
+        ManagedForeground::from_launcher(foreground, &guardian_args),
+    )))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

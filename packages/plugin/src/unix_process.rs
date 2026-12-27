@@ -142,19 +142,21 @@ pub struct ManagedForeground {
     pub resume: Option<String>,
 }
 
+/// The launcher's internal resume field, after the launch directory and terminal.
+pub const MANAGED_RESUME_ARGUMENT: &str = "--azami-resume-intent=";
+
 impl ManagedForeground {
-    /// Read a Codex resume argument after the verified remote endpoint.
-    pub fn codex(process: (u32, std::num::NonZeroU64), args: &[std::ffi::OsString]) -> Self {
-        let mut options = args.get(3..).unwrap_or_default();
-        while let [flag, _, rest @ ..] = options
-            && (flag == "-c" || flag == "--config")
-        {
-            options = rest;
-        }
-        let resume = match options {
-            [command, session, ..] if command == "resume" => session.to_str().map(str::to_owned),
-            _ => None,
-        };
+    /// Read the launcher's declared intent from already verified process arguments.
+    pub fn from_launcher(
+        process: (u32, std::num::NonZeroU64),
+        args: &[std::ffi::OsString],
+    ) -> Self {
+        let resume = args
+            .get(4)
+            .and_then(|argument| argument.to_str())
+            .and_then(|argument| argument.strip_prefix(MANAGED_RESUME_ARGUMENT))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
         Self { process, resume }
     }
 }

@@ -22,7 +22,7 @@ use std::time::Duration;
 use azami_i18n::{CatalogError, Language, MessageValue};
 use azami_plugin::{
     claude_process::{process_arguments, process_ids},
-    unix_process::process_info,
+    unix_process::{MANAGED_RESUME_ARGUMENT, process_info},
 };
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
@@ -73,18 +73,41 @@ pub(crate) async fn run(
 
 fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
     let mut directory = PathBuf::from("/tmp");
-    if (arguments.is_empty()
-        || arguments.windows(2).any(|pair| {
-            pair[0] == "resume"
-                && pair[1]
-                    .to_str()
-                    .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
-        }))
+    if (arguments.is_empty() || resume_session(arguments).is_some())
         && let Some(root) = crate::configured_native_codex_root()
     {
         directory = azami_worker::claude::native_codex_directory(root)?;
     }
     Ok(directory.join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())))
+}
+
+fn resume_session(mut arguments: &[OsString]) -> Option<&str> {
+    while let Some((argument, rest)) = arguments.split_first() {
+        let argument = argument.to_str()?;
+        let (flag, value) = argument
+            .split_once('=')
+            .map_or((argument, None), |(flag, value)| (flag, Some(value)));
+        arguments = match flag {
+            "-c" | "--config" | "-p" | "--profile" | "-m" | "--model" | "-C" | "--cd" | "-a"
+            | "--ask-for-approval" | "-s" | "--sandbox" | "--add-dir" | "--local-provider"
+            | "--enable" | "--disable" => {
+                if value.is_none() {
+                    rest.get(1..)?
+                } else {
+                    rest
+                }
+            }
+            "--no-alt-screen" | "--strict-config" | "--oss" | "--search" if value.is_none() => rest,
+            "resume" if argument == "resume" => {
+                return rest
+                    .first()?
+                    .to_str()
+                    .filter(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok());
+            }
+            _ => return None,
+        };
+    }
+    None
 }
 
 fn launch(
@@ -101,6 +124,10 @@ fn launch(
         .arg(GUARDIAN)
         .arg(directory)
         .arg(OsStr::from_bytes(input.to_bytes()))
+        .arg(format!(
+            "{MANAGED_RESUME_ARGUMENT}{}",
+            resume_session(&arguments).unwrap_or_default()
+        ))
         .args(arguments)
         .spawn()?;
     let group = Pid::from_raw(i32::try_from(guardian.id()).map_err(io::Error::other)?)
@@ -237,6 +264,14 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     let Some(input) = args.next().map(PathBuf::from) else {
         return Some(ExitCode::FAILURE);
     };
+    let mut args = args.peekable();
+    if args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| arg.starts_with(MANAGED_RESUME_ARGUMENT))
+    {
+        args.next();
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -489,4 +524,29 @@ fn remove_listener(directory: &Path) {
     let _ = std::fs::remove_file(alias);
     let _ = std::fs::remove_file(directory.join(SERVER_LOG));
     let _ = std::fs::remove_dir(directory);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_intent_belongs_to_the_command_even_after_global_options() {
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        for (args, expected) in [
+            (
+                vec!["--profile", "work", "-c", "key=true", "resume", id],
+                Some(id),
+            ),
+            (vec!["--profile=work", "resume", id], Some(id)),
+            (vec!["resume", id], Some(id)),
+            (vec!["--profile", "resume", id], None),
+            (vec!["--", "resume", id], None),
+            (vec!["prompt", "resume", id], None),
+            (vec!["resume", "--last"], None),
+        ] {
+            let arguments = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            assert_eq!(resume_session(&arguments), expected);
+        }
+    }
 }

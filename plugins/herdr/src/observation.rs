@@ -383,7 +383,6 @@ async fn verify_window_rebinds(
 ) -> BTreeSet<String> {
     let mut continuity_only = claude.continuity_only();
     dedicated_codex.foregrounds.clear();
-    dedicated_codex.resume_intents.clear();
     let sessions = &mut dedicated_codex.sessions;
     sessions.retain(|id, _| current.contains_key(id));
     dedicated_codex.waits.retain(|id, (window, _, _)| {
@@ -430,16 +429,22 @@ async fn verify_window_rebinds(
         .filter_map(|(id, pane)| {
             pane.session
                 .as_ref()
-                .map(|session| &session.id)
-                .or_else(|| dedicated_codex.resume_intents.get(id))
+                .map(|session| session.id.0.clone())
+                .or_else(|| {
+                    let foreground = &dedicated_codex.foregrounds.get(id)?.foreground;
+                    let resume = foreground.resume.as_deref()?;
+                    Some(session_binding("herdr:codex", "codex", resume).0)
+                })
         })
-        .map(|session| &session.0)
-        .filter(|id| !seen.insert((*id).clone()))
-        .cloned()
+        .filter(|id| !seen.insert(id.clone()))
         .collect();
     let foregrounds = std::mem::take(&mut dedicated_codex.foregrounds);
     if let Some(uid) = worker_effective_uid() {
-        for (target, foreground) in &foregrounds {
+        for (target, probe) in &foregrounds {
+            if !probe.verified {
+                continue;
+            }
+            let foreground = &probe.foreground;
             let pane = &current[target];
             let (Some(session), Some(window)) = (&pane.session, &pane.window_id) else {
                 continue;
@@ -494,7 +499,7 @@ async fn verify_window_rebinds(
 async fn old_window_is_clear(
     read: WindowRead<'_>,
     panes: &Panes,
-    foregrounds: &HashMap<String, ManagedForeground>,
+    foregrounds: &HashMap<String, ForegroundProbe>,
     continuity_only: &BTreeSet<String>,
     old: &EndedWindow,
     deadline: Instant,
@@ -510,7 +515,10 @@ async fn old_window_is_clear(
     }
     if let Some(session) = &pane.session {
         return session.id.0 != old.session_id
-            && (foregrounds.contains_key(&pane.target.0) || session.window_rebind_verified);
+            && (foregrounds
+                .get(&pane.target.0)
+                .is_some_and(|probe| probe.verified)
+                || session.window_rebind_verified);
     }
 
     // An unreadable foreground is not an empty pane. Check only the possible source.
@@ -580,11 +588,15 @@ struct DedicatedCodexSession {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct DedicatedSessions {
-    foregrounds: HashMap<String, ManagedForeground>,
-    resume_intents: HashMap<String, SessionId>,
+    foregrounds: HashMap<String, ForegroundProbe>,
     history: HashMap<String, WindowFollow>,
     sessions: BTreeMap<String, DedicatedCodexSession>,
     waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
+}
+
+struct ForegroundProbe {
+    foreground: ManagedForeground,
+    verified: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -695,15 +707,14 @@ async fn qualify_observed_dedicated_codex(
     let mut readiness = None;
     let mut watched_process = None;
     let mut answer = None;
-    let mut qualified = None;
-    let mut intended = None;
+    let mut foreground_probe = None;
     let result = if Instant::now() < deadline {
         tokio::time::timeout_at(deadline, async {
             let (endpoint, foreground) = discover().await.unwrap_or_default().ok_or(Unavailable)?;
-            intended = foreground
-                .as_ref()
-                .and_then(|f| f.resume.as_deref())
-                .map(|id| session_binding("herdr:codex", "codex", id));
+            foreground_probe = foreground.clone().map(|foreground| ForegroundProbe {
+                foreground,
+                verified: false,
+            });
             let process = (endpoint.process_id, endpoint.process_generation);
             let watch = observations
                 .as_mut()
@@ -718,7 +729,9 @@ async fn qualify_observed_dedicated_codex(
             if current != (endpoint, foreground.clone()) {
                 return Err(Changed);
             }
-            qualified = foreground;
+            if let Some(probe) = &mut foreground_probe {
+                probe.verified = true;
+            }
             Ok(Some(identity.clone()))
         })
         .await
@@ -737,15 +750,8 @@ async fn qualify_observed_dedicated_codex(
 
     let reported = pane.session.take();
     let id = if let Some((sessions, continuity_only)) = observations {
-        if let Some(intent) = intended {
-            sessions
-                .resume_intents
-                .insert(pane.target.0.clone(), intent);
-        }
-        if let Some(foreground) = qualified {
-            sessions
-                .foregrounds
-                .insert(pane.target.0.clone(), foreground);
+        if let Some(probe) = foreground_probe {
+            sessions.foregrounds.insert(pane.target.0.clone(), probe);
         }
         sessions.observe_probe(
             &pane.target.0,
