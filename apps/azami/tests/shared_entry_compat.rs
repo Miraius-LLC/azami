@@ -14906,7 +14906,7 @@ async fn seated_reads_recover_a_dropped_local_lookup_after_server_replacement() 
         trace.take();
 
         let started = std::time::Instant::now();
-        let ((status, result), _local_worker) =
+        let ((status, result), local_worker) =
             tokio::join!(fixture.invoke_from(cli, PANE, args, None, false), async {
                 let (request, peer) = listener.receive_hook(BUDGET).await.unwrap();
                 assert!(matches!(request, LocalHookReport::ResolveTargets(_)));
