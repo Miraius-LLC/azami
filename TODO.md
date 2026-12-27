@@ -32,3 +32,5 @@ This comes before every release item.
 ## Release
 
 - [ ] Publish v0.0.3. On hold, with no date. Close when the [release criteria](docs/roadmap/v0-0-3.md), including the cross-machine workflows and full-day trial, pass on the release build.
+
+Track deferred checks in the [next-release verification list](docs/roadmap/v0-0-3.md#next-release-verification).

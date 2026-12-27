@@ -11,7 +11,6 @@
 
 ## 3. Retire remote Operator authority
 
-- [ ] 3.1 Keep the protected Server administration path and its deployment checks. Delete public approval, approval-state inspection, administrative cancellation, and revocation RPCs and HTTP routes. Regenerate bindings and verify that the former addresses are unregistered and cause no Ledger effects. Test local list/add/delete/cancel, requester proof, reset gating, and reuse of an active credential.
 - [ ] 3.2 Restore a coordinator with `member move MEMBER --team TEAM` from a verified enrolled window by omitting the destination pane. Test a live or unobservable source, a changed placement, a foreign caller, and read-only lookup using only the original `--command-id` for reconciliation. Use one invocation for a coordinator moving another Member to an explicitly selected pane. Verify retired broadcast destinations, retained announcement reads, same-seat reconnect, and delivery fencing.
 - [ ] 3.3 During replacement acceptance, stop the Server and all Nodes before switching. Use matching CLI, Server, and Worker builds with a disposable Ledger. Verify that retained Ledger records can still be read and that current commands reconcile by their original Command IDs.
 - [ ] 3.4 Record positive and rejected CLI cases, platform coverage, skips, and remaining rollout scope from the candidate verification.

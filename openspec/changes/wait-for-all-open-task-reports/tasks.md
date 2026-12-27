@@ -22,4 +22,4 @@ fast path and the 32-waiter drain on SQLite.
 
 ## Consolidated acceptance
 
-- [ ] Verify bounded explicit-Task page groups under the current prepared authority, including consumed-page positions, mixed body and item failures, continuation fairness, and bounded idle backoff. Record SQL and response-size bounds in the existing wait qualification.
+The remaining check is in the [next-release verification list](../../../docs/roadmap/v0-0-3.md#next-release-verification).
