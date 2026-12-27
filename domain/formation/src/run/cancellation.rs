@@ -495,6 +495,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reserved_cancellation_notice_cannot_bind_after_the_seat_is_vacated() {
+        let (mut run, id, binding) = fixture();
+        reserve(&mut run, &id);
+        bind(&mut run.clone(), &id);
+
+        run.apply_seating_plan(&[changes(&binding).remove(0)])
+            .unwrap();
+        let late_bind = apply(
+            &mut run,
+            RunTransition::BindDeliverySession {
+                delivery: id.clone(),
+                evidence: DeliveryBindEvidence::NativeHook {
+                    session_id: "worker".into(),
+                    token_digest: [7; 32],
+                    native_session_id: Some("native".into()),
+                },
+            },
+        );
+        assert_eq!(late_bind, Err(TransitionError::InvalidDeliveryDestination));
+        assert!(run.delivery_receipts(&id).is_empty());
+    }
+
+    #[test]
     fn notice_receipt_is_distinct_and_allows_seating_without_claiming_stopped_work() {
         let (mut run, id, binding) = fixture();
         reserve(&mut run, &id);
