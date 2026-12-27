@@ -720,7 +720,6 @@ impl World {
                 .ok_or_else(|| io::Error::other(format!("Enrollment did not print {prefix}")))
         };
         let code = line("Approval code ")?;
-        let phrase = line("Verification phrase ")?;
 
         let (mut approver, master) = server.terminal(&server.binary)?;
         let mut approve = approver
@@ -739,9 +738,9 @@ impl World {
         approval.until("Approval code:", self.deadline.at()).await?;
         approval.send(&code)?;
         approval
-            .until("Leave it blank to exit:", self.deadline.at())
+            .until("Any other input exits:", self.deadline.at())
             .await?;
-        approval.send(&phrase)?;
+        approval.send("y")?;
         approval.until("Approved.", self.deadline.at()).await?;
         request_terminal
             .until("Registration is ready", self.deadline.at())

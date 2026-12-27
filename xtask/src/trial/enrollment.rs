@@ -44,26 +44,19 @@ pub fn enroll(
     let requester = processes.interactive(request, "enrollment_request")?;
     processes.wait_output(requester, deadline, |output| {
         approval_value(output, b"Approval code ").is_some()
-            && approval_value(output, b"Verification phrase ").is_some()
     })?;
     let transcript = processes.output(requester);
     let approver = processes.interactive(approve, "enrollment_approval")?;
-    for (prompt, field) in [
-        ("Approval code:", b"Approval code ".as_slice()),
-        (
-            "Leave it blank to exit:",
-            b"Verification phrase ".as_slice(),
-        ),
-    ] {
-        expect(processes, approver, deadline, prompt)?;
-        let mut value = Zeroizing::new(
-            approval_value(&transcript, field)
-                .expect("observed prompt")
-                .to_vec(),
-        );
-        value.push(b'\r');
-        processes.send(approver, &value)?;
-    }
+    expect(processes, approver, deadline, "Approval code:")?;
+    let mut code = Zeroizing::new(
+        approval_value(&transcript, b"Approval code ")
+            .expect("observed approval code")
+            .to_vec(),
+    );
+    code.push(b'\r');
+    processes.send(approver, &code)?;
+    expect(processes, approver, deadline, "Any other input exits:")?;
+    processes.send(approver, b"y\r")?;
     expect(processes, approver, deadline, APPROVED)?;
     finish(processes, approver, deadline, 0)?;
     expect(processes, requester, deadline, READY)?;

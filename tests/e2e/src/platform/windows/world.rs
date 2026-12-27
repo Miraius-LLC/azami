@@ -124,16 +124,13 @@ impl World {
             .until_output("Waiting for approval.", self.deadline)
             .await?;
         let output = fs::read_to_string(&requester.output)?;
-        let fields = ["Approval code ", "Verification phrase "].map(|prefix| {
-            output
-                .lines()
-                .find_map(|line| line.trim().strip_prefix(prefix))
-                .map(str::trim)
-                .ok_or_else(|| io::Error::other(format!("Missing enrollment field {prefix}")))
-        });
-        let [code, phrase] = fields;
+        let code = output
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Approval code "))
+            .map(str::trim)
+            .ok_or_else(|| io::Error::other("Missing enrollment approval code"))?;
         let pending = handoff.join("approval.pending");
-        fs::write(&pending, serde_json::to_vec(&[code?, phrase?])?)?;
+        fs::write(&pending, serde_json::to_vec(&[code, "y"])?)?;
         fs::rename(pending, handoff.join("approval.json"))?;
         requester
             .until_output("Registration is ready", self.deadline)

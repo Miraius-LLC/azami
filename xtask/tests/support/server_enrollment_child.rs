@@ -26,7 +26,7 @@ fn main() {
                 mark("resumed");
             } else {
                 mark("registered");
-                println!("Approval code ABCDE-FGHIJ\nVerification phrase KLMNO-PQRST");
+                println!("Approval code ABCDE-FGHIJ");
                 // Approval runs in a separate PTY. The fixture simulates the
                 // real requester's long-poll until the approver marks success.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -45,7 +45,7 @@ fn main() {
                 process::exit(2);
             }
             prompt("Approval code:", "ABCDE-FGHIJ");
-            prompt("Leave it blank to exit:", "KLMNO-PQRST");
+            prompt("Any other input exits:", "y");
             mark("approved");
             println!("Approved. The requester can finish registration.");
         }
