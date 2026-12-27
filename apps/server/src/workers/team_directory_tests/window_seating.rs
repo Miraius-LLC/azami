@@ -1416,7 +1416,11 @@ async fn postgres_reseat_accepts_late_handoff_from_the_original_offer() {
 
 async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
     use azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES;
-    use azami_storage::messages::DirectMessageOutcome;
+    use azami_protocol::azami::v1::{
+        DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage,
+        RecordDeliveryReceiptRequest, RecordDeliveryReceiptResponse,
+    };
+    use azami_storage::messages::{DirectMessageOutcome, DirectWindowKind};
     use futures_util::{FutureExt as _, StreamExt as _};
 
     Fixture::with_database(url)
@@ -1440,21 +1444,23 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     .collect(),
                 );
             };
-            for (target, window) in [("sender", "sender-window"), ("recipient", "old-window")] {
+            // In the reconnect case the adapter's IDs can legitimately coincide.
+            let old_window = if reconnect { "recipient" } else { "old-window" };
+            for (target, window) in [("sender", "sender-window"), ("recipient", old_window)] {
                 fixture.seed_at_session(target, "owner", target).await;
                 storage
                     .remember_direct_window("node", target, target, window)
                     .await
                     .unwrap();
             }
-            let observe = async |generation: &str, sequence, window: &str| {
+            let observe = async |generation: &str, sequence, window: &str, session: &str| {
                 let panes = [("sender", "sender-window"), ("recipient", window)]
                     .into_iter()
                     .map(|(target, window)| ObservedPane {
                         pane_id: target.into(),
                         window_id: Some(window.into()),
                         session: ObservedSession {
-                            session_id: target.into(),
+                            session_id: if target == "sender" { target } else { session }.into(),
                             agent_runtime_id: Some("claude-code".into()),
                             ..Default::default()
                         }
@@ -1485,7 +1491,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     .unwrap();
             };
             connect("old");
-            observe("old", 1, "old-window").await;
+            observe("old", 1, old_window, "recipient").await;
 
             // The isolated sender is the same Member on a second Team. Record
             // the messages without a subscribed Worker and claim the old offers
@@ -1528,24 +1534,24 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     .unwrap();
                 format!("delivery:{}", written.receipt.id)
             };
-            let claim = async |delivery: &str, reference: &str| {
-                assert!(
-                    storage
-                        .claim_direct_offer(
-                            delivery,
-                            "node",
-                            "old-window",
-                            "recipient",
-                            &member,
-                            reference
-                        )
-                        .await
-                        .unwrap()
-                        .is_some()
-                );
+            let claim = async |delivery: &str, reference: &str, kind| {
+                storage
+                    .claim_direct_offer_with_body(
+                        delivery,
+                        "node",
+                        (None, old_window, "recipient"),
+                        (&member, kind),
+                        reference,
+                    )
+                    .await
+                    .unwrap()
+                    .is_some()
             };
 
             let lost = write("The Worker consumed input but lost the outcome").await;
+            if reconnect {
+                assert!(!claim(&lost, "abc00000", DirectWindowKind::NativeTerminal).await);
+            }
             let mut old_offers = transport.connections.subscribe("node", "old").unwrap();
             transport.push_direct_node("node", Some("recipient")).await;
             let old_offer = tokio::time::timeout(Duration::from_secs(2), async {
@@ -1563,15 +1569,15 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                 "The Worker consumed input but lost the outcome"
             );
             let crashed = write("Server stopped after the claim").await;
-            claim(&crashed, "abc00001").await;
+            assert!(claim(&crashed, "abc00001", DirectWindowKind::Adapter).await);
             let safe = write("The Worker confirmed no input").await;
-            claim(&safe, "abc00002").await;
+            assert!(claim(&safe, "abc00002", DirectWindowKind::Adapter).await);
             assert!(
                 storage
                     .record_direct_message_outcome(
                         &safe,
                         "node",
-                        ("old-window", None),
+                        (old_window, None),
                         (&fixture.origin, &credential),
                         DirectMessageOutcome::NotHandedOff("The Worker confirmed no input"),
                     )
@@ -1582,14 +1588,28 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
 
             // Discard the live dispatch state without recording any outcome for
             // the consumed offer, as after a lost connection or Server restart.
+            let mut intermediate = std::collections::HashSet::new();
             let mut offers = if reconnect {
                 drop(old_offers);
+                connect("reused");
+                let mut wrong = transport.connections.subscribe("node", "reused").unwrap();
+                observe("reused", 1, old_window, "other-conversation").await;
+                transport.push_direct_node("node", None).await;
+                while let Some(Some(offer)) = wrong.next().now_or_never() {
+                    let offer = offer.unwrap();
+                    assert_eq!(offer.pane_id, "sender");
+                    assert!(!offer.retransmission);
+                    assert!(intermediate.insert(offer.delivery_id.clone()));
+                    assert!(offer.delivery_id.starts_with("non-delivery:"));
+                }
+                drop(wrong);
                 connect("new");
                 let offers = transport.connections.subscribe("node", "new").unwrap();
-                observe("new", 1, "new-window").await;
+                observe("new", 1, "new-window", "recipient").await;
+                transport.push_direct_node("node", None).await;
                 offers
             } else {
-                observe("old", 2, "new-window").await;
+                observe("old", 2, "new-window", "recipient").await;
                 old_offers
             };
 
@@ -1622,13 +1642,34 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     assert_eq!(offer.message.body, "The Worker confirmed no input");
                 }
             }
+            let sent_stage = async |delivery: &str| {
+                storage
+                    .sent_messages(scope, false)
+                    .await
+                    .unwrap()
+                    .messages
+                    .into_iter()
+                    .find(|row| delivery.strip_prefix("delivery:") == Some(&row.message_id))
+                    .unwrap()
+                    .stage
+            };
             assert!(seen.contains(&safe));
             for unknown in [&crashed, &lost] {
                 assert!(
                     !seen.contains(unknown),
                     "the uncertain body must not be sent again"
                 );
-                assert!(seen.contains(&format!("non-delivery:{unknown}")));
+                let notice = format!("non-delivery:{unknown}");
+                if reconnect {
+                    assert!(intermediate.contains(&notice));
+                    assert!(
+                        !seen.contains(&notice),
+                        "an older Worker cannot check for a previous input"
+                    );
+                    assert_eq!(sent_stage(unknown).await, "unknown");
+                } else {
+                    assert!(seen.contains(&notice));
+                }
             }
             if !reconnect {
                 use azami_protocol::azami::v1::{
@@ -1707,20 +1748,53 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                 return;
             }
 
-            // The original reference can still settle the uncertain outcome
-            // when genuine evidence from that conversation finally arrives.
-            let original_reference = &old_offer.short_reference;
-            let recorded = storage
-                .record_direct_start(
-                    &digest(original_reference),
-                    "node",
-                    "recipient",
-                    (&fixture.origin, &credential),
-                    |_| None,
-                )
-                .await
-                .unwrap();
-            assert_eq!(recorded, Some((lost.clone(), true)));
+            let receipt = async |session: &str| {
+                let reference = &old_offer.short_reference;
+                fixture
+                    .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+                    .body(
+                        encode_proto(&RecordDeliveryReceiptRequest {
+                            command_id: "late-original-start".into(),
+                            connection_generation: Some("new".into()),
+                            require_input_admission: true,
+                            receipt: DeliveryReceipt {
+                                delivery_id: reference.clone(),
+                                stage: ReceiptStage::TurnStarted.into(),
+                                source: ReceiptSource::AgentHook.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            hook_evidence: DeliveryHookEvidence {
+                                session_id: session.into(),
+                                token_digest: digest(reference).to_vec(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+            };
+            let count = || {
+                azami_storage::test_fixtures::fixture_direct_message_receipt_count(storage, &lost)
+            };
+            let rejected = receipt("other-conversation").await;
+            assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+            let diagnostic: serde_json::Value =
+                serde_json::from_slice(&rejected.bytes().await.unwrap()).unwrap();
+            assert_eq!(diagnostic["message"], "delivery_receipt_evidence_invalid");
+            assert_eq!(count().await.unwrap(), 0);
+            for outcome in ["started", "superseded"] {
+                let accepted = receipt("recipient").await.error_for_status().unwrap();
+                let accepted: RecordDeliveryReceiptResponse =
+                    decode_proto(&accepted.bytes().await.unwrap()).unwrap();
+                assert_eq!(accepted.event_id, format!("direct-{outcome}:{lost}"));
+            }
+            assert_eq!(count().await.unwrap(), 1);
+            assert_eq!(sent_stage(&lost).await, "started");
             assert!(
                 storage
                     .waiting_direct_messages("node", None)
