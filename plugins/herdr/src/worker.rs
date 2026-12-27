@@ -180,7 +180,10 @@ fn select_default_socket(unnamed: &Path) -> PathBuf {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) type CodexThreadProbe = for<'a> fn(&'a NativeSocket) -> HostFuture<'a, Option<String>>;
+pub(crate) type CodexThreadProbe = for<'a> fn(
+    &'a NativeSocket,
+    Option<&'a mut Option<HostFuture<'static, Option<()>>>>,
+) -> HostFuture<'a, Option<String>>;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) type ForegroundSessionProbe =

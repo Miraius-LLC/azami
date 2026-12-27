@@ -161,11 +161,37 @@ A dedicated App Server returned a loaded thread with no user input in
 that survey. These are separate signals. A launch or first-input notice
 does not establish when an idle thread first becomes readable.
 
+### App Server notification control
+
+A real Codex 0.180.0 App Server sent `thread/started` to an independently
+initialized observer when a separate real TUI started a new conversation.
+The observer had first read an empty `thread/loaded/list`. Once the event
+arrived, both the observer and a third connection read the same loaded
+thread ID. The TUI received no input. A separate RPC client that called
+`thread/start` produced the same notification. Both trials used a fresh
+Codex profile, a private Unix socket, and denied outbound IP connections.
+There was one run per case, both exit 0. The observer read the event at
+450 ms in the TUI run and 201 ms in the RPC control, measured from the
+fixture start. These are observed read times, without an A/A comparison.
+The transcript SHA-256 values are
+`42814eeb1342697c4ad1f6a9819a4f35e9cda626c325c4f4454520ec55c94610`
+and `b5358e9e41b35171d9d23cec0eba6e4e8fa3330157825e782e27d8913a4d1b91`,
+respectively.
+
+The notification can wake the existing refresh after checking for one
+selectable thread on the same authenticated connection. This applies
+when the Worker already reached the dedicated App Server and found it
+empty. It does not infer readiness from a listener socket alone.
+
 ## Decision
 
 On hold. Test a post-commit Message wake first, preserving periodic
 discovery for missed signals. Consider an earlier Herdr snapshot only on
-routes with independent readiness evidence. Product behavior is unchanged.
+routes with independent readiness evidence. The original timing trial
+did not change product behavior. The follow-up adds a readiness wake
+for a verified dedicated App Server connection that reported no threads.
+Quiet reconciliation still covers windows for which no such connection
+was identified. No product timing comparison for this wake has run yet.
 
 ## Revisit conditions
 
