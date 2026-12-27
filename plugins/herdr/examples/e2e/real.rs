@@ -55,13 +55,46 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) async fn start(executable: &Path, world: &World) -> io::Result<Self> {
-        Self::start_in(executable, world.root_lease(), world.deadline).await
+        let detection = env::var_os("AZAMI_E2E_HERDR_DETECTION_SOURCE");
+        Self::start_in(
+            executable,
+            world.root_lease(),
+            world.deadline,
+            detection.as_deref().map(Path::new),
+        )
+        .await
+    }
+
+    pub(super) async fn start_with_agent_detection(
+        executable: &Path,
+        world: &World,
+    ) -> io::Result<Self> {
+        let state = || {
+            env::var_os("XDG_STATE_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                })
+        };
+        let detection = env::var_os("AZAMI_E2E_HERDR_DETECTION_SOURCE")
+            .map(PathBuf::from)
+            .or_else(|| state().map(|state| state.join("herdr/agent-detection/remote")))
+            .ok_or_else(|| io::Error::other("cannot locate the Herdr agent detection cache"))?;
+        Self::start_in(
+            executable,
+            world.root_lease(),
+            world.deadline,
+            Some(&detection),
+        )
+        .await
     }
 
     async fn start_in(
         executable: &Path,
         fixture: Arc<tempfile::TempDir>,
         deadline: Instant,
+        detection: Option<&Path>,
     ) -> io::Result<Self> {
         let executable = executable.canonicalize()?;
         let root = fixture.path().canonicalize()?.join("host");
@@ -69,11 +102,11 @@ impl Session {
         for name in ["config", "data", "state", "cache", "runtime"] {
             fs::create_dir(root.join(name))?;
         }
-        if let Some(source) = env::var_os("AZAMI_E2E_HERDR_DETECTION_SOURCE") {
+        if let Some(source) = detection {
             let destination = root.join("state/herdr/agent-detection/remote");
             fs::create_dir_all(&destination)?;
             for name in ["claude.toml", "codex.toml"] {
-                fs::copy(Path::new(&source).join(name), destination.join(name))?;
+                fs::copy(source.join(name), destination.join(name))?;
             }
             let config = root.join("config/herdr");
             fs::create_dir_all(&config)?;
@@ -627,7 +660,7 @@ mod tests {
             let root = Arc::new(tempfile::Builder::new().prefix("aze-").tempdir_in("/tmp")?);
             let path = root.path().to_owned();
             let deadline = Instant::now() + Duration::from_secs(8);
-            let mut session = Session::start_in(&executable, root.clone(), deadline).await?;
+            let mut session = Session::start_in(&executable, root.clone(), deadline, None).await?;
             let pane = session.workspace_pane(&path).await?;
             let ready = path.join("ready");
             let detached = path.join("detached");
@@ -725,7 +758,7 @@ mod tests {
         };
         let root = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
-        let session = Session::start_in(&executable, root.clone(), deadline)
+        let session = Session::start_in(&executable, root.clone(), deadline, None)
             .await
             .unwrap();
         assert!(
@@ -772,7 +805,7 @@ mod tests {
         };
         let directory = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
-        let session = Session::start_in(&executable, directory.clone(), deadline)
+        let session = Session::start_in(&executable, directory.clone(), deadline, None)
             .await
             .unwrap();
         let pane = session.workspace_pane(directory.path()).await.unwrap();
