@@ -8294,6 +8294,84 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         }
 
         #[tokio::test]
+        async fn dedicated_codex_selects_the_only_root_across_loaded_pages() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::json;
+            use tokio_tungstenite::tungstenite::Message;
+
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("app.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let second_root = "b0000000-0000-0000-0000-000000000000";
+            for (children, extra_root, selected) in [
+                (1, false, Some(SESSION)),
+                (2, false, Some(SESSION)),
+                (5, false, Some(SESSION)),
+                (5, true, None),
+            ] {
+                let children: Vec<_> = (1..=children)
+                    .map(|n| format!("c0000000-0000-0000-0000-{n:012x}"))
+                    .collect();
+                let ids: Vec<_> = children
+                    .iter()
+                    .map(String::as_str)
+                    .chain([SESSION])
+                    .chain(extra_root.then_some(second_root))
+                    .collect();
+                let server = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(Message::Text(request))) = wire.next().await {
+                        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+                        let params = &request["params"];
+                        let result = match request["method"].as_str().unwrap() {
+                            "thread/loaded/list" => {
+                                if ids.len() <= 4 {
+                                    json!({"data": ids})
+                                } else if params["cursor"].is_null() {
+                                    json!({"data": &ids[..4], "nextCursor": "next"})
+                                } else {
+                                    assert_eq!(params["cursor"], "next");
+                                    json!({"data": &ids[4..]})
+                                }
+                            }
+                            "thread/read" => {
+                                let id = params["threadId"].as_str().unwrap();
+                                assert!(ids.contains(&id));
+                                let parent =
+                                    children.iter().any(|child| child == id).then_some(SESSION);
+                                json!({"thread": {"id": id, "parentThreadId": parent}})
+                            }
+                            method => panic!("unexpected request {method}"),
+                        };
+                        wire.send(Message::Text(
+                            json!({"id": request["id"], "result": result})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                };
+                let client = async {
+                    let mut connection = CodexConnection::connect_socket(&path).await.unwrap();
+                    assert_eq!(
+                        selectable_codex_conversation(&mut connection, None, None)
+                            .await
+                            .as_deref(),
+                        selected,
+                        "loaded threads: {ids:?}",
+                    );
+                };
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(server, client);
+                })
+                .await
+                .unwrap();
+            }
+        }
+
+        #[tokio::test]
         async fn codex_does_not_send_through_a_socket_bound_at_the_public_alias() {
             // Keep the full alias within macOS's Unix socket path limit.
             let home = tempfile::tempdir_in("/tmp").unwrap();
