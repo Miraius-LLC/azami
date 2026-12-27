@@ -56,6 +56,23 @@ runs. Follow the [foundation criteria](adr/0019-build-on-a-proven-foundation.md)
 for confirmed product failures. Fix the harness or collect missing evidence
 before treating other failures as product defects.
 
+### Ledger restore rehearsal
+
+Run the restore scene against one staged candidate. Leave `--ledger` unset
+to run both backends. The SQLite scene needs `sqlite3`. The PostgreSQL 19
+installation must include `createdb`, `pg_dump`, `pg_restore`, and `psql`.
+
+```sh
+cargo xtask e2e server/restore --azami /path/to/azami --substitute --runs 1
+```
+
+The scene takes the backup after stopping its isolated Worker and Server,
+restores to a separate destination, and verifies the same Task and Result
+before running the shared Team check. It also verifies that startup refuses
+a separate incompatible database without changing it.
+See [restoring a Ledger backup](operations/server.md#restore-a-ledger-backup)
+for the rules that apply when the original deployment kept delivering.
+
 ## Write a scenario
 
 Put ordinary-terminal scenarios under `tests/e2e/src/scenarios` and keep

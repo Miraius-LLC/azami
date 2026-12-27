@@ -22,6 +22,7 @@ const SCENARIOS: &[&str] = &[
     "worker/start",
     "worker/restart",
     "server/restart",
+    "server/restore",
 ];
 
 fn main() -> ExitCode {
@@ -113,7 +114,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 if matches!(
                     selection,
-                    "worker/start" | "worker/restart" | "server/restart"
+                    "worker/start" | "worker/restart" | "server/restart" | "server/restore"
                 ) {
                     if selection == "worker/start" {
                         let mut world = World::start(binary, &peer).await?;
@@ -124,6 +125,8 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         outcome.and(finish)?;
                     } else if selection == "server/restart" {
                         server::restart::run(binary, &peer, &available).await?;
+                    } else if selection == "server/restore" {
+                        server::restore::run(binary, &peer, &available).await?;
                     } else {
                         worker::restart::run(binary, &peer, available[0], available[1]).await?;
                     }

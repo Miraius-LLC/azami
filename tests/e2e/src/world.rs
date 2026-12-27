@@ -25,6 +25,7 @@ use crate::trace::Signal;
 
 #[path = "../../support/pty.rs"]
 mod pty;
+mod restore;
 
 pub mod departure;
 pub mod formation;
