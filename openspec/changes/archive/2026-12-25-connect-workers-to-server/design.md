@@ -192,7 +192,7 @@ uses those services, resolves settings through `azami-config`, and keeps
 credentials outside the plugin interface.
 [Public plugin boundary](../../../../docs/adr/0006-plugins.md)
 
-Use the [host services contract](../../extend-plugin-host-services/specs/plugin-host-services/spec.md)
+Use the [host services contract](../../../specs/plugin-host-services/spec.md)
 for the submission operation and evidence, and the
 [Message Delivery route conditions](../2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
 for route order and eligibility. For v0.0.2, acceptance exercises the

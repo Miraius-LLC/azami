@@ -19,7 +19,7 @@
 
 - [x] 3.1 Add a candidate release-record template with daily-use evidence from the maintainer, exact identities, platform and channel evidence, independent review, blockers and explicit stable approval. Verify unexecuted mandatory evidence blocks promotion and functional changes require another RC.
 - [x] 3.2 Write version-labeled RC-to-final and RC-to-v0.0.2 procedures linked to server operations and the coordinated cutover. Apply ADR 0012, keep v0.0.2 rollback on its separate Ledger, and explicitly record the data-loss cutoff for a backup restore.
-- [ ] 3.4 Before publication, exercise the final candidate on representative SQLite/PostgreSQL copies, RC-written Events, unknown creations and configuration restoration. Review its final included storage changes; do not infer reader compatibility from the suffix or these offline publication fixtures. Never test on the live Ledger.
+- [ ] 3.4 Before publication, rehearse the exact candidate with fresh disposable SQLite and PostgreSQL Ledgers, matching builds, configuration restoration, and unknown creation outcomes. Review the included storage changes. If reusing an RC Ledger is proposed, separately verify the exact final candidate against a disposable copy with RC-written Events before approving reuse. Never test on the live Ledger.
 - [x] 3.3 Run focused verification and required workspace/OpenSpec checks, inspect final diff and record actual failures/skips. Review against the integrated identify-prerelease-builds guard; retain final-candidate storage evidence in task 3.4 before publication approval.
 
 ## Workflow follow-up

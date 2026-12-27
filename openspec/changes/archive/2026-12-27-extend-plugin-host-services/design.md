@@ -1,15 +1,14 @@
 ## Context
 
-[ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md) places the
+[ADR 0002](../../../../docs/adr/0002-layout-and-boundaries.md) places the
 public contract in `packages/plugin`, and
-[ADR 0006](../../../docs/adr/0006-plugins.md) defines plugin enablement
+[ADR 0006](../../../../docs/adr/0006-plugins.md) defines plugin enablement
 and execution locations. Today the public Rust API registers hooks. The
 Worker needs a separate interface for provider services.
 
 ## Goals / Non-Goals
 
-- Give the Worker typed interfaces for observation, guarded submission, and
-  configuration.
+- Give the Worker typed interfaces for observation and configuration.
 - Keep existing hook implementations source compatible and keep provider
   dependencies limited to the public plugin crate among workspace crates.
 - Leave Worker transport and the server projection to
@@ -43,24 +42,11 @@ returns the affected binding revisions with its seating plan. The same
 server view validates those revisions. Observation freshness helps seating
 validation. Guarded submission separately checks the live binding.
 
-### Guard the entire submission
+### Refer guarded text submission to direct delivery
 
-Pass an opaque expected session binding, a target, the text, and a deadline
-to the Herdr provider. The native host must enforce the binding throughout
-submission, including any submit action. A successful earlier observation
-cannot serve as a submission guard. A missing or unverified host precondition
-yields a typed unavailable result before input. A binding mismatch or
-expiry before any input yields definitive non-submission. Evidence
-distinguishes confirmed handoff, definitive non-submission, and uncertainty
-after possible submission.
-
-The Worker follows the
-[Message Delivery route conditions](../archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
-for native route order and Herdr text eligibility. The host service
-supplies the guarded submission operation and its evidence. When no
-eligible route can hand off, the Worker reports a deferral through
-Message Delivery. A possible submission requires
-reconciliation of the original attempt under the delivery contract.
+The [direct delivery change](../../deliver-directly/proposal.md) owns route
+eligibility, the native host precondition and deadline, and input evidence.
+This change covers observation and provider activation.
 
 ### Pass resolved settings at activation
 
@@ -73,14 +59,14 @@ receives neither credentials nor a resolver and does not reopen configuration
 sources. The Worker passes the resolved server delivery policy to route
 selection. Herdr UI actions that launch the CLI use that process's resolver.
 
-### Check Rust API compatibility against the previous release
+### Check Rust API compatibility against the configured baseline
 
 Add service interfaces and types alongside the existing hooks. Keep
 implementations of published traits source compatible; avoid adding
 required methods to those traits. Use the existing `cargo-semver-checks`
-release gate for `azami-plugin`. It checks the previous release tag at
-minor compatibility, including during the pre-1.0 series. An incompatible
-change requires an explicit compatibility and migration decision before
+release gate for `azami-plugin`. It checks the configured baseline at minor
+compatibility, including during the pre-1.0 series. The [release guide](../../../../docs/release.md)
+states the current cutover baseline. An incompatible change requires an explicit compatibility and migration decision before
 release. The Rust API gate covers the public crate. Host capabilities are
 detected at runtime, and the external plugin wire contract has its own
 version history.

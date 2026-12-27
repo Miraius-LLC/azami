@@ -40,7 +40,7 @@ packages on the base. The Worker can depend directly on both alongside
 allowed edges in ADR 0002 and the workspace checker during
 implementation.
 
-Use [the public host services](../../extend-plugin-host-services/design.md)
+Use [the public host services](../2026-12-27-extend-plugin-host-services/design.md)
 for conditional submission and [the Worker connection](../2026-12-25-connect-workers-to-server/design.md)
 for observation and receipt reporting. The [Run lifecycle](../2026-12-24-establish-formation-run-lifecycle/design.md)
 owns the one-host release acceptance Run. The

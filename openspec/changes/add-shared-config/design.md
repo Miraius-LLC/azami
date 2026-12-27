@@ -139,8 +139,7 @@ leaves check execution and shipping decisions to repository tools.
 
 Presentation is a user's choice. Native clients use the applicable
 `--lang`, `AZAMI_LANG`, and root `lang` in the user's XDG file, then
-OS preferences and English. After v0.0.2, the Web UI uses the viewer's saved
-presentation preference, then ordered browser languages and English.
+OS preferences and English.
 The host passes the resolved tag to the localized messages layer, which
 owns the shared English and Japanese message catalog, translations, and
 human-readable rendering. Stable codes and message identifiers remain
@@ -318,6 +317,10 @@ Invalid shared configuration uses `invalid_configuration` (exit 78,
 `invalid_arguments`. Server-only startup retains its existing failure
 classification. A process can explain its own input sources without
 claiming to read the settings of another running process.
+
+## Deferred
+
+The first Web UI change shall verify that presentation, communication, and artifact languages stay independent and that presentation uses the viewer’s saved preference, then ordered browser languages, then English.
 
 ## Risks / Trade-offs
 

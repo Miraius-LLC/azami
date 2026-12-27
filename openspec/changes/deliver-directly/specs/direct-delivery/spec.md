@@ -40,7 +40,22 @@ conversation fence for a recipient without any native route.
 
 - **WHEN** the official host API can verify the expected conversation and submit the whole item as one operation
 - **THEN** the plugin may submit once under the recorded input permission
-- **AND** the absence of that host guarantee leaves the item waiting without input
+- **AND** if the host cannot enforce the target or no eligible route can hand off, the Worker records the deferral without submitting input and applies the existing sender notification policy
+
+#### Scenario: The expected conversation or input deadline is no longer current
+
+- **WHEN** the expected conversation changes or the deadline expires before any submission
+- **THEN** the official host operation sends neither text nor a submit action and reports definitive non-submission
+
+#### Scenario: The response was lost after possible host input
+
+- **WHEN** the host operation may have written input and its response was lost
+- **THEN** the Worker records an uncertain outcome against the original attempt and does not repeat the submission
+
+#### Scenario: The host confirms submission within the deadline
+
+- **WHEN** the official host operation confirms submission to the expected conversation within the deadline
+- **THEN** the Worker records the available handoff evidence separately from evidence of turn start
 
 #### Scenario: The first item starts a conversation
 

@@ -1,7 +1,6 @@
 ## Why
 
-Workers need a public plugin contract for observing the terminal host,
-sending text to a verified session, and supplying resolved provider settings.
+Workers need a public plugin contract for observing the terminal host and supplying resolved provider settings.
 A shared contract lets Worker integration use these services while the
 server keeps one observation view for seating and the picker.
 
@@ -9,20 +8,18 @@ server keeps one observation view for seating and the picker.
 
 - Add a Worker-side observation subscription with an initial snapshot,
   ordered updates, and explicit loss of continuity.
-- Add conditional text submission. Hosts without an enforceable
-  expected-session precondition report the Herdr route unavailable. The
-  Worker defers delivery visibly when no eligible route can hand off.
+- Keep guarded text submission in the [direct delivery change](../../deliver-directly/proposal.md).
 - Pass a typed view of resolved, non-secret settings from the Worker to
   enabled providers.
-- Extend the public Rust API additively and check it against the previous
-  release with the plugin API compatibility gate.
+- Extend the public Rust API additively and check it against the configured
+  baseline with the plugin API compatibility gate.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `plugin-host-services` — Worker-side plugin contracts for host observations,
-  guarded text submission, and resolved provider settings.
+- `plugin-host-services` — Worker-side plugin contracts for host observations and
+  resolved provider settings.
 
 ### Modified Capabilities
 

@@ -59,18 +59,12 @@
   configured and registered full-suite entry points, and the missing-suite blocker.
 - [x] 4.8.1 Add the shared config validator for Formation version 1
   `[workflow]` and test source positions and typed policy resolution.
-- [ ] 4.12 Verify operator and coordinator Member attribution and the
+- [ ] 4.12 Verify seated coordinator attribution and the
   visible deferred Delivery and notice when no guaranteed route exists.
 
 Task 4.5, covering CLI and Herdr language independence and rejection of
 repository presentation preferences, moved to
 [localized workflow task 1.1](../localize-formation-workflow/tasks.md#1-extend-localized-workflow-surfaces).
-
-## Deferred after v0.0.2
-
-- [ ] 4.5a (Web UI) Test that the Web UI keeps presentation, communication,
-  and artifact language independent.
-- [ ] 4.9a (Web UI) Exercise browser-language fallback.
 
 The repository shipping policy follow-up is closed under
 [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md).

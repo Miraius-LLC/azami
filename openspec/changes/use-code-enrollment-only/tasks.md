@@ -179,4 +179,4 @@ difference remains unknown.
 
 ## Consolidated acceptance
 
-- [ ] Qualify an enrolled Worker on current matching builds through disconnect and reconnect. Verify the same authenticated Node, scoped Member authority, a fresh sequence and snapshot, refusal of stale observations, and continuity of live work and Receipts.
+- [ ] Qualify an installed, enrolled Worker on current matching builds through disconnect, reconnect, and restart in the intended macOS login context. Verify the same authenticated Node, scoped Member authority, a fresh sequence and snapshot, refusal of stale observations, and continuity of live work and Receipts.
