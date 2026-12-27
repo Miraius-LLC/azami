@@ -74,7 +74,7 @@ impl Preference {
         match self {
             Self::Language { selected, .. } => {
                 let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let home = std::env::home_dir();
                 azami_config::save_user_language(xdg.as_deref(), home.as_deref(), selected.tag())
                     .map_err(|source| Failure::SetupLanguageSave {
                         path: azami_config::user_config_path(xdg.as_deref(), home.as_deref()),
