@@ -1,25 +1,26 @@
 ---
 name: azami-member
 description: >-
-  Carry out an assigned Azami Task from its verified seat.
+  Use explicitly for an assigned Task on an active Azami Team. Check scope and report from your verified seat.
 disable-model-invocation: true
 ---
 
 # Work on an Azami Task
 
-Ask your coordinator for a seat if needed. Never seek or share credentials. Use
-Azami Messages and Tasks to reach agents. Recheck your seat after conversation changes:
+Ask your coordinator for a seat if needed. Leave Team coordination to the coordinator.
+Never seek or share credentials. Use only Azami Messages and Tasks to reach agents.
+Recheck your seat after conversation changes:
 `/clear` can change it and a foreground Claude Code fork opens a new session.
 
 ## Confirm before working
 
-Use the seated CLI. Default Codex on macOS and Linux has no `task_list` or
-`task_result` MCP tools. The Windows owned launcher provides them.
+Use the seated CLI. The default Codex launch on macOS and Linux uses the standard
+interface without the `task_list` or `task_result` MCP tools. The Windows owned launcher provides them.
 
 Use `azami task list --json` in the delivered Team for scope, paths and acceptance.
 Check cancellations with `azami task list --all`. Keep the Team and view while paging. Use exact IDs.
 
-Check your seats with `azami member show`. Match delivered IDs and resolve ambiguity
+Check your seats with `azami member show` without a target. Match delivered IDs and resolve ambiguity
 with `--team` or the intended conversation. Respect scope, approvals and others' files.
 No manual receipt is needed.
 

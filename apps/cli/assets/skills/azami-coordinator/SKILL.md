@@ -1,18 +1,18 @@
 ---
 name: azami-coordinator
 description: >-
-  Start or coordinate an Azami Team when explicitly asked.
+  Start or coordinate an Azami Team when explicitly asked. Assign bounded Tasks, review evidence, and manage authorized membership.
 disable-model-invocation: true
 ---
 
 # Coordinate an Azami Team
 
-From a verified unseated window, run `azami team create TEAM` to become `lead`. Names use 1–63 lowercase letters or digits with single hyphens between groups. Find ready windows with `azami --json pane list` and seat one with `azami member add --new-role 'ROLE@WINDOW'`. A ready window can join before its conversation starts. Windows Codex needs Herdr. Use `--new-role ROLE` for a sole eligible window, or `azami member add` with one vacancy and one eligible window. Use `--formation FILE` for predefined Roles or initial `--seat`.
-Verify your coordinator seat with `azami member show` and the Formation, including after `/clear`. Select the intended conversation or use `--team`. Never seek or share credentials.
+From a verified unseated window, run `azami team create TEAM` to become `lead`. Names use 1–63 lowercase letters or digits with single hyphens between groups. Find ready windows with `azami --json pane list` and seat one with `azami member add --new-role 'ROLE@WINDOW'`. A ready window can join before its conversation starts. Windows Codex needs Herdr. Use `--new-role ROLE` for a sole eligible window, or `azami member add` with one vacancy and one eligible window. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
+Use your verified coordinator seat. Verify it with `azami member show` and the Formation after every conversation change, including `/clear`. Select the intended conversation or use `--team`. Never seek or share credentials.
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Rename with `azami team rename --name NAME`. Close with `azami team close TEAM` (name or eight-digit reference). Success confirms commit. Old offers may arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require independent review when requested. Name an evidenced strength.
+Read `azami team show` and `azami task list`. Rename with `azami team rename --name NAME`. Close with `azami team close TEAM` (name or eight-digit reference). Success confirms commit. Old offers may arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require independent review when requested. Name one supported strength.
 
 ```sh
 azami --json task create '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'
@@ -25,7 +25,7 @@ allowed edits in `--touching`. Leave stdin empty.
 ## Receive Reports
 
 End your turn when waiting for automatic Reports. Elsewhere or in scripts, run
-`azami --json task wait -p`. Reread or check delivery with `azami task read TASK`.
+`azami --json task wait -p`. Reread or check uncertain delivery with `azami task read TASK`.
 
 Sent Messages: `azami message list --json`. Use `azami team show`
 for current Task delivery and JSON for Receipts. Inspect before resending.

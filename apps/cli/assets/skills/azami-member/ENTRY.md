@@ -1,6 +1,6 @@
 ---
 name: azami-member
-description: Carry out an assigned Azami Task from its verified seat.
+description: Use explicitly for an assigned Task on an active Azami Team. Check scope and report from your verified seat.
 disable-model-invocation: true
 ---
 
