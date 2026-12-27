@@ -326,10 +326,35 @@ command -v azami
 azami --version
 ```
 
-If you use Herdr, launch it from a shell with the same mise configuration so its
-panes and hooks can find `azami`. To update, run
-`mise use --global github:Miraius-LLC/azami@<version>` with the new version,
-then check the path and version again.
+Use [mise's global link](https://mise.jdx.dev/ide-integration.html#a-fixed-path-to-the-global-version)
+for your first Worker registration and setup. A plain `azami` invocation can
+save a version-specific path, so the login service can keep starting the old
+Worker after a mise update.
+
+```sh
+AZAMI="$HOME/.local/share/mise/installs/github-miraius-llc-azami/global/azami"
+"$AZAMI" node add https://server.example:8443
+"$AZAMI" setup
+```
+
+Follow the [approval-code steps](#register-with-a-live-approval-code) during
+`node add`. If you use Herdr, launch it from a shell with the same mise
+configuration so its panes and hooks can find `azami`.
+
+To update, set `AZAMI_VERSION` to the new version used by your deployment.
+In a new shell, set `AZAMI` to the global link as shown above.
+
+```sh
+mise use --global "github:Miraius-LLC/azami@${AZAMI_VERSION:?Set AZAMI_VERSION to the deployment version}"
+"$AZAMI" worker restart
+azami node show --json
+```
+
+Check `result.running_build` for the running Worker's version and commit.
+
+If the login service uses a version-specific path, keep the old package installed.
+Run `node delete` and then `hooks uninstall` with that old Azami executable.
+Register and run setup again using the global link above.
 
 This installation path was verified on x86-64 GNU Linux with mise 2026.12.11.
 Published archives include GitHub artifact attestations starting with v0.0.2.
