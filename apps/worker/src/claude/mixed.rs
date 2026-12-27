@@ -1726,6 +1726,56 @@ mod tests {
     }
 
     #[test]
+    fn publishes_activity_for_the_verified_adapter_of_an_adopted_native_window() {
+        let windows = Windows::default();
+        let (tty, mut terminal) = pane("tty:plain", "tty:plain", SYNTHETIC_PID);
+        terminal.observation.kind = azami_plugin::worker::TargetKind::NativeTerminal;
+        let native = Panes::from([(tty.clone(), terminal)]);
+        let (adapter_id, mut adapter) = pane("pane", "plugin-id", SYNTHETIC_PID);
+        adapter.observation.label = Some("directory-idle".into());
+
+        let first = windows.merge(&native, &Panes::new(), None, observed_terminal);
+        assert_eq!(first, native);
+        for activity in ["idle", "working"] {
+            adapter.observation.session.as_mut().unwrap().activity = Some(activity.into());
+            let plugin = Panes::from([(adapter_id.clone(), adapter.clone())]);
+            let adopted = windows.merge(&native, &plugin, None, observed_terminal);
+            let observed = &adopted[&tty].observation;
+            assert_eq!(observed.label.as_deref(), Some("directory-idle"));
+            assert_eq!(observed.window_id, native[&tty].observation.window_id);
+            let session = observed.session.as_ref().unwrap();
+            assert_eq!(
+                session.id,
+                native[&tty].observation.session.as_ref().unwrap().id
+            );
+            assert!(windows.hidden(&adapter_id));
+            assert_eq!(session.activity.as_deref(), Some(activity));
+        }
+
+        let missing = windows.merge(&native, &Panes::new(), None, observed_terminal);
+        assert_eq!(missing, native);
+
+        let plugin = Panes::from([(adapter_id.clone(), adapter.clone())]);
+        let matched = windows.merge(&native, &plugin, None, observed_terminal);
+        assert_eq!(
+            matched[&tty]
+                .observation
+                .session
+                .as_ref()
+                .unwrap()
+                .activity
+                .as_deref(),
+            Some("working")
+        );
+        adapter.conversation = Some("different-conversation".into());
+        adapter.observation.session.as_mut().unwrap().id =
+            SessionId("different-conversation".into());
+        let plugin = Panes::from([(adapter_id, adapter)]);
+        let mismatched = windows.merge(&native, &plugin, None, observed_terminal);
+        assert_eq!(mismatched, native);
+    }
+
+    #[test]
     fn preserves_native_window_across_plugin_start_and_stop() {
         let windows = Windows::default();
         let plain = TargetId("tty:plain".into());
