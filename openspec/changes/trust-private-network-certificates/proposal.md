@@ -11,7 +11,7 @@ provisioned private CA.
 - **Independent predecessor:** deliver exact-origin private CA import
   for the existing Worker pairing path before private deployments use
   short-code enrollment. Its CA distribution, TLS verification and
-  legacy reconnect checks belong to the provisioning work.
+  current Worker reconnect checks belong to the provisioning work.
 - **Short-code first release:** ship thin `azami setup`, single-scope
   registration and explicit combined registration together. Use a
   configured Operator and verified HTTPS. Preserve the protected
@@ -38,8 +38,7 @@ provisioned private CA.
 
 ## Impact
 
-The design and spec deltas cover provisioned trust and the short-code release.
-Existing pairing
-stays callable until the [two-release retirement conditions](design.md#retire-pre-issued-worker-pairing-in-two-releases)
-are met. Ordinary authorization, Worker reconnect, and Server restart
-stay on their existing paths.
+The design and spec deltas cover provisioned trust and code registration.
+The [code enrollment contract](../use-code-enrollment-only/proposal.md)
+owns enrollment eligibility. Ordinary authorization, Worker reconnect,
+and Server restart stay on their existing paths.

@@ -296,11 +296,8 @@ Worker-only is the default for dedicated Worker machines.
   of the exact bearer bytes as the deployment-wide equality key, separate
   from scope-bound commitments. Reserve that key under the existing
   registry writer transaction. Check against parallel attempts, registered
-  credentials and retained revocations, both configured static token
-  hashes, and Worker credentials issued by legacy pairing. Existing
-  issuance and rotation paths check the same key before committing.
-  Configuration loading and replacement must reject conflicting static
-  hashes before admission. A retry of the original attempt keeps its
+  credentials and retained revocations. Issuance and rotation
+  check the same key before committing. A retry of the original attempt keeps its
   own reservation. Reject ambiguous matches with no fallback to another
   authority. Store only digests, state, and public credential IDs.
   It never generates or returns a clear bearer. An idempotency key
@@ -400,43 +397,13 @@ the candidate Worker bearer and require its Node ID to match the effect.
 Promote each verified candidate independently and retain unresolved staged
 candidates for reconciliation.
 
-### Upgrade an existing deployment
+### Use code registration on matching builds
 
-Keep configured static Client and Worker token hashes valid with their
-v0.0.2 permissions. Treat the existing Client token as the single
-deployment Operator. An existing deployment skips first-Operator
-bootstrap and clients and Workers can continue without re-pairing.
-Preserve existing Run ownership.
-
-### Retire pre-issued Worker pairing in two releases
-
-Follow [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-Use relative release names until the rollout is scheduled.
-
-| Release | CLI and Server behavior |
-| --- | --- |
-| **N — switch the default** | Ship the capability-gated short-code flow for `azami login <server>` and interactive `azami worker join <server>`. When the capability is present, guide the user to the code path by default. Keep the existing explicit-input path, `azami worker pairing`, and both Server steps (issue and redeem) callable for preceding CLIs, active pairing inputs, and documented automation. Keep the old input's original expiry, origin and scope checks. On an older Server, report capability absence and offer the explicit legacy path. A failed approval, handshake, or TLS check never triggers automatic fallback. Document how to migrate scripts and where still-required unattended enrollment blocks removal. |
-| **N+1 — remove the old grant** | After Servers, Workers and CLIs in the supported rollout are on N and older clients have passed out of the compatibility window, stop issuing pre-issued inputs, then let outstanding inputs expire or revoke them deliberately. Remove the issuance and redemption paths only after the exit checks below. Remove the compatibility option and old instructions. A request to a retired path receives a permanent unsupported diagnostic and guidance to use the code flow. Already enrolled credentials, Node reservations used by active Workers, trust configuration, and Team ownership survive. |
-
-Before removal, exercise the preceding and current real CLI/Worker builds
-against the N Server, including Server-first replacement, legacy issuance
-and redemption, new approval, and reconnect of an already enrolled
-Worker. Confirm supported operators have a bootstrap, recovery and
-rotation path and that any supported automation still relying on
-pre-issued input has migrated to a supported route. Keep the old
-Server paths callable if this check or the outstanding-input check
-is incomplete. In N+1 verify the in-window N CLI can still enroll
-through the new flow and that old attempts fail permanently while
-startup and drain retain their transient behavior. Record the tested
-revisions and the removal decision.
-
-This transition covers old **enrollment issuance and redemption**. The
-static Operator bootstrap and recovery credential and explicit
-`AZAMI_TOKEN` path are separate compatibility contracts. `operator save`
-remains a manual recovery route, and its retirement, if pursued, requires
-its own migration plan. Preserve Worker reconnect, revoke and recover
-outside this transition. Server-local `first-code` is a separate
-bootstrap operation with its own review.
+Use the [code enrollment contract](../use-code-enrollment-only/proposal.md)
+and the [fresh-Ledger cutover](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+Verify approval, authorization, and Worker reconnect on matching builds.
+Distinguish unavailable capability, failed approval, and endpoint verification
+failure without trying another enrollment route.
 
 ### Preserve credentials across upgrades and Server replacement
 
@@ -472,15 +439,14 @@ and resume proof can require new approval.
 
 | Principal | Operational authority | Enrollment administration in the first release |
 | --- | --- | --- |
-| Configured deployment Operator (static credential) | Existing Operator authority | Approve either scope, revoke registrations, cancel relevant attempts, and use the existing legacy pairing management path. |
-| Enrolled Client credential | Existing Operator Team principal and ownership | Use and rotate its own credential. No approval, revocation of other registrations, or access to legacy pairing issue/revoke routes. |
+| Configured deployment Operator (static credential) | Existing Operator authority | Approve either scope, revoke registrations, cancel relevant attempts. |
+| Enrolled Client credential | Existing Operator Team principal and ownership | Use and rotate its own credential. No approval, revocation of other registrations. |
 | Worker credential | Its own Node and connection generation | Use and rotate its own credential. No approval or administration. |
 | Member credential or Team ownership alone | Existing seated or ownership authority | No approval or administration by virtue of the seat or ownership. |
 
 Authentication retains the matched credential's provenance and management
 authority separately from the Team principal. Check that authority in
-each enrollment administration handler, including legacy issue and revoke
-routes. A shared Team principal never confers enrollment administration.
+each enrollment administration handler. A shared Team principal never confers enrollment administration.
 
 Record the approving authority ID and its current generation with the
 attempt and activated registration. Replacing or revoking that authority
