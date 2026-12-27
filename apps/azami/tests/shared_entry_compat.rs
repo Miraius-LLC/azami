@@ -965,6 +965,7 @@ struct RpcTrace {
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     observation_replied: tokio::sync::watch::Sender<()>,
     request_pause: Arc<Mutex<Option<RequestPause>>>,
+    #[cfg(feature = "bundled-herdr")]
     admission_requests: Arc<Mutex<Vec<&'static str>>>,
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
@@ -997,7 +998,9 @@ impl RpcTrace {
         let observation_responses = observation_replied.clone();
         let request_pause = Arc::new(Mutex::new(None::<RequestPause>));
         let pause = Arc::clone(&request_pause);
+        #[cfg(feature = "bundled-herdr")]
         let admission_requests = Arc::new(Mutex::new(Vec::new()));
+        #[cfg(feature = "bundled-herdr")]
         let admission = Arc::clone(&admission_requests);
         let deferral_pause = Arc::new(Mutex::new(None::<DeferralPause>));
         let deferred = Arc::clone(&deferral_pause);
@@ -1013,6 +1016,7 @@ impl RpcTrace {
                 let accepted = Arc::clone(&accepted);
                 let observation_responses = observation_responses.clone();
                 let pause = Arc::clone(&pause);
+                #[cfg(feature = "bundled-herdr")]
                 let admission = Arc::clone(&admission);
                 let deferred = Arc::clone(&deferred);
                 let command = Arc::clone(&command);
@@ -1068,6 +1072,7 @@ impl RpcTrace {
                                         continue;
                                     }
                                     if matches!(*path, BIND_DELIVERY | BEGIN_DELIVERY_INPUT) {
+                                        #[cfg(feature = "bundled-herdr")]
                                         admission.lock().unwrap().push(*path);
                                     } else {
                                         accepted.lock().unwrap().push((connection, *path));
@@ -1238,6 +1243,7 @@ impl RpcTrace {
             requests,
             observation_replied,
             request_pause,
+            #[cfg(feature = "bundled-herdr")]
             admission_requests,
             deferral_pause,
             refused_command,
