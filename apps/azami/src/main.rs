@@ -4,6 +4,8 @@
 pub mod brand_logo;
 mod build_identity;
 mod code_enrollment;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod codex_stdio;
 #[cfg(any(unix, windows))]
 mod composition;
 mod formation_copy;
@@ -96,7 +98,7 @@ fn main() -> ExitCode {
         return code;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Some(code) = owned_codex::supervisor_invocation() {
+    if let Some(code) = managed_codex::qualification::supervisor_invocation() {
         return code;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1642,6 +1644,17 @@ async fn run_command(
                     arguments,
                 },
         } => {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if json {
+                if team.is_some() || !arguments.is_empty() {
+                    return Err(Failure::InvalidArguments);
+                }
+                return managed_codex::qualification::run().await.map_err(|error| {
+                    Failure::AgentLaunch {
+                        diagnostic: error.to_string(),
+                    }
+                });
+            }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !json && team.is_none() {
                 return managed_codex::run(

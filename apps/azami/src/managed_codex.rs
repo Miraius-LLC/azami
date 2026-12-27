@@ -34,6 +34,8 @@ use tokio::{
 
 use crate::managed_claude::{LaunchError, Terminal};
 
+pub(crate) mod qualification;
+
 const OWNER: &str = "--azami-codex-owner";
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";

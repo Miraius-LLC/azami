@@ -264,3 +264,16 @@ the bundled integration separately.
 - **WHEN** the plugin-excluded build and CLI smoke test run
 - **THEN** the resolved product dependencies exclude the Herdr adapter
 - **AND** the CLI completes the qualified owned workflow without an adapter, its executable or its configuration
+
+### Requirement: Use managed Codex for each Unix launch mode
+
+On macOS and Linux, Azami SHALL open standard Codex for an interactive
+launch, including launches with an explicit Team or Member. An explicit
+selection SHALL retain the existing placement restrictions for that launch.
+Agents in that conversation SHALL use the seated CLI for Task work and Results.
+
+#### Scenario: Qualify Codex through JSON
+
+- **WHEN** a caller launches Codex with JSON output
+- **THEN** the launcher opens a single conversation without an interactive terminal, a seat, or member tools
+- **AND** the result contains the thread ID and launch generation and the launcher reaps the App Server
