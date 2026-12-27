@@ -521,6 +521,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) agent_retry_as_of_ms: Mutex<Option<i64>>,
+    #[cfg(test)]
     pub(super) fail_pending_window_notice: AtomicBool,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
@@ -996,16 +998,24 @@ impl DirectDispatcher {
         };
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
-        let mut blocked_codex = std::collections::HashSet::new();
+        let mut held_windows = std::collections::HashSet::new();
+        let retry_as_of_ms = waiting.as_of_ms;
+        #[cfg(test)]
+        let retry_as_of_ms = self
+            .state
+            .agent_retry_as_of_ms
+            .lock()
+            .unwrap()
+            .unwrap_or(retry_as_of_ms);
         let codex_in_flight = self.connections.codex_retries_in_flight(node, generation);
         for mut message in waiting.ready {
             let Some(window) = message.window_id.as_deref() else {
                 continue;
             };
             let blocked =
-                message.message_id.starts_with("message:") && blocked_codex.contains(window);
+                message.message_id.starts_with("message:") && held_windows.contains(window);
             if message.require_loaded_codex || codex_in_flight.contains(&message.delivery_id) {
-                blocked_codex.insert(window.to_owned());
+                held_windows.insert(window.to_owned());
             }
             let candidate = match windows_by_id.get(window) {
                 Some(None) => continue,
@@ -1047,22 +1057,23 @@ impl DirectDispatcher {
                 if blocked {
                     continue;
                 }
-                if !self.connections.needs_direct_offer(
+                let Some(released) = self.connections.direct_offer_released(
                     node,
                     generation,
                     &message.delivery_id,
                     pane,
                     window,
                     &message.placement_event_id,
-                ) {
+                ) else {
                     continue;
-                }
-                // Other dispatches can run before the delayed retry. Keep the
-                // current refusal until this window has had time to recover.
-                if message.agent_unavailable_ms.is_some_and(|refused_at| {
-                    waiting.as_of_ms
-                        < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
-                }) {
+                };
+                if !released
+                    && message.agent_unavailable_ms.is_some_and(|refused_at| {
+                        retry_as_of_ms
+                            < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
+                    })
+                {
+                    held_windows.insert(window.to_owned());
                     failed = true;
                     continue;
                 }
