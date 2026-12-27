@@ -11573,6 +11573,17 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notice() {
+    check_message_with_lost_queue_reply(true).await;
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn worker_delivers_one_unknown_notice_to_sender_after_lost_queue_reply() {
+    check_message_with_lost_queue_reply(false).await;
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn check_message_with_lost_queue_reply(withdraw_notice: bool) {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;
     let root = fixture.directory.path().to_owned();
@@ -11611,6 +11622,44 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
     let original_sender = sent["result"]["source_member_id"].as_str().unwrap();
     let capture = root.join("home/native-input");
     await_fixture_native_input(&capture, body).await;
+
+    if !withdraw_notice {
+        std::fs::remove_file(root.join("home/lose-native-reply")).unwrap();
+        await_fixture_native_input(&capture, &notice).await;
+        let sent = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["message", "list", "--team", TEAM],
+            None,
+        )
+        .await;
+        assert_eq!(sent["messages"][0]["message_id"], message);
+        assert_eq!(sent["messages"][0]["delivery_stage"], "unknown");
+
+        stop(&mut worker).await;
+        let inputs = std::fs::read_to_string(&capture).unwrap();
+        let inputs: Vec<serde_json::Value> = inputs
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let matching = |id: &str| {
+            inputs
+                .iter()
+                .filter(|input| input["params"]["clientUserMessageId"] == id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matching(&delivery).len(), 1);
+        let notices = matching(&notice);
+        assert_eq!(notices.len(), 1, "the sender receives exactly one notice");
+        assert_eq!(
+            notices[0]["params"]["threadId"],
+            "b7f50e36-032b-4f94-ac73-5fafe2712690"
+        );
+        stop(&mut fixture.server).await;
+        herdr.abort();
+        return;
+    }
 
     let operator = Client::new(
         &fixture.origin,
