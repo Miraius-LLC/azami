@@ -56,3 +56,34 @@ The Server SHALL attach the currently verified conversation of the selected wind
 
 - **WHEN** a different window appears at the same pane address
 - **THEN** the pending seat and its work remain bound to the original window
+
+### Requirement: Submit first input through a capable adapter
+
+The Server SHALL authorize at most one first input at a time to the verified window. The reservation SHALL be shared by Tasks and Messages. The adapter SHALL submit the body only after the terminal host affirmatively identifies the intended window as idle immediately before submission. The Server SHALL retain the reservation after a possible submission and allow only receipt reconciliation for the same Delivery ID. A definitive before-input refusal SHALL permit reevaluation.
+
+#### Scenario: Work reaches a new window
+
+- **WHEN** a first Task or Message is waiting and a capable adapter confirms the current window is visibly idle
+- **THEN** the adapter submits the body with a reference that the receiving conversation can confirm
+- **AND** an existing draft does not prevent the reference from being recognized
+
+#### Scenario: A confirmation is open
+
+- **WHEN** the terminal host cannot affirm that the current window is idle
+- **THEN** the adapter leaves the input untouched and waits to reevaluate readiness
+
+#### Scenario: The Worker loses the submission response
+
+- **WHEN** the result is unknown and the conversation attaches before the Worker is replaced
+- **THEN** the original Delivery ID remains receipt-only on both routes
+
+#### Scenario: A new seat uses the same window
+
+- **WHEN** a Team closes and a new Team seats the same window before its conversation starts
+- **THEN** an earlier Delivery cannot block the new seat's first input
+- **AND** the earlier Delivery remains receipt-only if input could have occurred
+
+#### Scenario: A waiting Message expires
+
+- **WHEN** the stored Message body expires before first input begins
+- **THEN** the Worker leaves the window untouched

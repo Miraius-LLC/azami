@@ -30,14 +30,19 @@ the launch binding. Herdr SHALL own host focus and the popup lifecycle.
 Picker SHALL default to the invoking Herdr workspace and Git repository.
 The plugin SHALL use the Git common directory so linked worktrees count as
 one repository. Picker SHALL group the local windows by Herdr tab name in
-tab order and display one row per window, without row numbers or IDs.
-Each row SHALL display idle, working, completed, blocked, or unknown with both text and
-color. The local inventory SHALL convey no seating authority.
+tab order and display one row per window. The local inventory SHALL convey no
+seating authority.
+
+#### Scenario: A row names its window and activity
+
+- **WHEN** Picker displays a window
+- **THEN** its row shows idle, working, completed, blocked, or unknown with both text and color
+- **AND** the review names the same window and adds its window ID when names repeat
 
 #### Scenario: Other locations have windows
 
 - **WHEN** another repository or workspace has windows
-- **THEN** the default view excludes those windows
+- **THEN** the default view includes only the current Team's seats from those locations and lists them last without duplicates
 - **AND** L cycles through this location, other local locations, and authorized candidates on other machines
 - **AND** only matching Server bindings can be used in seating confirmation
 
@@ -112,24 +117,25 @@ windows from the shared read and keep their exact binding revisions for submissi
 #### Scenario: Review a name-only Team
 
 - **WHEN** the user enters a valid Team name with no Formation file selected
-- **THEN** Picker reviews the same single-Role Formation as name-only CLI creation, with the invoking eligible window as coordinator
+- **THEN** Picker initially assigns the opening window as coordinator if eligible, and creates Member Roles for marked windows
 - **AND** no create occurs until the user confirms the review
 
 #### Scenario: Select a Formation file
 
 - **WHEN** the user selects a valid Formation file with F
-- **THEN** Picker reviews the Roles and seating of that Formation
+- **THEN** Space cycles through that Formation's Member Roles and the unselected state
 
 #### Scenario: Confirm initial seating
 
-- **WHEN** the user selects a valid Team name and initial seats with the coordinator in the invoking agent window
-- **THEN** Picker shows each assigned window and each unseated Role before any write
-- **AND** C on the complete review submits one atomic create through the shared path
+- **WHEN** the user selects a valid Team name and initial seats with a verified local vacant window selected as coordinator
+- **THEN** Picker shows each assignment on one line, using the window name and Role
+- **AND** Picker adds a window ID only to distinguish duplicate names
+- **AND** Enter on the complete review submits one atomic create through the shared path using the reviewed coordinator binding
 
 #### Scenario: The window is too small for review
 
 - **WHEN** the window is narrower than 40 columns or too short to show the complete seating review
-- **THEN** Picker asks the user to enlarge the window and C sends no create
+- **THEN** Picker asks the user to enlarge the window and Enter sends no create
 
 #### Scenario: Cancel or return to the draft
 
@@ -191,20 +197,26 @@ use that tag. Picker controls SHALL use the current display language.
 ### Requirement: Review and close the current Team
 
 Picker SHALL use the Server's close readiness and the reviewed seating revision.
-It SHALL mark missing Task descriptions as unavailable and identify how to
-resolve unfinished Tasks. Closing the Team leaves its windows open.
+It SHALL show unfinished Tasks by Member and mark missing descriptions as
+unavailable. The coordinator SHALL reach the closure review through the Disband Team
+action. Closing the Team leaves its windows open.
 
 #### Scenario: Review with missing Task descriptions
 
 - **WHEN** a Task description is unavailable in the review
 - **THEN** Picker marks the description as unavailable and follows the Server's close readiness
-- **AND** a refusal includes its reason and the CLI command for the same Team and authority
+- **AND** a refusal includes its reason and R refreshes the review
 
 #### Scenario: Confirm a Team close
 
 - **WHEN** the coordinator confirms and the Server accepts the reviewed closure
 - **THEN** the Server commits closure and its notices together under the Team close notice contract
 - **AND** the Picker reports the committed closure independently of notice receipt
+
+#### Scenario: The closure reply is lost
+
+- **WHEN** Picker cannot establish the outcome of the submitted closure
+- **THEN** Enter checks the original Command ID without submitting another closure
 
 #### Scenario: The review becomes stale
 
@@ -262,10 +274,9 @@ prevented creation and what the user can do next in English and Japanese.
 
 Picker SHALL show the invoking Team's authorized seat roster and join it
 to local windows by Node and pane identity. A seated coordinator SHALL
-select vacant windows with Space, choose Roles, and explicitly confirm
-the complete addition. Picker SHALL submit the existing add-only
-seating command using the selected binding revisions and its original
-Command ID until the outcome is known.
+mark additions, removals and an eligible coordinator exchange with Space,
+then confirm the complete selection through the action frame. Picker SHALL
+reuse the existing seating commands and reviewed revisions.
 
 #### Scenario: Open from a regular Member
 
@@ -279,11 +290,29 @@ Command ID until the outcome is known.
 - **THEN** Picker reconciles the original Command ID against the confirmed targets, including after a window is renamed
 - **AND** the same Command ID with different Role-to-window assignments is rejected
 
+#### Scenario: A reviewed seat changes
+
+- **WHEN** a marked seat no longer has the reviewed conversation, window or binding revision
+- **THEN** Picker leaves that change unapplied and identifies the affected row on refresh
+- **AND** refresh preserves the other pending marks and clears any completed additions
+- **AND** a missing observation keeps a mark while its row remains visible
+- **AND** a successful refresh clears marks for rows that disappeared
+- **AND** a failed refresh keeps the previous list and marks
+
+#### Scenario: A seat adjustment is refused or its reply is lost
+
+- **WHEN** the adjustment is refused after any earlier additions have committed
+- **THEN** Picker distinguishes the completed additions from the unapplied plan
+- **AND** Picker identifies stale rows from the refreshed evidence and leaves the affected row unknown if it cannot establish a difference
+- **AND** Enter after a lost adjustment reply checks the original Command ID while the coordinator retains seating authority
+- **AND** after an exchange reply is lost Picker labels each row against an authorized Team read and keeps unverified rows unknown
+- **AND** a matching current Role is evidence about that seat and does not confirm the original Command
+
 #### Scenario: Add distinct windows with the same label
 
 - **WHEN** the coordinator selects windows whose display labels match
 - **THEN** distinct Node and pane identities can be confirmed, and the review shows those identities beside the labels
-- **AND** both the window list and the review show the same row reference at the minimum review width
+- **AND** the review omits IDs for windows with distinct display names
 - **AND** a repeated target cannot be confirmed
 
 ### Requirement: Deliver formation context to the recorded seats
@@ -319,8 +348,8 @@ SHALL leave seating committed.
 
 The popup SHALL present the locally selected language in a three-row
 header with the Azami mark, active tab and available connection information.
-It SHALL group windows and the current Team in separate panels, align columns
-by terminal cells, and reserve the last row for the current screen's keys.
+It SHALL show one seating list above the action frame, align columns by
+terminal cells, and reserve the last row for the current screen's keys.
 The Teams, Settings and Close views SHALL use the same panel and footer
 layout. Settings SHALL remain read-only.
 
@@ -336,7 +365,7 @@ layout. Settings SHALL remain read-only.
 - **WHEN** the terminal has 80 columns or color is disabled
 - **THEN** pane labels may be shortened to retain aligned activity and Role columns
 - **AND** the active tab, cursor, planned seats and activity remain distinguishable by text or symbols
-- **AND** the footer starts with tab navigation, shows available window navigation, selection, Role, review, closure, place and refresh keys in order, and ends with the exit or back key
+- **AND** the footer starts with tab navigation, shows available window navigation, selection, action focus, place and refresh keys, and ends with the exit or back key
 - **AND** the Close confirmation key is absent when the existing closure checks do not allow it
 
 #### Scenario: Windows arrive before the current Team
@@ -345,13 +374,17 @@ layout. Settings SHALL remain read-only.
 - **THEN** the Picker displays the windows immediately and updates their roles as the Team becomes available
 - **AND** the roles that still need a Team read are shown as loading
 - **AND** the early window list does not authorize a seating change
+- **AND** pressing Space while the read blocks selection explains that the windows are still being read
+
+#### Scenario: A Role exchange lacks seat evidence
+
+- **WHEN** the Picker cannot verify both seats for a requested Role exchange
+- **THEN** it explains the missing evidence and does not stage the exchange
 
 #### Scenario: Give spare window rows to the current Team
 
-- **WHEN** the current Team and the local windows have finished loading
-- **THEN** the Picker gives unused window rows to the Team panel
-- **AND** when the lists overflow, the focused window remains visible and the Team panel shows how many seated Members it omits
-- **AND** an in-progress read retains the panel split until the read finishes
+- **WHEN** the seating list exceeds the available space
+- **THEN** the focused seat remains visible and the action frame stays in place
 
 #### Scenario: Refresh reaches its deadline with partial information
 
@@ -368,13 +401,13 @@ layout. Settings SHALL remain read-only.
 #### Scenario: Navigate with the footer shortcuts
 
 - **WHEN** focus is outside a text field
-- **THEN** Left and Right switch tabs in the same directions as Shift+Tab and Tab
+- **THEN** Tab switches focus between the seating list and the action frame on Picker
+- **AND** Left and Right select an action within the frame and switch tabs outside it
 - **AND** Q acts as Escape, including returning from an unsubmitted confirmation
-- **AND** E advances the Role and Shift+E selects the previous Role in both creation and addition
 
 #### Scenario: Enter text without switching screens
 
-- **WHEN** the user edits a Team name, definition path or new Role
+- **WHEN** the user edits a Team name or definition path
 - **THEN** typing q enters that character and Left and Right do not switch tabs
 
 #### Scenario: Read the footer at 100 columns
@@ -420,3 +453,94 @@ when one has already been selected.
 - **WHEN** the socket is absent, its peer does not match, or the foreground process or conversation changes during verification
 - **THEN** the Worker does not use that socket as evidence to merge rows or authorize that session
 - **AND** any independently verified candidate remains available under the existing selection rules
+
+### Requirement: Show local delivery settings in Picker
+The Settings tab SHALL show the local Node display name, login-managed Worker state, its startup and failure recovery policies, Worker build, and bundled agent Hook and skill status. Azami SHALL provide the read-only facts through the executable binding. Picker SHALL leave the first window list independent of these reads.
+
+#### Scenario: Inspect the local Worker
+- **WHEN** someone opens Settings
+- **THEN** Picker shows the login-managed Worker state and login start even in a narrow panel
+- **AND** an unconfigured login job appears as unset and an unreadable state appears as unavailable
+- **AND** disabling automatic startup does not suggest enrolling the Node again
+- **AND** it distinguishes the running and selected builds if a restart would switch them
+- **AND** it recommends `azami worker restart` when the Worker does not restart automatically after a crash
+- **AND** it distinguishes unset and unreadable local Node names and Server URLs
+
+#### Scenario: Inspect agent integrations
+- **WHEN** Settings receives the Hook and skill checks
+- **THEN** Picker shows their status for each declared agent and repair guidance where necessary
+- **AND** a skill disabled by the agent is shown as disabled without an installation command
+- **AND** it summarizes non-default delivery overrides without displaying file paths
+
+### Requirement: Review changes from one seating list
+
+Picker SHALL present one list for the opening Team and group its seats from
+other places at the end. Space SHALL change the local draft. The action frame
+SHALL offer confirmation, disbanding and closing. Confirmation SHALL preview
+the changes before committing. Disbanding SHALL require its own review.
+
+#### Scenario: Change seats and disband from Picker
+
+- **WHEN** the coordinator marks additions and removals and confirms the action
+- **THEN** Picker applies the reviewed changes through the existing seating commands
+- **AND** a seat with unfinished Tasks cannot be marked for removal or promotion
+- **AND** disbanding can be selected only through the action frame
+- **AND** any partial outcome identifies what committed and what remains
+
+#### Scenario: Exchange the coordinator and a Member
+
+- **WHEN** the coordinator confirms an eligible Member as the next coordinator
+- **THEN** the two Members exchange Roles in one seating plan and retain their Member IDs
+- **AND** each receives one Formation Message with the Team, new Role, and its skill command
+
+### Requirement: Read Team directory pages on demand
+Picker SHALL show the first authorized Team directory page and request additional pages only on demand. It SHALL put the selected Team from its verified seat first when the page omits that Team.
+
+#### Scenario: The directory omits the current Team
+- **WHEN** a window opens the Team directory and the first page omits its selected Team
+- **THEN** Picker shows the verified Team with the first page and keeps the next-page action available if there is another page
+
+#### Scenario: Only the current seat is visible
+- **WHEN** Picker can show a verified seat but has no coordinator information for its Team
+- **THEN** Picker shows the Team under Your Team without claiming that the coordinator is absent
+
+### Requirement: Picker creates a Team from a shell window
+
+Picker SHALL list eligible windows on the enrolled Node even when the opening window has no agent conversation. The user SHALL be able to select a verified local vacant window as coordinator. Creation SHALL verify the reviewed bindings and direct the formation notice to the selected coordinator.
+
+#### Scenario: Opening Picker from a shell
+
+- **WHEN** the user opens Picker from a shell beside a verified local vacant agent window
+- **THEN** the agent window is selectable as coordinator and the shell is identified as having no running agent
+- **AND** confirming the draft creates the Team and sends the formation notice to the selected coordinator
+
+#### Scenario: Creation completes while notice delivery is pending
+
+- **WHEN** Picker receives a successfully created Team whose formation notice remains queued
+- **THEN** Picker shows the Team name and where to check the notice's delivery
+- **AND** a notice reported as undelivered remains distinct from one awaiting delivery
+
+#### Scenario: A verified Member window has no conversation yet
+
+- **WHEN** an eligible local Codex Member window has no verified conversation yet
+- **THEN** Picker offers it using the same Member controls as a window with a conversation
+- **AND** only an eligible window with a verified conversation can take the coordinator seat
+
+#### Scenario: Herdr detects an agent after Picker opens
+
+- **WHEN** a window has no agent observation when Picker opens and Herdr later detects an agent and publishes a verifiable conversation
+- **THEN** Picker updates that row and makes it selectable without a refresh key
+- **AND** a window that still has no agent remains unavailable, and unchanged Role choices and the focused window are preserved
+
+#### Scenario: A conversation starts in the opening shell
+
+- **WHEN** the opening shell gains a verified conversation while the Teams tab is open
+- **THEN** Picker reloads the first page for the conversation without a refresh key or reopening
+- **AND** when the read scope changes in either direction, Picker discards the previous Team rows, continuation cursor, and outstanding page request
+
+#### Scenario: A window is remote or cannot be verified
+
+
+
+- **WHEN** a window belongs to a different Node or lacks a verified seating binding
+- **THEN** Picker does not allow that window to be assigned to an initial seat
