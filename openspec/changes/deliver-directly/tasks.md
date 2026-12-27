@@ -14,6 +14,7 @@
 - [x] 1.19 Add a Message to a running Codex turn, and queue it when Codex refuses
 - [x] 1.20 Check returned Claude Code Message offers against peer input and queue records for the original delivery reference. Preserve an unknown outcome when evidence is missing and avoid resubmission.
 - [x] 1.21 Keep a Bind or Begin refusal scoped to its delivery. Record the delivery ID, kind, and reason, and verify that a later delivery can use the same Worker connection.
+- [x] 1.22 Settle unoffered Messages as not delivered when their seat is removed. Settle an offered Message after definitive non-input evidence for the original offer. Verify temporary absence, preservation of closure notices, and refusal to send the original Message to a replacement conversation.
 
 ## 2. Tasks and Reports
 

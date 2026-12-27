@@ -6,8 +6,8 @@
 
 ### Theme
 
-- **Create a Team from a shell in Herdr.** Open Picker from the workspace, select a verified agent window as coordinator, choose the Member windows, and confirm the review. The seating notice goes to the selected coordinator.
-- **Find seats, Teams, and setup information in Picker.** The window list separates seat names from Roles. Teams are grouped by the coordinator's machine. Settings shows the local machine name, Worker readiness, login start, Worker builds, and agent Hook and skill status.
+- **Create and manage a Team in Herdr Picker.** Open Picker from an agent window or shell and select a verified coordinator and Members. Use the same review to change seats or disband. Waiting windows become selectable as their conversations are verified. Picker keeps your focus and selections as it refreshes.
+- **Find Teams and check setup in Picker.** Seat names and Roles appear in separate columns. Teams shows the same directory as the CLI, grouped by the coordinator's machine. Settings shows the local machine name, Worker state and builds, login startup, Hooks, and skills.
 - **Upgrade to v0.0.3 on a fresh Ledger.** Use matching Server, Worker, and CLI builds and a fresh SQLite or PostgreSQL 19 database. The Server checks migration history and active Event versions before opening a Ledger. Retained development deployments have a separate replacement procedure. A replacement may activate Event versions before readiness even when the migration files are unchanged. Keep the previous database, build, and configuration together for access or rollback. Follow the [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Register with live approval codes over HTTPS.** Use [node add SERVER](docs/getting-started.md#register-with-a-live-approval-code) to register a machine. The Server administrator approves the request with `server node add`. Run the same command to resume interrupted enrollment. If the Server rejects a saved Node credential, confirm in the terminal to start a new approval request. To switch Servers, clear any conflicting Server URL setting, run `node delete`, and register at the requested origin. HTTPS uses the operating system’s trusted roots.
 - **Use Team, Member, and Task commands.** The former Run, report, inbox, and current-Member commands and Run and acting-Member flags are removed. Use the new command families and `--team`, `--member`, `--task`, or `--node` as applicable. An omitted selector can resolve to a unique verified seat or target. Ambiguous write targets require an explicit selection. Rename `[assignment_defaults]` to `[task_defaults]` in Formation files. Update JSON readers for fields such as `team_id`, `source_team_id`, and `task_id`. See the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
@@ -16,7 +16,7 @@
 
 - **Start the Windows login Worker without a terminal window.** Windows 11 24H2 and later honor the executable's console allocation policy. Existing login tasks use it the next time the updated executable starts.
 
-- **Open Codex in its standard interface on macOS and Linux.** `azami agent create codex` starts a dedicated App Server. An enrolled Worker can verify and seat a fresh conversation before a human prompt, and the first Task uses that listener. In a registered terminal adapter, the dedicated window can open before the Worker starts. Use the seated CLI to list Tasks and submit Results. See [dedicated Codex launches](docs/architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
+- **Open Codex in its standard interface on macOS and Linux.** `azami agent create codex` starts a dedicated App Server. An enrolled Worker can verify and seat a fresh conversation before a human prompt, and the first Task uses that listener. When a dedicated Codex conversation becomes ready in Herdr, the Worker refreshes the window list without waiting for the next periodic check. In a registered terminal adapter, the dedicated window can open before the Worker starts. Use the seated CLI to list Tasks and submit Results. See [dedicated Codex launches](docs/architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
 - **Close or rename a Team by name or eight-character reference.** Use `azami team close TEAM` or `azami team rename TEAM --name NAME` from its coordinator seat. Closure notices reach the seats that were current when the Team closed, without delaying the command for a receipt.
 
@@ -50,8 +50,6 @@
 
 ### Improvements
 
-- **Keep Picker open while an agent starts.** Once the window is verified, it becomes selectable automatically. Existing Role choices and the focused window are kept.
-
 - **Avoid a mistaken window notice while a conversation attaches.** A Message that is about to arrive no longer tells its sender that the recipient window could not be found when the conversation attaches at the same moment.
 - **Find Teams on other Nodes from a coordinator seat.** `azami team list` shows active Teams for the same owner across registered Nodes.
 
@@ -66,13 +64,10 @@
 - **Use the same verified window in the CLI and Picker.** When the Worker confirms that native and adapter observations describe the same foreground conversation, both surfaces use the same seat target and keep the adapter’s window label. The Picker explains when it cannot verify its source window. After replacing the executable, use `azami worker restart` to restart both managed Worker processes. Claude Code keeps running during the restart. An existing `agent create claude` launcher needs a new launch before it can accept a later `member move --fresh` request.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
-- **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
-- **Manage Team seats in one Picker list.** Use Space to mark additions, removals, or a coordinator exchange. Use Tab to reach Confirm, Disband Team, and Close. Picker reviews each change on one line, preserves pending marks when a different seat changes, and checks the outcome in place if an adjustment or closure reply is lost.
 - **Receive a notice when your Role changes.** Picker and `member move --role` send each affected Member their new Role, Team, and skill command.
-- **See the same Teams in Picker and the CLI.** The Teams tab lists every Team that `azami team list` shows, including Teams coordinated from another registered machine.
 - **Keep a Codex window available while it starts a tool.** A short-lived child process that repeats the Codex launch arguments no longer makes the window look ambiguous.
 - **Use the seated CLI in a verified Windows conversation.** The CLI uses shared Formation entry for Tasks, Team changes, Member operations, and Messages from a conversation verified by the Windows Worker.
-- **Get seating results without waiting for delivery cleanup.** Membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
+- **See what happened to Messages for removed seats.** When Azami can confirm that a Message never reached input, the sent list shows it as not delivered. An unconfirmed offer is checked against the original conversation. A replacement seat does not receive that Message.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.
 - **Use coordinator commands from owned Codex in Herdr.** A verified coordinator can create, cancel, and close Tasks and rename or close a Team from that window through the CLI.
 - **Add Members while other seats change.** Additions use the current availability of the selected Roles and windows, so unrelated seating changes no longer require a fresh plan.

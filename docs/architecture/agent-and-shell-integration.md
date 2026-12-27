@@ -480,10 +480,12 @@ worktrees, in tab order. Press L to cycle through other locations and R
 to refresh activity and available seats. **Turn complete** marks a finished
 response and is distinct from **idle**. A window marked **Waiting for
 conversation** stays visible while the Worker waits for its first verified
-conversation. Send the first message in that window. The open Picker makes
-it selectable when the conversation is verified. `azami pane list` shows
-the same waiting status. A managed Codex window can be ready before its
-first prompt when the Worker already knows its conversation.
+conversation. Send the first message in that window. Picker keeps refreshing unresolved rows while it stays open. Verified
+windows become selectable and existing choices and focus are preserved.
+`azami pane list` shows the same waiting status. A dedicated Codex window
+can be ready before its first prompt. When the Worker can verify readiness
+from the App Server, it requests a fresh window list without waiting for the
+periodic refresh. Periodic discovery also covers windows without that signal.
 
 Press N to name a new Team. An eligible opening window is selected as
 coordinator by default. Use Up and Down to focus a verified vacant window
