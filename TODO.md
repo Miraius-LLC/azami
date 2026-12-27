@@ -3,32 +3,23 @@
 Each item is one goal. Remove it when its close condition is met and keep
 evidence in the linked change, review, or experiment.
 
-## Rebuild from the end-to-end baseline
+## Finish the Picker boundary
 
-- [ ] Continue rebuilding against the [end-to-end baseline](docs/independent-e2e.md#read-the-results).
-  Finish the remaining
-  [Picker command wiring](openspec/changes/isolate-terminal-host-boundary/tasks.md#4-move-bundled-integration-behavior-behind-public-contracts).
-  Then consolidate seat authority, seating changes, and conversation recovery
-  before consolidating Task delivery and cancellation and resolving uncertain
-  Message and Report outcomes. Close each stage when its
-  failing scenarios pass, preceding successes still hold, and the replaced
-  decision logic is removed.
-  [ADR 0019](docs/adr/0019-build-on-a-proven-foundation.md#decide-each-fact-in-one-place)
+- [ ] Move the remaining [Picker command wiring](openspec/changes/isolate-terminal-host-boundary/tasks.md#4-move-bundled-integration-behavior-behind-public-contracts) into the Herdr plugin. Close when Picker works through the public contracts, the core builds and passes its checks without the plugin, and the replaced wiring is removed.
 
 ## Talk without effort
 
 This comes before every release item.
 
-- [ ] Deliver Messages, Tasks, and Reports with their whole body and notify the sender when handoff fails. Close when the [delivery cases](openspec/changes/deliver-directly/tasks.md) pass on installed builds, including pickup in long Codex turns and after compaction, receipt verification after a lost acknowledgement, and withdrawal of undelivered failure notices. Resolve unknown Claude Code outcomes only when the original delivery has conclusive evidence. A full working day across repositories and machines must need no resends, polls, or manual checks.
-- [ ] Finish cross-window seat recovery for Herdr and Codex. Close when the installed-build [continuation cases](openspec/changes/own-member-sessions/tasks.md) show that the seat and pending work reach the verified resumed conversation, the old window can no longer act for the seat, and `member move --fresh` transfers the seat to the new Member.
+- [ ] Deliver Messages, Tasks, and Reports with their whole body and notify the sender when handoff fails. Close when the [delivery cases](openspec/changes/deliver-directly/tasks.md) pass on installed builds, including pickup in long Codex turns and after compaction, receipt verification after a lost acknowledgement, and withdrawal of undelivered failure notices. Resolve unknown Claude Code outcomes only when the original delivery has conclusive evidence. Decide the outcome of each delivery in [one place](docs/adr/0019-build-on-a-proven-foundation.md#decide-each-fact-in-one-place).
+- [ ] Finish cross-window seat recovery for Herdr and Codex. Close when an installed-build run of the [continuation cases](openspec/changes/own-member-sessions/tasks.md) shows that a resumed conversation keeps its Member, Messages, and Tasks, the old window can no longer act for the seat, and `member move --fresh` transfers the seat to the new Member.
 - [ ] Verify [Picker seating](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker) across Worker startup. Close when an installed-build run lists and seats an already-open dedicated Codex window after the Worker starts, verifies the chosen Role in the coordinator's roster, and delivers the first Task to that window. A window listed during a verification gap must still satisfy the seating checks.
 - [ ] Start the first Task automatically for a verified Codex seat in an ordinary Windows terminal. Close when the Member receives its first Task and returns a Result without Herdr or manual Task pickup. [Windows acceptance](openspec/changes/support-native-windows-worker/tasks.md)
 - [ ] Tell the coordinator when a verified Member turn ends without a Report for its Task. Close when the [turn completion cases](openspec/changes/notify-member-turn-ended/tasks.md) confirm that the coordinator receives one notice without polling.
 
 ## Respond at once
 
-- [ ] Keep everyday commands responsive. Close when the warm median and p95 of the [baseline commands](docs/experiments/cli/startup/command-latency-baseline.md) are below 0.5 seconds in representative successful runs, and entries with p95 at or above 0.1 seconds have a measured cause and a decision.
-
+- [ ] Keep everyday commands responsive. Close when the warm median and p95 of the [baseline commands](docs/experiments/cli/startup/command-latency-baseline.md) that do not wait for a Delivery or Result are below 0.5 seconds in representative successful runs, and entries with p95 at or above 0.1 seconds have a measured cause and a decision.
 - [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when each recovery scan returns rows proportional to the placements needing recovery.
 
 ## Keep contracts checked
