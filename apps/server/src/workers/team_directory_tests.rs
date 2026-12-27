@@ -945,6 +945,166 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 }
 
 #[tokio::test]
+async fn seated_formation_entries_distinguish_unpublished_and_conflicting_callers() {
+    use azami_protocol::{
+        FORMATION_PREPARATION_HEADER, MEMBER_OBSERVATION_UNAVAILABLE,
+        azami::v1::{
+            ExecuteFormationEntryRequest, PrepareFormationEntryRequest, PrepareTeamMessage,
+            ReadInboxRequest, ReadRunStatusRequest, execute_formation_entry_request::Command,
+            prepare_team_message::Destination,
+        },
+        formation_entry::{Intent, Route},
+    };
+
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "owner").await;
+        fixture.observe(1, "a").await;
+        let prepare = async |route: Route, named: bool| {
+            let message = [1; 32];
+            fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(route as u8).into(),
+                        team_id: if named { String::new() } else { "a".into() },
+                        team_name: named.then(|| "team".into()),
+                        pane_id: "a".into(),
+                        session_id: "a".into(),
+                        target_ids: if route == Route::TaskCreate {
+                            vec!["leader".into()]
+                        } else {
+                            vec![]
+                        },
+                        command_id: if route == Route::TaskCreate {
+                            "create".into()
+                        } else {
+                            String::new()
+                        },
+                        payload_digest: if route == Route::MessageWrite {
+                            Intent::MessageWrite(message)
+                                .payload_digest()
+                                .to_vec()
+                        } else if route == Route::TaskList {
+                            Intent::TaskList { cursor: None, open_only: false }.payload_digest().to_vec()
+                        } else {
+                            vec![0; 32]
+                        },
+                        message_write: (route == Route::MessageWrite)
+                            .then(|| PrepareTeamMessage {
+                                destination: Some(Destination::OwnCoordinator(true)),
+                                body_sha256: message.to_vec(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        let routes = [
+            Route::MemberShow,
+            Route::TaskList,
+            Route::TaskCreate,
+            Route::MessageWrite,
+            Route::MessageSent,
+        ];
+        let mut proofs = Vec::new();
+        for route in routes {
+            let response = prepare(route, false).await;
+                    if let Some(command) = match route {
+                Route::MemberShow => Some(Command::Show(Box::new(ReadRunStatusRequest { run_id: "a".into(), ..Default::default() }))),
+                Route::TaskList => Some(Command::ListTasks(Box::new(ReadInboxRequest { run_id: "a".into(), ..Default::default() }))),
+                _ => None,
+            } {
+                proofs.push((route, response.headers()[FORMATION_PREPARATION_HEADER].clone(), command));
+            }
+            assert_eq!(
+                response.status().as_u16(),
+                200,
+                "{route:?}: {}",
+                response.text().await.unwrap()
+            );
+        }
+        fixture
+            .transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 2,
+                    report: Some(ObservationSnapshot::default().into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut refusals = Vec::new();
+        for route in routes {
+            let response = prepare(route, false).await;
+            assert!(
+                !response
+                    .headers()
+                    .contains_key(FORMATION_PREPARATION_HEADER)
+            );
+            refusals.push((
+                route,
+                response.status().as_u16(),
+                serde_json::from_str::<serde_json::Value>(&response.text().await.unwrap()).unwrap()["message"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            ));
+        }
+        let mut execute_refusals = Vec::new();
+        for (route, proof, command) in proofs {
+            let response = fixture.rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+                .header(FORMATION_PREPARATION_HEADER, proof)
+                .body(encode_proto(&ExecuteFormationEntryRequest { command: Some(command), ..Default::default() }).unwrap())
+                .send().await.unwrap();
+            let code = response.status().as_u16();
+            let body: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            execute_refusals.push((route, code, body["message"].as_str().unwrap().to_owned()));
+        }
+        assert_eq!(
+            (refusals, execute_refusals),
+            (
+                routes.map(|route| (route, 503, MEMBER_OBSERVATION_UNAVAILABLE.to_owned())).to_vec(),
+                [Route::MemberShow, Route::TaskList].map(|route| (route, 503, MEMBER_OBSERVATION_UNAVAILABLE.to_owned())).to_vec(),
+            )
+        );
+        fixture.observe(3, "a").await;
+        for route in routes {
+            assert_eq!(
+                prepare(route, false).await.status().as_u16(),
+                200,
+                "{route:?}"
+            );
+        }
+        let response = prepare(Route::MemberShow, true).await;
+        assert_eq!(response.status().as_u16(), 400);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&response.text().await.unwrap()).unwrap()["message"],
+            "team_name_not_found"
+        );
+        fixture.observe(4, "other").await;
+        for route in routes {
+            let response = prepare(route, false).await;
+            assert_eq!(response.status().as_u16(), 403, "{route:?}");
+            assert!(
+                !response
+                    .headers()
+                    .contains_key(FORMATION_PREPARATION_HEADER)
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() {
     use azami_formation::RunTransition;
     use azami_protocol::{
