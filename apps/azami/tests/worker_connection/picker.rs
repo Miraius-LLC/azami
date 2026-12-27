@@ -2149,7 +2149,7 @@ pub(super) async fn exercise_pending_conversation(
         "{reviewed}"
     );
     assert!(
-        reviewed.contains("verify desk (member-2) → Member"),
+        reviewed.contains("verify desk (verify) → Member"),
         "{reviewed}"
     );
     assert!(!reviewed.contains("docs desk ("), "{reviewed}");
