@@ -28,6 +28,16 @@ status = "Adopted"
 reason = "With the writer held for 250 ms, p95 fell from 267.5 to 20.3 ms for Task list and from 269.1 to 20.3 ms for Task list --all. Both no-lock differences stayed within A/A."
 revisit_when = "Repeat both forms with the same lock, Team and paired counts if held-lock p95 reaches 100 ms or no-lock p95 regresses by 20 ms beyond A/A."
 anchor = "paired-task-list-writer-lock-comparison"
+
+[[trials]]
+date = "2026-12-27"
+topic = "cli"
+trial_kind = "diagnosis"
+title = "Locate live everyday read delays by phase"
+status = "On hold"
+reason = "Local caller verification dominated 54 of 80 live tails. Connection setup and post-connect response also dominated some calls, and client timing cannot identify a single cause."
+revisit_when = "Repeat in the earlier load range and distinguish local Worker reply time from caller scheduling before changing verification."
+anchor = "live-read-phase-timing"
 +++
 
 ## Preregistration
@@ -320,3 +330,144 @@ Repeat the same Team, CLI forms, lock hold and paired counts if either
 form returns to 100 ms p95 while the writer is held, or if the no-lock
 p95 regresses by 20 ms beyond A/A. Require the same authorization
 outcomes and normalized inbox contents.
+
+## Live read phase timing
+
+### Protocol
+
+Compare the clean `fc0c5f28d` release CLI with a disposable release CLI
+built from the same source plus timing spans. Use ordinary authenticated
+read commands against the active deployment. Keep credentials, terminal
+evidence, command output, and response bodies out of the timing trace.
+Use one seat per cohort and alternate the clean and instrumented CLI
+within each round. Rotate the command order and allow up to 16 rounds,
+about three seconds apart. Bound each window to approximately one minute
+and keep unsuccessful calls in the attempt counts.
+
+Count successful calls taking at least 100 ms and target at least ten
+instrumented samples across separated windows. Use nearest-rank
+percentiles. Compute each tail's phase excess over the corresponding
+command's fast median in the same window. Treat a phase as dominant if
+it accounts for at least half of the excess in wall time. A recurring
+single cause requires the same evidence in multiple windows and across
+a majority of the tails. Inspect other substantial delays separately.
+
+The parent times process start and exit. The probe marks CLI startup,
+local configuration and caller or Worker lookup, TCP and the HTTP
+connector including TLS, RPC response and retry backoff, and output
+rendering. Count overlapping spans once. RPC time outside setup and
+backoff measures the caller's wait across the network and response path.
+It does not isolate Server execution, and the trial reads no Server
+logs. Local socket time covers both local transport and work performed
+before the reply. Use process CPU counters, state, and load averages
+as context for slow calls. Identify process observations outside the
+request interval as adjacent. Leave other elapsed time unattributed.
+
+### Conditions and samples
+
+On 2026-12-27 the Apple Silicon macOS 27.3 client had 18 logical cores.
+The Member windows took 52.7 and 56.1 seconds with a gap of 19.3 seconds.
+The coordinator's Team-list window took 45.7 seconds, overlapping the
+end of the first Member window. Keep the coordinator's samples separate
+from the Member's samples. Team list was denied at the Member seat
+during qualification with exit 6, so the coordinator ran it from their
+own seat. The three scoped reads used the active Team without an
+explicit selector. Output used JSON and was discarded after serialization.
+
+| Window | One-minute load range | Successful clean / instrumented reads | Clean / instrumented reads at least 100 ms |
+| --- | ---: | ---: | ---: |
+| Member 1 | 17.20–22.64 | 64 / 64 | 31 / 26 |
+| Coordinator | 17.20–26.05 | 16 / 16 | 15 / 13 |
+| Member 2 | 26.05–32.90 | 46 / 46 | 39 / 41 |
+
+There were 252 successful reads and one instrumented Pane-list attempt
+stopped by the window boundary. That attempt is counted separately from
+CLI exit codes. Every successful instrumented read had startup, Prepare,
+Execute, and output spans. Active build verification and concurrent
+compute jobs were present. The earlier 4–5 load range was outside the
+observed range. The first Member window's fast calls provide a local
+reference inside this run.
+
+| Window | Command | Clean n | Clean p50 / p95 (ms) | Instrumented n | Instrumented p50 / p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Coordinator | `team list` | 16 | 238.6 / 997.0 | 16 | 280.6 / 903.5 |
+| Member 1 | `member show` | 16 | 115.9 / 1248.3 | 16 | 42.5 / 671.4 |
+| Member 1 | `message read --history` | 16 | 78.0 / 932.7 | 16 | 79.1 / 795.0 |
+| Member 1 | `pane list` | 16 | 108.3 / 806.4 | 16 | 51.1 / 771.1 |
+| Member 1 | `team show` | 16 | 41.3 / 1057.7 | 16 | 114.6 / 1036.9 |
+| Member 2 | `member show` | 11 | 609.3 / 1336.3 | 11 | 566.2 / 1007.3 |
+| Member 2 | `message read --history` | 12 | 313.0 / 1714.7 | 12 | 419.3 / 3207.0 |
+| Member 2 | `pane list` | 11 | 220.5 / 1237.7 | 11 | 234.1 / 1129.9 |
+| Member 2 | `team show` | 12 | 410.9 / 1619.8 | 12 | 382.0 / 1123.7 |
+
+### Phase results
+
+| Window | Local caller verification | Connection setup | Post-connect response | Mixed or no fast comparison | Total at least 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Member 1 | 18 | 1 | 5 | 2 | 26 |
+| Coordinator | 10 | 0 | 1 | 2 | 13 |
+| Member 2 | 26 | 2 | 2 | 11 | 41 |
+| Total | 54 | 3 | 8 | 15 | 80 |
+
+Eleven Member-show calls in the second Member window had no successful
+sub-100 ms call in that command/window as a reference. Their median
+local verification time was 519 ms, with 513 ms in the local Worker calls.
+The first Member window's Team-show probe median was 115 ms. Its phase
+medians were 5.8 ms startup, 16.9 ms local verification, 11.3 ms connection,
+9.1 ms post-connect response and 0.1 ms rendering (phase medians are ranked
+independently). See the representative tails for the within-call split.
+
+| Command and window | Elapsed (ms) | Startup | Local | Connect | RPC wait | Render | Other |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Member 1, Team show | 1,036.9 | 8.7 | 991.9 | 14.0 | 19.3 | 0.2 | 2.9 |
+| Coordinator, Team list | 903.5 | 20.9 | 781.9 | 30.0 | 57.9 | 0.2 | 12.6 |
+| Member 2, Message history | 3,207.0 | 7.7 | 2,917.1 | 115.7 | 160.7 | 0.2 | 5.5 |
+| Member 2, Pane list | 196.8 | 7.8 | 49.7 | 127.7 | 8.0 | 0.7 | 2.8 |
+| Member 2, Message history | 661.7 | 5.5 | 239.7 | 34.3 | 379.3 | 0.1 | 2.8 |
+
+Startup topped out at 27.2 ms and rendering at 1.53 ms across the slow
+probes. Recorded backoff was zero. Most local excess occurred inside the
+CLI's Unix-socket request to the Worker. The longest Message-history
+sample made two such calls, lasting 1,266.0 and 1,649.6 ms.
+The connection-dominant Pane list had 7.7 ms in TCP and 127.7 ms in its
+full connector span. Other connector work, TLS and local scheduling
+share the remainder. The RPC-dominant Message-history example had a
+369.2 ms Execute attempt, including a 369.0 ms wait for HTTP response
+headers on its reused connection.
+
+Process observations overlapped 67 of 80 instrumented tails. The other 13
+used the adjacent observation at most 0.7 ms after the request. Compiler
+processes were among the sampled high-CPU processes for all 80.
+Compilation and other compute activity appeared alongside slow calls,
+with the clean CLI also exceeding 100 ms 85 times. That is timing
+correlation under the observed load. CPU percentages and the client
+spans cannot resolve which runnable or blocked task held a particular
+request.
+
+### Decision
+
+The local Worker/window verification is the largest recurring wait under
+the sampled load. Connector and post-connect response delays also occur.
+The CLI-only trace does not separate Worker execution from client or
+Worker scheduling, nor Server execution from the RPC's network and
+client scheduling. Keep the decision on hold without assigning a single
+root cause or a product change. The more moderate load of the original
+operational tails remains untested by this probe.
+
+### Revisit conditions
+
+Repeat the paired experiment in the original load range. If local
+verification still dominates, separate CLI socket connect and write
+from reply wait, then reproduce the latter with isolated Worker-side
+timing. Preserve all seat verification before testing a change to how
+the local Worker serves concurrent reads.
+
+The private trial archive retains numeric timing, process state and CPU
+counters, and the CLI-only instrumentation. Its timing journals
+(samples and spans respectively) can be matched by SHA-256:
+
+| Window | Sample journal | Span journal |
+| --- | --- | --- |
+| Member 1 | `30275ca8aba163157d37678e4a629ee4face1feb30aa23614dd798c3be593bca` | `26680bc2f6eab7f1c91652f61f9195797a0c3ed91282ca613d08ff8fa35bde58` |
+| Coordinator | `486d14e79d78f6308e300152b3529d6816ab9e90069a914e2a2220efda027dfa` | `149ba29307332f18dc48a899ca29d1c889dd2ab5f04a107d95e597b6761ad6d5` |
+| Member 2 | `7fc28fb2fd46803e64aa9e45bd574b26ec40b45a7da4ce0ebe9cbda2e04a679d` | `4aabd84e086a6fa5bdf638d261996dd0f13af70aff4c4d5f6a4e37afdca03946` |
