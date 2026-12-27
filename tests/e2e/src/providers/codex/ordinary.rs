@@ -337,15 +337,19 @@ pub(super) async fn prepare_host(
         command
     };
     codex::configure(&mut command, &profile, directory, model.address)?;
-    // Herdr types into the composer. Keep that text separate from the Enter
-    // which submits it in the disposable agent profile.
-    use std::io::Write as _;
-    writeln!(
-        fs::OpenOptions::new()
-            .append(true)
-            .open(profile.join("config.toml"))?,
-        "\n[tui]\ndisable_paste_burst = true"
-    )?;
+    if direct && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some() {
+        fs::write(profile.join("fixture.config.toml"), "model = \"fixture\"\n")?;
+        command.args(["--profile", "fixture"]);
+    } else {
+        // Separate the typed text and the Enter that submits it in the fixture.
+        use std::io::Write as _;
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(profile.join("config.toml"))?,
+            "\n[tui]\ndisable_paste_burst = true"
+        )?;
+    }
     install_hooks(world, directory, &profile, &policy, &command, Some(setup)).await?;
     Ok(crate::real::HostConversation {
         command,

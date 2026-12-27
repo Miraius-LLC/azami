@@ -185,6 +185,68 @@ async fn exercise(
         confirmed_at.elapsed().as_secs_f64()
     );
 
+    if world.agents() == AgentMode::Real
+        && std::env::var_os("AZAMI_E2E_COLD_WINDOW_DELIVERY").is_some()
+    {
+        let task_target = format!("id={}", identities[0].0);
+        let message_target = format!("id={}", identities[1].0);
+        let task_body = "First cold-window Task. Reply with OK only.";
+        let message_body = "First cold-window Message. Reply with OK only.";
+        let task_at = tokio::time::Instant::now();
+        let task = lead
+            .member
+            .invoke(
+                &[
+                    "task",
+                    "create",
+                    &task_target,
+                    "--team",
+                    &team,
+                    "--summary",
+                    task_body,
+                ],
+                None,
+            )
+            .await?;
+        println!("Cold Task queued: {task}");
+        let message_at = tokio::time::Instant::now();
+        let message = lead
+            .member
+            .invoke(
+                &[
+                    "message",
+                    "write",
+                    "member",
+                    &message_target,
+                    "--team",
+                    &team,
+                ],
+                Some(message_body),
+            )
+            .await?;
+        println!("Cold Message queued: {message}");
+        let sample = async |member: &azami_e2e::Member, body: &str, sent: tokio::time::Instant| {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                member.conversation_shows_once(body),
+            )
+            .await
+            .map_err(|_| {
+                io::Error::other(format!("cold conversation did not receive {body:?}"))
+            })??;
+            println!(
+                "Cold conversation received {body:?} once in {:.3}s",
+                sent.elapsed().as_secs_f64()
+            );
+            Result::Ok(())
+        };
+        let (first_task, first_message) = tokio::join!(
+            sample(&members[0].2, task_body, task_at),
+            sample(&members[1].2, message_body, message_at),
+        );
+        return first_task.and(first_message);
+    }
+
     for (_, pane, member) in &mut members {
         match world.agents() {
             AgentMode::Substitute => assert_eq!(
