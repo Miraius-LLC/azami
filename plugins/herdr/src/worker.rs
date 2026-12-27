@@ -619,15 +619,27 @@ async fn window_codex_socket(
     let processes = crate::observation::foreground_processes(socket, &identity.target).await?;
     let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
     let mut ordinary_parents = Vec::new();
+    let mut unreadable = Vec::new();
     let mut client = None;
     let mut listener = None;
     let mut single_listener_args = None;
+    #[cfg(test)]
+    let process_arguments = |pid| {
+        if CODEX_UNREADABLE_ARGV
+            .try_with(|unreadable| *unreadable == Some(pid))
+            .unwrap_or(false)
+        {
+            None
+        } else {
+            process_arguments(pid)
+        }
+    };
     for process in processes.iter().filter(|process| process.name == "codex") {
         let (stamp, parent) =
             process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
         let args = process_arguments(process.pid)
             .filter(|args| args.first().is_some_and(|name| !name.is_empty()))
-            .ok_or(Rejection::ProcessUnavailable)?;
+            .unwrap_or_default();
         if process_stamp(process.pid, uid) != Some((stamp, parent)) {
             return Err(Rejection::ProcessGenerationMismatch);
         }
@@ -643,6 +655,7 @@ async fn window_codex_socket(
             let path = codex_remote_socket(&args)?;
             if path.is_none() {
                 ordinary_parents.push(parent);
+                unreadable.extend(args.is_empty().then_some(parent));
             }
             (path, &mut client)
         };
@@ -666,6 +679,11 @@ async fn window_codex_socket(
             single_listener_args = Some(args);
         }
         *matched = Some((process.pid, stamp, parent));
+    }
+    let same_parent = client.map(|tui| tui.2) == listener.map(|server| server.2);
+    let pid = listener.filter(|_| same_parent).map(|server| server.0);
+    if unreadable.iter().any(|&parent| Some(parent) != pid) {
+        return Err(Rejection::ProcessUnavailable);
     }
     if client.is_none() && listener.is_none() {
         return if !ordinary_parents.is_empty() {
@@ -809,6 +827,11 @@ fn dedicated_codex_address(address: &str) -> Option<&Path> {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+tokio::task_local! {
+    static CODEX_UNREADABLE_ARGV: Option<u32>;
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[tokio::test]
 async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     use sha2::{Digest, Sha256};
@@ -899,7 +922,7 @@ fi
     })
     .await
     .unwrap();
-    let inspect = |pids: Vec<u32>| {
+    let inspect_with = |pids: Vec<u32>, unreadable: Option<u32>| {
         let (herdr, host, identity, window) = (&herdr, &host, &identity, &window);
         async move {
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -921,14 +944,19 @@ fi
                     });
                     stream.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
                 };
-                let observed = host.native_socket_for_window(identity, window);
+                let observed = CODEX_UNREADABLE_ARGV.scope(
+                    unreadable,
+                    host.native_socket_for_window(identity, window),
+                );
                 tokio::pin!(observed);
                 let result = tokio::select! {
                     result = &mut observed => result,
                     () = response => observed.await,
                 };
                 // Process arguments can be temporarily unavailable on macOS.
-                if result != Err(NativeRouteRejection::ProcessUnavailable) {
+                if unreadable.is_some()
+                    || result != Err(NativeRouteRejection::ProcessUnavailable)
+                {
                     return result;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -939,6 +967,7 @@ fi
         }
     };
 
+    let inspect = |pids| inspect_with(pids, None);
     use NativeRouteRejection as Rejection;
     let dedicated = [client.id().unwrap(), listener.id().unwrap()];
     assert_eq!(
@@ -988,6 +1017,27 @@ fi
         "an unrelated foreground candidate still conflicts"
     );
     let unrelated = unrelated.id().unwrap();
+    let ordinary = std::process::id();
+    for (candidates, unreadable) in [
+        (vec![client, parent, unrelated], unrelated),
+        (vec![client, parent], parent),
+        (vec![ordinary], ordinary),
+    ] {
+        assert_eq!(
+            inspect_with(candidates, Some(unreadable)).await,
+            Err(Rejection::ProcessUnavailable)
+        );
+    }
+    for candidates in [
+        vec![client, parent, notification],
+        vec![notification, client, parent],
+    ] {
+        assert_eq!(
+            inspect_with(candidates, Some(notification)).await,
+            Ok(Some(selected.clone())),
+            "only the direct child's argv is unavailable"
+        );
+    }
     assert_eq!(
         inspect(vec![client, parent, unrelated]).await,
         Err(Rejection::ForegroundMultiple)
