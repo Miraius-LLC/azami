@@ -377,7 +377,6 @@ fn terminal_text(text: &str) -> String {
 
 pub(super) async fn run(
     json_output: bool,
-    language: azami_i18n::Language,
     selection: azami_client::formation_entry::FormationEntryActor,
     target: Option<azami_plugin::TargetId>,
 ) -> Result<(), Error> {
@@ -399,8 +398,6 @@ pub(super) async fn run(
             .await
             .map_err(|_| Error::OwnedWorker)?
     };
-    let automatic = false;
-    #[cfg(windows)]
     let mut command = {
         let executable = member_launch.as_ref().map_or(
             std::path::Path::new("codex"),
@@ -429,11 +426,9 @@ pub(super) async fn run(
     }
     if let Some(launch) = &member_launch {
         launch.configure(&mut command);
-        #[cfg(windows)]
         crate::owned_mcp::configure_codex(&mut command).map_err(Error::Launch)?;
     }
     let deadline = Instant::now() + STARTUP;
-    #[cfg(windows)]
     let (child, input, output) = {
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         let mut child = CommandWrap::from(command)
@@ -455,8 +450,7 @@ pub(super) async fn run(
         let mut worker = if let Some(launch) = &member_launch {
             let connection = timeout_at(deadline, async {
                 let pid = child.id().ok_or(io::ErrorKind::NotConnected)?;
-                let stream = launch.register(&random, pid, automatic).await?;
-                Ok::<_, io::Error>((stream, pid))
+                launch.register(&random, pid).await
             })
             .await
             .map_err(|_| Error::OwnedWorker)?
@@ -468,7 +462,7 @@ pub(super) async fn run(
         let thread = timeout_at(deadline, connection.start())
             .await
             .map_err(|_| Error::Startup)??;
-        if let Some((worker, _)) = &mut worker {
+        if let Some(worker) = &mut worker {
             timeout_at(deadline, connection.verify_member_tools(&thread))
                 .await
                 .map_err(|_| Error::OwnedWorker)??;
@@ -496,20 +490,16 @@ pub(super) async fn run(
             if member_launch
                 .as_ref()
                 .is_some_and(crate::owned_mcp::Launch::message_delivery_supported)
-                && let Some((stream, provider_pid)) = worker.take()
+                && let Some(stream) = worker.take()
             {
-                #[cfg(windows)]
-                let _ = provider_pid;
-                interact_with_worker(&mut connection, &thread, &mut output, stream, language)
-                    .await?;
+                interact_with_worker(&mut connection, &thread, &mut output, stream).await?;
                 return Ok(thread);
             }
             interact(
                 &mut connection,
                 &thread,
                 &mut output,
-                worker_disconnected(worker.map(|(stream, _)| stream)),
-                language,
+                worker_disconnected(worker),
             )
             .await?;
         }
@@ -518,7 +508,6 @@ pub(super) async fn run(
     .await;
 
     drop(connection);
-    #[cfg(windows)]
     finish_windows_provider(child).await?;
     let thread = result?;
     if json_output {
@@ -532,7 +521,6 @@ pub(super) async fn run(
     Ok(())
 }
 
-#[cfg(windows)]
 async fn finish_windows_provider(
     mut child: Box<dyn process_wrap::tokio::ChildWrapper>,
 ) -> Result<(), Error> {
@@ -553,43 +541,15 @@ async fn worker_disconnected(mut worker: Option<crate::owned_mcp::Stream>) {
     }
 }
 
-enum ConsoleEvent {
-    Line(io::Result<String>),
-    Closed,
-}
-
-enum ConsoleAction {
-    Line(String),
-    Closed,
-}
-
-enum ConsoleInput {
-    Lines(mpsc::Receiver<io::Result<String>>),
-}
-
-impl ConsoleInput {
-    async fn receive(&mut self) -> ConsoleEvent {
-        let Self::Lines(lines) = self;
-        lines
-            .recv()
-            .await
-            .map_or(ConsoleEvent::Closed, ConsoleEvent::Line)
-    }
-
-    fn close(&mut self) {
-        let Self::Lines(lines) = self;
-        lines.close();
-    }
-}
+type ConsoleInput = mpsc::Receiver<io::Result<String>>;
 
 async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
     display: &mut impl Write,
     disconnected: impl Future<Output = ()>,
-    language: azami_i18n::Language,
 ) -> Result<(), Error> {
-    let input = open_console_input(language)?;
+    let input = open_console_input()?;
     interact_with_console(
         connection,
         thread,
@@ -602,7 +562,7 @@ async fn interact<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     .await
 }
 
-fn open_console_input(_language: azami_i18n::Language) -> Result<ConsoleInput, Error> {
+fn open_console_input() -> Result<ConsoleInput, Error> {
     use std::io::BufRead as _;
 
     let (sender, input) = mpsc::channel(1);
@@ -616,10 +576,10 @@ fn open_console_input(_language: azami_i18n::Language) -> Result<ConsoleInput, E
             }
         })
         .map_err(Error::Console)?;
-    Ok(ConsoleInput::Lines(input))
+    Ok(input)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 async fn interact_with_input<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
@@ -675,16 +635,14 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     thread: &str,
     display: &mut impl Write,
     stream: crate::owned_mcp::Stream,
-    language: azami_i18n::Language,
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
-    let input = open_console_input(language)?;
+    let input = open_console_input()?;
     interact_with_delivery_bridge(
         connection,
         thread,
         display,
         input,
-        #[cfg(windows)]
         async {
             let _ = relay_worker_delivery(stream, offers).await;
         },
@@ -1153,7 +1111,7 @@ async fn interact_with_deliveries<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin
         connection,
         thread,
         display,
-        ConsoleInput::Lines(input),
+        input,
         disconnected,
         deliveries,
         suspend_now,
@@ -1195,88 +1153,42 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         // connection closes. Interactive writes must never enter that line.
         let partial = write.as_ref().is_some_and(|write| write.offset != 0);
         // A line read from a pipe precedes the pipe's following line or EOF.
-        let writing_piped_prompt = matches!(input, ConsoleInput::Lines(_))
-            && write.as_ref().is_some_and(|write| !write.is_automatic());
+        let writing_piped_prompt = write.as_ref().is_some_and(|write| !write.is_automatic());
         tokio::select! {
             biased;
             () = &mut disconnected => break Err(Error::OwnedWorker),
             event = async {
                 if !partial && let Some(line) = deferred_lines.pop_front() {
-                    return ConsoleEvent::Line(Ok(line));
+                    return Some(Ok(line));
                 }
-                input.receive().await
+                input.recv().await
             }, if !writing_piped_prompt => {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if let ConsoleEvent::Echo(ref bytes) = event {
-                    if let Err(error) = display.write_all(bytes).and_then(|()| display.flush()) {
-                        break Err(Error::Console(error));
-                    }
-                    continue;
-                }
                 if !partial && write.as_ref().is_some_and(TurnWrite::is_automatic)
                     && let Some(write) = write.take()
                 {
                     write.abandoned();
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if let Some(console) = input.terminal() {
-                        console.task_waiting(display).await.map_err(Error::Console)?;
-                    }
                 }
-                let action = match event {
-                    ConsoleEvent::Closed => ConsoleAction::Closed,
-                    ConsoleEvent::Line(Ok(line)) => ConsoleAction::Line(line),
-                    ConsoleEvent::Line(Err(error)) => break Err(Error::Console(error)),
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    ConsoleEvent::Key(event) => match &mut input {
-                        ConsoleInput::Typing(console) => match console.key(event, display).await {
-                            Ok(action) => action,
-                            Err(error) => break Err(Error::Console(error)),
-                        },
-                        ConsoleInput::Lines(_) => unreachable!("key events come from the terminal"),
-                    },
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    ConsoleEvent::Echo(_) => unreachable!("terminal echo was handled above"),
+                let line = match event {
+                    None => break Ok(()),
+                    Some(Ok(line)) => line,
+                    Some(Err(error)) => break Err(Error::Console(error)),
                 };
                 if partial {
-                    match action {
-                        ConsoleAction::Closed => break Ok(()),
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        ConsoleAction::Continue => {}
-                        ConsoleAction::Line(line) if matches!(line.trim(), "/exit" | "/interrupt") => break Ok(()),
-                        ConsoleAction::Line(line) => deferred_lines.push_back(line),
+                    if matches!(line.trim(), "/exit" | "/interrupt") {
+                        break Ok(());
                     }
+                    deferred_lines.push_back(line);
                     continue;
                 }
-                match action {
-                    ConsoleAction::Closed => break Ok(()),
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    ConsoleAction::Continue => {}
-                    ConsoleAction::Line(line) => {
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if let Some(console) = input.terminal()
-                            && (write.is_some() || state.starting.is_some() || state.turn.is_some()
-                                || state.approval.is_some())
-                            && !line.trim().is_empty() && !line.trim_start().starts_with('/')
-                        {
-                            console.keep_prompt(line);
-                            console.status(display).map_err(Error::Console)?;
-                            continue;
-                        }
-                        if line.trim() == "/interrupt" {
-                            write = None;
-                        }
-                        match state.input(connection, thread, &line, display).await? {
-                            InputAction::Exit => break Ok(()),
-                            InputAction::Prompt(prompt) => {
-                                write = Some(TurnWrite::manual(connection, thread, prompt)?);
-                            }
-                            InputAction::Continue => {}
-                        }
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if let Some(console) = input.terminal() {
-                            console.status(display).map_err(Error::Console)?;
-                        }
+                if line.trim() == "/interrupt" {
+                    write = None;
+                }
+                match state.input(connection, thread, &line, display).await? {
+                    InputAction::Exit => break Ok(()),
+                    InputAction::Prompt(prompt) => {
+                        write = Some(TurnWrite::manual(connection, thread, prompt)?);
                     }
+                    InputAction::Continue => {}
                 }
             }
             signal = tokio::signal::ctrl_c() => {
@@ -1393,28 +1305,18 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     continue;
                 }
 
-                let mut rendered = Vec::new();
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let typing = input.terminal().is_some_and(|console| console.typing());
-                #[cfg(windows)]
-                let typing = false;
-                let mut output: &mut dyn Write = if typing { &mut rendered } else { display };
                 if !(prior_start || (auto_start_pending && matches!(signal, TurnSignal::Started(_)))) {
                     let control = TurnControl::resolve(signal, state.starting, automatic.as_ref());
                     if let TurnControl::Started(turn) = control && let Some(start) = state.starting {
                         started_turns.entry(turn.to_owned()).or_insert(start.request());
                     }
-                    state.frame(connection, thread, &message, control, &mut output).await?;
+                    state.frame(connection, thread, &message, control, display).await?;
                     if auto_start_pending
                         && matches!(control, TurnControl::Started(_) | TurnControl::StartFailed | TurnControl::StartClosed)
                         && let Some(approval) = automatic.as_mut().and_then(|start| start.approval.take())
                     {
-                        state.frame(connection, thread, &approval, TurnControl::None, &mut output).await?;
+                        state.frame(connection, thread, &approval, TurnControl::None, display).await?;
                     }
-                }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                if !rendered.is_empty() && let Some(console) = input.terminal() {
-                    console.notice(display, &rendered).await.map_err(Error::Console)?;
                 }
             }
             offer = delivery_offer(&mut deliveries), if !partial => {
@@ -1427,10 +1329,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     }
                     DeliveryOffer::Ready(reply) => {
                         let _ = reply.send(idle);
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        if !idle && let Some(console) = input.terminal() {
-                            console.task_waiting(display).await.map_err(Error::Console)?;
-                        }
                         continue;
                     }
                     DeliveryOffer::Submit(admitted) => admitted,
@@ -1475,10 +1373,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
                 if !idle {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if let Some(console) = input.terminal() {
-                        console.task_waiting(display).await.map_err(Error::Console)?;
-                    }
                     continue;
                 }
                 let prompt = format!(
@@ -1512,10 +1406,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                                     consumed: false,
                                 });
                                 continue;
-                            }
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            if let Some(console) = input.terminal() && admitted.message.is_none() {
-                                console.task_started(display).map_err(Error::Console)?;
                             }
                             state.starting = Some(PendingStart::Automatic(writing.request));
                             automatic = Some(AutomaticStart {
@@ -1652,61 +1542,6 @@ mod tests {
             .unwrap()
             .unwrap();
         serde_json::from_str(&line).unwrap()
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn manual_prompt_reaches_codex_while_the_owner_reconnects_to_the_relay() {
-        let (client, provider) = duplex(4096);
-        let (output, input) = split(client);
-        let (read, _provider_output) = split(provider);
-        let mut frames = BufReader::new(read).lines();
-        let mut connection = Connection {
-            input,
-            output: BufReader::new(output),
-            frame: Vec::new(),
-            next_id: 0,
-        };
-        let (owner, worker) = tokio::net::UnixStream::pair().unwrap();
-        let (offers, deliveries) = mpsc::channel(1);
-        let (relay_lost, reconnecting) = oneshot::channel();
-        let (send, input) = mpsc::channel(1);
-        let mut display = Vec::new();
-        let (_, outcome) = timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                async {
-                    drop(worker);
-                    reconnecting.await.unwrap();
-                    send.send(Ok("manual after relay loss".into()))
-                        .await
-                        .unwrap();
-                    let prompt = provider_frame(&mut frames).await;
-                    assert_eq!(prompt["method"], "turn/start");
-                    assert_eq!(prompt["params"]["threadId"], THREAD);
-                    assert_eq!(
-                        prompt["params"]["input"][0]["text"],
-                        "manual after relay loss"
-                    );
-                    send.send(Ok("/exit".into())).await.unwrap();
-                },
-                interact_with_delivery_bridge(
-                    &mut connection,
-                    THREAD,
-                    &mut display,
-                    ConsoleInput::Lines(input),
-                    async {
-                        assert!(relay_worker_delivery(owner, offers).await.is_err());
-                        relay_lost.send(()).unwrap();
-                        std::future::pending().await
-                    },
-                    deliveries,
-                    || None,
-                ),
-            )
-        })
-        .await
-        .unwrap();
-        outcome.unwrap();
     }
 
     fn offer(
@@ -1894,158 +1729,6 @@ mod tests {
                 .unwrap();
         },);
         result.unwrap();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(start_paused = true)]
-    async fn known_lifetime_loss_during_admission_prevents_the_provider_write() {
-        let (client, mut provider) = duplex(4096);
-        let (output, input) = split(client);
-        let mut connection = Connection {
-            input,
-            output: BufReader::new(output),
-            frame: Vec::new(),
-            next_id: 0,
-        };
-        let (_terminal, input) = mpsc::channel(1);
-        let (offers, deliveries) = mpsc::channel(1);
-        let (admitted, outcome) = offer("one-permit", Duration::from_secs(2));
-        let mut display = Vec::new();
-        let revoked = std::cell::Cell::new(false);
-        let bridge = async {
-            offers.send(DeliveryOffer::Submit(admitted)).await.unwrap();
-            std::future::poll_fn(|_| {
-                if revoked.get() {
-                    std::task::Poll::Ready(())
-                } else {
-                    std::task::Poll::Pending
-                }
-            })
-            .await;
-        };
-        let result = timeout(
-            Duration::from_secs(6),
-            interact_with_delivery_bridge(
-                &mut connection,
-                THREAD,
-                &mut display,
-                ConsoleInput::Lines(input),
-                bridge,
-                deliveries,
-                || {
-                    // The bridge learns about the revocation while the owner
-                    // accepts the permit, before its first provider write.
-                    revoked.set(true);
-                    Some(Duration::ZERO)
-                },
-            ),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(result, Err(Error::OwnedWorker)));
-        drop(connection);
-        let mut bytes = Vec::new();
-        provider.read_to_end(&mut bytes).await.unwrap();
-        assert!(
-            bytes.is_empty(),
-            "revocation allowed {} provider bytes",
-            bytes.len()
-        );
-        assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn worker_lifetime_stream_starts_one_turn_and_waits_for_its_receipt_ack() {
-        worker_delivery_round_trip(false).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn worker_lifetime_stream_reports_an_early_completion_once_and_returns_to_idle() {
-        worker_delivery_round_trip(true).await;
-    }
-
-    #[cfg(unix)]
-    async fn worker_delivery_round_trip(completed_before_response: bool) {
-        use crate::owned_worker::{
-            OwnedDeliveryOutcome, OwnedDeliveryReply, OwnedDeliveryRequest, read_delivery_frame,
-            write_delivery_frame,
-        };
-        let (owner_socket, mut worker) = tokio::net::UnixStream::pair().unwrap();
-        let (client, provider) = duplex(4096);
-        let (output, input) = split(client);
-        let (read, mut provider) = split(provider);
-        let mut frames = BufReader::new(read).lines();
-        let mut connection = Connection {
-            input,
-            output: BufReader::new(output),
-            frame: Vec::new(),
-            next_id: 0,
-        };
-        let (terminal, input) = mpsc::channel(1);
-        let (offers, deliveries) = mpsc::channel(1);
-        let mut display = Vec::new();
-        let clock = Instant::now();
-        let (owner, ()) = timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                interact_with_delivery_bridge(
-                    &mut connection, THREAD, &mut display, ConsoleInput::Lines(input),
-                    async { let _ = relay_worker_delivery(owner_socket, offers).await; },
-                    deliveries, || Some(clock.elapsed()),
-                ),
-                async {
-                    let ready = || OwnedDeliveryRequest::Ready { task_id: "task:fixture".into() };
-                    let submit = || OwnedDeliveryRequest::Submit {
-                        admission_event_id: "admission:fixture".into(),
-                        task_id: "task:fixture".into(),
-                        expires: Duration::from_secs(2),
-                    };
-                    write_delivery_frame(&mut worker, &ready()).await.unwrap();
-                    assert!(matches!(
-                        read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
-                        OwnedDeliveryReply::Ready { idle: true }
-                    ));
-                    write_delivery_frame(&mut worker, &submit()).await.unwrap();
-                    let start = provider_frame(&mut frames).await;
-                    assert_eq!(start["method"], "turn/start");
-                    assert!(start["params"]["input"][0]["text"].as_str().unwrap().contains("task:fixture"));
-                    let started = json!({"method":"turn/started","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
-                    let response = json!({"id":start["id"],"result":{"turn":{"id":"one-turn"}}});
-                    let done = json!({"method":"turn/completed","params":{"threadId":THREAD,"turn":{"id":"one-turn"}}});
-                    let events = if completed_before_response {
-                        format!("{started}\n{done}\n{response}\n")
-                    } else {
-                        format!("{started}\n{response}\n")
-                    };
-                    provider.write_all(events.as_bytes()).await.unwrap();
-                    assert!(matches!(
-                        read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
-                        OwnedDeliveryReply::Outcome { outcome: OwnedDeliveryOutcome::TurnStarted { turn_id } }
-                            if turn_id == "one-turn"
-                    ));
-                    assert!(timeout(Duration::from_millis(20), frames.next_line()).await.is_err());
-                    worker.write_u8(1).await.unwrap();
-                    write_delivery_frame(&mut worker, &ready()).await.unwrap();
-                    assert!(matches!(
-                        read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
-                        OwnedDeliveryReply::Ready { idle } if idle == completed_before_response
-                    ));
-                    if completed_before_response {
-                        write_delivery_frame(&mut worker, &submit()).await.unwrap();
-                        assert!(matches!(
-                            read_delivery_frame::<OwnedDeliveryReply>(&mut worker).await.unwrap(),
-                            OwnedDeliveryReply::Outcome { outcome: OwnedDeliveryOutcome::Ignored }
-                        ));
-                    } else {
-                        provider.write_all(format!("{done}\n").as_bytes()).await.unwrap();
-                    }
-                    terminal.send(Ok("/exit".into())).await.unwrap();
-                    drop(worker);
-                },
-            )
-        }).await.unwrap();
-        assert!(owner.is_ok() || matches!(owner, Err(Error::OwnedWorker)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2475,128 +2158,6 @@ mod tests {
         assert!(!bytes.contains(&b'\n'));
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn entering_typing_mode_wins_over_provider_write_readiness() {
-        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-
-        let (client, provider) = duplex(4096);
-        let (output, input) = split(client);
-        let (read, _write) = split(provider);
-        let (polled, pending_write) = oneshot::channel();
-        let released = std::cell::Cell::new(false);
-        let mut connection = Connection {
-            input: BlockedInput {
-                provider: input,
-                bytes_left: 0,
-                released: Some(&released),
-                polled: Some(polled),
-            },
-            output: BufReader::new(output),
-            frame: Vec::new(),
-            next_id: 0,
-        };
-        let mut frames = BufReader::new(read).lines();
-        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::Japanese);
-        let (offers, deliveries) = mpsc::channel(1);
-        let clock = Instant::now();
-        let mut display = Vec::new();
-        let (result, ()) = tokio::join!(
-            interact_with_console(
-                &mut connection,
-                THREAD,
-                &mut display,
-                ConsoleInput::Typing(console),
-                std::future::pending(),
-                Some(DeliveryOffers::Fixture(deliveries)),
-                || Some(clock.elapsed()),
-            ),
-            async {
-                let expires = Duration::from_secs(2);
-                let (admitted, outcome) = offer("first", expires);
-                offers.send(admitted).await.unwrap();
-                timeout(Duration::from_secs(1), pending_write)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                released.set(true);
-                terminal
-                    .send(Ok(Event::Key(KeyEvent::new(
-                        KeyCode::Enter,
-                        KeyModifiers::NONE,
-                    ))))
-                    .await
-                    .unwrap();
-                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
-                let (admitted, outcome) = offer("while-typing", expires);
-                offers.send(admitted).await.unwrap();
-                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
-                terminal
-                    .send(Ok(Event::Paste("first\nsecond".into())))
-                    .await
-                    .unwrap();
-                terminal
-                    .send(Ok(Event::Key(KeyEvent::new(
-                        KeyCode::Enter,
-                        KeyModifiers::NONE,
-                    ))))
-                    .await
-                    .unwrap();
-                let frame = provider_frame(&mut frames).await;
-                assert_eq!(frame["method"], "turn/start");
-                assert_eq!(frame["params"]["input"][0]["text"], "first\nsecond");
-                drop(terminal);
-            }
-        );
-        assert!(result.is_ok());
-        drop(connection);
-        assert!(frames.next_line().await.unwrap().is_none());
-        let display = String::from_utf8(display).unwrap();
-        assert!(display.contains("入力中 | Enter で送信"));
-        assert!(display.contains("待機中の Task あり"));
-        let waiting = display
-            .lines()
-            .find(|line| *line == "待機中の Task あり")
-            .unwrap();
-        println!("{waiting}");
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test]
-    async fn typing_preserves_the_longest_draft_the_console_accepts() {
-        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-
-        let (mut console, _events) = typing::Console::fixture(azami_i18n::Language::English);
-        let mut display = Vec::new();
-        let limit = if cfg!(target_os = "linux") {
-            4095
-        } else {
-            1023
-        };
-        let payload = "x".repeat(limit);
-        console
-            .key(Event::Paste(format!("{payload}too long")), &mut display)
-            .await
-            .unwrap();
-        console
-            .key(Event::Paste(payload.clone()), &mut display)
-            .await
-            .unwrap();
-        let submitted = console
-            .key(
-                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-                &mut display,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(submitted, ConsoleAction::Line(actual) if actual == payload));
-        assert!(
-            String::from_utf8(display)
-                .unwrap()
-                .contains("Input is too long")
-        );
-    }
-
     #[tokio::test(start_paused = true)]
     async fn late_automatic_start_does_not_steal_the_next_manual_turn() {
         let (client, provider) = duplex(4096);
@@ -3006,219 +2567,6 @@ mod tests {
         assert!(frames.next_line().await.unwrap().is_none());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    struct ConsoleDisplay<F> {
-        bytes: Vec<u8>,
-        on_flush: F,
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    impl<F: FnMut(&[u8])> Write for ConsoleDisplay<F> {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            (self.on_flush)(&self.bytes);
-            self.bytes.clear();
-            Ok(())
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn console_key(
-        code: crossterm::event::KeyCode,
-        modifiers: crossterm::event::KeyModifiers,
-    ) -> io::Result<crossterm::event::Event> {
-        use crossterm::event::{Event, KeyEvent};
-        Ok(Event::Key(KeyEvent::new(code, modifiers)))
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn completed_turn_does_not_release_a_prompt_when_cancel_or_disconnect_is_ready() {
-        use crossterm::event::{Event, KeyCode, KeyModifiers};
-
-        for disconnect in [false, true] {
-            let (client, provider) = duplex(4096);
-            let (output, input) = split(client);
-            let (read, mut provider) = split(provider);
-            let mut frames = BufReader::new(read).lines();
-            let mut connection = Connection {
-                input,
-                output: BufReader::new(output),
-                frame: Vec::new(),
-                next_id: 0,
-            };
-            let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
-            let (pending, waiting) = oneshot::channel();
-            let (disconnect_worker, disconnected) = oneshot::channel();
-            let mut pending = Some(pending);
-            let mut disconnect_worker = Some(disconnect_worker);
-            let mut fired = false;
-            let mut display = ConsoleDisplay {
-                bytes: Vec::new(),
-                on_flush: |bytes: &[u8]| {
-                    if String::from_utf8_lossy(bytes).contains("Prompt waiting")
-                        && let Some(pending) = pending.take()
-                    {
-                        pending.send(()).unwrap();
-                    } else if pending.is_none() && bytes == b"\n" && !fired {
-                        // Completion renders a newline before the owner
-                        // polls any of its inputs again.
-                        fired = true;
-                        if disconnect {
-                            disconnect_worker.take().unwrap().send(()).unwrap();
-                        } else {
-                            terminal
-                                .try_send(console_key(KeyCode::Char('c'), KeyModifiers::CONTROL))
-                                .unwrap();
-                            terminal
-                                .try_send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
-                                .unwrap();
-                        }
-                    }
-                },
-            };
-            let race = async {
-                tokio::join!(
-                    interact_with_console(
-                        &mut connection,
-                        THREAD,
-                        &mut display,
-                        ConsoleInput::Typing(console),
-                        async {
-                            let _ = disconnected.await;
-                        },
-                        None,
-                        || None,
-                    ),
-                    async {
-                        terminal
-                            .send(Ok(Event::Paste("first".into())))
-                            .await
-                            .unwrap();
-                        terminal
-                            .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
-                            .await
-                            .unwrap();
-                        let start = provider_frame(&mut frames).await;
-                        assert_eq!(start["method"], "turn/start");
-                        let response =
-                            json!({"id": start["id"], "result": {"turn": {"id": "first-turn"}}});
-                        provider
-                            .write_all(format!("{response}\n").as_bytes())
-                            .await
-                            .unwrap();
-                        terminal
-                            .send(Ok(Event::Paste("cancel this".into())))
-                            .await
-                            .unwrap();
-                        terminal
-                            .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
-                            .await
-                            .unwrap();
-                        timeout(Duration::from_secs(1), waiting)
-                            .await
-                            .unwrap()
-                            .unwrap();
-                        let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "first-turn"}}});
-                        provider
-                            .write_all(format!("{completed}\n").as_bytes())
-                            .await
-                            .unwrap();
-                    },
-                )
-            };
-            let (result, ()) = timeout(Duration::from_secs(3), race)
-                .await
-                .expect("console must exit after cancellation or disconnect");
-            assert!(fired, "the race is triggered during completion rendering");
-            drop(connection);
-            let next = frames.next_line().await.unwrap();
-            assert_eq!(
-                next, None,
-                "unexpected provider frame (disconnect={disconnect})"
-            );
-            if disconnect {
-                assert!(matches!(result, Err(Error::OwnedWorker)));
-            } else {
-                result.unwrap();
-            }
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn lifetime_loss_stops_a_manual_prompt_after_its_first_blocked_write() {
-        for (queued, prefix_len) in [(true, 0), (false, 0), (true, 6)] {
-            let (client, mut provider) = duplex(4096);
-            let (output, input) = split(client);
-            let (polled, first_write) = oneshot::channel();
-            let (disconnected, loss) = oneshot::channel();
-            let released = std::cell::Cell::new(false);
-            let mut connection = Connection {
-                input: BlockedInput {
-                    provider: input,
-                    bytes_left: prefix_len,
-                    released: Some(&released),
-                    polled: Some(polled),
-                },
-                output: BufReader::new(output),
-                frame: Vec::new(),
-                next_id: 0,
-            };
-            let (mut console, keys) = typing::Console::fixture(azami_i18n::Language::English);
-            let (lines, plain) = mpsc::channel(1);
-            let input = if queued {
-                console.keep_prompt("must not arrive".into());
-                ConsoleInput::Typing(console)
-            } else {
-                lines.try_send(Ok("must not arrive".into())).unwrap();
-                ConsoleInput::Lines(plain)
-            };
-            let mut display = Vec::new();
-            let (result, ()) = tokio::join!(
-                interact_with_console(
-                    &mut connection,
-                    THREAD,
-                    &mut display,
-                    input,
-                    async {
-                        loss.await.unwrap();
-                    },
-                    None,
-                    || None,
-                ),
-                async {
-                    timeout(Duration::from_secs(1), first_write)
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    if prefix_len > 0 {
-                        let mut prefix = [0; 6];
-                        provider.read_exact(&mut prefix).await.unwrap();
-                        assert_eq!(&prefix, b"{\"id\":");
-                    }
-                    disconnected.send(()).unwrap();
-                    released.set(true);
-                    tokio::task::yield_now().await;
-                    drop((keys, lines));
-                },
-            );
-            assert!(matches!(result, Err(Error::OwnedWorker)));
-            drop(connection);
-            let mut remaining = Vec::new();
-            provider.read_to_end(&mut remaining).await.unwrap();
-            assert!(
-                remaining.is_empty(),
-                "queued={queued}, prefix={prefix_len}: {} additional bytes",
-                remaining.len()
-            );
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn late_manual_start_does_not_reopen_an_early_completed_automatic_turn() {
         let (client, provider) = duplex(4096);
@@ -3356,321 +2704,8 @@ mod tests {
         assert!(frames.next_line().await.unwrap().is_none());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn pending_prompt_survives_turn_controls_and_is_sent_once() {
-        use crossterm::event::{Event, KeyCode, KeyModifiers};
-        use tokio::sync::mpsc;
-
-        let (client, provider) = duplex(4096);
-        let (output, input) = split(client);
-        let (read, mut provider) = split(provider);
-        let mut frames = BufReader::new(read).lines();
-        let mut connection = Connection {
-            input,
-            output: BufReader::new(output),
-            frame: Vec::new(),
-            next_id: 0,
-        };
-        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
-        let (pending, waiting) = oneshot::channel();
-        let mut pending = Some(pending);
-        let mut display = ConsoleDisplay {
-            bytes: Vec::new(),
-            on_flush: |bytes: &[u8]| {
-                if String::from_utf8_lossy(bytes).contains("Prompt waiting")
-                    && let Some(pending) = pending.take()
-                {
-                    pending.send(()).unwrap();
-                }
-            },
-        };
-        let (offers, deliveries) = mpsc::channel(1);
-        let type_line = |line: &'static str| {
-            let terminal = terminal.clone();
-            async move {
-                terminal.send(Ok(Event::Paste(line.into()))).await.unwrap();
-                terminal
-                    .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
-                    .await
-                    .unwrap();
-            }
-        };
-        let (result, ()) = tokio::join!(
-            interact_with_console(
-                &mut connection,
-                THREAD,
-                &mut display,
-                ConsoleInput::Typing(console),
-                std::future::pending(),
-                Some(DeliveryOffers::Fixture(deliveries)),
-                || Some(Duration::ZERO),
-            ),
-            async {
-                type_line("first").await;
-                let start = provider_frame(&mut frames).await;
-                let response = json!({"id": start["id"], "result": {"turn": {"id": "first"}}});
-                provider
-                    .write_all(format!("{response}\n").as_bytes())
-                    .await
-                    .unwrap();
-                type_line("keep this prompt").await;
-                timeout(Duration::from_secs(1), waiting)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let (attempt, outcome) = offer("while-prompt-waits", Duration::from_secs(2));
-                offers.send(attempt).await.unwrap();
-                assert_eq!(outcome.await.unwrap(), DeliveryOutcome::NotSubmitted);
-
-                for (command, decision) in [
-                    ("/deny", "decline"),
-                    ("/approve", "accept"),
-                    ("/interrupt", "cancel"),
-                ] {
-                    let approval = json!({"id": command, "method": "item/commandExecution/requestApproval",
-                        "params": {"threadId": THREAD, "turnId": "first", "command": "fixture", "cwd": "fixture"}});
-                    let (probe, seen) = offer(command, Duration::from_secs(2));
-                    provider
-                        .write_all(format!("{approval}\n").as_bytes())
-                        .await
-                        .unwrap();
-                    // The owner polls provider frames before new delivery offers.
-                    offers.send(probe).await.unwrap();
-                    assert_eq!(seen.await.unwrap(), DeliveryOutcome::NotSubmitted);
-                    type_line(command).await;
-                    assert_eq!(
-                        provider_frame(&mut frames).await,
-                        json!({"id": command, "result": {"decision": decision}})
-                    );
-                }
-                let interrupt = provider_frame(&mut frames).await;
-                assert_eq!(interrupt["method"], "turn/interrupt");
-                assert_eq!(interrupt["params"]["turnId"], "first");
-                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "first"}}});
-                provider
-                    .write_all(format!("{completed}\n").as_bytes())
-                    .await
-                    .unwrap();
-                let next = provider_frame(&mut frames).await;
-                assert_eq!(next["method"], "turn/start");
-                assert_eq!(next["params"]["input"][0]["text"], "keep this prompt");
-                type_line("/exit").await;
-            },
-        );
-        result.unwrap();
-        drop(connection);
-        assert!(frames.next_line().await.unwrap().is_none());
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn ctrl_d_keeps_the_draft_during_a_partial_delivery_write() {
-        edit_during_partial_delivery('d', "Draft kept.", "keep this draft").await;
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn ctrl_c_cancels_only_the_draft_during_a_partial_delivery_write() {
-        edit_during_partial_delivery('c', "Waiting |", "replacement draft").await;
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn edit_during_partial_delivery(control: char, status: &str, expected: &str) {
-        use crossterm::event::{Event, KeyCode, KeyModifiers};
-
-        let (client, provider) = duplex(4096);
-        let (output, input) = split(client);
-        let (mut read, mut provider) = split(provider);
-        let released = std::cell::Cell::new(false);
-        let mut connection = Connection {
-            input: BlockedInput {
-                provider: input,
-                bytes_left: 6,
-                released: Some(&released),
-                polled: None,
-            },
-            output: BufReader::new(output),
-            frame: Vec::new(),
-            next_id: 0,
-        };
-        let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
-        let (kept, draft_kept) = oneshot::channel();
-        let mut kept = Some(kept);
-        let mut display = ConsoleDisplay {
-            bytes: Vec::new(),
-            on_flush: |bytes: &[u8]| {
-                if String::from_utf8_lossy(bytes).contains(status)
-                    && let Some(kept) = kept.take()
-                {
-                    kept.send(()).unwrap();
-                }
-            },
-        };
-        let (offers, deliveries) = mpsc::channel(1);
-        let clock = Instant::now();
-        let (result, ()) = tokio::join!(
-            interact_with_console(
-                &mut connection,
-                THREAD,
-                &mut display,
-                ConsoleInput::Typing(console),
-                std::future::pending(),
-                Some(DeliveryOffers::Fixture(deliveries)),
-                || Some(clock.elapsed()),
-            ),
-            async {
-                let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
-                offers.send(permit).await.unwrap();
-                let mut prefix = [0; 6];
-                timeout(Duration::from_secs(1), read.read_exact(&mut prefix))
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(&prefix, b"{\"id\":");
-                terminal
-                    .send(Ok(Event::Paste("keep this draft".into())))
-                    .await
-                    .unwrap();
-                terminal
-                    .send(console_key(KeyCode::Char(control), KeyModifiers::CONTROL))
-                    .await
-                    .unwrap();
-                timeout(Duration::from_secs(1), draft_kept)
-                    .await
-                    .expect("editing must leave the conversation open")
-                    .unwrap();
-                released.set(true);
-                provider.write_all(b"{}\n").await.unwrap();
-                let mut frames = BufReader::new(read).lines();
-                let suffix = timeout(Duration::from_secs(1), frames.next_line())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                let automatic: Value =
-                    serde_json::from_str(&format!("{}{suffix}", str::from_utf8(&prefix).unwrap()))
-                        .unwrap();
-                assert_eq!(automatic["method"], "turn/start");
-                let response = json!({"id": automatic["id"], "result": {"turn": {"id": "auto"}}});
-                let started = json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
-                let completed = json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "auto"}}});
-                provider
-                    .write_all(format!("{response}\n{started}\n{completed}\n").as_bytes())
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    outcome.await.unwrap(),
-                    DeliveryOutcome::TurnStarted("auto".into())
-                );
-                if control == 'c' {
-                    terminal
-                        .send(Ok(Event::Paste(expected.into())))
-                        .await
-                        .unwrap();
-                }
-                terminal
-                    .send(console_key(KeyCode::Enter, KeyModifiers::NONE))
-                    .await
-                    .unwrap();
-                let manual = provider_frame(&mut frames).await;
-                assert_eq!(manual["method"], "turn/start");
-                assert_eq!(manual["params"]["input"][0]["text"], expected);
-                terminal
-                    .send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
-                    .await
-                    .unwrap();
-            },
-        );
-        result.unwrap();
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
-    async fn typing_terminal_stop_beats_readiness_after_a_partial_provider_write() {
-        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-
-        for stop in ["eof", "/exit", "ctrl-c", "idle-ctrl-d"] {
-            let (client, mut provider) = duplex(4096);
-            let (output, input) = split(client);
-            let released = std::cell::Cell::new(false);
-            let mut connection = Connection {
-                input: BlockedInput {
-                    provider: input,
-                    bytes_left: 6,
-                    released: Some(&released),
-                    polled: None,
-                },
-                output: BufReader::new(output),
-                frame: Vec::new(),
-                next_id: 0,
-            };
-            let mut display = Vec::new();
-            let (console, terminal) = typing::Console::fixture(azami_i18n::Language::English);
-            let (offers, deliveries) = mpsc::channel(1);
-            let clock = Instant::now();
-            let (result, ()) = tokio::join!(
-                interact_with_console(
-                    &mut connection,
-                    THREAD,
-                    &mut display,
-                    ConsoleInput::Typing(console),
-                    std::future::pending(),
-                    Some(DeliveryOffers::Fixture(deliveries)),
-                    || Some(clock.elapsed())
-                ),
-                async {
-                    let (permit, outcome) = offer("automatic-permit", Duration::from_secs(2));
-                    offers.send(permit).await.unwrap();
-                    let mut prefix = [0; 6];
-                    timeout(Duration::from_secs(1), provider.read_exact(&mut prefix))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(&prefix, b"{\"id\":");
-                    released.set(true);
-                    match stop {
-                        "/exit" => {
-                            terminal.try_send(Ok(Event::Paste("/exit".into()))).unwrap();
-                            terminal
-                                .try_send(Ok(Event::Key(KeyEvent::new(
-                                    KeyCode::Enter,
-                                    KeyModifiers::NONE,
-                                ))))
-                                .unwrap();
-                        }
-                        "ctrl-c" => {
-                            terminal
-                                .try_send(Ok(Event::Key(KeyEvent::new(
-                                    KeyCode::Char('c'),
-                                    KeyModifiers::CONTROL,
-                                ))))
-                                .unwrap();
-                        }
-                        "idle-ctrl-d" => {
-                            terminal
-                                .try_send(console_key(KeyCode::Char('d'), KeyModifiers::CONTROL))
-                                .unwrap();
-                        }
-                        "eof" => drop(terminal),
-                        _ => unreachable!(),
-                    }
-                    provider.write_all(b"x").await.unwrap();
-                    assert_eq!(outcome.await.unwrap(), DeliveryOutcome::Unknown);
-                },
-            );
-            result.unwrap();
-            drop(connection);
-            let mut remaining = Vec::new();
-            provider.read_to_end(&mut remaining).await.unwrap();
-            assert!(remaining.is_empty(), "{stop} finished the partial frame");
-        }
-    }
-
-    #[cfg(windows)]
     const APPROVAL_FIXTURE_MODE: &str = "AZAMI_TEST_WINDOWS_APPROVAL_FIXTURE";
 
-    #[cfg(windows)]
     fn approval_fixture_command(mode: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -3684,7 +2719,6 @@ mod tests {
         command
     }
 
-    #[cfg(windows)]
     async fn run_approval_fixture_provider() {
         use std::io::BufRead as _;
 
@@ -3736,7 +2770,6 @@ mod tests {
         descendant.wait().await.unwrap();
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
         use crate::owned_worker::windows::{Process, connect, image, listen, rendezvous};

@@ -1688,7 +1688,7 @@ async fn run_command(
                     ..Default::default()
                 };
                 let target = composition::windows_codex_launch_target()?;
-                owned_codex::run(json, language, selection, target)
+                owned_codex::run(json, selection, target)
                     .await
                     .map_err(|error| Failure::AgentLaunch {
                         diagnostic: error.to_string(),

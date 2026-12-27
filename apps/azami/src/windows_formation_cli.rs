@@ -137,9 +137,7 @@ async fn owner() {
             epoch: &epoch,
             team: "",
             member: "",
-            task_delivery_supported: false,
             message_delivery_supported: false,
-            resume: false,
         },
     )
     .await

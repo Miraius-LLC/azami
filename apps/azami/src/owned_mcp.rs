@@ -458,11 +458,7 @@ mod local {
             #[serde(skip_serializing_if = "str::is_empty")]
             member: &'a str,
             #[serde(skip_serializing_if = "disabled")]
-            task_delivery_supported: bool,
-            #[serde(skip_serializing_if = "disabled")]
             message_delivery_supported: bool,
-            #[serde(skip_serializing_if = "disabled")]
-            resume: bool,
         },
         Tool {
             key: &'a [u8; 32],
@@ -729,10 +725,7 @@ pub(super) async fn serve_seat(
 #[cfg(windows)]
 struct WorkerEpoch {
     generation: String,
-    tasks: bool,
     messages: bool,
-    #[cfg(unix)]
-    reattach: bool,
 }
 
 #[cfg(windows)]
@@ -755,17 +748,12 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<WorkerEpoch> {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
             Err(error) => Err(error),
         };
-        let task_delivery = support(&mut stream).await?;
+        // The first wire flag describes automatic Tasks, which Windows does not offer.
+        support(&mut stream).await?;
         let message_delivery = support(&mut stream).await?;
         Ok::<_, io::Error>(WorkerEpoch {
             generation: epoch,
-            tasks: task_delivery,
             messages: message_delivery,
-            #[cfg(unix)]
-            reattach: stream
-                .read_u8()
-                .await
-                .is_ok_and(|version| version == crate::owned_worker::REATTACH_VERSION),
         })
     })
     .await
@@ -779,7 +767,6 @@ pub(crate) struct Launch {
     reference: zeroize::Zeroizing<[u8; 32]>,
     pane: String,
     epoch: String,
-    task_delivery: bool,
     message_delivery: bool,
     executable: std::path::PathBuf,
     image: (u64, u64),
@@ -805,30 +792,13 @@ impl Launch {
         target: Option<azami_plugin::TargetId>,
     ) -> std::io::Result<Option<Self>> {
         use std::io;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let target = target.or_else(|| {
-            azami_worker::claude::native_foreground(std::process::id()).map(|(target, _)| target)
-        });
         let Some(pane) = target.map(|target| target.0) else {
             return Ok(None);
         };
-        #[cfg(unix)]
-        let (endpoint, program) = {
-            let Ok(receipt) =
-                crate::validated_receipt_socket_path(crate::Failure::HookInstallFailed)
-            else {
-                return Ok(None);
-            };
-            (receipt.with_file_name("owned.sock"), "codex")
+        let Ok(endpoint) = crate::owned_worker::windows::rendezvous() else {
+            return Ok(None);
         };
-        #[cfg(windows)]
-        let (endpoint, program) = {
-            let Ok(path) = crate::owned_worker::windows::rendezvous() else {
-                return Ok(None);
-            };
-            (path, "codex.exe")
-        };
-        let Some((executable, image)) = azami_cli::skills::executable_on_path(program)
+        let Some((executable, image)) = azami_cli::skills::executable_on_path("codex.exe")
             .as_deref()
             .and_then(native_image)
         else {
@@ -844,7 +814,6 @@ impl Launch {
             reference,
             pane,
             epoch: epoch.generation,
-            task_delivery: epoch.tasks,
             message_delivery: epoch.messages,
             executable,
             image,
@@ -853,14 +822,11 @@ impl Launch {
     }
 
     pub(crate) fn configure(&self, command: &mut tokio::process::Command) {
-        #[cfg(unix)]
-        command.env(CODEX_IMAGE, &self.executable);
         command
             .env(ENDPOINT, &self.endpoint)
             .env(REFERENCE, hex::encode(self.reference.as_slice()));
     }
 
-    #[cfg(windows)]
     pub(crate) fn executable(&self) -> &std::path::Path {
         &self.executable
     }
@@ -869,23 +835,7 @@ impl Launch {
         &self,
         id: &[u8; 16],
         provider_pid: u32,
-        task_delivery_supported: bool,
     ) -> std::io::Result<Stream> {
-        self.register_checked(id, provider_pid, task_delivery_supported, None)
-            .await
-    }
-
-    async fn register_checked(
-        &self,
-        id: &[u8; 16],
-        provider_pid: u32,
-        task_delivery_supported: bool,
-        reattaching: Option<&WorkerEpoch>,
-    ) -> std::io::Result<Stream> {
-        let (epoch, tasks, messages) = reattaching.map_or(
-            (&self.epoch, self.task_delivery, self.message_delivery),
-            |next| (&next.generation, next.tasks, next.messages),
-        );
         let mut worker = connect(
             &self.endpoint,
             Hello::Owner {
@@ -894,12 +844,10 @@ impl Launch {
                 pane: &self.pane,
                 provider_pid,
                 provider_image: self.image,
-                epoch,
+                epoch: &self.epoch,
                 team: &self.selection.team_id,
                 member: &self.selection.member_id,
-                task_delivery_supported: task_delivery_supported && tasks,
-                message_delivery_supported: messages,
-                resume: reattaching.is_some(),
+                message_delivery_supported: self.message_delivery,
             },
         )
         .await?;
@@ -907,47 +855,8 @@ impl Launch {
         Ok(worker)
     }
 
-    #[cfg(unix)]
-    pub(crate) async fn reattach(
-        &self,
-        id: &[u8; 16],
-        provider_pid: u32,
-        task_delivery_supported: bool,
-    ) -> Stream {
-        use std::time::Duration;
-        use tokio::{io::AsyncWriteExt as _, time::timeout};
-
-        wait_for_reconnect(|| async {
-            let capabilities = supported_epoch(&self.endpoint)
-                .await
-                .filter(|epoch| epoch.reattach && epoch.generation != self.epoch)
-                .ok_or(std::io::ErrorKind::NotConnected)?;
-            timeout(Duration::from_secs(2), async {
-                let mut stream = self
-                    .register_checked(
-                        id,
-                        provider_pid,
-                        task_delivery_supported,
-                        Some(&capabilities),
-                    )
-                    .await?;
-                stream.write_u8(1).await?;
-                acknowledged(&mut stream).await?;
-                stream.write_u8(1).await?;
-                Ok(stream)
-            })
-            .await?
-        })
-        .await
-    }
-
     pub(crate) fn message_delivery_supported(&self) -> bool {
         self.message_delivery
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn task_delivery_supported(&self) -> bool {
-        self.task_delivery
     }
 }
 
@@ -1098,7 +1007,6 @@ mod tests {
             reference: zeroize::Zeroizing::new([78; 32]),
             pane: "fixture-pane".into(),
             epoch: "fixture-epoch".into(),
-            task_delivery: false,
             message_delivery: false,
             executable: "/tmp/codex".into(),
             image: (1, 2),
