@@ -127,6 +127,9 @@ This Claude Code path applies to ordinary terminals.
 
 ## Resume managed Codex in another window
 
+Start a new conversation in a separate window to keep the seated conversation available.
+If the seated Codex has switched conversations, exit it and run `azami agent create codex -- resume SESSION-ID` in the same window with the original conversation ID.
+
 On macOS and Linux, close the original managed Codex window and run
 `azami agent create codex -- resume SESSION-ID` in another window on the
 same registered machine. Use `--team TEAM-ID` and, if needed,
