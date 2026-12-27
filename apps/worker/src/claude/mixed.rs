@@ -968,6 +968,130 @@ mod tests {
         )
     }
 
+    fn recovery_predecessor(
+        native_first: bool,
+    ) -> (Box<azami_plugin::worker::EndedWindow>, String) {
+        use azami_formation::PlainClaudeSession;
+        use azami_plugin::worker::{EndedWindow, TargetKind};
+
+        let root = tempfile::tempdir().unwrap();
+        let windows = Windows::persistent(root.path().join("pins"), true);
+        let pins = windows.pins.as_deref().unwrap();
+        pins.prepare().unwrap();
+        let pid = std::process::id();
+        let leader = Leader(
+            pid,
+            process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0,
+        );
+        let evidence = |pid| {
+            move |_: &TargetId| {
+                Some((
+                    leader,
+                    ProcessConversation {
+                        pid,
+                        generation: NonZeroU64::MIN,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            }
+        };
+        let native_pane = |id, pid| {
+            let (target, mut pane) = pane(id, id, pid);
+            pane.observation.kind = TargetKind::NativeTerminal;
+            let binding =
+                PlainClaudeSession::binding(pid, NonZeroU64::MIN, "conversation").unwrap();
+            let session = pane.observation.session.as_mut().unwrap();
+            session.id = SessionId(binding);
+            session.window_rebind_verified = true;
+            (target, pane)
+        };
+        let adapter_pane = |id, window, pid| {
+            let (target, mut pane) = pane(id, window, pid);
+            let session = pane.observation.session.as_mut().unwrap();
+            session.id = SessionId("adapter-conversation".into());
+            session.window_rebind_verified = true;
+            (target, pane)
+        };
+        let (old_native_id, old_native) = native_pane("tty:old", SYNTHETIC_PID);
+        let (old_adapter_id, old_adapter) = adapter_pane("pane-a", "window-a", SYNTHETIC_PID);
+        let original = windows.merge(
+            &Panes::from([(old_native_id.clone(), old_native.clone())]),
+            &Panes::from([(old_adapter_id.clone(), old_adapter.clone())]),
+            Some(pins),
+            evidence(SYNTHETIC_PID),
+        );
+        assert_eq!(original.len(), 1);
+        assert!(original.contains_key(&old_adapter_id));
+        windows.forget_closed_terminal(&old_native_id);
+        let (new_native_id, mut new_native) = native_pane("tty:new", OTHER_SYNTHETIC_PID);
+        let (new_adapter_id, mut new_adapter) =
+            adapter_pane("pane-b", "window-b", OTHER_SYNTHETIC_PID);
+        for (next, prior) in [
+            (&mut new_native, &old_native),
+            (&mut new_adapter, &old_adapter),
+        ] {
+            next.observation.session.as_mut().unwrap().ended_predecessor =
+                Some(Box::new(EndedWindow {
+                    pane_id: prior.observation.target.0.clone(),
+                    session_id: prior.observation.session.as_ref().unwrap().id.0.clone(),
+                    window_id: prior.observation.window_id.clone().unwrap(),
+                }));
+        }
+        let native = Panes::from([(new_native_id.clone(), new_native)]);
+        let adapter = Panes::from([(new_adapter_id.clone(), new_adapter)]);
+        let first_adapter_view = if native_first {
+            Panes::new()
+        } else {
+            adapter.clone()
+        };
+        let first = windows.merge(
+            &native,
+            &first_adapter_view,
+            Some(pins),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        let first_id = if native_first {
+            new_native_id
+        } else {
+            new_adapter_id
+        };
+        assert_eq!(first.len(), 1);
+        assert!(first.contains_key(&first_id));
+        let combined = windows.merge(&native, &adapter, Some(pins), evidence(OTHER_SYNTHETIC_PID));
+        assert_eq!(combined.len(), 1);
+        let current = &combined[&first_id].observation;
+        let prior = current
+            .session
+            .as_ref()
+            .unwrap()
+            .ended_predecessor
+            .clone()
+            .unwrap();
+        (prior, current.target.0.clone())
+    }
+
+    #[test]
+    fn native_first_keeps_the_published_predecessor_of_a_resumed_terminal() {
+        let (ended, published) = recovery_predecessor(true);
+        assert_eq!(published, "tty:new");
+        assert_eq!(
+            (ended.pane_id.as_str(), ended.window_id.as_str()),
+            ("pane-a", "window-a")
+        );
+    }
+
+    #[test]
+    fn adapter_first_keeps_the_published_predecessor_of_a_resumed_terminal() {
+        let (ended, published) = recovery_predecessor(false);
+        assert_eq!(published, "pane-b");
+        assert_eq!(
+            (ended.pane_id.as_str(), ended.window_id.as_str()),
+            ("pane-a", "window-a")
+        );
+    }
+
     #[test]
     fn keeps_verified_codex_visible_across_worker_replacement() {
         let root = tempfile::tempdir().unwrap();
