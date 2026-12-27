@@ -12,7 +12,7 @@ pub(super) fn run(root: &Path, write: bool) -> io::Result<()> {
         let path = root.join(ASSETS).join(bundle);
         rows.insert(fingerprint(
             bundle,
-            &fs::read(path.join("SKILL.md"))?,
+            &fs::read(path.join("ENTRY.md"))?,
             &fs::read(path.join("agents/openai.yaml"))?,
         ));
     }
@@ -47,7 +47,13 @@ pub(super) fn run(root: &Path, write: bool) -> io::Result<()> {
     {
         for bundle in bundles {
             let prefix = format!("{tree}:{ASSETS}/{bundle}");
-            let markdown = git(root, &["show", &format!("{prefix}/SKILL.md")])?;
+            let entry = git(root, &["show", &format!("{prefix}/ENTRY.md")])?;
+            let markdown = if entry.status.success() {
+                entry
+            } else {
+                // Earlier builds installed the complete role guide.
+                git(root, &["show", &format!("{prefix}/SKILL.md")])?
+            };
             let policy = git(root, &["show", &format!("{prefix}/agents/openai.yaml")])?;
             if markdown.status.success() && policy.status.success() {
                 rows.insert(fingerprint(bundle, &markdown.stdout, &policy.stdout));

@@ -1,29 +1,26 @@
----
-name: azami-member
-description: >-
-  Carry out a bounded Azami Task as its verified recipient, checking scope and writing progress or results. Invoke explicitly for an active Team, not coordination or unrelated work.
-disable-model-invocation: true
----
-
 # Work on an Azami Task
 
-Ask the coordinator to seat you if needed. Never seek or share credentials.
-
-Use only Azami Messages and Tasks to reach agents.
-
-`/clear` can change the active conversation. Verify your seat after changing conversations. A foreground Claude Code fork opens a new session.
+Ask your coordinator for a seat if needed. Leave Team coordination to the coordinator.
+Never seek or share credentials. Use only Azami Messages and Tasks to reach agents.
+Recheck your seat after conversation changes:
+`/clear` can change it and a foreground Claude Code fork opens a new session.
 
 ## Confirm before working
 
-The default Codex launch on macOS and Linux uses the standard Codex interface without the `task_list` or `task_result` MCP tool. The Windows owned launcher still provides those tools. Use the seated CLI for the steps below.
+Use the seated CLI. The default Codex launch on macOS and Linux uses the standard
+interface without the `task_list` or `task_result` MCP tools. The Windows owned launcher provides them.
 
-Use `azami task list --json` in the delivered Team to check scope, paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs.
+Use `azami task list --json` in the delivered Team for scope, paths and acceptance.
+Check cancellations with `azami task list --all`. Keep the Team and view while paging. Use exact IDs.
 
-Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended conversation. Respect scope, approvals and others' files. No manual receipt is needed.
+Check your seats with `azami member show` without a target. Match delivered IDs and resolve ambiguity
+with `--team` or the intended conversation. Respect scope, approvals and others' files.
+No manual receipt is needed.
 
 ## Write actual evidence
 
-Use `--kind progress` for updates. Keep working in this turn while you can. If you need a reply before continuing, report what you tried and need, then end the turn. If reporting fails, explain here.
+Use `--kind progress` for updates. Work in this turn while you can. If blocked on a
+reply, report what you tried and need, then end the turn. If reporting fails, explain here.
 
 Read the latest update with `azami message read`. Add `--history` to review multiple updates. Write one Result when all criteria are met.
 
@@ -50,4 +47,5 @@ Follow the error and `next_commands`. Check recorded state before retrying. Pres
 
 When a Message or Task input is awaiting confirmation, wait for the original delivery.
 
-Use the requested language. Specify `--team` when several seats match. For missing work, check task list and your seat, then ask the coordinator. Never create replacement work or change services without authorization.
+Use the requested language. If work is missing, check task list and your seat, then
+ask your coordinator. Never create replacement work or change services without authorization.

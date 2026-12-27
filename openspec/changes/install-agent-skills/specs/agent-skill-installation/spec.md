@@ -6,7 +6,12 @@ Distribute concise, role-specific Azami skills safely to supported local agents 
 
 ### Requirement: Install and display two role skills
 
-Azami SHALL provide skills install, status, uninstall and show. Install SHALL include both azami-coordinator and azami-member for detected supported local providers unless --agent selects one. Show SHALL display the same canonical bundled English bodies offline without installation or identity lookup. Each body SHALL target 350–550 words and at most 90 logical lines.
+Azami SHALL provide skills install, show, read and uninstall. Install SHALL
+include both azami-coordinator and azami-member for detected supported local
+providers unless --agent selects one. Each installed role file SHALL instruct the
+agent to run skills read for that role. Read SHALL display the current
+executable's canonical English bodies offline. The entry point and body
+together SHALL target 350–550 instruction words and at most 90 logical lines.
 
 #### Scenario: Use installed providers by default
 
@@ -68,6 +73,12 @@ Status SHALL distinguish bundled and installed versions and content revisions, i
 - **WHEN** a newer bundled revision differs from an unchanged owned installation
 - **THEN** status identifies it as outdated and recommends skills install
 - **AND** install updates it without requiring a separate update command
+
+#### Scenario: Replace a full role file once
+
+- **WHEN** install finds an unchanged owned full role file
+- **THEN** it replaces that file with the role entry point
+- **AND** replacing the executable afterward changes the guidance it can read without modifying the installed entry point
 
 #### Scenario: Preserve local changes
 

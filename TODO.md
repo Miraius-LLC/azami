@@ -34,11 +34,6 @@ Checks for peer capabilities and installed skills.
   failed handshake reports the missing capability and the peer build it
   received, an undeclared build or unknown update path returns a lookup
   step instead of a guess, and the received build grants nothing.
-- [ ] Updating Azami updates the agent skills without reinstalling them.
-  Close when installed skills are short entry points to `azami skills read`,
-  an update between two builds changes the body without a reinstall, hand
-  edits survive the one-time migration, and the text an agent reads per seat
-  does not grow.
 
 ## Install and stay current
 

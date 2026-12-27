@@ -33,7 +33,7 @@ fn isolated_cli_lifecycle_and_offline_display() {
     let shown = run(root, &["skills", "read", "member"]);
     assert!(shown.status.success(), "{:?}", shown);
     let body = String::from_utf8(shown.stdout).unwrap();
-    assert!(body.contains("azami-member"));
+    assert!(body.starts_with("# Work on an Azami Task\n"));
     let both = run(root, &["--lang", "ja", "skills", "read"]);
     assert!(both.status.success(), "{both:?}");
     let both = String::from_utf8(both.stdout).unwrap();
@@ -71,10 +71,30 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert!(String::from_utf8_lossy(&none.stderr).contains("skills_agent_required"));
     let installed = run(root, &["--json", "skills", "install", "--agent", "codex"]);
     assert!(installed.status.success(), "{:?}", installed);
-    assert_eq!(
-        body,
-        fs::read_to_string(root.join(".agents/skills/azami-member/SKILL.md")).unwrap()
-    );
+    for (role, name, previous_words) in [
+        ("coordinator", "azami-coordinator", 574),
+        ("member", "azami-member", 576),
+    ] {
+        let entry =
+            fs::read_to_string(root.join(".agents/skills").join(name).join("SKILL.md")).unwrap();
+        let (_, instruction) = entry.split_once("\n---\n").unwrap();
+        assert_eq!(
+            instruction.trim(),
+            format!("Run `azami skills read {role}` and follow its instructions."),
+        );
+        let shown = run(root, &["skills", "read", role]);
+        assert!(shown.status.success(), "{shown:?}");
+        let guide = String::from_utf8(shown.stdout).unwrap();
+        assert!(
+            guide.starts_with("# "),
+            "{role} should start with the guide heading"
+        );
+        let words = entry.split_whitespace().count() + guide.split_whitespace().count();
+        assert!(
+            words <= previous_words,
+            "{role}: {words} words exceeds {previous_words}"
+        );
+    }
     assert!(!root.join(".codex").exists());
     assert!(!root.join(".claude").exists());
     let status = run(root, &["--json", "skills", "show"]);
@@ -84,6 +104,7 @@ fn isolated_cli_lifecycle_and_offline_display() {
     let japanese = run(root, &["--lang", "ja", "skills", "show"]);
     assert!(String::from_utf8_lossy(&japanese.stdout).contains("標準"));
     let p = root.join(".agents/skills/azami-member/SKILL.md");
+    let entry = fs::read(&p).unwrap();
     fs::write(&p, "local edit").unwrap();
     let reinstall = run(root, &["--json", "skills", "install", "--agent", "codex"]);
     assert_eq!(reinstall.status.code(), Some(1));
@@ -93,7 +114,7 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("skills_conflict"));
     assert_eq!(fs::read_to_string(&p).unwrap(), "local edit");
-    fs::write(&p, body).unwrap();
+    fs::write(&p, entry).unwrap();
     assert!(run(root, &["skills", "uninstall"]).status.success());
     assert!(!p.exists());
 }

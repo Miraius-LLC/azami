@@ -84,16 +84,21 @@ const BUNDLES: [Bundle; 2] = [
     Bundle {
         plugin: None,
         name: "azami-coordinator",
-        markdown: include_str!("../assets/skills/azami-coordinator/SKILL.md"),
+        markdown: include_str!("../assets/skills/azami-coordinator/ENTRY.md"),
         policy: include_str!("../assets/skills/azami-coordinator/agents/openai.yaml"),
     },
     Bundle {
         plugin: None,
         name: "azami-member",
-        markdown: include_str!("../assets/skills/azami-member/SKILL.md"),
+        markdown: include_str!("../assets/skills/azami-member/ENTRY.md"),
         policy: include_str!("../assets/skills/azami-member/agents/openai.yaml"),
     },
 ];
+const ROLE_GUIDES: [&str; 2] = [
+    include_str!("../assets/skills/azami-coordinator/SKILL.md"),
+    include_str!("../assets/skills/azami-member/SKILL.md"),
+];
+
 fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -387,12 +392,11 @@ pub fn execute_to(
     show_notices: bool,
 ) -> Result<(), Failure> {
     if let SkillsCommand::Read { role } = command {
-        let selected: &[Bundle] = match role {
-            Some(Role::Coordinator) => &BUNDLES[..1],
-            Some(Role::Member) => &BUNDLES[1..],
-            None => &BUNDLES,
+        let bodies = match role {
+            Some(Role::Coordinator) => &ROLE_GUIDES[..1],
+            Some(Role::Member) => &ROLE_GUIDES[1..],
+            None => &ROLE_GUIDES,
         };
-        let bodies: Vec<_> = selected.iter().map(|b| b.markdown).collect();
         if json {
             write_json(&mut out, &SuccessReport { result: bodies })
                 .map_err(Failure::OutputFailed)?;
