@@ -475,13 +475,23 @@ mod tests {
     fn seating_first_invalidates_even_same_session_notice() {
         let (base, id, binding) = fixture();
         for reserved in [false, true] {
-            for change in changes(&binding) {
+            for mut change in changes(&binding) {
                 let mut run = base.clone();
                 if reserved {
                     reserve(&mut run, &id);
                     bind(&mut run, &id);
                 }
-                run.apply_seating_plan(&[change]).unwrap();
+                run.apply_seating_plan(std::slice::from_ref(&change))
+                    .unwrap();
+                if let SeatingChange::Reseat {
+                    source,
+                    destination,
+                    ..
+                } = &mut change
+                {
+                    std::mem::swap(source, destination);
+                    run.apply_seating_plan(&[change]).unwrap();
+                }
                 assert_eq!(run.cancellation_offer_target(&id, "new"), None);
                 assert_eq!(run.delivery_is_pending(&id), reserved);
                 assert_eq!(run.delivery_retirement_ready("node", "g"), !reserved);
@@ -515,6 +525,26 @@ mod tests {
         );
         assert_eq!(late_bind, Err(TransitionError::InvalidDeliveryDestination));
         assert!(run.delivery_receipts(&id).is_empty());
+    }
+
+    #[test]
+    fn cancellation_notice_rejects_unrelated_work_and_ended_team() {
+        let (mut run, id, _) = fixture();
+        for (task, member) in [("unrelated", "worker"), ("task", "lead")] {
+            let recipient = MemberId(member.into());
+            let destination = run.seat_binding(&recipient).cloned();
+            assert!(
+                run.register_cancellation_notice(
+                    &DeliveryId("invalid-notice".into()),
+                    &TaskId(task.into()),
+                    &recipient,
+                    &destination,
+                )
+                .is_err()
+            );
+        }
+        apply(&mut run, RunTransition::End).unwrap();
+        assert!(run.eligible_delivery(&id).is_err());
     }
 
     #[test]

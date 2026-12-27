@@ -3014,10 +3014,46 @@ async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
 
 #[tokio::test]
 async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
-    use azami_formation::{DeliveryId, DeliveryInputBinding};
     let f = Fixture::new().await;
+    cancellation_notice_dispatch(&f, &f.sqlite_url(), None).await;
+    for operation in ["leave", "move", "transfer-coordinator"] {
+        for admit_first in [false, true] {
+            let f = Fixture::new().await;
+            cancellation_notice_dispatch(&f, &f.sqlite_url(), Some((operation, admit_first))).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_cancellation_notice_and_seating_commit_in_either_order() {
+    for operation in ["leave", "move", "transfer-coordinator"] {
+        for admit_first in [false, true] {
+            let database = azami_storage::PostgresDatabase::create().await.unwrap();
+            let storage = Storage::open_ledger(database.url(), MigrationMode::Explicit)
+                .await
+                .unwrap();
+            let f = Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await;
+            cancellation_notice_dispatch(&f, database.url(), Some((operation, admit_first))).await;
+        }
+    }
+}
+
+async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&str, bool)>) {
+    use azami_formation::DeliveryInputBinding;
+    let mut issue = f.create_task();
+    let (destination, unrelated, unchanged) =
+        if matches!(seating, Some(("transfer-coordinator", _))) {
+            let RunTransition::IssueTask { task, .. } = &mut issue.event.transition else {
+                unreachable!()
+            };
+            task.member = f.lead.clone();
+            (&f.lead_binding, &f.worker, &f.worker_binding)
+        } else {
+            (&f.worker_binding, &f.lead, &f.lead_binding)
+        };
     f.storage
-        .append_bound_member_command(&f.create_task(), &f.lead_binding)
+        .append_bound_member_command(&issue, &f.lead_binding)
         .await
         .unwrap();
     let cancel = f.event(
@@ -3054,11 +3090,10 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
         1
     );
     let origin = "https://fixture.invalid";
-    let url = f.sqlite_url();
-    seed_worker(&url, origin, &[2; 32]).await;
+    seed_worker(url, origin, &[2; 32]).await;
     // Discard all in-memory scheduling state at boundary 1. Reopen the same
     // ledger as a replacement server would, without repeating cancellation.
-    let replacement = Storage::connect(&url).await.unwrap();
+    let replacement = Storage::connect(url).await.unwrap();
     let _reader = replacement.register_ledger_reader().await.unwrap();
     let (_, candidates) = replacement
         .cancellation_offer_candidates("node", "g1", 0, &mut std::collections::HashSet::new())
@@ -3077,7 +3112,7 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
     assert_ne!(left.unwrap(), right.unwrap());
     // Boundary 2: reservation persisted, no stream write/admission happened.
     drop(replacement);
-    let restarted = Storage::connect(&url).await.unwrap();
+    let restarted = Storage::connect(url).await.unwrap();
     let _reader = restarted.register_ledger_reader().await.unwrap();
     let (_, candidates) = restarted
         .cancellation_offer_candidates("node", "g2", 0, &mut std::collections::HashSet::new())
@@ -3135,7 +3170,7 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
         RunTransition::BindDeliverySession {
             delivery: delivery.clone(),
             evidence: azami_formation::DeliveryBindEvidence::NativeHook {
-                session_id: f.worker_binding.session_id.clone(),
+                session_id: destination.session_id.clone(),
                 token_digest: [7; 32],
                 native_session_id: Some("native-session".into()),
             },
@@ -3146,23 +3181,77 @@ async fn cancellation_notice_survives_both_dispatch_crash_boundaries_once() {
         .append_worker_delivery_evidence_for_offer(&bind, Some("g2"), || Ok(()))
         .await
         .unwrap();
-    assert!(
+    let admit = async |generation, session| {
         restarted
             .append_delivery_input_admission(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
-                    generation: "g2",
-                    expected_session_id: &f.worker_binding.session_id,
+                    generation,
+                    expected_session_id: session,
                     bind_event_id: "bind-notice",
                 },
                 (60_000, 0),
                 || Ok(()),
             )
             .await
-            .unwrap()
-            .is_some()
-    );
+    };
+    let session = destination.session_id.as_str();
+    for (generation, session) in [("g1", session), ("g2", "other-conversation")] {
+        assert!(admit(generation, session).await.is_err());
+    }
+    if let Some((operation, admit_first)) = seating {
+        let change = match operation {
+            "leave" => SeatingChange::Vacate {
+                role: RoleId("worker".into()),
+                member: f.worker.clone(),
+            },
+            "move" => SeatingChange::Reseat {
+                source: RoleId("worker".into()),
+                destination: RoleId("former".into()),
+                member: f.worker.clone(),
+                binding: destination.clone(),
+            },
+            _ => SeatingChange::Transfer {
+                role: RoleId("coordinator".into()),
+                outgoing: f.lead.clone(),
+                successor: MemberId("next".into()),
+                binding: binding("next"),
+                tasks: vec![],
+            },
+        };
+        let seat = |id, transition| f.event(id, "change", LedgerActor::default(), transition);
+        let revision = first
+            .projection
+            .seating_revision(std::slice::from_ref(&change));
+        let plan = [
+            seat("plan", RunTransition::SeatingPlanApplied { entries: 1 }),
+            seat("seat", RunTransition::ChangeSeat(change)),
+        ];
+        let seat =
+            || restarted.append_seating_command(&plan, &f.operator, Some(&revision), |_| true);
+        if admit_first {
+            let _ = admit("g2", session).await.unwrap();
+            let before = restarted.read_run_events(&f.run).await.unwrap();
+            let error = seat().await.unwrap_err();
+            assert_eq!(error.code(), "delivery_input_unresolved");
+            assert_eq!(restarted.read_run_events(&f.run).await.unwrap(), before);
+        } else {
+            let seated = seat().await.unwrap();
+            assert_eq!(seated.projection.seat_binding(unrelated), Some(unchanged));
+        }
+        assert!(admit("g2", session).await.is_err());
+        assert!(
+            restarted
+                .cancellation_offer_candidates("node", "g3", 0, &mut Default::default())
+                .await
+                .unwrap()
+                .1
+                .is_empty()
+        );
+        return;
+    }
+    assert!(admit("g2", session).await.unwrap().is_some());
     assert!(
         !restarted
             .delivery_retirement_ready("node", "g2", || unreachable!())

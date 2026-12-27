@@ -127,7 +127,20 @@ async fn cancellation_notice_replay(url: &str) {
             )
             .await
     };
-    cancel(0).await.unwrap();
+    let mut projection = cancel(0).await.unwrap().projection;
+    let waiting_notice = projection.cancellation_notice_summaries().remove(0);
+    let bind = azami_formation::RunEvent {
+        run: run.clone(),
+        transition: RunTransition::BindDeliverySession {
+            delivery: azami_formation::DeliveryId(waiting_notice.delivery_id),
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
+                session_id: String::new(),
+                token_digest: [7; 32],
+                native_session_id: Some("native".into()),
+            },
+        },
+    };
+    assert!(projection.apply(&bind).is_err());
     let second_cancellation = cancel(1).await;
     let events = storage.read_run_events(&run).await.unwrap();
     let notices = events
