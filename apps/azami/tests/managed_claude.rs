@@ -62,12 +62,19 @@ fn closing_a_started_claude_window_leaves_no_startup_directory() {
     let socket = fs::read_to_string(&sockets.0).unwrap();
     let startup_directory = Path::new(socket.trim()).parent().unwrap();
 
+    // The hook can see EOF before the launcher drops the startup directory.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while startup_directory.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(30));
+    }
+    let gone_before_hangup = !startup_directory.exists();
+
     drop(terminal);
     let exit = finish_closed_terminal(parent);
     assert_eq!(exit.signal(), Some(nix::libc::SIGHUP));
     assert!(
-        !startup_directory.exists(),
-        "startup directory survived hangup"
+        gone_before_hangup,
+        "startup directory survived until hangup"
     );
 }
 
