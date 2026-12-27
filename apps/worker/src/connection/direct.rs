@@ -51,6 +51,8 @@ pub(super) enum AttemptOutcome {
     RecheckOnReconnect,
     #[cfg(unix)]
     AwaitCodexEndpoint,
+    #[cfg(unix)]
+    AwaitCodexTurn,
 }
 
 impl AttemptOutcome {
@@ -109,7 +111,7 @@ pub(super) enum DirectFailure {
     #[error("Codex queued the delivery but its start is unconfirmed.")]
     CodexAwaitingPickup,
     #[cfg(unix)]
-    #[error("{}", azami_formation::message::CODEX_TURN_PENDING)]
+    #[error("Could not confirm input in the original conversation.")]
     CodexTurnPending,
     #[cfg(unix)]
     #[error("{CODEX_THREAD_MISSING}")]
@@ -164,9 +166,9 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
             AttemptOutcome::RecheckOnReconnect
         }
         #[cfg(unix)]
-        Err(DirectFailure::CodexEndpointUnavailable | DirectFailure::CodexTurnPending) => {
-            AttemptOutcome::AwaitCodexEndpoint
-        }
+        Err(DirectFailure::CodexEndpointUnavailable) => AttemptOutcome::AwaitCodexEndpoint,
+        #[cfg(unix)]
+        Err(DirectFailure::CodexTurnPending) => AttemptOutcome::AwaitCodexTurn,
         _ => AttemptOutcome::Complete,
     }
 }
@@ -374,7 +376,7 @@ async fn report_attempt(
     }
     let awaiting_endpoint = match disposition {
         #[cfg(unix)]
-        AttemptOutcome::AwaitCodexEndpoint => {
+        AttemptOutcome::AwaitCodexEndpoint | AttemptOutcome::AwaitCodexTurn => {
             if retrying && !message {
                 return Ok(disposition);
             }
@@ -822,11 +824,6 @@ async fn submit_current(
         DirectInput::CodexTurnPending => (
             DirectDeliveryRoute::SessionQueue,
             Err(DirectFailure::CodexTurnPending),
-        ),
-        #[cfg(unix)]
-        DirectInput::CodexBusy => (
-            DirectDeliveryRoute::SessionQueue,
-            Err(DirectFailure::CodexEndpointUnavailable),
         ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         DirectInput::SocketInputUnconfirmed => (
@@ -1303,8 +1300,10 @@ impl DirectDeliveries {
                             self.finish_offer(&attempt.offer.delivery_id);
                         }
                         #[cfg(unix)]
-                        AttemptOutcome::AwaitCodexEndpoint => {
-                            if attempt.offer.message.message_id.starts_with("message:")
+                        AttemptOutcome::AwaitCodexEndpoint | AttemptOutcome::AwaitCodexTurn => {
+                            if outcome == AttemptOutcome::AwaitCodexTurn {
+                                attempt.endpoint_wait_deadline = None;
+                            } else if attempt.offer.message.message_id.starts_with("message:")
                                 && !attempt
                                     .queue_reported
                                     .load(std::sync::atomic::Ordering::Relaxed)
@@ -3075,6 +3074,13 @@ mod tests {
             offer.message.get_or_insert_default().message_id = "message:fixture".into();
             deliveries.push(offer, &submit);
             deliveries.advance(&submit).await.unwrap();
+            assert_eq!(
+                deliveries.waiting_for_codex[DELIVERY]
+                    .endpoint_wait_deadline
+                    .is_none(),
+                accepted_turn,
+                "an acknowledged turn cannot consume the endpoint wait"
+            );
             deliveries
                 .windows()
                 .observe(&ObservationPayload::PaneRemoved(PANE.into()));
@@ -3114,10 +3120,6 @@ mod tests {
                     Some(DirectDeliveryOutcome::InputUnknown)
                 );
                 assert_eq!(request.reconciliation_pending, Some(pending));
-                assert_eq!(
-                    request.reason == azami_formation::message::CODEX_TURN_PENDING,
-                    pending && accepted_turn
-                );
                 assert_eq!(
                     request.direct_offer_reference.as_deref(),
                     Some("original-offer")
@@ -3610,7 +3612,7 @@ mod tests {
                     (DirectDeliveryRoute::SessionQueue, last_read())
                 } else {
                     submit_current(
-                        std::future::ready(DirectInput::CodexBusy),
+                        std::future::ready(DirectInput::CodexEndpointUnavailable),
                         std::future::pending(),
                     )
                     .await

@@ -1688,7 +1688,7 @@ impl DirectDeliveryService for WorkerTransport {
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::BeforeInput(_)
             );
         let (outcome, offer_outcome) = match outcome {
-            DirectMessageOutcome::InputUnknown(reason)
+            DirectMessageOutcome::InputUnknown(_)
                 if (message || report)
                     && request.reconciliation_pending == Some(true)
                     && matches!(
@@ -1697,9 +1697,7 @@ impl DirectDeliveryService for WorkerTransport {
                     ) =>
             {
                 (
-                    DirectMessageOutcome::ReconcilingCodex(
-                        reason == azami_formation::message::CODEX_TURN_PENDING,
-                    ),
+                    DirectMessageOutcome::ReconcilingCodex,
                     DirectOfferOutcome::ReconcilingCodex,
                 )
             }

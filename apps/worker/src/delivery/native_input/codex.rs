@@ -203,9 +203,9 @@ async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Opti
     None
 }
 
-pub(super) fn latest_turn_request(session: &str) -> String {
+pub(super) fn latest_turn_request(session: &str, id: u64) -> String {
     json!({
-        "id": 3,
+        "id": id,
         "method": "thread/turns/list",
         "params": {
             "threadId": session,

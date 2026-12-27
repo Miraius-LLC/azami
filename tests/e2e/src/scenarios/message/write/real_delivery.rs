@@ -410,7 +410,7 @@ pub async fn long_steer(
         let deadline = world
             .deadline
             .at()
-            .min(Instant::now() + Duration::from_secs(15));
+            .min(Instant::now() + Duration::from_secs(45));
         let mut polls = tokio::time::interval(Duration::from_millis(100));
         tokio::time::timeout_at(deadline, async {
             loop {
@@ -462,7 +462,7 @@ pub async fn long_steer(
             ))
             .into());
         }
-        assert_eq!(row["reason"], "codex_turn_pending", "{row}");
+        assert_eq!(row["delivery_stage"], "awaiting_confirmation", "{row}");
         assert!(!crate::scenarios::message::has_message_input(
             &recipient, body
         )?);

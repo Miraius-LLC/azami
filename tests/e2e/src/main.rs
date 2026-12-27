@@ -20,6 +20,7 @@ const SCENARIOS: &[&str] = &[
     "message/list",
     "message/read",
     "message/write",
+    "message/write-steer-receipt",
     "message/write-reconnect-before-commit",
     "message/write-reconnect-after-commit",
     "task/create-conversation-changed",
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
                     | "member/reject-other-conversation"
                     | "worker/start"
                     | "worker/restart-late-start-receipt"
+                    | "message/write-steer-receipt"
             ) {
                 print!("\t@substitute");
             }

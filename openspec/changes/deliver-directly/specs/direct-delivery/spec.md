@@ -27,15 +27,7 @@ submission. A late matching Receipt SHALL settle its original attempt.
 - **WHEN** the provider accepted the item into its queue, or the original attempt might have written input
 - **THEN** recovery never submits the body again
 - **AND** existing status reports keep queue acceptance distinct from a started Receipt or unknown result
-
-#### Scenario: Codex accepts input into its active turn
-
-- **WHEN** Codex acknowledges the delivery with the same turn ID and that turn is still in progress
-- **THEN** the sender sees that the delivery is waiting for the recipient's turn and receives no non-delivery notice
-- **AND** the original Message expiration and loss of the window or Worker still apply
-- **WHEN** the turn ends
-- **THEN** the original Receipt or exact conversation input confirms the delivery, otherwise the sender sees an unknown result and one notice
-- **AND** Azami never submits the original body again
+- **AND** the sender can leave the original delivery pending while the Worker confirms input to an acknowledged Codex turn
 
 ### Requirement: Choose the input route before permission
 

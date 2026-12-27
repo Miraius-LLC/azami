@@ -178,6 +178,19 @@ impl HostedCodexStart {
 }
 pub(crate) const STARTUP_THREADS: &str = "AZAMI_E2E_CODEX_STARTUP_THREADS";
 const SERVER_DIAGNOSTIC: &str = "Azami E2E Codex App Server stderr";
+const HELD_STEER: &str = "AZAMI_E2E_HELD_STEER";
+
+pub(crate) async fn start_with_held_steer(
+    world: &World,
+    name: &str,
+    body: &str,
+) -> Result<(Member, impl super::HeldTurn)> {
+    let gate = InputGate::new(world, name, QueueReply::Send)?;
+    let mut environment = gate.environment(body)?;
+    environment.extend([("AZAMI_E2E_ACTIVE_TURN", "1"), (HELD_STEER, "1")]);
+    let member = PROVIDER.start_with(world, name, &environment).await?;
+    Ok((member, gate))
+}
 
 struct ThreadInventory {
     path: PathBuf,
@@ -187,6 +200,7 @@ struct ThreadInventory {
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
     let busy = env::var_os("AZAMI_E2E_ACTIVE_TURN").is_some();
+    let held_steer = env::var_os(HELD_STEER).is_some();
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
     // The launcher starts the TUI as soon as the socket path exists.
     record_provider_socket(std::path::Path::new(path))?;
@@ -238,7 +252,12 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 clients.spawn(async move {
                     for params in &queue {
                         let thread = params["threadId"].as_str().unwrap_or(&session);
-                        start_queued_input(thread, &turns, params, &first_input).await?;
+                        if held_steer {
+                            let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                            submit_receipt(thread, body, &first_input).await?;
+                        } else {
+                            start_queued_input(thread, &turns, params, &first_input).await?;
+                        }
                     }
                     let inputs: Vec<_> = queue
                         .iter()
@@ -312,6 +331,7 @@ async fn respond(
     let mut queued = None;
     let mut loaded = inventory.loaded.subscribe();
     let mut initialized = false;
+    let held_steer = env::var_os(HELD_STEER).is_some();
     loop {
         let text = tokio::select! {
             incoming = socket.next() => {
@@ -354,6 +374,7 @@ async fn respond(
         let hiding_input = hidden_pickup.is_some()
             && matches!(method, "thread/read" | "thread/turns/list" | "thread/queue/list")
             && held.lock().await.as_ref().is_some_and(|queue| !queue.is_empty());
+        let mut record_after_reply = None;
         let result = match method {
             "initialized" => continue,
             "initialize" => {
@@ -387,6 +408,21 @@ async fn respond(
             "thread/turns/list" if hiding_input => {
                 json!({"data":[{"id":ACTIVE_TURN,"status":"inProgress","itemsView":"summary","items":[]}]})
             }
+            "thread/turns/list" if held_steer => {
+                let mut turns = turns.lock().await;
+                if turns[0]["status"] == "inProgress"
+                    && variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("compaction-finished").try_exists()?
+                {
+                    turns[0]["status"] = json!("completed");
+                }
+                // The first history reply is empty. Only the next read can see
+                // the input, and the original Receipt is still held separately.
+                if params["itemsView"] == "summary" && turns.len() == 1 && turns[0]["status"] == "completed" {
+                    record_after_reply = held.lock().await.as_ref().and_then(|queue| queue.first().cloned());
+                }
+                json!({"data": turns.iter().rev().collect::<Vec<_>>()})
+            }
+            "thread/queue/list" if held_steer => json!({"data":[]}),
             "thread/turns/list" => {
                 let turns = turns.lock().await;
                 json!({"data": turns.iter().rev().collect::<Vec<_>>()})
@@ -419,6 +455,13 @@ async fn respond(
                     queued = Some(params.clone());
                 }
                 json!({})
+            }
+            "turn/steer" if held_steer && busy && params["input"][0]["text"].as_str().is_some_and(holds_input) => {
+                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                held.lock().await.as_mut().ok_or_else(invalid)?.push(params.clone());
+                let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
+                write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
+                json!({"turnId": ACTIVE_TURN})
             }
             "turn/steer"
                 if params["input"][0]["text"].as_str().is_some_and(holds_input)
@@ -465,6 +508,9 @@ async fn respond(
             ))
             .await
             .map_err(io::Error::other)?;
+        if let Some(params) = record_after_reply {
+            add_turn(&turns, &params).await?;
+        }
         if let Some(params) = accepted {
             start_queued_input(params["threadId"].as_str().unwrap_or(&session), &turns, &params, &first_input).await?;
         }
@@ -484,6 +530,11 @@ async fn start_queued_input(
     first_input: &OnceCell<()>,
 ) -> io::Result<()> {
     let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+    submit_receipt(session, body, first_input).await?;
+    add_turn(turns, params).await
+}
+
+async fn submit_receipt(session: &str, body: &str, first_input: &OnceCell<()>) -> io::Result<()> {
     run_first_input_hook(first_input, session).await?;
     // Codex starts a shell in a new session before running the prompt hook.
     let mut command = Command::new("/bin/sh");
@@ -506,7 +557,7 @@ async fn start_queued_input(
     if !hook.wait().await?.success() {
         return Err(io::Error::other("Codex receipt hook failed"));
     }
-    add_turn(turns, params).await
+    Ok(())
 }
 
 async fn add_turn(turns: &Mutex<Vec<Value>>, params: &Value) -> io::Result<()> {

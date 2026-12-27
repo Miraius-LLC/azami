@@ -705,7 +705,8 @@ If a seat is removed before a Message is offered, the sent list shows
 confirms that it never entered the original conversation. A lookup of the
 original write with `azami message write -c COMMAND_ID` from the sender's
 seat also shows the Message as not delivered. While the Worker
-checks the offer, the list and lookup show `awaiting_confirmation`. Waiting
+checks the offer, the list and lookup show `awaiting_confirmation`.
+You can leave the original Message pending while it awaits confirmation. Waiting
 Messages can still reach their existing seat after a temporary window
 absence. If the Worker disconnects and its connection lease lapses, the next
 maintenance sweep can mark the outcome unknown and notify the sender.

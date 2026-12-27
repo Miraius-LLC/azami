@@ -107,6 +107,7 @@ pub async fn run(action: &str, world: &mut World) -> Result<()> {
     world.start_worker().await?;
     let controlled = std::env::var_os("AZAMI_E2E_CONTROLLED").is_some_and(|value| value == "1");
     match action {
+        "message/write-steer-receipt" => write::late_steer_receipt(world).await,
         "message/write" if controlled => write::run(world).await,
         "message/list" if controlled => list::run(world).await,
         "message/read" => read::run(world).await,

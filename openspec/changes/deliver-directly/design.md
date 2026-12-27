@@ -5,11 +5,7 @@ permission, and outcome. For a Message, the claim checks the current recipient.
 For a Team closure notice, it checks the recipient captured at closure. The
 Worker uses the authorized destination and reports evidence about that attempt.
 Queue acceptance and an uncertain outcome prevent another submission; a
-matching late Receipt can settle the original attempt. A successful Codex steer
-keeps its exact turn ID with the Worker offer. The existing reconciliation read
-substitutes a turn summary for its first queue read. While that turn is still
-in progress, the sender sees a waiting reason. Once it ends, the original
-Receipt or exact conversation history decides the result.
+matching late Receipt can settle the original attempt.
 
 After definitive non-submission, the Server uses the existing heartbeat and
 ordinary claim until an ordinary Message's current delivery deadline. Team

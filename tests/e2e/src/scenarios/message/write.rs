@@ -1,18 +1,20 @@
 pub mod real_delivery;
 pub mod reconnect;
 
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use tokio::time::{Instant, sleep_until};
 
 use super::{
-    Envelope, await_message_input, input_once, list, message_payload, read, required_string,
-    window_has_no_input,
+    Envelope, await_message_input, check_team, input_once, list, message_payload, read,
+    required_string, window_has_no_input,
 };
 use crate::{
-    Member, Result,
+    Member, Result, World,
     counts::{CONCURRENT_MESSAGES, OVERLAPPING_REPLIES, SEQUENTIAL_MESSAGES},
     providers::{HeldTurn, release_receipt},
+    team::TeamCheck,
+    trace::Signal,
 };
 
 const RECONCILIATION_OBSERVATION: Duration = Duration::from_millis(3_200);
@@ -26,6 +28,75 @@ pub const EVENTS: [&str; 7] = [
     "distinct-teams",
     "held-turn-lost-reply",
 ];
+
+pub(super) async fn late_steer_receipt(world: &World) -> Result<()> {
+    let providers = crate::providers::available(world.agents())?;
+    let [sender, witness] = providers.as_slice() else {
+        return Err(io::Error::other("Runner did not assign the Message seats").into());
+    };
+    let body = "Record this accepted steer before releasing its Receipt.";
+    let mut lead = sender.start(world, "lead").await?;
+    let (mut recipient, gate) =
+        crate::providers::start_with_held_steer(world, "reviewer", body).await?;
+    let mut witness = witness.start(world, "author").await?;
+    let seats = super::seat_team(world, &mut lead, &mut recipient, &mut witness).await?;
+    let message = send(
+        &mut lead,
+        &Envelope {
+            team: &seats.team,
+            sender: &seats.lead_id,
+            recipient: &seats.reviewer_id,
+            body,
+        },
+        Destination::Member(&seats.reviewer_id),
+    )
+    .await?;
+    let accepted = gate.wait_for_queue().await?;
+    assert_eq!(message_payload(&accepted).map(|(body, _)| body), Some(body));
+    assert!(!crate::scenarios::message::has_message_input(
+        &recipient, body
+    )?);
+    gate.finish_without_pickup()?;
+    let mut polls = tokio::time::interval(Duration::from_millis(100));
+    tokio::time::timeout_at(world.deadline.at(), async {
+        loop {
+            polls.tick().await;
+            let row = list::sent_message(&mut lead, &seats.team, &message.id).await?;
+            match row["delivery_stage"].as_str() {
+                Some("handed_off") => return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(()),
+                Some("waiting" | "awaiting_confirmation") => {}
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "Unexpected stage before Receipt: {row}"
+                    ))
+                    .into());
+                }
+            }
+            assert!(!lead.check_input_count(body)?);
+        }
+    })
+    .await??;
+    input_once(body, &recipient, &[&lead, &witness])?;
+    Signal::begin("original input in history").seen("handed_off before any Receipt");
+
+    assert_eq!(gate.release().await?, vec![accepted]);
+    list::started(&mut lead, &seats.team, &[&message.id]).await?;
+    input_once(body, &recipient, &[&lead, &witness])?;
+    assert!(!lead.check_input_count(body)?);
+    check_team(
+        &Seat {
+            team: &seats.team,
+            member: &seats.lead_id,
+        },
+        &mut lead,
+        (&seats.reviewer_id, &mut recipient),
+        (&seats.author_id, &mut witness),
+        TeamCheck::new(&seats.team),
+    )
+    .await?;
+    Signal::begin("original AgentHook Receipt").seen("started with one input and no notice");
+    Ok(())
+}
 
 pub struct Seat<'a> {
     pub team: &'a str,

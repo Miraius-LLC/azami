@@ -17,8 +17,6 @@ pub const DIRECT_AGENT_UNAVAILABLE: &str =
     "The Worker could not identify the agent in the recipient's window.";
 
 /// Final read-only outcome when the Codex endpoint stays unavailable.
-pub const CODEX_TURN_PENDING: &str = "codex_turn_pending";
-
 pub const CODEX_ENDPOINT_CONFIRMATION_EXPIRED: &str =
     "Could not confirm input before the Codex endpoint wait expired.";
 

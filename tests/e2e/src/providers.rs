@@ -529,6 +529,8 @@ pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result
     (gate.release)(member, marker).await
 }
 
+pub(crate) use codex::start_with_held_steer;
+
 impl Provider {
     fn real_executable(&self) -> Result<std::path::PathBuf> {
         std::env::var_os(self.real_executable_override)

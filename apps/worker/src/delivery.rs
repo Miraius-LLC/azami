@@ -36,8 +36,6 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexThreadMissing,
     #[cfg(unix)]
-    CodexBusy,
-    #[cfg(unix)]
     CodexRecheckOnReconnect,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     SocketInputUnconfirmed,
@@ -884,6 +882,7 @@ pub mod native_input {
     use std::{
         borrow::Cow,
         collections::{BTreeMap, BTreeSet},
+        io,
         path::PathBuf,
         process::Stdio,
         sync::{OnceLock, atomic::AtomicU8},
@@ -917,7 +916,7 @@ pub mod native_input {
     #[derive(Default)]
     pub(crate) struct CodexDeliveryProbe {
         scans: AtomicU8,
-        turn: std::sync::OnceLock<String>,
+        turn: OnceLock<String>,
     }
 
     struct CodexHistoryCheck<'a> {
@@ -1554,10 +1553,13 @@ pub mod native_input {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
                             Ok(codex::QueueReply::TurnPending) => return Ok(DirectInput::CodexTurnPending),
-                            Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Ok(codex::QueueReply::FoundInHistory) => confirmed_handoff(),
                             Ok(codex::QueueReply::NoPickup | codex::QueueReply::ReconciliationIncomplete) => {
-                                return Ok(DirectInput::CodexRecheckOnReconnect);
+                                return Ok(if history_scans.turn.get().is_some() {
+                                    DirectInput::CodexEndpointUnavailable
+                                } else {
+                                    DirectInput::CodexRecheckOnReconnect
+                                });
                             }
                             Ok(codex::QueueReply::Refused) => {
                                 SubmissionOutcome::DefinitiveNonSubmission(
@@ -1570,7 +1572,7 @@ pub mod native_input {
                                 return Ok(DirectInput::CodexEndpointUnavailable);
                             }
                             Ok(codex::QueueReply::Uncertain) => SubmissionOutcome::Uncertain,
-                            Ok(codex::QueueReply::EndpointUnavailable) => {
+                            Ok(codex::QueueReply::Busy | codex::QueueReply::EndpointUnavailable) => {
                                 return Ok(DirectInput::CodexEndpointUnavailable);
                             }
                             Err(DirectQueueError::BeforeInput(NonSubmissionReason::RejectedBeforeInput))
@@ -3679,14 +3681,14 @@ pub mod native_input {
             Err(ErrorKind::InvalidData.into())
         }
 
-        async fn probe_active_turn(&mut self, session: &str) -> std::io::Result<Option<String>> {
+        async fn active_turn(&mut self, session: &str, id: u64) -> io::Result<Option<String>> {
             use std::io::ErrorKind;
 
-            self.send(&codex::latest_turn_request(session))
+            self.send(&codex::latest_turn_request(session, id))
                 .await
                 .ok_or(ErrorKind::BrokenPipe)?;
-            let reply = self.read_reply(3).await?;
-            if reply["error"]["code"] == -32601 && matches!(self, Self::Socket(_)) {
+            let reply = self.read_reply(id).await?;
+            if id == 3 && reply["error"]["code"] == -32601 && matches!(self, Self::Socket(_)) {
                 self.send(&codex::compatible_turn_request(session))
                     .await
                     .ok_or(ErrorKind::BrokenPipe)?;
@@ -3784,7 +3786,9 @@ pub mod native_input {
         >,
         mut stage: Option<&mut DeadlineStage>,
     ) -> Result<codex::QueueReply, E> {
-        let history = reconciliation.as_ref().and_then(|check| check.reference);
+        let history = reconciliation
+            .as_ref()
+            .and_then(|check| Some((check.reference?, check.probe)));
         let verify_conversation = async |connection: &mut CodexConnection| {
             endpoint.window.is_none()
                 || until(
@@ -3833,11 +3837,13 @@ pub mod native_input {
             *stage = DeadlineStage::BeforeWrite;
         }
         let require_loaded = endpoint.window.is_some() || held;
-        let probe_thread = async |connection: &mut CodexConnection| {
-            let deadline = request
+        let status_deadline = || {
+            request
                 .deadline
-                .min(Instant::now() + Duration::from_millis(150));
-            until(deadline, codex::thread_status(connection, session))
+                .min(Instant::now() + Duration::from_millis(150))
+        };
+        let probe_thread = async |connection: &mut CodexConnection| {
+            until(status_deadline(), codex::thread_status(connection, session))
                 .await
                 .flatten()
         };
@@ -3846,7 +3852,7 @@ pub mod native_input {
         } else {
             None
         };
-        if let Some((reference, check)) = history.zip(reconciliation.as_ref()) {
+        if let Some((reference, probe)) = history {
             if endpoint.window.is_some()
                 && !checked
                     .flatten()
@@ -3854,22 +3860,20 @@ pub mod native_input {
             {
                 return Ok(codex::QueueReply::EndpointUnavailable);
             }
-            let turn = check.probe.turn.get();
-            let pending = if let Some(turn) = turn
-                && connection
-                    .send(&codex::latest_turn_request(session))
-                    .await
-                    .is_some()
+            let turn = probe.turn.get();
+            // History and queue reads use IDs starting at 3 on this connection.
+            const TURN_CHECK_ID: u64 = 0;
+            if let Some(turn) = turn
+                && until(
+                    status_deadline(),
+                    connection.active_turn(session, TURN_CHECK_ID),
+                )
+                .await
+                .and_then(Result::ok)
+                .flatten()
+                .as_ref()
+                    == Some(turn)
             {
-                until(request.deadline, connection.reply(3))
-                    .await
-                    .flatten()
-                    .filter(|reply| reply["result"]["data"].is_array())
-                    .map(|reply| codex::active_turn_id(&reply).as_ref() == Some(turn))
-            } else {
-                None
-            };
-            if pending == Some(true) {
                 verify_window().await?;
                 return Ok(codex::QueueReply::TurnPending);
             }
@@ -3880,7 +3884,7 @@ pub mod native_input {
                     session,
                     delivery_id,
                     reference,
-                    &check.probe.scans,
+                    &probe.scans,
                     (checked.flatten(), turn.is_some()),
                 ),
             )
@@ -3892,7 +3896,6 @@ pub mod native_input {
                     verify_window().await?;
                     codex::QueueReply::FoundInHistory
                 }
-                _ if pending == Some(false) => codex::QueueReply::NoPickup,
                 Some(codex::SubmissionEvidence::Busy) if message => {
                     verify_window().await?;
                     codex::QueueReply::Busy
@@ -3927,34 +3930,34 @@ pub mod native_input {
             let probe_deadline = request
                 .deadline
                 .min(Instant::now() + Duration::from_millis(150));
-            let active_turn =
-                match until(probe_deadline, connection.probe_active_turn(session)).await {
-                    Some(Ok(turn)) => turn,
-                    Some(Err(error)) if error.kind() != std::io::ErrorKind::InvalidData => {
+            let active_turn = match until(probe_deadline, connection.active_turn(session, 3)).await
+            {
+                Some(Ok(turn)) => turn,
+                Some(Err(error)) if error.kind() != std::io::ErrorKind::InvalidData => {
+                    return Err(before_input().into());
+                }
+                unavailable => {
+                    queue_reason = if unavailable.is_none() {
+                        "turn_probe_timed_out"
+                    } else {
+                        "turn_probe_invalid"
+                    };
+                    // A late or oversized probe response must not be read as
+                    // the reply to a later input on this connection.
+                    drop(connection);
+                    let Some(Some(fresh)) = until(
+                        request.deadline,
+                        CodexConnection::open_initialized(endpoint, held, None),
+                    )
+                    .await
+                    else {
                         return Err(before_input().into());
-                    }
-                    unavailable => {
-                        queue_reason = if unavailable.is_none() {
-                            "turn_probe_timed_out"
-                        } else {
-                            "turn_probe_invalid"
-                        };
-                        // A late or oversized probe response must not be read as
-                        // the reply to a later input on this connection.
-                        drop(connection);
-                        let Some(Some(fresh)) = until(
-                            request.deadline,
-                            CodexConnection::open_initialized(endpoint, held, None),
-                        )
-                        .await
-                        else {
-                            return Err(before_input().into());
-                        };
-                        connection = fresh;
-                        checked = None;
-                        None
-                    }
-                };
+                    };
+                    connection = fresh;
+                    checked = None;
+                    None
+                }
+            };
             if let Some(turn) = active_turn {
                 if !verify_conversation(&mut connection).await {
                     return Err(before_input().into());
@@ -6139,6 +6142,10 @@ done
                     "turn-active",
                     "turn-ended",
                     "turn-recorded",
+                    "turn-stalled",
+                    "next-message",
+                    "next-task",
+                    "turn-late",
                     "active",
                     "idle",
                     "idle",
@@ -6150,7 +6157,12 @@ done
                     assert_eq!(initialize["method"], "initialize");
                     reply(&mut socket, &initialize, json!({})).await;
                     assert_eq!(request(&mut socket).await["method"], "initialized");
-                    if status == "fresh-queue" {
+                    if matches!(status, "fresh-queue" | "next-message" | "next-task") {
+                        if status == "next-message" {
+                            let latest = request(&mut socket).await;
+                            assert_eq!(latest["method"], "thread/turns/list");
+                            reply(&mut socket, &latest, json!({"data":[]})).await;
+                        }
                         let read = request(&mut socket).await;
                         assert_eq!(read["method"], "thread/read");
                         assert_eq!(read["params"]["includeTurns"], false);
@@ -6162,7 +6174,12 @@ done
                         .await;
                         let enqueue = request(&mut socket).await;
                         assert_eq!(enqueue["method"], "thread/queue/add");
-                        assert_eq!(enqueue["params"]["input"][0]["text"], text);
+                        let expected = match status {
+                            "next-message" => "delivery:message:next",
+                            "next-task" => "delivery:assign-next",
+                            _ => &text,
+                        };
+                        assert_eq!(enqueue["params"]["input"][0]["text"], expected);
                         reply(&mut socket, &enqueue, json!({})).await;
                     } else if matches!(
                         status,
@@ -6232,17 +6249,38 @@ done
                             "turn-ended" => ("next-turn", "inProgress"),
                             _ => ("turn", "completed"),
                         };
-                        reply(
-                            &mut socket,
-                            &latest,
-                            json!({"data":[{"id":id, "status":state}]}),
-                        )
-                        .await;
+                        let turn = json!({"data":[{"id":id, "status":state}]});
+                        match status {
+                            "turn-stalled" => {}
+                            "turn-late" => {
+                                for _ in 0..33 {
+                                    socket
+                                        .send(Message::Text(
+                                            json!({"method":"fixture/notice"}).to_string().into(),
+                                        ))
+                                        .await
+                                        .unwrap();
+                                }
+                            }
+                            _ => reply(&mut socket, &latest, turn.clone()).await,
+                        }
                         if status != "turn-active" {
-                            let history = request(&mut socket).await;
+                            let history = tokio::time::timeout(
+                                Duration::from_millis(750),
+                                request(&mut socket),
+                            )
+                            .await
+                            .expect("a stalled turn lookup must leave time for history");
+                            assert_ne!(
+                                history["id"], latest["id"],
+                                "the late turn reply must not be read as history"
+                            );
+                            if status == "turn-late" {
+                                reply(&mut socket, &latest, turn).await;
+                            }
                             assert_eq!(history["method"], "thread/turns/list");
                             assert_eq!(history["params"]["itemsView"], "summary");
-                            let items = if status == "turn-recorded" {
+                            let items = if status != "turn-ended" {
                                 vec![json!({"type":"userMessage", "clientId":delivery})]
                             } else {
                                 Vec::new()
@@ -6312,7 +6350,11 @@ done
                     (None, Ok(QueueReply::Uncertain)),
                     (None, Ok(QueueReply::TurnPending)),
                     (Some(reference), Ok(QueueReply::TurnPending)),
-                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::ReconciliationIncomplete)),
+                    (Some(reference), Ok(QueueReply::FoundInHistory)),
+                    (Some(reference), Ok(QueueReply::FoundInHistory)),
+                    (None, Ok(QueueReply::AwaitingPickup)),
+                    (None, Ok(QueueReply::AwaitingPickup)),
                     (Some(reference), Ok(QueueReply::FoundInHistory)),
                     (Some(reference), Ok(QueueReply::Busy)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
@@ -6323,15 +6365,23 @@ done
                 .enumerate()
                 {
                     let untracked = CodexDeliveryProbe::default();
+                    if index == 7 || index == 10 {
+                        untracked.turn.set("turn".into()).unwrap();
+                    }
+                    let (delivery, body) = match index {
+                        8 => ("delivery:message:next", "delivery:message:next"),
+                        9 => ("delivery:assign-next", "delivery:assign-next"),
+                        _ => (delivery, text.as_str()),
+                    };
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
                         delivery,
-                        (Some(delivery), true, false),
+                        (Some(delivery), index != 9, false),
                         Submission {
                             target: &target,
                             expected_session: &session,
-                            text: &text,
+                            text: body,
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
                         (
