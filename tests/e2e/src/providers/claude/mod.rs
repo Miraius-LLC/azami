@@ -256,7 +256,10 @@ fn defer_receipts(prefix: &str) -> (&str, &str) {
 }
 
 fn cross_session_body(input: &str) -> Option<&str> {
-    if let Some(notice) = input.strip_prefix("Another Claude session sent a message:\n") {
+    if let Some(notice) = input
+        .strip_prefix("Another Claude session sent a message:\n")
+        .or_else(|| input.strip_prefix("Another Claude session sent a message while you were working:\n"))
+    {
         let (frame, _) = notice
             .rsplit_once("\n</cross-session-message>\n\nThis came from another Claude session")?;
         return frame.strip_prefix("<cross-session-message from-mode=\"default\">\n");
