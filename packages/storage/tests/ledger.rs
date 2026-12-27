@@ -3052,7 +3052,8 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
         } else {
             (&f.worker_binding, &f.lead, &f.lead_binding)
         };
-    f.storage
+    let issued = f
+        .storage
         .append_bound_member_command(&issue, &f.lead_binding)
         .await
         .unwrap();
@@ -3224,6 +3225,9 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
         let revision = first
             .projection
             .seating_revision(std::slice::from_ref(&change));
+        let prior_revision = issued
+            .projection
+            .seating_revision(std::slice::from_ref(&change));
         let plan = [
             seat("plan", RunTransition::SeatingPlanApplied { entries: 1 }),
             seat("seat", RunTransition::ChangeSeat(change)),
@@ -3233,6 +3237,15 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
         if admit_first {
             let _ = admit("g2", session).await.unwrap();
             let before = restarted.read_run_events(&f.run).await.unwrap();
+            assert_eq!(
+                restarted
+                    .append_seating_command(&plan, &f.operator, Some(&prior_revision), |_| true)
+                    .await,
+                Err(LedgerError::SeatingPlanStale {
+                    current_revision: revision.clone()
+                }),
+            );
+            assert_eq!(restarted.read_run_events(&f.run).await.unwrap(), before);
             let error = seat().await.unwrap_err();
             assert_eq!(error.code(), "delivery_input_unresolved");
             assert_eq!(restarted.read_run_events(&f.run).await.unwrap(), before);

@@ -229,6 +229,10 @@ mod tests {
     }
 
     fn fixture() -> (Run, DeliveryId, SeatBinding) {
+        fixture_with_destination(true)
+    }
+
+    fn fixture_with_destination(has_destination: bool) -> (Run, DeliveryId, SeatBinding) {
         let definition = FormationDefinition::from_toml("version = 1\nid = 'notice'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n[[roles]]\nid = 'spare'\n").unwrap();
         let mut run = Run::start(
             RunId("run".into()),
@@ -264,6 +268,10 @@ mod tests {
             .seat_binding(&MemberId("worker".into()))
             .unwrap()
             .clone();
+        if !has_destination {
+            // A historical SeatMember Event can have a Role and no binding.
+            run.seat_bindings.remove(&MemberId("worker".into()));
+        }
         apply(
             &mut run,
             RunTransition::IssueTask {
@@ -293,7 +301,7 @@ mod tests {
                 delivery: id.clone(),
                 task: TaskId("task".into()),
                 member: MemberId("worker".into()),
-                destination: Some(binding.clone()),
+                destination: has_destination.then(|| binding.clone()),
             },
         )
         .unwrap();
@@ -545,6 +553,14 @@ mod tests {
         }
         apply(&mut run, RunTransition::End).unwrap();
         assert!(run.eligible_delivery(&id).is_err());
+
+        let (unbound, id, _) = fixture_with_destination(false);
+        assert_eq!(
+            unbound.cancellation_notice_summaries()[0].state,
+            "no_destination"
+        );
+        assert!(unbound.delivery_destination(&id).is_none());
+        assert_eq!(unbound.cancellation_offer_target(&id, "g"), None);
     }
 
     #[test]
