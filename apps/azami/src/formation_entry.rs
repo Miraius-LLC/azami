@@ -187,6 +187,7 @@ pub(super) async fn prepare_entry(
                 reconcile_only,
                 seating_lookup,
                 message_write: message.into(),
+                include_waiting_messages: super::WAITING_INBOX.try_with(|_| ()).is_ok(),
                 ..Default::default()
             },
             deadline,
@@ -298,6 +299,19 @@ pub(super) async fn prepare_entry(
                 _ => error,
             });
         }
+        let _ = super::WAITING_INBOX.try_with(|hint| {
+            let actors = &proof.scope.actors;
+            hint.set(
+                actors
+                    .iter()
+                    .find(|seat| seat.waiting_messages > 0)
+                    .map(|seat| {
+                        let team = (!actor.run.is_empty() || actors.len() > 1)
+                            .then(|| seat.team_id.clone());
+                        (seat.waiting_messages, team)
+                    }),
+            );
+        });
     }
     Ok(prepared)
 }

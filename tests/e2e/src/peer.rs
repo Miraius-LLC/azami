@@ -201,7 +201,7 @@ async fn invoke_cli(
 ) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
     let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
-    command.args(["--lang", "en"]);
+    command.args(["--lang", request["language"].as_str().unwrap_or("en")]);
     if request["json"] != false {
         command.arg("--json");
     }

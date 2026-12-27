@@ -3,7 +3,7 @@
 ### Requirement: Surface readable Messages awaiting conversation input
 
 A successful human-readable Member command using a verified Formation
-preparation SHALL append at most one localized waiting-Message hint to
+preparation, including a coordinator command, SHALL append at most one localized waiting-Message hint to
 standard error. It SHALL use an existing response and point to the
 verified Member's inbox history.
 
@@ -33,5 +33,5 @@ verified Member's inbox history.
 - **WHEN** the Member reads a waiting Message through the suggested
   history command and it later enters the conversation
 - **THEN** the two presentations identify the same Message with the
-  same short reference
+  same short reference during ordinary delivery
 - **AND** the history read does not acknowledge or withdraw the delivery

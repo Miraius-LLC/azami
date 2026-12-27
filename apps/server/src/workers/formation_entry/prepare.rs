@@ -121,11 +121,34 @@ impl WorkerTransport {
             .transpose()
             .map_err(|_| EntryError::InvalidScope.rpc_error())?;
         let (origin, digest) = request_credential(ctx)?;
+        let (node_id, counts) = if request.include_waiting_messages {
+            let counts = self
+                .storage
+                .authenticate_worker_with_inbox(
+                    origin,
+                    &digest,
+                    &request.pane_id,
+                    &request.session_id,
+                )
+                .await
+                .map_err(|_| super::super::registry_unavailable())?;
+            let node_id = counts
+                .first()
+                .ok_or_else(|| ConnectError::unauthenticated("Worker credential rejected"))?
+                .node_id
+                .clone();
+            (node_id, counts)
+        } else {
+            (
+                self.authenticate_credential(origin, &digest).await?,
+                Vec::new(),
+            )
+        };
         let binding = SeatBinding {
             window_id: None,
-            node_id: self.authenticate_credential(origin, &digest).await?,
-            pane_id: request.pane_id,
-            session_id: request.session_id,
+            node_id,
+            pane_id: std::mem::take(&mut request.pane_id),
+            session_id: std::mem::take(&mut request.session_id),
         };
         let expected_generation = scope.cli_owned.then_some(request.owned_generation.as_str());
         let observe = |route| {
@@ -140,6 +163,27 @@ impl WorkerTransport {
             }
             self.entry_observation(route, &binding)
         };
+        let issue_scope =
+            |scope, placements, observation| -> ServiceResult<PrepareFormationEntryResponse> {
+                let mut response = self.prepare_observed_scope(
+                    scope,
+                    placements,
+                    origin,
+                    digest,
+                    &binding,
+                    observation,
+                )?;
+                for actor in &mut response.body.actors {
+                    if let Some(count) = counts.iter().find(|count| {
+                        count.placement_event_id.as_deref()
+                            == Some(actor.placement_event_id.as_str())
+                    }) {
+                        actor.waiting_messages =
+                            u32::try_from(count.waiting_messages).unwrap_or(u32::MAX);
+                    }
+                }
+                Ok(response)
+            };
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         if scope.route == Route::MessageSent {
             let mut placements = self
@@ -154,14 +198,7 @@ impl WorkerTransport {
             let observation = observe(scope.route)?.ok_or_else(|| {
                 ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
             })?;
-            return self.prepare_observed_scope(
-                scope,
-                placements,
-                origin,
-                digest,
-                &binding,
-                Some(observation),
-            );
+            return issue_scope(scope, placements, Some(observation));
         }
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
         let missing_task_coordinators = AtomicUsize::new(0);
@@ -313,14 +350,7 @@ impl WorkerTransport {
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
-                        let mut response = self.prepare_observed_scope(
-                            scope,
-                            vec![placement],
-                            origin,
-                            digest,
-                            &binding,
-                            observation,
-                        )?;
+                        let mut response = issue_scope(scope, vec![placement], observation)?;
                         response.body.message_command_id = command_id;
                         Ok(response)
                     },
@@ -442,14 +472,7 @@ impl WorkerTransport {
             } else {
                 None
             };
-            let response = self.prepare_observed_scope(
-                scope,
-                placements,
-                origin,
-                digest,
-                &binding,
-                observation,
-            );
+            let response = issue_scope(scope, placements, observation);
             Ok(response.map(|mut response| {
                 response.body.seating_view = view.into();
                 response.body.task_recipient_selection = recipient_selection.into();
@@ -504,14 +527,7 @@ impl WorkerTransport {
                         {
                             return Ok(Err(error));
                         }
-                        Ok(self.prepare_observed_scope(
-                            scope,
-                            vec![placement],
-                            origin,
-                            digest,
-                            &binding,
-                            observation,
-                        ))
+                        Ok(issue_scope(scope, vec![placement], observation))
                     },
                 )
                 .await

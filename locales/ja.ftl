@@ -1436,3 +1436,6 @@ cli-option-working-directory = ログイン時の Worker サービスの作業�
 cli-option-member-show-target = 閲覧できる Member を ID・Role・8 桁で選びます。
 cli-error-member-display-target-not-found = 指定に一致する Member は表示範囲にありません。Member の一覧を確認してください。
 cli-error-report-task-required = 報告は送っていません。--command-id を使う時は Task ID か 8 桁を指定してください。
+
+cli-message-waiting-inbox = 未読の便りが { $count } 通あります。{ $command } で読めます。
+cli-message-history-reference = 後で同じ番号の便りが会話に入ったら、同じ便りです。

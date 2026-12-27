@@ -65,23 +65,14 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     use crate::{
         providers,
         team::{Seat, TeamCheck, assert_team_alive},
-        world::AgentMode,
     };
 
     let available = providers::available(world.agents())?;
     let [sending, receiving, ..] = available.as_slice() else {
         return Err(std::io::Error::other("Message read needs two providers").into());
     };
-    let mut lead = sending.start(world, "lead").await?;
-    let (mut reviewer, turn) = if world.agents() == AgentMode::Substitute && receiving.holds_turn()
-    {
-        let (reviewer, turn) = receiving
-            .start_with_held_turn(world, "reviewer", HELD_PREFIX)
-            .await?;
-        (reviewer, Some(turn))
-    } else {
-        (receiving.start(world, "reviewer").await?, None)
-    };
+    let (mut lead, lead_turn) = start_inbox_member(world, sending, "lead").await?;
+    let (mut reviewer, reviewer_turn) = start_inbox_member(world, receiving, "reviewer").await?;
     let mut author = receiving.start(world, "author").await?;
     let super::Seating {
         team,
@@ -93,14 +84,41 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         team: &team,
         member: &lead_id,
     };
-    let waiting = if let Some(turn) = turn {
-        Some(
-            read_during_held_turn(&mut lead, &mut reviewer, &team, &reviewer_id, turn.as_ref())
+    let mut waiting = Vec::new();
+    if let Some(turn) = reviewer_turn {
+        waiting.push(
+            read_during_held_turn(
+                &mut lead,
+                &mut reviewer,
+                &team,
+                &reviewer_id,
+                turn.as_ref(),
+                0,
+            )
+            .await?,
+        );
+    }
+    if let Some(turn) = lead_turn {
+        // The initial Formation Message is also waiting in the coordinator's inbox.
+        let inbox = lead.invoke(&["message", "read", "--history"], None).await?;
+        let [formation] = rows(&inbox, "/result/messages")? else {
+            return Err(std::io::Error::other(format!(
+                "Expected the initial Formation Message: {inbox}"
+            ))
+            .into());
+        };
+        assert_eq!(formation["source_mode"], "operator", "{inbox}");
+        super::window_has_no_input(
+            &lead,
+            formation["body"]
+                .as_str()
+                .ok_or_else(|| std::io::Error::other("Missing Formation Message body"))?,
+        )?;
+        waiting.push(
+            read_during_held_turn(&mut reviewer, &mut lead, &team, &lead_id, turn.as_ref(), 1)
                 .await?,
-        )
-    } else {
-        None
-    };
+        );
+    }
     scenario(&mut lead, &mut reviewer, &mut author, &source, &reviewer_id).await?;
     assert_team_alive(
         TeamCheck::new(&team),
@@ -111,18 +129,59 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         ],
     )
     .await?;
-    if let Some(output) = waiting {
+    if world.agents() == crate::world::AgentMode::Substitute {
+        let output = reviewer
+            .invoke_text(&["member", "show"], "en", None)
+            .await?;
+        assert_eq!(
+            output["stderr"], "",
+            "A received Message must not count: {output}"
+        );
+        println!("INBOX_AFTER_INPUT quiet");
+    }
+    for (output, japanese, history, count) in waiting {
         let signal = crate::trace::Signal::begin("waiting inbox hint");
         let line = output["stderr"].as_str().unwrap_or_default().lines().last();
-        if line
-            != Some("You have 2 unread Messages. Use azami message read --history to read them.")
-        {
-            signal
-                .product_failed("two readable Messages were queued but the final hint was missing");
-            return Err(
-                std::io::Error::other(format!("Expected the two-Message hint: {output}")).into(),
+        let expected = format!(
+            "You have {count} unread Messages. Use azami message read --history to read them."
+        );
+        if line != Some(expected.as_str()) {
+            signal.product_failed(
+                "readable Messages were queued but the final hint had the wrong count",
             );
+            return Err(std::io::Error::other(format!("Expected {expected}: {output}")).into());
         }
+        let ja = japanese["stderr"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .last();
+        assert_eq!(
+            ja,
+            Some(
+                format!(
+                    "未読の便りが {count} 通あります。azami message read --history で読めます。"
+                )
+                .as_str()
+            ),
+            "{japanese}"
+        );
+        assert_eq!(
+            history["stdout"].as_str().unwrap_or_default().lines()
+                .filter(|line| *line == "If a Message with the same number enters the conversation later, it is the same Message.")
+                .count(), 1, "{history}",
+        );
+        println!("INBOX_HINT_EN {}", line.unwrap_or_default());
+        println!("INBOX_HINT_JA {}", ja.unwrap_or_default());
+        println!(
+            "INBOX_HISTORY_EN {}",
+            history["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .last()
+                .unwrap_or_default()
+        );
         signal.seen("the final line points to the readable inbox");
     }
     Ok(())
@@ -130,16 +189,37 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
 
 const HELD_PREFIX: &str = "Waiting inbox:";
 
+async fn start_inbox_member(
+    world: &crate::World,
+    provider: &crate::providers::Provider,
+    name: &str,
+) -> Result<(Member, Option<Box<dyn crate::providers::HeldTurn>>)> {
+    if world.agents() == crate::world::AgentMode::Substitute && provider.holds_turn() {
+        let (member, turn) = provider
+            .start_with_held_turn(world, name, HELD_PREFIX)
+            .await?;
+        Ok((member, Some(turn)))
+    } else {
+        Ok((provider.start(world, name).await?, None))
+    }
+}
+
 async fn read_during_held_turn(
     lead: &mut Member,
     reviewer: &mut Member,
     team: &str,
     reviewer_id: &str,
     turn: &dyn crate::providers::HeldTurn,
-) -> Result<serde_json::Value> {
+    previous: u32,
+) -> Result<(serde_json::Value, serde_json::Value, serde_json::Value, u32)> {
     let show = ["member", "show"];
-    let empty = reviewer.invoke_text(&show).await?;
-    assert_eq!(empty["stderr"], "", "{empty}");
+    let initial = reviewer.invoke_text(&show, "en", None).await?;
+    let expected = if previous == 0 {
+        ""
+    } else {
+        "You have 1 unread Message. Use azami message read --history to read it.\n"
+    };
+    assert_eq!(initial["stderr"], expected, "{initial}");
     let target = format!("id={reviewer_id}");
     let bodies = [
         "Waiting inbox: Pause the deployment.",
@@ -156,7 +236,8 @@ async fn read_during_held_turn(
         super::window_has_no_input(reviewer, body)?;
     }
 
-    let output = reviewer.invoke_text(&show).await?;
+    let output = reviewer.invoke_text(&show, "en", None).await?;
+    let japanese = reviewer.invoke_text(&show, "ja", None).await?;
     let json = reviewer.cli_response(&show, None).await?;
     crate::world::successful_cli_output(&show, &json)?;
     assert_eq!(json["stderr"], "", "{json}");
@@ -166,7 +247,7 @@ async fn read_during_held_turn(
     };
     assert_eq!(row["body"], bodies[1], "{latest}");
     let history = reviewer
-        .invoke_text(&["message", "read", "--history"])
+        .invoke_text(&["message", "read", "--history"], "en", None)
         .await?;
     let stdout = history["stdout"].as_str().unwrap_or_default();
     for body in bodies {
@@ -174,7 +255,7 @@ async fn read_during_held_turn(
         super::window_has_no_input(reviewer, body)?;
     }
     eprintln!(
-        "WAITING_INBOX: zero and JSON silent, latest returned one, history returned both before pickup"
+        "WAITING_INBOX: initial count matched, JSON silent, latest returned one, history returned both before pickup"
     );
 
     turn.release().await?;
@@ -197,7 +278,7 @@ async fn read_during_held_turn(
             "{history}"
         );
     }
-    Ok(output)
+    Ok((output, japanese, history, previous + 2))
 }
 
 fn check_private_read_refused(refusal: &serde_json::Value) -> Result<()> {
