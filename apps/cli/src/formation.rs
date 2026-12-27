@@ -4907,6 +4907,70 @@ mod tests {
     }
 
     #[test]
+    fn member_add_counts_a_cold_window_with_a_ready_window() {
+        use azami_client::{
+            ObservationFreshness, ObservedPane, ObservedSession, PickerPaneObservation,
+        };
+
+        let pane = |name: &str, session: Option<&str>| PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: name.into(),
+                label: Some(name.into()),
+                window_id: Some(format!("window-{name}")),
+                session: session
+                    .map(|id| ObservedSession {
+                        session_id: id.into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some(format!("revision-{name}")),
+            ..Default::default()
+        };
+        let mut view = ReadPickerViewResponse {
+            panes: vec![pane("warm", Some("session")), pane("cold", None)],
+            ..Default::default()
+        };
+        let omitted = SeatSelection {
+            role: "reviewer".into(),
+            member: "member".into(),
+            label: String::new(),
+        };
+        let explicit: SeatSelection = "reviewer=member@cold".parse().unwrap();
+        assert_eq!(
+            explicit
+                .clone()
+                .resolve(&view, "member-add", true)
+                .unwrap()
+                .target
+                .window_id
+                .as_deref(),
+            Some("window-cold")
+        );
+        assert!(matches!(
+            omitted.clone().resolve(&view, "member-add", true),
+            Err(Failure::MemberAddAmbiguousWindow { candidates })
+                if candidates.contains("cold") && candidates.contains("warm")
+        ));
+        view.panes.remove(0);
+        assert_eq!(
+            omitted
+                .resolve(&view, "member-add", true)
+                .unwrap()
+                .target
+                .window_id
+                .as_deref(),
+            Some("window-cold")
+        );
+        view.panes[0].binding_revision = None;
+        assert!(explicit.resolve(&view, "member-add", true).is_err());
+    }
+
+    #[test]
     fn initial_seating_without_a_matching_pane_points_to_pane_inventory() {
         let selection: SeatSelection = "lead=lead@Example".parse().unwrap();
         let failure = selection
