@@ -99,6 +99,28 @@ impl ObservationReports {
         Some((self.host.as_ref()?.clone(), self.catalog.clone()))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn recover_ended_terminals(&self, worker: &ConnectedWorker) {
+        let (Some(host), Some(uid)) = (
+            &self.host,
+            azami_plugin::claude_process::worker_effective_uid(),
+        ) else {
+            return;
+        };
+        host.seed_ended_terminals(
+            worker
+                .terminal_placements()
+                .iter()
+                .filter(|binding| crate::claude::ended_native_terminal(&binding.window_id, uid))
+                .map(|binding| azami_plugin::worker::EndedWindow {
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    window_id: binding.window_id.clone(),
+                })
+                .collect(),
+        );
+    }
+
     pub(crate) fn supports_owned_observations(&self) -> bool {
         self.mixed.is_some()
             || self

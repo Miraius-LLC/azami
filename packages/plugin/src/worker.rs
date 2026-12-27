@@ -275,6 +275,9 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
+    /// Accept OS-verified terminal terminations from this authenticated connection.
+    fn seed_ended_terminals(&self, _ended: Vec<EndedWindow>) {}
+
     /// Read the current identity of the window, independent of its conversation.
     fn window_id_at<'a>(
         &'a self,

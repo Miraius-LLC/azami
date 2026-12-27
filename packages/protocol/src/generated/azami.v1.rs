@@ -7971,6 +7971,10 @@ pub struct WorkerHandshake {
     >,
     /// Field 3: `display_name`
     pub display_name: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Request saved terminal placements to verify after a local Worker starts.
+    ///
+    /// Field 4: `recover_ended_terminals`
+    pub recover_ended_terminals: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -7980,6 +7984,7 @@ impl ::core::fmt::Debug for WorkerHandshake {
             .field("heartbeat_interval_ms", &self.heartbeat_interval_ms)
             .field("resources", &self.resources)
             .field("display_name", &self.display_name)
+            .field("recover_ended_terminals", &self.recover_ended_terminals)
             .finish()
     }
 }
@@ -8039,6 +8044,9 @@ impl ::buffa::Message for WorkerHandshake {
         if let Some(ref v) = self.display_name {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.recover_ended_terminals {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8062,6 +8070,9 @@ impl ::buffa::Message for WorkerHandshake {
         }
         if let Some(ref v) = self.display_name {
             ::buffa::types::put_string_field(3u32, v, buf);
+        }
+        if self.recover_ended_terminals {
+            ::buffa::types::put_bool_field(4u32, self.recover_ended_terminals, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8106,6 +8117,13 @@ impl ::buffa::Message for WorkerHandshake {
                     buf,
                 )?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.recover_ended_terminals = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8117,6 +8135,7 @@ impl ::buffa::Message for WorkerHandshake {
         self.heartbeat_interval_ms = 0u64;
         self.resources = ::buffa::MessageField::none();
         self.display_name = ::core::option::Option::None;
+        self.recover_ended_terminals = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -8366,6 +8385,10 @@ pub struct WorkerConnection {
     ///
     /// Field 2: `generation`
     pub generation: ::buffa::alloc::string::String,
+    /// Current placements on this authenticated Node. The Worker checks termination.
+    ///
+    /// Field 3: `terminal_placements`
+    pub terminal_placements: ::buffa::alloc::vec::Vec<ContinuationBinding>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8374,6 +8397,7 @@ impl ::core::fmt::Debug for WorkerConnection {
         f.debug_struct("WorkerConnection")
             .field("node_id", &self.node_id)
             .field("generation", &self.generation)
+            .field("terminal_placements", &self.terminal_placements)
             .finish()
     }
 }
@@ -8400,7 +8424,7 @@ impl ::buffa::Message for WorkerConnection {
     /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
     /// points reject, never a silently wrapped size.
     #[allow(clippy::let_and_return)]
-    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+    fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
         #[allow(unused_imports)]
         use ::buffa::Enumeration as _;
         let mut size = 0u64;
@@ -8410,12 +8434,20 @@ impl ::buffa::Message for WorkerConnection {
         if !self.generation.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.generation) as u64;
         }
+        for v in &self.terminal_placements {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
     fn write_to(
         &self,
-        _cache: &mut ::buffa::SizeCache,
+        __cache: &mut ::buffa::SizeCache,
         buf: &mut impl ::buffa::EncodeSink,
     ) {
         #[allow(unused_imports)]
@@ -8425,6 +8457,14 @@ impl ::buffa::Message for WorkerConnection {
         }
         if !self.generation.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.generation, buf);
+        }
+        for v in &self.terminal_placements {
+            ::buffa::types::put_len_delimited_header(
+                3u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8453,6 +8493,18 @@ impl ::buffa::Message for WorkerConnection {
                 )?;
                 ::buffa::types::merge_string(&mut self.generation, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.terminal_placements.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8463,6 +8515,7 @@ impl ::buffa::Message for WorkerConnection {
     fn clear(&mut self) {
         self.node_id.clear();
         self.generation.clear();
+        self.terminal_placements.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -47217,6 +47270,10 @@ pub mod __buffa {
             >,
             /// Field 3: `display_name`
             pub display_name: ::core::option::Option<&'a str>,
+            /// Request saved terminal placements to verify after a local Worker starts.
+            ///
+            /// Field 4: `recover_ended_terminals`
+            pub recover_ended_terminals: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for WorkerHandshakeView<'a> {
@@ -47296,6 +47353,15 @@ pub mod __buffa {
                         )?;
                         view.display_name = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.recover_ended_terminals = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -47336,6 +47402,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     display_name: self.display_name.map(|s| s.to_string()),
+                    recover_ended_terminals: self.recover_ended_terminals,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -47368,6 +47435,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.display_name {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.recover_ended_terminals {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -47396,6 +47466,13 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.display_name {
                     ::buffa::types::put_string_field(3u32, v, buf);
+                }
+                if self.recover_ended_terminals {
+                    ::buffa::types::put_bool_field(
+                        4u32,
+                        self.recover_ended_terminals,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -47513,6 +47590,13 @@ pub mod __buffa {
             #[must_use]
             pub fn display_name(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().display_name
+            }
+            /// Request saved terminal placements to verify after a local Worker starts.
+            ///
+            /// Field 4: `recover_ended_terminals`
+            #[must_use]
+            pub fn recover_ended_terminals(&self) -> bool {
+                self.0.reborrow().recover_ended_terminals
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<WorkerHandshakeView<'static>>>
@@ -47874,6 +47958,13 @@ pub mod __buffa {
             ///
             /// Field 2: `generation`
             pub generation: &'a str,
+            /// Current placements on this authenticated Node. The Worker checks termination.
+            ///
+            /// Field 3: `terminal_placements`
+            pub terminal_placements: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::ContinuationBindingView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for WorkerConnectionView<'a> {
@@ -47926,6 +48017,26 @@ pub mod __buffa {
                         )?;
                         view.generation = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::ContinuationBindingView,
+                            >(),
+                        )?;
+                        view.terminal_placements
+                            .push(
+                                <super::super::__buffa::view::ContinuationBindingView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -47957,6 +48068,11 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::WorkerConnection {
                     node_id: self.node_id.to_string(),
                     generation: self.generation.to_string(),
+                    terminal_placements: self
+                        .terminal_placements
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -47967,7 +48083,7 @@ pub mod __buffa {
         }
         impl<'a> ::buffa::ViewEncode<'a> for WorkerConnectionView<'a> {
             #[allow(clippy::needless_borrow, clippy::let_and_return)]
-            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+            fn compute_size(&self, __cache: &mut ::buffa::SizeCache) -> u32 {
                 #[allow(unused_imports)]
                 use ::buffa::Enumeration as _;
                 let mut size = 0u64;
@@ -47982,13 +48098,21 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.generation)
                                 as u64;
                 }
+                for v in &self.terminal_placements {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
             #[allow(clippy::needless_borrow)]
             fn write_to(
                 &self,
-                _cache: &mut ::buffa::SizeCache,
+                __cache: &mut ::buffa::SizeCache,
                 buf: &mut impl ::buffa::EncodeSink,
             ) {
                 #[allow(unused_imports)]
@@ -47998,6 +48122,14 @@ pub mod __buffa {
                 }
                 if !self.generation.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.generation, buf);
+                }
+                for v in &self.terminal_placements {
+                    ::buffa::types::put_len_delimited_header(
+                        3u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -48108,6 +48240,18 @@ pub mod __buffa {
             #[must_use]
             pub fn generation(&self) -> &'_ str {
                 self.0.reborrow().generation
+            }
+            /// Current placements on this authenticated Node. The Worker checks termination.
+            ///
+            /// Field 3: `terminal_placements`
+            #[must_use]
+            pub fn terminal_placements(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::ContinuationBindingView<'_>,
+            > {
+                &self.0.reborrow().terminal_placements
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<WorkerConnectionView<'static>>>

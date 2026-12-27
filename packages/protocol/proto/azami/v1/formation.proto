@@ -409,6 +409,9 @@ message WorkerHandshake {
 
   WorkerResources resources = 2;
   optional string display_name = 3;
+
+  // Request saved terminal placements to verify after a local Worker starts.
+  bool recover_ended_terminals = 4;
 }
 
 // A descriptive report. An absent measurement is unknown.
@@ -427,6 +430,9 @@ message WorkerConnection {
   // Server-issued connection generation. A successful replacement handshake
   // returns a distinct value, including across server restarts.
   string generation = 2;
+
+  // Current placements on this authenticated Node. The Worker checks termination.
+  repeated ContinuationBinding terminal_placements = 3;
 }
 
 // A handshake rejection that prevents further Formation or Worker RPCs.

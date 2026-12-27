@@ -62,6 +62,21 @@ impl TerminalWindow {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn ended_native_terminal(window: &str, uid: u32) -> bool {
+    use azami_plugin::unix_process::{LaunchState, launch_state};
+
+    let leader = || {
+        let (device, leader) = window.strip_prefix("tty::")?.split_once(':')?;
+        let (pid, start) = leader.split_once(':')?;
+        u32::from_str_radix(device, 16).ok()?;
+        let pid = u32::from_str_radix(pid, 16).ok()?;
+        let start = NonZeroU64::new(u64::from_str_radix(start, 16).ok()?)?;
+        Some((pid, start))
+    };
+    leader().is_some_and(|leader| launch_state(leader, uid) == LaunchState::Ended)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) struct TerminalHangup(rustix::fd::OwnedFd);
 
@@ -195,6 +210,26 @@ mod tests {
         assert!(watcher.closed());
         drop(input);
         assert!(terminal.child.wait().unwrap().success());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cold_terminal_proof_requires_a_known_local_scope_and_an_ended_generation() {
+        let uid = azami_plugin::claude_process::worker_effective_uid().unwrap();
+        let pid = std::process::id();
+        let (start, _) = process_stamp(pid, uid).unwrap();
+
+        let results = [
+            (format!("tty::11:{pid:x}:{start:x}"), false),
+            (String::new(), false),
+            (format!("tty:::{pid:x}:1"), false),
+            (format!("tty:other-boot:11:{pid:x}:1"), false),
+            (format!("tty::11:{pid:x}:1"), true),
+        ];
+        let observed = results
+            .each_ref()
+            .map(|(id, _)| ended_native_terminal(id, uid));
+        assert_eq!(observed, results.map(|(_, ended)| ended));
     }
 
     #[test]
