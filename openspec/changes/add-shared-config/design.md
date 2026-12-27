@@ -164,12 +164,9 @@ from the origins of effective settings.
 
 ### Keep authorization and transport in their owning features
 
-The operator who owns a Run uses their own Client credential in the CLI
-or picker. The current coordinator Member uses a short-lived Member
-token issued by the local Worker after it verifies the pane and session
-binding. Both can initiate seating, Run start, and Run end under the
-Formation authorization rules. The Event records which actor performed
-the action. Configuration declares no actor identity and grants no access.
+Formation authorization uses the current verified caller in the CLI or
+Picker. The Event records the acting identity. Configuration declares no
+actor identity and grants no access.
 
 Message Delivery verifies native delivery for Claude Code and Codex.
 A Herdr route requires a host-enforced expected-session precondition.
@@ -222,7 +219,7 @@ strict without making presentation bootstrapping strict. A language-only
 lookup uses the first nonempty explicit preference, then OS preferences
 and English fallback. Normalize to the primary language subtag. The
 client selects `en` or `ja`, falls back to English for unsupported
-explicit input, and skips unsupported OS or browser preferences. It keeps the localization contract's English
+explicit input, and skips unsupported OS preferences. It keeps the localization contract’s English
 fallback for an unreadable or invalid file and normalizes the winning
 preference there. Commands that need operational configuration validate
 it separately. Help and version can render without loading operational

@@ -37,8 +37,7 @@ of `<role_id>`.
 The picker consumes `lang`, resolved server client settings, and
 `formation.definition`. Role order comes from the Formation definition.
 Herdr owns launch bindings and popup sizing. Version 1 registers no
-additional picker-only keys. Browser preferences apply when the Web UI
-adds localization after v0.0.2.
+additional picker-only keys.
 
 Remove the unused `delivery.allow_herdr` key from older deployment settings.
 It has no replacement and did not enable terminal input.
