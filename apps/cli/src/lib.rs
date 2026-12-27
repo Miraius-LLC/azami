@@ -1556,11 +1556,23 @@ mod tests {
             for required in ["Formation", "identity_pending", "azami pane list", "--team"] {
                 assert!(text.contains(required), "{text}");
             }
-            assert!(text.contains(if language == Language::Japanese {
-                "1 ターン終えて"
+            let (ready, check, previous) = if language == Language::Japanese {
+                (
+                    "会話が始まる前でも追加できます",
+                    "エージェントが動いているか",
+                    "1 ターン終えて",
+                )
             } else {
-                "complete one turn"
-            }));
+                (
+                    "before its conversation starts",
+                    "an agent is running",
+                    "complete one turn",
+                )
+            };
+            for required in [ready, check] {
+                assert!(text.contains(required), "{text}");
+            }
+            assert!(!text.contains(previous), "{text}");
             let commands: Vec<_> = text
                 .lines()
                 .map(str::trim)
