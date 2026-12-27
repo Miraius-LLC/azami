@@ -221,8 +221,10 @@ selection, require an origin choice. Show the selected origin before
 entering the code. Never discover an origin from the code, search other
 profiles, follow a redirect, or fall back to another credential or origin.
 
-Preview shows origin, expiry, unverified device label, and each requested
-effect. For combined approval show **Register Worker Node** (including
+Preview shows origin, expiry, self-reported machine name, and each requested
+effect. The name is unverified. Remind the approver to confirm the request
+on the intended machine before approving. For combined approval show
+**Register Worker Node** (including
 the allocated Node ID or verified existing Node) and **Grant Operator
 Team management authority** as separate effects. Show that the issued
 credential has no enrollment administration.
@@ -238,7 +240,8 @@ Preview, validation errors, and diagnostics never reveal the expected
 phrase. The Server checks the submitted phrase with the exact attempt,
 origin, approver, scopes and deadline on commit. A wrong phrase counts
 against the failed-lookup budget. The Server checks the value; it
-cannot attest which screen the approver saw.
+cannot attest which screen the approver saw. A forwarded code and phrase
+together do not establish that the approver inspected the requesting machine.
 [RFC 8628, section 5.4](https://www.rfc-editor.org/rfc/rfc8628.html#section-5.4)
 
 - **Client:** Enroll a distinct installation credential for the existing

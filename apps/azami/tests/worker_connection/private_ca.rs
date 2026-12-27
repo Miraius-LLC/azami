@@ -581,7 +581,11 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
         approval.wait_output(&mut approve, "Approval code:");
         approval.wait_hidden(&mut approve);
         approval.send(format!("{}\r", field("Approval code ")).as_bytes());
-        approval.wait_output(&mut approve, "Leave it blank to exit:");
+        let preview = approval.wait_output(&mut approve, "Leave it blank to exit:");
+        assert!(preview.contains("Device name (self-reported, unverified)"));
+        assert!(
+            preview.contains("Approve only a registration you started on the intended machine.")
+        );
         approval.wait_hidden(&mut approve);
         approval.send(format!("{}\r", field("Verification phrase ")).as_bytes());
         approval.wait_output(

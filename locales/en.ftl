@@ -1162,8 +1162,10 @@ cli-enrollment-enter-code = Approval code:
 cli-enrollment-enter-phrase = To approve this request, enter the verification phrase from the requester's live screen. Leave it blank to exit:
 cli-enrollment-preview =
     Server { $origin }
-    Device label (unverified) { $label }
+    Device name (self-reported, unverified) { $label }
     Expires at { $deadline }
+cli-enrollment-device-name-unavailable = Unavailable
+cli-enrollment-verify-machine = Approve only a registration you started on the intended machine.
 cli-enrollment-worker-effect = Register Worker Node { $node }.
 cli-enrollment-replace-effect = Replace the Worker credential for Node { $node }.
 cli-enrollment-credential-id = Credential { $id }

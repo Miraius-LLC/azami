@@ -1162,8 +1162,10 @@ cli-enrollment-enter-code = 承認コード:
 cli-enrollment-enter-phrase = この申請を承認するには、申請元の画面に表示された照合句を入力してください。空のまま Enter を押すと終了します。
 cli-enrollment-preview =
     サーバー { $origin }
-    端末のラベル（未確認） { $label }
+    機械名（申告・未確認） { $label }
     有効期限 { $deadline }
+cli-enrollment-device-name-unavailable = 取得できません
+cli-enrollment-verify-machine = 対象の機械で自分が始めた登録だけを承認してください。
 cli-enrollment-worker-effect = Worker Node { $node } を登録します。
 cli-enrollment-replace-effect = Node { $node } の Worker 資格情報を置き換えます。
 cli-enrollment-credential-id = 資格情報 { $id }

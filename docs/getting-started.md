@@ -29,8 +29,9 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
    in the account that will run the Worker.
 2. Ask the Server administrator to run
    `azami server node add --config server.toml` on the Server host.
-   Enter the request code, review the origin and effects, and enter the
-   verification phrase from the requesting terminal's live screen.
+   Enter the request code and review the origin, the self-reported machine
+   name, and the effects. Verify the requesting machine before entering the
+   verification phrase from its live screen.
 3. The registration command configures the Worker to start at login. Run
    `azami setup` to install local agent integrations. Check the Worker service with `azami node show`, then
    [start a Team](#create-a-team-and-finish-a-task). Check the

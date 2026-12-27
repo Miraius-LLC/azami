@@ -288,6 +288,7 @@ struct Pending {
     proof: Option<[u8; 32]>,
     worker: Option<String>,
     replace_node: Option<String>,
+    device_label: Option<String>,
     attempt_id: Option<String>,
     effects: Vec<Effect>,
     complete_started: bool,
@@ -309,9 +310,17 @@ struct Effect {
 
 impl Pending {
     fn new(replace: bool, replace_node: Option<String>) -> Result<Self> {
+        #[cfg(not(windows))]
+        let machine_name = sysinfo::System::host_name().ok();
+        #[cfg(windows)]
+        let machine_name = std::env::var("COMPUTERNAME").ok();
+        let device_label = machine_name.filter(|name| {
+            !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+        });
         Ok(Self {
             replace,
             replace_node,
+            device_label,
             start_id: hex::encode(random()?),
             proof: Some(random()?),
             worker: Some(candidate()?),
@@ -359,6 +368,7 @@ impl Pending {
                 ..Default::default()
             }],
             replace_node_id: self.replace_node.clone(),
+            device_label: self.device_label.clone(),
             ..Default::default()
         })
     }

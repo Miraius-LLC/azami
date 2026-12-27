@@ -285,7 +285,7 @@ impl EnrollmentTerminal for TestTerminal {
         let attempt = preview.attempt.as_option().unwrap();
         assert_eq!(attempt.origin, ORIGIN);
         if let Ok(name) = sysinfo::System::host_name()
-            && !name.is_empty()
+            && !name.trim().is_empty()
             && name.len() <= 256
             && !name.chars().any(char::is_control)
         {
@@ -433,6 +433,43 @@ async fn node_enrollment_stages_and_selects_the_original_credential() {
     assert!(!paths.config.exists());
     assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), ORIGIN);
     assert!(load_pending(&slot).unwrap().unwrap().proof.is_none());
+}
+
+#[test]
+fn enrollment_preview_labels_a_fixture_machine_in_both_languages() {
+    use azami_i18n::MessageValue::Text;
+
+    for (language, label, reminder) in [
+        (
+            azami_cli::Language::English,
+            "Device name (self-reported, unverified)",
+            "Approve only a registration you started on the intended machine.",
+        ),
+        (
+            azami_cli::Language::Japanese,
+            "機械名（申告・未確認）",
+            "対象の機械で自分が始めた登録だけを承認してください。",
+        ),
+    ] {
+        let catalog = azami_cli::product_catalog(language).unwrap();
+        let preview = catalog
+            .render(
+                "cli-enrollment-preview",
+                &[
+                    ("origin", Text(ORIGIN)),
+                    ("label", Text("fixture-machine")),
+                    ("deadline", Text("2030-01-01")),
+                ],
+            )
+            .unwrap();
+        assert!(preview.contains(label) && preview.contains("fixture-machine"));
+        assert_eq!(
+            catalog
+                .render("cli-enrollment-verify-machine", &[])
+                .unwrap(),
+            reminder,
+        );
+    }
 }
 
 #[test]

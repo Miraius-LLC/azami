@@ -113,12 +113,10 @@ impl EnrollmentTerminal for Terminal {
             .attempt
             .as_option()
             .ok_or(ClientError::ProtocolIncompatible)?;
-        let label = preview
-            .device_label
-            .as_deref()
-            .unwrap_or("-")
-            .escape_debug()
-            .to_string();
+        let label = match &preview.device_label {
+            Some(name) => name.escape_debug().to_string(),
+            None => self.render("cli-enrollment-device-name-unavailable", &[])?,
+        };
         let deadline = azami_cli::format_unix_millis(attempt.expires_at_unix_ms)
             .ok_or(ClientError::ProtocolIncompatible)?;
         self.line(
@@ -129,7 +127,8 @@ impl EnrollmentTerminal for Terminal {
                 ("deadline", Text(&deadline)),
             ],
         )?;
-        self.effects(attempt)
+        self.effects(attempt)?;
+        self.line("cli-enrollment-verify-machine", &[])
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
