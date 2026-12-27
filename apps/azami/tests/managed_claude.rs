@@ -2,8 +2,9 @@
 
 use std::{
     fs, io,
-    os::unix::process::CommandExt as _,
-    process::{Command, Stdio},
+    os::unix::process::{CommandExt as _, ExitStatusExt as _},
+    path::Path,
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -18,47 +19,16 @@ use rustix::{
 #[allow(dead_code)]
 mod pairing_terminal;
 
+#[path = "support/managed_claude.rs"]
+mod managed_claude_support;
+
 #[test]
 fn managed_claude_retains_its_terminal_without_herdr() {
     let directory = tempfile::tempdir().unwrap();
-    let bin = directory.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    let claude = bin.join("claude");
-    executable_fixture::write_executable(
-        &claude,
-        r#"#!/bin/sh
-set -eu
-test "$1" = --session-id
-test "$3" = --settings
-case "$4" in *SessionStart*startup*) ;; *) exit 2 ;; esac
-printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"%s"}' "$2" |
-    "$FIXTURE_AZAMI" --azami-managed-claude-start
-stty -echo
-printf 'Fixture Claude child ready\n'
-IFS= read -r line
-test "$line" = /exit
-"#,
-        0o700,
-    );
+    let sockets = managed_claude_support::StartupSockets(directory.path().join("startup-sockets"));
     let mut terminal = pairing_terminal::Terminal::new();
     let original = tcgetattr(&terminal.slave).unwrap();
-    let mut parent = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "managed_claude_fixture_terminal_entry",
-            "--nocapture",
-        ])
-        .env_clear()
-        .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-        .env("HOME", directory.path())
-        .env("XDG_RUNTIME_DIR", directory.path())
-        .current_dir(directory.path())
-        .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
-        .stdout(Stdio::from(terminal.slave.try_clone().unwrap()))
-        .stderr(Stdio::from(terminal.slave.try_clone().unwrap()))
-        .spawn()
-        .unwrap();
+    let mut parent = start_fixture(directory.path(), &sockets.0, &terminal);
     terminal.wait_output(&mut parent, "Fixture Claude child ready");
     terminal.send(b"/exit\n");
     let output = terminal.wait_output(&mut parent, "Press Ctrl+C to leave.");
@@ -79,12 +49,79 @@ test "$line" = /exit
     terminal.send(b"\x03");
     // Close the private terminal before reaping its session leader.
     drop(terminal);
+    finish_closed_terminal(parent);
+}
+
+#[test]
+fn closing_a_started_claude_window_leaves_no_startup_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let sockets = managed_claude_support::StartupSockets(directory.path().join("startup-sockets"));
+    let mut terminal = pairing_terminal::Terminal::new();
+    let mut parent = start_fixture(directory.path(), &sockets.0, &terminal);
+    terminal.wait_output(&mut parent, "Fixture Claude child ready");
+    let socket = fs::read_to_string(&sockets.0).unwrap();
+    let startup_directory = Path::new(socket.trim()).parent().unwrap();
+
+    drop(terminal);
+    let exit = finish_closed_terminal(parent);
+    assert_eq!(exit.signal(), Some(nix::libc::SIGHUP));
+    assert!(
+        !startup_directory.exists(),
+        "startup directory survived hangup"
+    );
+}
+
+fn start_fixture(directory: &Path, sockets: &Path, terminal: &pairing_terminal::Terminal) -> Child {
+    let bin = directory.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    executable_fixture::write_executable(
+        &claude,
+        r#"#!/bin/sh
+set -eu
+test "$1" = --session-id
+test "$3" = --settings
+case "$4" in *SessionStart*startup*) ;; *) exit 2 ;; esac
+printf '%s\n' "$AZAMI_MANAGED_CLAUDE_START_SOCKET" >> "$FIXTURE_STARTUP_SOCKETS"
+printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"%s"}' "$2" |
+    "$FIXTURE_AZAMI" --azami-managed-claude-start
+stty -echo
+printf 'Fixture Claude child ready\n'
+IFS= read -r line
+test "$line" = /exit
+"#,
+        0o700,
+    );
+    Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "managed_claude_fixture_terminal_entry",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
+        .env("FIXTURE_STARTUP_SOCKETS", sockets)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", directory)
+        .env("XDG_RUNTIME_DIR", directory)
+        .current_dir(directory)
+        .stdin(Stdio::from(terminal.slave.try_clone().unwrap()))
+        .stdout(Stdio::from(terminal.slave.try_clone().unwrap()))
+        .stderr(Stdio::from(terminal.slave.try_clone().unwrap()))
+        .spawn()
+        .unwrap()
+}
+
+fn finish_closed_terminal(mut parent: Child) -> ExitStatus {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while parent.try_wait().unwrap().is_none() {
+    loop {
+        if let Some(status) = parent.try_wait().unwrap() {
+            return status;
+        }
         if Instant::now() >= deadline {
             parent.kill().unwrap();
             parent.wait().unwrap();
-            panic!("The waiting launcher did not exit after Ctrl+C");
+            panic!("The launcher did not exit after the terminal closed");
         }
         thread::sleep(Duration::from_millis(30));
     }

@@ -4,6 +4,9 @@ use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
 
 use super::fixture_terminal as pairing_terminal;
 
+#[path = "../support/managed_claude.rs"]
+mod managed_claude_support;
+
 struct NativeSeat {
     _terminal: pairing_terminal::Terminal,
     child: Child,
@@ -420,6 +423,7 @@ async fn exercise_native_managed_restart(database: Option<&str>, fail_successor:
     let mut fixture = Fixture::start_with_database(binary, false, database, true).await;
     let root = fixture.directory.path().canonicalize().unwrap();
     let mut leader = NativeSeat::start(&fixture, "leader").await;
+    let sockets = managed_claude_support::StartupSockets(root.join("startup-sockets"));
     let bin = root.join("native-bin");
     std::fs::create_dir(&bin).unwrap();
     executable_fixture::write_executable(
@@ -427,6 +431,7 @@ async fn exercise_native_managed_restart(database: Option<&str>, fail_successor:
         r#"#!/bin/sh
 set -eu
 test "$1" = --session-id
+printf '%s\n' "$AZAMI_MANAGED_CLAUDE_START_SOCKET" >> "$FIXTURE_STARTUP_SOCKETS"
 test ! -f fail-claude-start
 export AZAMI_FIXTURE_MANAGED_CHILD=1 CLAUDE_CODE_SESSION_ID="$2"
 exec "$AZAMI_FIXTURE_NATIVE_BINARY" --exact native_seats::native_seat_fixture_entry --nocapture
@@ -455,6 +460,7 @@ exec "$AZAMI_FIXTURE_NATIVE_BINARY" --exact native_seats::native_seat_fixture_en
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("AZAMI_NATIVE_SEAT_CONTROL", &socket)
         .env("AZAMI_FIXTURE_MANAGED_LAUNCH", "1")
+        .env("FIXTURE_STARTUP_SOCKETS", &sockets.0)
         .env(
             "AZAMI_FIXTURE_NATIVE_BINARY",
             std::env::current_exe().unwrap(),
