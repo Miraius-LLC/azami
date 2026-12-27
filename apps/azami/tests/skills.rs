@@ -149,18 +149,19 @@ fn skills_install_uses_userprofile_when_home_is_missing() {
 fn invalid_home_explains_how_to_retry_installation() {
     let temp = tempfile::tempdir().unwrap();
     let profile = isolated_home(temp.path());
-    for (language, instruction) in [("en", "rerun the command"), ("ja", "同じコマンドを実行")]
-    {
-        let installed = Command::new(env!("CARGO_BIN_EXE_azami"))
+    let install = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
             .env("HOME", profile.join("missing"))
             .env("USERPROFILE", &profile)
             .current_dir(temp.path())
-            .args([
-                "--lang", language, "--json", "skills", "install", "--agent", "codex",
-            ])
+            .args(options)
+            .args(["skills", "install", "--agent", "codex"])
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    for language in ["en", "ja"] {
+        let installed = install(&["--lang", language, "--json"]);
         assert_eq!(installed.status.code(), Some(2), "{installed:?}");
         let diagnostic: serde_json::Value = serde_json::from_slice(&installed.stderr).unwrap();
         assert_eq!(diagnostic["code"], "skills_layout_unsupported");
@@ -169,9 +170,12 @@ fn invalid_home_explains_how_to_retry_installation() {
             diagnostic["message"]
                 .as_str()
                 .unwrap()
-                .contains(instruction)
+                .contains("rerun the command")
         );
     }
+    let japanese = install(&["--lang", "ja"]);
+    assert_eq!(japanese.status.code(), Some(2), "{japanese:?}");
+    assert!(String::from_utf8_lossy(&japanese.stderr).contains("同じコマンドを実行"));
     assert!(!profile.join(".agents").exists());
 }
 
