@@ -265,7 +265,7 @@ pub async fn waits_for_disappeared(
         body,
     };
     let message = send(sender, &envelope, Destination::Member(absent_member)).await?;
-    list::awaiting_pickup(sender, source.team, &message.id).await?;
+    list::waiting(sender, &envelope, &message.id).await?;
     for window in windows.iter().copied().chain([&*sender]) {
         window_has_no_input(window, body)?;
     }
@@ -367,7 +367,7 @@ pub(super) async fn held_turn(
     let message = send(sender, &envelope, Destination::Coordinator).await?;
     turn.wait_for_queue().await?;
     let after_reconciliation = Instant::now() + RECONCILIATION_OBSERVATION;
-    list::waiting(sender, &envelope, &message.id).await?;
+    list::awaiting_pickup(sender, source.team, &message.id).await?;
 
     received_once(
         sender,
