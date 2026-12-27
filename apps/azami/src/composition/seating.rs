@@ -22,7 +22,7 @@ use azami_plugin_herdr::picker::{
     self, Activity, PickerAgent,
     bundled::*,
     panes::{Binding, LocalWindow, Pane},
-    reads,
+    reads::{self, READ_TIMEOUT, create_refusal},
     terminal::MemberActivity,
 };
 use azami_worker::target_resolution::Target as Resolved;
@@ -38,8 +38,6 @@ use crate::{
     terminal_screen::{Screen, clip, plain, wrap},
 };
 use create::Enrolled;
-
-const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
 
 struct PopupBackend {
     language: Language,
@@ -258,7 +256,7 @@ impl Backend for PopupBackend {
                 let _ = send.send(Update::Seats(Vec::new()));
                 None
             }
-            Ok(Err(error)) => Some(create::refusal(error)),
+            Ok(Err(error)) => Some(create_refusal(error.code())),
             Err(_) => Some(READ_TIMEOUT),
         }
     }
@@ -275,7 +273,7 @@ impl Backend for PopupBackend {
                 ..Default::default()
             })
             .await
-            .map_err(create::refusal)?
+            .map_err(|error| create_refusal(error.code()))?
             .enrolled_team_directory
             .into_option()
             .ok_or("herdr-picker-incompatible")?;
@@ -430,7 +428,7 @@ impl Backend for PopupBackend {
                     {
                         "herdr-picker-add-changed"
                     }
-                    _ => create::refusal(error),
+                    _ => create_refusal(error.code()),
                 };
                 map_error(Some(title), addition.recovery(actor).failure(error))
             }
@@ -564,7 +562,7 @@ impl Backend for PopupBackend {
         .map_err(|error| picker_connection_error(&error))?;
         match create::confirm(client, intent)
             .await
-            .map_err(create::refusal)?
+            .map_err(|error| create_refusal(error.code()))?
         {
             create::Outcome::Created { result, lookup } => Ok(Outcome::Created {
                 result: creation(result),
@@ -812,7 +810,7 @@ async fn load_server(
                 azami_client::MemberBindingFailure::ObservationMissing
                 | azami_client::MemberBindingFailure::ObservationUnavailable(_),
             ))) => Err(reads::SOURCE_OBSERVATION),
-            Ok(Err(error)) => Err(create::refusal(error)),
+            Ok(Err(error)) => Err(create_refusal(error.code())),
         }
     };
     let team = async {

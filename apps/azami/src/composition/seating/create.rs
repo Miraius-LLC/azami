@@ -248,19 +248,3 @@ pub(super) async fn lookup(pending: &Unconfirmed) -> Option<StartRunResponse> {
         .ok()
         .flatten()
 }
-
-pub(super) fn refusal(error: ClientError) -> &'static str {
-    match error.code() {
-        "team_name_conflict" => "herdr-picker-create-name-conflict",
-        "target_session_ineligible" | "seating_plan_stale" | "target_selection_changed" => {
-            "herdr-picker-create-changed"
-        }
-        "run_actor_required"
-        | "client_authentication_failed"
-        | "client_member_credential_rejected" => "herdr-picker-create-denied",
-        "client_protocol_incompatible" => "herdr-picker-incompatible",
-        "client_unavailable" | "client_deadline_exceeded" => "herdr-picker-create-connection",
-        "ledger_contains_secret" => "herdr-picker-secret",
-        _ => "herdr-picker-create-refused",
-    }
-}
