@@ -321,8 +321,8 @@ cli-error-local-protected-state-unsupported = This operation requires protected 
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
 cli-handshake-older = { $detail } is older. Replace it with a newer version. To check before updating, run the command below using that component’s executable. Supported communication versions are { $local } here and { $peer } on the Server.
-cli-handshake-missing = This Server either does not support this feature or has disabled it in its settings ({ $detail }). Run the command below using the Server executable. Supported communication versions are { $local } here and { $peer } on the Server.
-cli-handshake-unknown = Cannot tell which side is older. Run the command below on both sides. Supported communication versions here: { $local }. Versions reported by the Server: { $peer }.
+cli-handshake-missing = This Server either does not support this feature or has disabled it in its settings ({ $detail }). Use the command below with the Server executable. Supported communication versions are { $local } here and { $peer } on the Server.
+cli-handshake-unknown = Cannot tell which side is older. Use the command below on both sides. Supported communication versions here: { $local }. Versions reported by the Server: { $peer }.
 cli-error-client-server-error-unknown = The server returned an unrecognized failure.
 cli-error-client-member-credential-rejected = The Member seat could not be verified. Check the Worker connection and session binding, then run azami member show again.
 

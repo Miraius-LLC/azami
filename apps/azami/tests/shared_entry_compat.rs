@@ -14655,7 +14655,10 @@ async fn mixed_wait_references_pin_one_canonical_target() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(prepared.scope.target_ids, [full.clone()]);
+    assert_eq!(
+        prepared.scope.target_ids.as_slice(),
+        std::slice::from_ref(&full)
+    );
     let azami_client::formation_entry::ReportWaitStart::Reader(reader, _) =
         prepared.start_report_reader(None, None).await.unwrap()
     else {
