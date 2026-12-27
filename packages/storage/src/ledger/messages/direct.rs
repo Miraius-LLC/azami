@@ -2398,7 +2398,7 @@ async fn record_moved_message_outcomes(
     only_uncertain: bool,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
     let now = database_time_ms(tx).await?;
-    // Clear the old destination's waiting reason after a verified move.
+    // Clear the old destination's waiting reason after an explicit verified move.
     // Keep the committed before-input evidence for the next claim.
     let moved = query!(tx, |conn| {
         sqlx::query_scalar::<_, Option<String>>(
@@ -2413,7 +2413,9 @@ async fn record_moved_message_outcomes(
                           AND d.offer_route = 'direct' AND d.input_unknown = 2
                           AND d.outcome_ms IS NOT NULL AND d.started_ms IS NULL
                           AND EXISTS (SELECT 1 FROM azami_delivery_seats s
+                              JOIN azami_ledger_events e ON e.event_id = s.placement_event_id
                               WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                                AND e.event_type = 'member_rebound' AND e.actor_kind IN ('member', 'operator')
                                 AND s.window_id = $6 AND s.session_id <> '')
                      THEN NULL WHEN d.reason = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 OR d.offer_route IS NULL THEN 2 ELSE 1 END
