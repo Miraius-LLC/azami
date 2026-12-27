@@ -13,16 +13,14 @@
 
 - **Create a named Team from an eligible window.** Seat Members from the CLI or Herdr Picker. Use window IDs for duplicate labels on your machine and a unique label on another machine. Use short references for supported Team operations and omit selectors when the CLI can resolve them uniquely.
 - **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
-- **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a resumed conversation. The [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations) covers supported window and coordinator recovery.
-- **Resume a Herdr Claude seat in another window.** After the old window closes, the verified continuation keeps its seat and pending deliveries.
+- **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a verified resume in another window after the old window closes. See the [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
-- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
-- Keep the input field available by default when Azami opens or resumes Codex on macOS and Linux, without changing the Codex configuration file.
+- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
 
 ### Tasks and Messages
 
 - **Create Tasks with optional acceptance criteria and cancel with an optional reason.** Results offer the coordinator the next close command. Task and Message reads show the latest item by default, and [Task wait](docs/task-wait.md) can follow all readable open Tasks from a saved position.
-- **Send a private Message to one Member or coordinator.** The former cross-Team broadcast is removed. Use `message list` to distinguish waiting, acceptance, confirmed input, and an unknown result. Azami can recover delivery to a verified conversation without asking the sender to submit the body again.
+- **Send a private Message to one Member or coordinator.** The former cross-Team broadcast is removed. Use `message list` to distinguish waiting, acceptance, confirmed input, and an unknown result. Azami can recover delivery to a verified conversation without asking the sender to submit the body again. Pending Messages follow a verified Member move when the original input is known not to have started.
 - **Check an uncertain write before repeating it.** Follow the diagnostic. It can direct you to the original Command ID or, for creation and addition with explicit windows, to inspect the Team first.
 
 ### Setup and operations
