@@ -1405,7 +1405,13 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
         }),
         resume: Some(command.into()),
     };
-    for language in [Language::English, Language::Japanese] {
+    for (language, expected) in [
+        (Language::English, "Could not save the Node credentials."),
+        (
+            Language::Japanese,
+            "Node の資格情報を保存できませんでした。",
+        ),
+    ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "node_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
@@ -1413,6 +1419,7 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
         assert_eq!(report.next_commands, [command]);
         assert!(report.message.contains("-25307"));
         assert!(report.message.contains("HOME"));
+        assert!(report.message.contains(expected));
     }
 }
 

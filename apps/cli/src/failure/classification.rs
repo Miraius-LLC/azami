@@ -3,12 +3,6 @@ use super::*;
 impl Failure {
     pub(super) fn classification(&self) -> (&'static str, bool, &str, u8) {
         match self {
-            Self::LegacyOperatorTokenConfigured => (
-                "legacy_operator_token_configured",
-                false,
-                "azami setup --help",
-                78,
-            ),
             Self::SameCommandRetry { .. } => unreachable!("handled above"),
             Self::LocalProtectedStateUnsupported { next_command } => {
                 protected_state_classification(next_command)
@@ -404,20 +398,8 @@ impl Failure {
                 "azami node add --help",
                 ClientError::AuthenticationFailed.exit_code(),
             ),
-            Self::WorkerOriginSaveFailed(_) => (
-                "worker_origin_save_failed",
-                false,
-                "azami node add --help",
-                78,
-            ),
             Self::WorkerEnrollmentBusy => {
                 ("worker_enrollment_busy", true, "azami node add --help", 75)
-            }
-            Self::OperatorTokenInputCancelled { next_command } => {
-                ("worker_input_cancelled", true, *next_command, 130)
-            }
-            Self::OperatorTokenInputFailed { next_command } => {
-                ("worker_input_failed", true, *next_command, 74)
             }
             Self::WorkerInputCancelled => {
                 ("worker_input_cancelled", true, "azami node add --help", 130)
@@ -471,12 +453,6 @@ impl Failure {
                     .unwrap_or("azami team show --help");
                 default_client_guidance(action, inspect, "azami config show", "azami config show")
             }),
-            Self::MissingOperatorCredential => (
-                "client_authentication_failed",
-                false,
-                "azami config show",
-                12,
-            ),
             Self::NodeCredentialSave { error, resume } => {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
