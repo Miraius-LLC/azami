@@ -82,6 +82,8 @@ trip once with default features disabled. Windows skips this runtime test
 because the fixture uses Unix terminals.
 `cargo xtask check` also works directly when the check tools are on the
 command path.
+For remote runs, redirect stdout and stderr to a regular file on the machine
+running the check.
 
 To opt in to compiler caching, run `mise run check:cached`. mise makes sccache
 available for this task, and the task calls `mise run check:shared` with the cache
@@ -248,6 +250,7 @@ cluster and set `AZAMI_TEST_POSTGRES_DISPOSABLE=1`. The URL must use
 `postgres://` or `postgresql://`. Use a cluster configured for SCRAM password
 authentication and a test user with permission to create databases and run
 the migration fixtures, which include event triggers.
+Configure local Unix socket connections to use `scram-sha-256` too.
 Unix sockets and literal loopback addresses can omit TLS. For other
 connections, set `sslmode=require`, `verify-ca`, or `verify-full` in the URL.
 Name tests that require PostgreSQL with the `postgres_` prefix and mark them
