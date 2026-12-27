@@ -1113,14 +1113,14 @@ impl WorkerService for WorkerTransport {
                 _ => registry_unavailable(),
             })?;
         let current = observed.expect("the Ledger checked the observation")?;
-        let Some((generation, revision)) = current else {
+        let Some((caller, revision)) = current else {
             return Err(if seats.is_empty() {
                 member_binding_rejected()
             } else {
                 ConnectError::unavailable(MEMBER_OBSERVATION_UNAVAILABLE)
             });
         };
-        if initial.is_some_and(|original| original != (generation.clone(), revision.clone())) {
+        if initial.is_some_and(|(original, _)| original != caller) {
             return Err(ConnectError::permission_denied(MEMBER_OBSERVATION_CHANGED));
         }
         Ok(Response::new(DiscoverMemberSeatsResponse {
@@ -1134,7 +1134,7 @@ impl WorkerService for WorkerTransport {
                     ..Default::default()
                 })
                 .collect(),
-            connection_generation: generation,
+            connection_generation: caller.generation,
             binding_revision: revision,
             ..Default::default()
         })

@@ -14,6 +14,171 @@ enum Loss {
 }
 
 #[tokio::test]
+async fn member_add_accepts_owned_caller_after_delivery_capability_changes() {
+    let scenario = "capability";
+    use azami_protocol::{
+        SeatingIntentVersion,
+        azami::v1::{ApplySeatingPlanRequest, SeatAdd, SeatTarget},
+    };
+
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    {
+        let OwnedTaskFixture {
+            transport,
+            ctx,
+            binding,
+            credential,
+            subscription: _subscription,
+            ..
+        } = owned_task_fixture(&storage, scenario).await;
+        let team = RunId(format!("run:{scenario}-lead"));
+        let target = ObservedPane {
+            pane_id: "candidate".into(),
+            label: Some("candidate".into()),
+            window_id: Some("claude-window".into()),
+            session: ObservedSession {
+                session_id: "claude-session".into(),
+                agent_runtime_id: Some("claude-code".into()),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let caller = observed_owner(&binding.pane_id, OLD_LAUNCH);
+        observe(
+            &transport,
+            &ctx,
+            snapshot(GENERATION, 2, vec![caller.clone(), target.clone()]),
+        )
+        .await;
+        let intent = serde_json::json!([
+            SeatingIntentVersion::NewRoles as u8,
+            "member-add",
+            team.0,
+            [{"role": "second", "label": "candidate"}]
+        ])
+        .to_string()
+        .into_bytes();
+        let route = Intent::MemberSeating(&intent);
+        let prepared = transport
+            .prepare_formation_scope(
+                &ctx,
+                PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(route.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    owned_generation: GENERATION.into(),
+                    payload_digest: route.payload_digest().to_vec(),
+                    command_id: scenario.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let proof = prepared.headers[FORMATION_PREPARATION_HEADER]
+            .to_str()
+            .unwrap();
+        let pending = transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .inspect(proof, Instant::now())
+            .unwrap();
+        let view = &prepared.body.seating_view;
+        let target_row = view
+            .panes
+            .iter()
+            .find(|row| row.pane.pane_id == "candidate")
+            .unwrap();
+        let mut refreshed_caller = caller;
+        refreshed_caller
+            .session
+            .get_or_insert_default()
+            .owned_launch
+            .get_or_insert_default()
+            .message_delivery_supported = true;
+        // Prepare returned its proof before the Worker published the capability change.
+        observe(
+            &transport,
+            &ctx,
+            snapshot(GENERATION, 3, vec![refreshed_caller, target]),
+        )
+        .await;
+        assert_eq!(
+            transport
+                .connections
+                .picker_observations()
+                .iter()
+                .find(|row| row.pane.pane_id == "candidate")
+                .unwrap()
+                .binding_revision,
+            target_row.binding_revision,
+        );
+        let current = transport.caller_observation(&binding).unwrap();
+        assert_eq!(current, pending.observation, "{scenario}");
+        let before = storage.read_run_events(&team).await.unwrap();
+        let outcome = transport
+            .execute_prepared_write(
+                WireCommand::from(ApplySeatingPlanRequest {
+                    run_id: team.0.clone(),
+                    command_id: scenario.into(),
+                    seating_plan_revision: view.seating.seating_plan_revision.clone(),
+                    seating_intent: Some(intent),
+                    changes: vec![azami_protocol::azami::v1::SeatingChange {
+                        action: SeatAdd {
+                            role_id: "second".into(),
+                            member_id: "candidate-member".into(),
+                            target: SeatTarget {
+                                node_id: binding.node_id.clone(),
+                                pane_id: target_row.pane.pane_id.clone(),
+                                session_id: target_row.pane.session.session_id.clone(),
+                                binding_revision: target_row.binding_revision.clone().unwrap(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                &pending,
+                proof,
+                NAMED_ORIGIN,
+                &credential,
+                &axum::http::Extensions::new(),
+            )
+            .await;
+        let after = storage.read_run_events(&team).await.unwrap();
+        assert!(
+            outcome.is_ok(),
+            "{scenario}: same owned caller and target; new_events={}; {outcome:?}",
+            after.len() - before.len(),
+        );
+        assert_eq!(
+            after[before.len()..]
+                .iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    azami_formation::RunTransition::SeatingPlanApplied { entries: 1 }
+                ))
+                .count(),
+            1,
+        );
+    }
+    drop(reader);
+    azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
+#[tokio::test]
 async fn sqlite_owned_formation_entry_loss_boundaries() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
