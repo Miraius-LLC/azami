@@ -370,6 +370,12 @@ pub(crate) async fn prepare_host_with_profile(
         model,
         control,
         finish_turn: codex::turn_finished,
+        input_timeout: if direct {
+            // The embedded app server polls the shared queue every ten seconds.
+            std::time::Duration::from_secs(12)
+        } else {
+            crate::team::DEFAULT_INPUT_TIMEOUT
+        },
         ready: &[
             "Codex conversation ready",
             "OpenAI Codex",

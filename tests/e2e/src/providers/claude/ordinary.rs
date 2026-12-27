@@ -232,6 +232,7 @@ pub(super) async fn prepare_host(
         model,
         control,
         finish_turn: claude::turn_finished,
+        input_timeout: crate::team::DEFAULT_INPUT_TIMEOUT,
         ready: &["❯"],
     })
 }

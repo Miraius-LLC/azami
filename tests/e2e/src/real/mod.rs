@@ -314,5 +314,6 @@ pub struct HostConversation {
     pub model: LocalModel,
     pub control: Control,
     pub finish_turn: conversation::TurnFinished,
+    pub input_timeout: std::time::Duration,
     pub ready: &'static [&'static str],
 }

@@ -1740,7 +1740,11 @@ impl Member {
         matches: impl Fn() -> Result<bool>,
         body: &str,
     ) -> Result<()> {
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let input_timeout = match &self.window {
+            MemberWindow::ExternalReal(window, _) => window.input_timeout(),
+            _ => crate::team::DEFAULT_INPUT_TIMEOUT,
+        };
+        let deadline = self.deadline.min(Instant::now() + input_timeout);
         let mut flush = tokio::time::interval(Duration::from_millis(20));
         crate::team::wait_for_conversation_input(
             deadline,

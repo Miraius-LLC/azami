@@ -936,7 +936,8 @@ impl Session {
             }),
             deadline,
         )
-        .with_turn_completion(launch.finish_turn);
+        .with_turn_completion(launch.finish_turn)
+        .with_input_timeout(launch.input_timeout);
         Ok(provider.external_conversation(conversation, pid, name.to_owned(), world))
     }
 
