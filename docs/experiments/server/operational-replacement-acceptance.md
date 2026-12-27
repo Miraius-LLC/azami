@@ -382,15 +382,6 @@ subjects. The two initialized databases held synthetic data.
 Production CA trust and a fallback on a copy from the actual
 development switch are outside this isolated run.
 
-**Proposed plan simplification.** Keep representative baseline traffic,
-the declared command and effect deadlines, and one observation lane in
-each affected Node. Treat the historical three lanes, 20-second
-baseline, 300 ms spacing and fixed collection budgets as probe
-parameters that can be replaced by equivalent evidence from a runner.
-These parameters describe the old sampler. The checks on command
-outcomes, native input and hook counts, client trust, and fallback
-protect people independently of the sampler.
-
 The December 28 originals are restricted and available from the
 maintainers. Evidence fingerprints identify the recorded inputs without
 publishing deployment identifiers or bodies.
