@@ -64,6 +64,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Diagnosis | Attribute intermittent everyday read latency | On hold | A 250 ms writer lock reproduced the Task-list tail. Two CPU workers, verified loopback TLS, and a small-Ledger restart did not reproduce the joint operational tails. | [Record](../cli/read-tail-attribution.md#isolated-contrasts) |
 | 2026-12-24 | Latency | Survey Message and Member latency after the command cutover | On hold | Successful command p95 stayed below 53 ms and idle Codex read-start p95 was 56.12 ms. Four prepared Message queries switched plans without a sustained slowdown. | [Record](../cli/message/message-and-member-latency-survey.md) |
 | 2026-12-24 | Diagnosis | Locate Message write timeouts at the shared deadline | On hold | Controlled delays reproduced slow success and an unknown outcome. The original call had no Command ID to correlate with a request phase. | [Record](../cli/message/message-write-outcome-boundaries.md#results) |
 | 2026-12-24 | Latency | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending. | [Record](../cli/message/write-placement-events.md#results) |
@@ -98,6 +99,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | Diagnosis | Qualify the everyday read diagnosis fixture | Stopped | Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads. | [Record](../cli/read-tail-attribution.md#earlier-fixture-attempts) |
 | 2026-12-24 | Latency | Qualify the close and cancel latency fixture | Stopped | The first two reference pilots hit argument validation and delivery-admission guards before the normal completion path. | [Record](../cli/task/task-latency-recheck.md#pilots-and-stopped-cases) |
 | 2026-12-21 | Wall | Writer release measurement stop | Stopped | Two first-arm attempts saw active compilers at the admission point. There were zero timed commands. | [Record](../cli/historical-command-latency.md#writer-release-measurement-stop) |
 | 2026-12-16 | Latency | Start the initial CLI census database | Stopped | The unpacked PostgreSQL client could not link against the installed libpq. No timed command ran. | [Record](../cli/startup/all-commands-census.md#stopped-fixtures) |
@@ -108,6 +110,8 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Attribute intermittent everyday read latency** — At 100 ms p95, capture matching per-request waits and replay rows, then require a 20 ms p95 shift beyond A/A. ([Record](../cli/read-tail-attribution.md#isolated-contrasts))
+- **Qualify the everyday read diagnosis fixture** — Use a fixed coordinator seat, authenticated disposable database readiness, and a verified TLS handshake, as in the completed run. ([Record](../cli/read-tail-attribution.md#earlier-fixture-attempts))
 - **Survey Message and Member latency after the command cutover** — Repeat the seated reads, restored PostgreSQL writes and owned delivery under the same or a recorded busier workload if any successful p95 reaches 100 ms. ([Record](../cli/message/message-and-member-latency-survey.md))
 - **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
 - **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))

@@ -169,6 +169,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | cli | Attribute intermittent everyday read latency | On hold | A 250 ms writer lock reproduced the Task-list tail. Two CPU workers, verified loopback TLS, and a small-Ledger restart did not reproduce the joint operational tails. | [Record](../cli/read-tail-attribution.md#isolated-contrasts) |
 | 2026-12-27 | herdr | Reread a selected window after an update | On hold | All 12 title-triggered lookups finished within the existing budget. The steady working windows emitted no selected updates during sampling. | [Record](../herdr/selected-window-update-reread.md) |
 | 2026-12-25 | check | Compare warm E2E job counts on Linux | On hold | The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early. | [Record](../check/e2e-scene-parallelism.md#linux-warm-sweep) |
 | 2026-12-25 | check | Compare warm E2E job counts on macOS | On hold | The repeated one-job sample gained one failed scene. Two and four jobs shortened wall time while changing which scenes failed. | [Record](../check/e2e-scene-parallelism.md#macos-warm-sweep) |
@@ -329,6 +330,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | cli | Qualify the everyday read diagnosis fixture | Stopped | Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads. | [Record](../cli/read-tail-attribution.md#earlier-fixture-attempts) |
 | 2026-12-25 | distribution | First native Rust compiler image build attempt | Stopped | APT rejected the misspelled Debian cross-compiler package name. | [Record](../distribution/server-image-cross-compilation.md#first-attempt) |
 | 2026-12-24 | check | Schedule independent E2E scenes concurrently | Stopped | The shared host was released after one cold run whose product revision predates the ordinary-terminal fix. | [Record](../check/e2e-scene-parallelism.md#results) |
 | 2026-12-24 | cli | Qualify the close and cancel latency fixture | Stopped | The first two reference pilots hit argument validation and delivery-admission guards before the normal completion path. | [Record](../cli/task/task-latency-recheck.md#pilots-and-stopped-cases) |
@@ -387,6 +389,8 @@ for the source format.
 
 ## Revisit conditions
 
+- **Attribute intermittent everyday read latency** — At 100 ms p95, capture matching per-request waits and replay rows, then require a 20 ms p95 shift beyond A/A. ([Record](../cli/read-tail-attribution.md#isolated-contrasts))
+- **Qualify the everyday read diagnosis fixture** — Use a fixed coordinator seat, authenticated disposable database readiness, and a verified TLS handshake, as in the completed run. ([Record](../cli/read-tail-attribution.md#earlier-fixture-attempts))
 - **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
 - **Reread a selected window after an update** — Repeat the source-specific Worker lookup if a real working-window stream causes the two-second deadline to expire. ([Record](../herdr/selected-window-update-reread.md))
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
