@@ -1624,6 +1624,15 @@ enum LocalSeatRequest {
     ResolveTargets(String, target_resolution::Request, tokio::net::UnixStream),
 }
 
+fn queue_target_lookup(
+    uses: &mpsc::Sender<LocalSeatRequest>,
+    generation: String,
+    request: target_resolution::Request,
+    peer: UnixStream,
+) {
+    let _ = uses.try_send(LocalSeatRequest::ResolveTargets(generation, request, peer));
+}
+
 pub(crate) async fn run_host(
     plan: HostPlan,
     receipt_path: &Path,
@@ -1746,11 +1755,7 @@ pub(crate) async fn run_host(
                                 });
                             }
                             (LocalHookReport::ResolveTargets(request), _) => {
-                                let _ = uses.try_send(LocalSeatRequest::ResolveTargets(
-                                    child.generation,
-                                    request,
-                                    peer,
-                                ));
+                                queue_target_lookup(&uses, child.generation, request, peer);
                             }
                             (LocalHookReport::Reconnect(_), None) => {
                                 tokio::spawn(reconnect_reply(peer, ReconnectReply::Unsupported));

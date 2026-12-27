@@ -282,6 +282,80 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
 }
 
 #[tokio::test]
+async fn target_lookup_survives_a_full_seat_request_channel() {
+    let fixture = Fixture::new();
+    let (initial, mut peer) = fixture.child();
+    let mut child = Some(initial);
+    let (_installs, mut installs) = mpsc::channel(1);
+    let (_hints, mut hints) = mpsc::channel(1);
+    let (uses, mut incoming) = mpsc::channel(8);
+    for _ in 0..8 {
+        let evidence = serde_json::from_value(serde_json::json!({
+            "command": "stale-command", "generation": "stale-generation",
+            "team": null, "member": "lead", "lookup": true, "pane": "fixture-pane",
+            "binding": "test-binding", "native_session": "fixture-session",
+            "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
+        }))
+        .unwrap();
+        let (send, _receive) = oneshot::channel();
+        assert!(
+            uses.try_send(LocalSeatRequest::Reconnect(evidence, send))
+                .is_ok()
+        );
+    }
+    assert_eq!(uses.capacity(), 0);
+    let (mut caller, request) = UnixStream::pair().unwrap();
+    queue_target_lookup(
+        &uses,
+        "old-generation".into(),
+        target_resolution::Request {
+            sources: vec!["fixture-pane".into()],
+        },
+        request,
+    );
+
+    let activation = fixture.activation();
+    let caller = async {
+        let mut bytes = Vec::new();
+        caller.read_to_end(&mut bytes).await.unwrap();
+        fixture.stop.send_replace(true);
+        assert_eq!(
+            bytes, b"[]",
+            "the accepted lookup must get the child's reply"
+        );
+    };
+    let responder = async {
+        let ToChild::ResolveTargets {
+            attempt,
+            generation,
+            ..
+        } = recv(&mut peer).await.unwrap()
+        else {
+            panic!("expected the target lookup");
+        };
+        send(
+            &mut peer,
+            &FromChild::ResolvedTargets {
+                attempt,
+                generation,
+                targets: Some(vec![]),
+            },
+        )
+        .await
+        .unwrap();
+    };
+    timeout(Duration::from_secs(4), async {
+        let (result, ()) = tokio::join!(
+            serve_host(&mut installs, &mut incoming, &mut hints, &mut child, &activation),
+            async { tokio::select! { () = caller => {}, ((), ()) = async { tokio::join!(responder, std::future::pending::<()>()) } => {} } },
+        );
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
     let fixture = Fixture::new();
     let (_installs, mut requests) = mpsc::channel(1);
