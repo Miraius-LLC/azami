@@ -261,6 +261,7 @@ impl Backend for PopupBackend {
                     team_name: row.team_name,
                     coordinator_node_id: row.coordinator_node_id,
                     coordinator_node_name: row.coordinator_node_name,
+                    seat_only: false,
                 })
                 .collect(),
             response.next_page_token,

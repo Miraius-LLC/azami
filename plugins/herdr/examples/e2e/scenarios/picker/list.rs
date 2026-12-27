@@ -177,16 +177,26 @@ pub(super) async fn run(
         if denied["code"] != "team_actor_required" {
             return Err(io::Error::other(format!("Member's CLI directory refusal changed: {denied}")).into());
         }
-        let picker = open_teams(&world, &host, &member_pane).await?;
+        let picker = picker_add::open_picker_in(&world, &host, &member_pane, "ja").await?;
+        picker_add::visible(&host, &picker, "--match", "席の選択").await?;
+        host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
+        picker_add::visible(&host, &picker, "--regex", r"稼働中のチーム[^\n]*1件").await?;
         let screen = picker_add::screen(&host, &picker).await?;
         if !screen.contains(local_name) || screen.contains(remote_name)
-            || !screen.lines().any(|line| line.contains("Active Teams") && line.contains("1 teams"))
+            || !screen.lines().any(|line| line.trim_start().starts_with("│ 自分のチーム "))
         {
-            return Err(io::Error::other(format!("Member's Picker must show only their Team:\n{screen}")).into());
+            return Err(io::Error::other(format!("Member's Picker must show only their Team under its own heading:\n{screen}")).into());
         }
+        println!("Japanese Member Team tab:\n{screen}");
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
-        picker_add::visible(&host, &picker, "--regex", r"picker-local[^\n]*2 seats").await?;
+        picker_add::visible(&host, &picker, "--regex", r"picker-local[^\n]*2席").await?;
         println!("Member directory: own Team only and its details, CLI directory refused.");
+        host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
+        picker_add::visible(&host, &picker, "--match", "ログイン時に起動する Worker").await?;
+        picker_add::visible(&host, &picker, "--match", "状態: 未設定").await?;
+        let screen = picker_add::screen(&host, &picker).await?;
+        assert!(!screen.contains("止まっています") && !screen.contains("azami node add"), "{screen}");
+        println!("Japanese Settings tab with a foreground Worker:\n{screen}");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
         assert_team_alive(
             TeamCheck { other_teams: &[&remote_team], ..TeamCheck::new(&local_team) },

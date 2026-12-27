@@ -815,17 +815,6 @@ impl<B: Backend> Popup<B> {
         let host = self.host.clone();
         let origin = self.origin.clone();
         let previous = self.source_window.clone();
-        let wanted = (!more).then(|| {
-            [
-                self.seats
-                    .get(self.team_index)
-                    .map(|seat| seat.run_id.clone()),
-                self.teams
-                    .rows
-                    .get(self.teams.focus)
-                    .map(|row| row.team_id.clone()),
-            ]
-        });
         self.team_load = Some(Box::pin(async move {
             let window = if let Some(window) = previous {
                 Ok(window)
@@ -846,24 +835,7 @@ impl<B: Backend> Popup<B> {
             };
             match window {
                 Ok(window) => {
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    let page = timeout_at(deadline, async {
-                        let (mut rows, mut next) = backend.page(&source, &window, page).await?;
-                        while !next.is_empty()
-                            && wanted
-                                .iter()
-                                .flatten()
-                                .flatten()
-                                .any(|id| !rows.iter().any(|row| row.team_id == *id))
-                        {
-                            let (more_rows, cursor) = backend.page(&source, &window, next).await?;
-                            rows.extend(more_rows);
-                            next = cursor;
-                        }
-                        Ok((rows, next))
-                    })
-                    .await
-                    .unwrap_or(Err(READ_TIMEOUT));
+                    let page = backend.page(&source, &window, page).await;
                     let verified = page.is_ok().then_some(window);
                     (more, verified, page)
                 }
@@ -884,11 +856,14 @@ impl<B: Backend> Popup<B> {
                     more,
                     rows,
                     next,
-                    self.seats.get(self.team_index),
+                    &self.seats,
+                    self.team_index,
                 );
             }
             Err(error) => {
-                self.teams = Teams::default();
+                if !more {
+                    self.teams = Teams::default();
+                }
                 if self.tab == Tab::Teams {
                     self.message = Some(error);
                 }
@@ -1102,7 +1077,8 @@ impl<B: Backend> Popup<B> {
                 if tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
                     self.read_teams(false);
                 }
-                if tab == Tab::Settings && self.settings.is_none() && self.settings_load.is_none() {
+                if tab == Tab::Settings && self.settings_load.is_none() {
+                    self.settings = None;
                     let backend = Arc::clone(&self.backend);
                     self.settings_load =
                         Some(Box::pin(async move { backend.settings_details().await }));
@@ -1356,50 +1332,74 @@ use screen::Session;
 fn apply_team_page(
     directory: &mut Teams,
     more: bool,
-    rows: Vec<TeamRow>,
+    mut rows: Vec<TeamRow>,
     next: String,
-    seat: Option<&Seat>,
+    seats: &[Seat],
+    team_index: usize,
 ) {
+    let own = seats.get(team_index);
+    if !more
+        && let Some(seat) = own
+        && !rows.iter().any(|row| row.team_id == seat.run_id)
+    {
+        rows.push(TeamRow {
+            team_id: seat.run_id.clone(),
+            team_name: seat.team_name.clone(),
+            ..TeamRow::default()
+        });
+    }
+    let mut names = std::collections::HashMap::new();
+    for row in &rows {
+        if let Some(node) = &row.coordinator_node_id {
+            let name = names.entry(node.clone()).or_insert(None);
+            if let Some(reported) = &row.coordinator_node_name
+                && !reported.is_empty()
+            {
+                *name = Some(reported.clone());
+            }
+        }
+    }
     directory.apply_page(
         more,
         rows,
         next,
         |row| &row.team_id,
-        |rows| sort_teams(rows, seat.map(|seat| seat.run_id.as_str())),
+        |rows| {
+            for row in &mut *rows {
+                if let Some(name) = row
+                    .coordinator_node_id
+                    .as_ref()
+                    .and_then(|id| names.get(id))
+                {
+                    row.coordinator_node_name.clone_from(name);
+                }
+                row.seat_only = row.coordinator_node_id.is_none()
+                    && seats.iter().any(|seat| seat.run_id == row.team_id);
+            }
+            sort_teams(rows, own.map(|seat| seat.run_id.as_str()));
+        },
     );
 }
 
 fn sort_teams(rows: &mut [TeamRow], own: Option<&str>) {
-    let own_node = rows
+    let own_group = rows
         .iter()
         .find(|row| Some(row.team_id.as_str()) == own)
-        .and_then(|row| row.coordinator_node_id.clone());
-    let names: std::collections::HashMap<_, _> = rows
-        .iter()
-        .filter_map(|row| {
-            let id = row.coordinator_node_id.as_ref()?;
-            let name = row
-                .coordinator_node_name
-                .as_ref()
-                .filter(|name| !name.is_empty())?;
-            Some((id.clone(), name.clone()))
-        })
-        .collect();
+        .map(|row| (row.coordinator_node_id.clone(), row.seat_only));
+    let current = own_group
+        .as_ref()
+        .map(|(id, seat_only)| (id.as_deref(), *seat_only));
+    let rank = |row: &TeamRow| match row.group() {
+        group if Some(group) == current => 0,
+        (Some(_), _) if row.coordinator_node_name.is_some() => 1,
+        (Some(_), _) => 2,
+        (None, true) => 3,
+        (None, false) => 4,
+    };
     rows.sort_by(|left, right| {
-        let group = |row: &TeamRow| {
-            let name = row
-                .coordinator_node_id
-                .as_ref()
-                .and_then(|id| names.get(id));
-            match &row.coordinator_node_id {
-                Some(id) if Some(id) == own_node.as_ref() => (0, name),
-                Some(_) if name.is_some() => (1, name),
-                Some(_) => (2, None),
-                None => (3, None),
-            }
-        };
-        group(left)
-            .cmp(&group(right))
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| left.coordinator_node_name.cmp(&right.coordinator_node_name))
             .then_with(|| left.coordinator_node_id.cmp(&right.coordinator_node_id))
             .then_with(|| {
                 (Some(right.team_id.as_str()) == own).cmp(&(Some(left.team_id.as_str()) == own))
@@ -1421,11 +1421,13 @@ mod tests {
             role: "reviewer".into(),
             team_name: Some("Own".into()),
         };
+        let seats = [seat];
         let row = |id: &str| TeamRow {
             team_id: id.into(),
             team_name: None,
             coordinator_node_id: Some("node".into()),
             coordinator_node_name: Some("Machine".into()),
+            ..TeamRow::default()
         };
         let mut directory = Teams::default();
         apply_team_page(
@@ -1433,7 +1435,8 @@ mod tests {
             false,
             vec![row("first")],
             "next".into(),
-            Some(&seat),
+            &seats,
+            0,
         );
         assert_eq!(
             directory
@@ -1449,7 +1452,8 @@ mod tests {
             true,
             vec![row("own"), row("second")],
             String::new(),
-            Some(&seat),
+            &seats,
+            0,
         );
         assert_eq!(
             directory
@@ -1474,6 +1478,7 @@ mod tests {
             team_name: Some(name.into()),
             coordinator_node_id: node.map(|(id, _)| id.into()),
             coordinator_node_name: node.and_then(|(_, name)| name.map(str::to_owned)),
+            ..TeamRow::default()
         };
         let load = |directory: &mut Teams, remote_name| {
             let local = Some(("local", Some("Zulu")));

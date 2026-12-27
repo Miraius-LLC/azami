@@ -90,12 +90,16 @@ pub(super) async fn details(registration: Result<(), &'static str>) -> SettingsD
                 .cloned()
         });
         WorkerSettings {
-            state: if !status.running() {
-                WorkerState::Stopped
-            } else if status.delivery_ready() {
-                WorkerState::Ready
-            } else {
-                WorkerState::Preparing
+            state: match (
+                status.installed(),
+                status.running(),
+                status.delivery_ready(),
+            ) {
+                (false, _, _) => WorkerState::Unconfigured,
+                (_, false, _) => WorkerState::Stopped,
+                (_, _, Some(true)) => WorkerState::Ready,
+                (_, _, Some(false)) => WorkerState::Preparing,
+                (_, _, None) => WorkerState::Unavailable,
             },
             login_start: status.login_start(),
             restart_after_failure: status.restart_after_failure(),
@@ -134,7 +138,7 @@ fn agent_settings() -> Vec<AgentSettings> {
                     entries
                         .iter()
                         .filter(|entry| entry.agent == agent)
-                        .map(|entry| (entry.state.as_ref(), entry.disabled_by_codex)),
+                        .map(|entry| (entry.state.as_str(), entry.disabled_by_codex)),
                 ),
                 None => IntegrationState::Unavailable,
             };
@@ -157,8 +161,10 @@ fn agent_settings() -> Vec<AgentSettings> {
         .collect()
 }
 
-fn skill_state<'a>(entries: impl Iterator<Item = (&'a str, bool)> + Clone) -> IntegrationState {
-    if entries.clone().all(|(state, _)| state == "absent") {
+fn skill_state<'a>(mut entries: impl Iterator<Item = (&'a str, bool)> + Clone) -> IntegrationState {
+    if entries.clone().any(|(_, disabled)| disabled) {
+        IntegrationState::Disabled
+    } else if entries.clone().all(|(state, _)| state == "absent") {
         IntegrationState::Missing
     } else if entries
         .clone()
@@ -176,9 +182,9 @@ mod tests {
 
     #[test]
     fn codex_disabled_skill_does_not_offer_install() {
-        assert!(!matches!(
+        assert!(matches!(
             skill_state([("current", true)].into_iter()),
-            IntegrationState::NeedsUpdate | IntegrationState::Missing
+            IntegrationState::Disabled
         ));
     }
 }
