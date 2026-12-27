@@ -3866,8 +3866,30 @@ mod tests {
         let selected = json!({
             "pane_id": "picked",
             "terminal_id": "selected-terminal",
+            "workspace_id": "workspace",
+            "tab_id": "tab",
+            "focused": true,
             "label": "selected",
+            "agent": "codex",
+            "agent_status": "idle",
+            "revision": 1,
+            "agent_session": {
+                "source": "herdr:codex",
+                "agent": "codex",
+                "kind": "id",
+                "value": "selected-session",
+            },
         });
+        let updated = |pane| {
+            json!({
+                "event": "pane_updated",
+                "data": {"type": "pane_updated", "pane": pane},
+            })
+        };
+        let mut replacement = selected.clone();
+        replacement["terminal_id"] = json!("other-terminal");
+        let mut switched = selected.clone();
+        switched["agent_session"]["value"] = json!("other-session");
         for (event, expected) in [
             (
                 Some(json!({"event":"pane_updated","data":{"pane":{"pane_id":"other"}}})),
@@ -3911,10 +3933,9 @@ mod tests {
                 Some(json!({"event":"pane_moved","data":{"pane":{"pane_id":"other"}}})),
                 None,
             ),
-            (
-                Some(json!({"event": "pane_updated", "data": {"pane": selected.clone()}})),
-                Some(1),
-            ),
+            (Some(updated(replacement)), Some(0)),
+            (Some(updated(switched)), Some(0)),
+            (Some(updated(selected.clone())), Some(1)),
             (None, None),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
