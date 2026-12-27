@@ -154,22 +154,19 @@ notify the coordinator.
 
 ### Requirement: Keep configuration separate from Formation authorization
 
-The authorized operator of a Run and its current coordinator Member
-SHALL be able to perform seating, Run start, and Run end. The operator
-uses their Client credential. The Member uses a short-lived Member token
-issued by the server after the Worker verifies the pane-to-session
-binding locally. The resulting Event SHALL record the acting identity
-and kind.
+Formation authorization SHALL use the current verified caller. The
+configuration resolver SHALL NOT grant Formation authority. The resulting
+Event SHALL record the verified actor.
 
-#### Scenario: Distinguish an operator action from a Member action
+#### Scenario: Attribute a command to its verified coordinator
 
-- **WHEN** a Run starts through the operator's CLI and the coordinator Member later ends it using a verified Member token
-- **THEN** the start Event identifies the operator and the end Event identifies the Member
+- **WHEN** a seated coordinator performs an authorized Team operation
+- **THEN** the Event identifies that coordinator
 
 ### Requirement: Separate the three language choices
 
 The CLI and Herdr picker SHALL resolve presentation language from the
-viewer's inputs in v0.0.2. Browser fallback follows after v0.0.2. Repository policy
+viewer’s inputs. Repository policy
 MAY set `language.communication` for Messages, Assignment bodies, and
 reports, and `language.artifact` for code, comments, documentation and
 commit messages. Repository policy SHALL reject a presentation
@@ -263,8 +260,7 @@ CLI and picker clients SHALL use the first nonempty preference from
 `--lang`, `AZAMI_LANG`, user `lang`, and OS preferences, then English.
 With no explicit preference, an invalid or unreadable user file SHALL
 select English for display. Operational commands SHALL retain strict
-validation. The later Web UI SHALL use the viewer's explicit preference,
-ordered browser languages, then English.
+validation.
 
 #### Scenario: Print help with invalid configuration
 
@@ -272,17 +268,11 @@ ordered browser languages, then English.
 - **THEN** help and version output use English on standard output and exit successfully
 - **AND** a command that requires operational configuration still reports the file error
 
-#### Scenario: Use a Web UI viewer's preferred language
-
-- **WHEN** the localized Web UI is available after v0.0.2, a viewer has no explicit preference, and the browser prefers an unsupported language followed by `ja-JP`
-- **THEN** the Web UI selects Japanese independently of the server locale and repository policy
-
 ### Requirement: Normalize the winning presentation language
 
 The supported presentation languages SHALL be `en` and `ja`. The
 resolver SHALL normalize preferences to their primary language subtag.
-An unsupported explicit preference SHALL select English. In ordered OS
-or browser preferences, skip unsupported values, `C`, and `POSIX`.
+An unsupported explicit preference SHALL select English. In ordered OS preferences, skip unsupported values, `C`, and `POSIX`.
 
 #### Scenario: Normalize a Japanese locale
 
