@@ -209,6 +209,9 @@ impl WorkerTransport {
             };
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         if scope.route == Route::MessageSent {
+            let observation = observe(scope.route)?.ok_or_else(|| {
+                ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+            })?;
             let mut placements = self
                 .storage
                 .sent_message_seats(&binding, (origin, &digest), selected_team.as_ref())
@@ -221,9 +224,6 @@ impl WorkerTransport {
             if let Some(name) = &team_name {
                 scope.team = Some(select_named_team(name, &mut placements, false)?);
             }
-            let observation = observe(scope.route)?.ok_or_else(|| {
-                ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
-            })?;
             return issue_scope(scope, placements, Some(observation));
         }
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
@@ -345,6 +345,7 @@ impl WorkerTransport {
                 None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
                 Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
             };
+            observe(scope.route)?;
             return self
                 .storage
                 .prepare_entry_message(
@@ -364,7 +365,6 @@ impl WorkerTransport {
                         let [placement] = placements.as_slice() else {
                             return Err(source_required());
                         };
-                        observe(scope.route)?;
                         Ok((placement.clone(), ()))
                     },
                     |placement, (), command_id| {
