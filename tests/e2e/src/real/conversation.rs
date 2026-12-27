@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout_at};
 use super::{Control, ConversationInput, LocalModel};
 use crate::{
     Result,
-    team::{Conversation, one_input},
+    team::{Conversation, DEFAULT_INPUT_TIMEOUT, one_input},
     world::successful_cli_output,
 };
 
@@ -32,6 +32,7 @@ pub struct RealConversation<'a> {
     control: Control,
     submit: Box<Submit<'a>>,
     deadline: Instant,
+    input_timeout: Duration,
     turn_finished: Option<TurnFinished>,
     last_prompt: Option<String>,
     rollout_suffix: Option<String>,
@@ -54,6 +55,7 @@ impl<'a> RealConversation<'a> {
             control,
             submit,
             deadline,
+            input_timeout: DEFAULT_INPUT_TIMEOUT,
             turn_finished: None,
             last_prompt: None,
             rollout_suffix: None,
@@ -64,6 +66,15 @@ impl<'a> RealConversation<'a> {
     pub fn with_turn_completion(mut self, finished: TurnFinished) -> Self {
         self.turn_finished = Some(finished);
         self
+    }
+
+    pub fn with_input_timeout(mut self, timeout: Duration) -> Self {
+        self.input_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn input_timeout(&self) -> Duration {
+        self.input_timeout
     }
 
     pub fn inputs(&self) -> io::Result<Vec<ConversationInput>> {
@@ -178,7 +189,7 @@ impl Conversation for RealConversation<'_> {
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = self.deadline.min(Instant::now() + self.input_timeout);
         // The model request and the agent's transcript may be written in either order.
         let mut flush = tokio::time::interval(Duration::from_millis(20));
         crate::team::wait_for_conversation_input(

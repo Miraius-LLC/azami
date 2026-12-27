@@ -10,6 +10,9 @@ use uuid::Uuid;
 use crate::Member;
 use crate::{Result, trace::Signal};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const DEFAULT_INPUT_TIMEOUT: Duration = Duration::from_secs(8);
+
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
     fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
@@ -752,6 +755,7 @@ pub(crate) async fn wait_for_conversation_input(
     mut changed: impl AsyncFnMut() -> Result<()>,
     missing: impl FnOnce() -> io::Error,
 ) -> Result<()> {
+    let started = Instant::now();
     let signal = Signal::begin("complete conversation input");
     let result = timeout_at(deadline, async {
         while !observed()? {
@@ -763,7 +767,10 @@ pub(crate) async fn wait_for_conversation_input(
     .map_err(|_| missing().into())
     .and_then(|received| received);
     if result.is_ok() {
-        signal.seen("matching input recorded");
+        signal.seen(&format!(
+            "matching input recorded after {:.3} s",
+            started.elapsed().as_secs_f64()
+        ));
     } else {
         signal.missing();
     }
