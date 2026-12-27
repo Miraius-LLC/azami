@@ -3941,6 +3941,127 @@ async fn postgres_managed_restart_claim_is_single_and_transfer_retires_old_seat(
         .unwrap();
 }
 
+#[tokio::test]
+async fn expired_managed_restart_releases_old_seat_without_parent_report() {
+    use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
+
+    for exchange_disconnected in [true, false] {
+        let f = Fixture::new().await;
+        let origin = "https://fixture.invalid";
+        let token = [2; 32];
+        let credential = (origin, &token);
+        let actor = (&f.run, &f.lead, &f.lead_binding, credential);
+        azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, "node", origin, &token)
+            .await
+            .unwrap();
+        let launch = ExitedLaunch {
+            parent: "parent".into(),
+            session: f.worker_binding.session_id.clone(),
+        };
+        let request = ("restart", &f.worker);
+        let intent = RestartIntent {
+            origin,
+            successor_session: "replacement-session",
+            successor_member: "replacement",
+        };
+        f.storage
+            .managed_restart_request(
+                request,
+                actor,
+                Some(intent),
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        f.storage
+            .claim_managed_restart(
+                ("node", &f.worker_binding.pane_id),
+                credential,
+                &launch,
+                |_, _| async { Some(()) },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let replacement = SeatBinding {
+            session_id: "replacement-provider-binding".into(),
+            ..f.worker_binding.clone()
+        };
+        let started = ("restart", &launch);
+        let successor = (&replacement, "replacement-session");
+        if exchange_disconnected {
+            let outcome = f
+                .storage
+                .complete_managed_restart("node", credential, started, successor, |_| async {
+                    Err::<(), _>(LedgerError::TargetSessionIneligible)
+                })
+                .await;
+            assert!(matches!(outcome, Err(LedgerError::TargetSessionIneligible)));
+        }
+        assert_eq!(
+            f.storage
+                .append_bound_member_command(&f.create_task(), &f.lead_binding)
+                .await,
+            Err(LedgerError::ManagedRestartPending)
+        );
+
+        let path = f._directory.path().join("ledger.sqlite");
+        let mut connection = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE azami_managed_restarts SET expires_at = 0 WHERE command_id = 'restart'",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
+        if exchange_disconnected {
+            f.storage
+                .append_bound_member_command(&f.create_task(), &f.lead_binding)
+                .await
+                .expect("a lost final exchange must release the old seat at expiry");
+        }
+        if !exchange_disconnected {
+            let late = f
+                .storage
+                .complete_managed_restart(
+                    "node",
+                    credential,
+                    started,
+                    successor,
+                    |_| -> std::future::Ready<Result<(), LedgerError>> {
+                        panic!("a late Started must not verify or transfer an expired seat")
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(late.phase, "unseated");
+            f.storage
+                .append_bound_member_command(&f.create_task(), &f.lead_binding)
+                .await
+                .expect("a replacement that exited before Started must release the old seat");
+        }
+        let observed = f
+            .storage
+            .managed_restart_request(
+                request,
+                actor,
+                None,
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.phase, "unseated", "no parent report is required");
+    }
+}
+
 async fn managed_restart_contract(f: Fixture, database: &str) {
     use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
     let origin = "https://fixture.invalid";

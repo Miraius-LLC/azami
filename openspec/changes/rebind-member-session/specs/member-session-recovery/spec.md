@@ -63,3 +63,10 @@ previous conversation, and a seat without unresolved work.
 
 - **WHEN** the launch directory cannot be prepared or startup verification ends without a new seat
 - **THEN** the guardian SHALL report the restart as unseated and explain the outcome in the terminal
+
+#### Scenario: A claimed restart expires without final confirmation
+
+- **WHEN** the terminal exchange is lost or the replacement exits before seating is confirmed and the claim expires
+- **THEN** the outstanding claim SHALL stop blocking new work for the recorded Member
+- **AND** inspecting the restart SHALL report it as unseated and direct the coordinator to `azami team show TEAM`
+- **AND** late confirmation SHALL leave the recorded seat unchanged

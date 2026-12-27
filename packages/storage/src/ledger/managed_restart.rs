@@ -104,10 +104,11 @@ async fn set_phase(
 ) -> Result<(), LedgerError> {
     in_ledger!(tx.connection(), |db| {
         sqlx::query_scalar::<_, String>(
-            "UPDATE azami_managed_restarts SET phase = $2 WHERE command_id = $1 RETURNING phase",
+            "UPDATE azami_managed_restarts SET phase = $2, expires_at = $3 WHERE command_id = $1 RETURNING phase",
         )
         .bind(&reservation.command_id)
         .bind(phase)
+        .bind(reservation.expires_at)
         .fetch_optional(db)
     })
     .map_err(|_| LedgerError::Write)?;
@@ -158,7 +159,9 @@ impl Storage {
                 if existing.run_id != team.0 || existing.member_id != target.0 {
                     return Ok((None, coordinator_placement.to_owned()));
                 }
-                if existing.phase == "reserved"
+                if existing.phase == "claimed" && database_time_ms(&mut tx).await? >= existing.expires_at {
+                    set_phase(&mut tx, &mut existing, "unseated").await?;
+                } else if existing.phase == "reserved"
                     && (!existing.matches_placement(&run, &rows)
                         || !existing.matches_coordinator(&run, &rows)
                         || database_time_ms(&mut tx).await? >= existing.expires_at
@@ -194,11 +197,13 @@ impl Storage {
             }
             require_active(&mut tx, READER_CAPABILITY, SCHEMA_VERSION).await?;
             in_ledger!(tx.connection(), |db| async {
-                sqlx::query("UPDATE azami_managed_restarts SET phase = 'closed'
-                    WHERE phase = 'reserved'
+                sqlx::query("UPDATE azami_managed_restarts
+                    SET phase = CASE WHEN phase = 'claimed' THEN 'unseated' ELSE 'closed' END
+                    WHERE phase IN ('reserved', 'claimed')
                     AND ((run_id = $1 AND placement = $2)
                          OR (node_id = $3 AND parent_id = $4 AND exited_session = $5))
-                    AND (expires_at <= $6 OR placement != $2 OR coordinator_placement != $7)")
+                    AND (expires_at <= $6
+                         OR (phase = 'reserved' AND (placement != $2 OR coordinator_placement != $7)))")
                     .bind(&team.0).bind(placement).bind(&target_binding.node_id)
                     .bind(&launch.parent).bind(&launch.session).bind(now).bind(coordinator_placement)
                     .execute(db).await.map(|_| ())
@@ -294,6 +299,8 @@ impl Storage {
                 set_phase(&mut tx, &mut candidate, "closed").await?;
                 return Ok(None);
             }
+            // Leave time for the guardian's socket startup, registration, and final exchange.
+            candidate.expires_at = now.saturating_add(40_000);
             set_phase(&mut tx, &mut candidate, "claimed").await?;
             let Some(guard) = live_claim(candidate.parent_id.clone(), binding.clone()).await else {
                 set_phase(&mut tx, &mut candidate, "closed").await?;
@@ -352,7 +359,8 @@ impl Storage {
                 && saved.matches_placement(&run, &rows)
                 && run.can_restart_member(&old_member, &saved.old_binding());
             let now = database_time_ms(&mut tx).await?;
-            if !valid
+            if now >= saved.expires_at
+                || !valid
                 || messages::direct::has_waiting_message(&mut tx, &team, &old_member, now).await?
             {
                 set_phase(&mut tx, &mut saved, "unseated").await?;
@@ -421,6 +429,9 @@ impl Storage {
             }
             set_phase(&mut tx, &mut saved, "seated").await?;
             let guard = confirm(coordinator_binding.clone()).await?;
+            if database_time_ms(&mut tx).await? >= saved.expires_at {
+                return Err(LedgerError::TargetSessionIneligible);
+            }
             Ok((saved, Some(guard)))
         }
         .await;
@@ -555,6 +566,7 @@ pub(super) async fn reject_held_seat(
     }
     for reservation in reservations {
         if member_entry::placement_event_id_in(rows, member) == Some(reservation.placement.as_str())
+            && database_time_ms(tx).await? < reservation.expires_at
             && (reservation.phase == "claimed"
                 || run
                     .occupant(&run.start_facts().definition.coordinator)
@@ -562,8 +574,7 @@ pub(super) async fn reject_held_seat(
                         coordinator.0 == reservation.coordinator_id
                             && member_entry::placement_event_id_in(rows, coordinator)
                                 == Some(reservation.coordinator_placement.as_str())
-                    })
-                    && database_time_ms(tx).await? < reservation.expires_at)
+                    }))
         {
             return Err(LedgerError::ManagedRestartPending);
         }
