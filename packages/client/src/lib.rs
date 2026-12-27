@@ -909,6 +909,7 @@ pub fn suspend_aware_now() -> Option<Duration> {
 pub struct ConnectedWorker {
     node_id: String,
     generation: String,
+    terminal_placements: Vec<ContinuationBinding>,
     observations_supported: bool,
     continuation_supported: bool,
     observation_continuity_supported: bool,
@@ -1310,6 +1311,11 @@ impl ConnectedWorker {
 
     pub fn generation(&self) -> &str {
         &self.generation
+    }
+
+    /// Saved placements to verify before reporting recovery on this Node.
+    pub fn terminal_placements(&self) -> &[ContinuationBinding] {
+        &self.terminal_placements
     }
 
     /// Renew the lease for this generation.
@@ -2290,6 +2296,7 @@ impl Client {
         Ok(ConnectedWorker {
             node_id: worker.node_id,
             generation: worker.generation,
+            terminal_placements: worker.terminal_placements,
             owned_task_delivery_supported: owned_receipts_supported
                 && capabilities.contains(&azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY),
             owned_message_delivery_supported: capabilities

@@ -838,9 +838,32 @@ impl HandshakeService for WorkerTransport {
             {
                 tracing::warn!(event = "worker_display_name_write_unavailable");
             }
+            let terminal_placements = if worker.recover_ended_terminals {
+                self.storage
+                    .observed_window_seats(&node_id)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "Could not read terminal placements");
+                        Vec::new()
+                    })
+                    .into_iter()
+                    .filter(|(_, window, _)| window.starts_with("tty::"))
+                    .map(|(pane_id, window_id, session_id)| {
+                        azami_protocol::azami::v1::ContinuationBinding {
+                            pane_id,
+                            window_id,
+                            session_id,
+                            ..Default::default()
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             response.worker = WorkerConnection {
                 node_id,
                 generation,
+                terminal_placements,
                 ..WorkerConnection::default()
             }
             .into();

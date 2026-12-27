@@ -100,12 +100,13 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     let mut world = World::start_real(binary, &peer).await?;
                     let worker_log = world.root().join("closed-coordinator-worker.log");
                     world.start_worker_recording(&worker_log).await?;
-                    let outcome = task::write::while_coordinator_closed(
-                        &world,
-                        available[0],
-                        available[1],
-                        &worker_log,
-                    ).await;
+                    let outcome = if env::var_os("AZAMI_E2E_RESUME_WITH_WORKER_STOPPED").is_some() {
+                        task::write::resume_with_worker_stopped(&mut world, available[0], available[1]).await
+                    } else {
+                        task::write::while_coordinator_closed(
+                            &world, available[0], available[1], &worker_log,
+                        ).await
+                    };
                     let cleanup = world.finish().await;
                     outcome.and(cleanup)?;
                     return Ok(ExitCode::SUCCESS);

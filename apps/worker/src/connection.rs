@@ -515,6 +515,9 @@ async fn run_connections(
         let mut early_probe = false;
         let attempt = async {
             let reports_observations = host.is_some() || independent.is_some() || reports.is_some();
+            let mut report = report.clone();
+            report.recover_ended_terminals =
+                cfg!(target_os = "macos") && reports_observations && !connected_once;
             let reports_owned = independent.is_some()
                 || host
                     .as_ref()
@@ -591,6 +594,10 @@ async fn run_connections(
                     }
                     if let Some(producer) = &mut reports {
                         producer.restart(worker.generation().into());
+                        #[cfg(target_os = "macos")]
+                        if !connected_once {
+                            producer.recover_ended_terminals(&worker);
+                        }
                     }
                     reports.as_mut()
                 } else {

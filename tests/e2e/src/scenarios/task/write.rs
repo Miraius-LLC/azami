@@ -250,6 +250,79 @@ fn has_result(value: &serde_json::Value, id: &str, task: &str, body: &str) -> bo
         })
 }
 
+/// Resume a seated Member in a different terminal before its Worker starts again.
+pub async fn resume_with_worker_stopped(
+    world: &mut World,
+    coordinator: &Provider,
+    recipient: &Provider,
+) -> Result<()> {
+    use crate::world::departure::{ready_target, wait_for_departure};
+    use std::io;
+
+    let terminal = world.retained_terminal("member").await?;
+    let mut lead = coordinator.start(world, "lead").await?;
+    let mut reviewer = recipient
+        .start_on(world, "reviewer", terminal.duplicate()?)
+        .await?;
+    let original = ready_target(world, &mut reviewer).await?;
+    let mut team = seat(world, recipient, &mut lead, &mut reviewer).await?;
+    let conversation = reviewer.control_session_id()?;
+    let summary = "Task retained across the Worker's absence";
+    let task = create::issue(&mut lead, &team.recipient(), summary).await?;
+    crate::team::await_task_delivery(&mut lead, &reviewer, &team.id, &task, summary).await?;
+    reviewer.await_turn_after(summary).await?;
+
+    world.stop_worker_for_restart().await?;
+    println!("WORKER STOPPED before closing {original}");
+    terminal.request_agent_exit()?;
+    reviewer.await_terminal_exit().await?;
+    terminal.close_retained().await?;
+    println!("OLD TERMINAL CLOSED while Worker was stopped");
+
+    let mut reviewer = recipient
+        .resume(world, "reviewer", None, &conversation.to_string())
+        .await?;
+    println!("NEW TERMINAL STARTED with resume before starting Worker");
+    world.start_worker().await?;
+    let destination = ready_target(world, &mut reviewer).await?;
+    assert_eq!(
+        reviewer.control_session_id()?,
+        conversation,
+        "the resumed conversation"
+    );
+    assert_ne!(original, destination, "separate observed terminals");
+    wait_for_departure(&mut lead, world.deadline.at(), &original).await?;
+
+    let roster = lead.invoke(&["team", "show", &team.id], None).await?;
+    let rows = &roster["result"]["contexts"][0]["result"]["member_overview"]["members"];
+    let seat = rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["member_id"] == team.reviewer))
+        .ok_or_else(|| io::Error::other("Team status omitted the original Member"))?;
+    let shown = reviewer
+        .invoke(&["member", "show", "--team", &team.id], None)
+        .await;
+    println!(
+        "MEMBER AFTER RESTART seat={} old={original} resumed={destination} proof={shown:?}",
+        seat["seat"]["pane_id"]
+    );
+    assert_eq!(
+        seat["seat"]["pane_id"], destination,
+        "the original seat should follow the conversation"
+    );
+    shown?;
+    report(
+        &mut reviewer,
+        &task,
+        "progress",
+        "The reopened Member retained its Task.",
+    )
+    .await?;
+    team.check(&mut lead, &mut reviewer).await?;
+    lead.stop().await?;
+    reviewer.stop().await
+}
+
 async fn reopen_member(
     world: &World,
     coordinator: &Provider,

@@ -406,6 +406,31 @@ impl PlainClaude {
             .unwrap_or_default()
     }
 
+    pub(super) fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
+        let mut sources = HashMap::new();
+        for source in ended {
+            if source.session_id.is_empty() {
+                continue;
+            }
+            let key = PlainClaudeSession::parse(&source.session_id).map_or_else(
+                || ("codex", source.session_id.clone()),
+                |plain| ("claude", plain.conversation.to_owned()),
+            );
+            sources
+                .entry(key)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(source));
+        }
+        let mut history = self.history.lock().unwrap();
+        for (key, source) in sources {
+            if let Some(source) = source {
+                history
+                    .entry(key)
+                    .or_insert_with(|| WindowFollow::from_ended_source(source));
+            }
+        }
+    }
+
     pub(super) fn observe(
         &self,
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
@@ -739,6 +764,30 @@ impl ObservationUpdates for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_seeds_require_one_source_and_an_explicit_codex_resume() {
+        let host = PlainClaude::default();
+        let source = |pane: &str, session: &str| EndedWindow {
+            pane_id: pane.into(),
+            session_id: session.into(),
+            window_id: pane.into(),
+        };
+        let old = source("old", "one");
+        let ambiguous = source("unrelated-old", "two");
+        host.seed_ended_terminals(vec![old.clone(), ambiguous, source("other", "two")]);
+
+        let process = (std::process::id(), NonZeroU64::MIN);
+        let new = || source("new", "one");
+        let mut history = host.history.lock().unwrap();
+        assert!(!history.contains_key(&("codex", "two".into())));
+        let key = ("codex", "one".into());
+        assert!(follow_window(&mut history, key.clone(), process, new, false, 0).is_none());
+        assert_eq!(
+            follow_window(&mut history, key, process, new, true, 0).as_deref(),
+            Some(&old),
+        );
+    }
 
     #[tokio::test]
     async fn startup_hook_learns_a_configuration_after_observation_subscribes() {
