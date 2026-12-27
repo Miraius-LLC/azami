@@ -215,17 +215,10 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
     };
     assert_eq!(placement().await, "A");
 
-    old.process.kill().await.unwrap();
     let mut successor =
         managed_fixture_peer_at(&fixture, MANAGED_REVIEW_SESSION, None, &executable).await;
-    // C reports the same session, but its foreground request gets no response.
-    let mut duplicate =
-        managed_fixture_peer_at(&fixture, MANAGED_REVIEW_SESSION, None, &executable).await;
     windows
-        .send(vec![
-            ("B", Some(successor.observation())),
-            ("C", Some(duplicate.observation())),
-        ])
+        .send(vec![("B", Some(successor.observation()))])
         .unwrap();
     let mut observations = std::collections::BTreeMap::from([("A".into(), a)]);
     let mut updates = async |removed: &str, size| {
@@ -251,6 +244,22 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
         .await
         .unwrap()
     };
+    let first = updates("A", 1).await;
+    assert!(first[0].session.window_rebind_verified);
+    assert!(!first[0].session.ended_predecessor.is_set());
+    publish(2, first).await;
+    assert_eq!(placement().await, "A", "A's foreground has not ended");
+
+    old.process.kill().await.unwrap();
+    // C reports the same session, but its foreground request gets no response.
+    let mut duplicate =
+        managed_fixture_peer_at(&fixture, MANAGED_REVIEW_SESSION, None, &executable).await;
+    windows
+        .send(vec![
+            ("B", Some(successor.observation())),
+            ("C", Some(duplicate.observation())),
+        ])
+        .unwrap();
     let competing = updates("A", 2).await;
     timeout(Duration::from_secs(1), blocked.notified())
         .await
@@ -265,7 +274,7 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
             .iter()
             .any(|pane| pane.pane_id == "C" && !pane.session.is_set())
     );
-    publish(2, competing).await;
+    publish(3, competing).await;
     assert_eq!(
         placement().await,
         "A",
@@ -277,8 +286,8 @@ async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
         .send(vec![("B", Some(successor.observation()))])
         .unwrap();
     let remaining = updates("C", 1).await;
-    publish(3, remaining.clone()).await;
-    publish(4, remaining).await;
+    publish(4, remaining.clone()).await;
+    publish(5, remaining).await;
     assert_eq!(placement().await, "B");
     let recorded = storage.read_run_events(&team).await.unwrap();
     assert_eq!(
