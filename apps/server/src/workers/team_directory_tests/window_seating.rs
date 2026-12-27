@@ -190,7 +190,16 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
             };
             check(1, original.iter().chain(&resumed).cloned().collect(), false).await;
             check(2, unrelated, false).await;
-            check(3, resumed, true).await;
+            check(
+                3,
+                original
+                    .into_iter()
+                    .chain(resumed.iter().cloned())
+                    .collect(),
+                false,
+            )
+            .await;
+            check(4, resumed, true).await;
         })
         .await;
     database.close().unwrap();

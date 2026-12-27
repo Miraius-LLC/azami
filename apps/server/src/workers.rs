@@ -1392,23 +1392,32 @@ impl WorkerService for WorkerTransport {
                             != azami_protocol::azami::v1::ObservedTargetKind::IndependentLaunch
                 })
             });
-            if (previously_unidentified || !lost_windows.is_empty())
-                && let Some(current) = self.connections.observed_window_ids(&node, &generation)
-                && (previously_unidentified
-                    || lost_windows.iter().any(|window| !current.contains(*window)))
-            {
+            let established_absence = (previously_unidentified || !lost_windows.is_empty())
+                && self
+                    .connections
+                    .observed_window_ids(&node, &generation)
+                    .is_some_and(|current| {
+                        previously_unidentified
+                            || lost_windows.iter().any(|window| !current.contains(*window))
+                    });
+            if established_absence {
                 self.retry_window_sessions(&node, &generation, (origin, &digest))
                     .await;
             }
-            // Removing a duplicate can restore a unique match at an unchanged pane.
-            for window_id in lost_windows {
-                let mut matches = after
-                    .iter()
-                    .filter(|(_, window)| window.window_id.as_deref() == Some(window_id));
-                if let Some((pane, window)) = matches.next()
-                    && matches.next().is_none()
-                    && let Some(session) = &window.session
+            // Loss can prove a different window absent or make this one unique.
+            for (pane, window) in after {
+                if let Some(session) = &window.session
                     && before.as_ref().and_then(|panes| panes.get(pane)) == Some(window)
+                    && (established_absence
+                        || window.window_id.as_deref().is_some_and(|id| {
+                            lost_windows.contains(id)
+                                && after
+                                    .values()
+                                    .filter(|entry| entry.window_id.as_deref() == Some(id))
+                                    .take(2)
+                                    .count()
+                                    == 1
+                        }))
                 {
                     self.rebind_observed_window(
                         &node,

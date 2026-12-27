@@ -583,10 +583,16 @@ pub(super) async fn seats_before_window_change(
     tx: &mut LedgerTransaction,
     destination: &SeatBinding,
     replacement_window: Option<&str>,
+    conversation_suffix: Option<&str>,
 ) -> Result<Vec<CurrentSeat>, LedgerError> {
     const SQL: &str = current_seats!(
-        "seat.node_id = $1 AND seat.pane_id = $2 AND seat.session_id <> ''
-        AND (seat.session_id <> $3 OR seat.window_id <> $4) ORDER BY seat.team_id, seat.member_id"
+        "seat.node_id = $1 AND seat.session_id <> '' AND (
+            (seat.pane_id = $2 AND (seat.session_id <> $3 OR seat.window_id <> $4))
+            OR (seat.pane_id <> $2 AND seat.window_id <> $4 AND (
+                seat.session_id = $3 OR substr(seat.session_id,
+                    length(seat.session_id) - length($5) + 1) = $5
+            ))
+        ) ORDER BY seat.team_id, seat.member_id"
     );
     macro_rules! read {
         ($conn:expr) => {
@@ -595,6 +601,7 @@ pub(super) async fn seats_before_window_change(
                 .bind(&destination.pane_id)
                 .bind(&destination.session_id)
                 .bind(replacement_window)
+                .bind(conversation_suffix)
                 .fetch_all($conn)
                 .await
         };
