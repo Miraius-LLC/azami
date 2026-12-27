@@ -4,6 +4,9 @@ use super::*;
 use std::time::Duration;
 use tokio::time::Instant;
 
+#[path = "day.rs"]
+mod day;
+
 const TEAM: &str = "picker-cycle";
 
 pub(crate) async fn run(
@@ -31,7 +34,9 @@ pub(crate) async fn run(
     host.enable_worker(&world)?;
     world.start_worker().await?;
     let mut windows = TeamPanes::start(&world, &host, "seat-cycle", lead, member).await?;
-    let result = if cli {
+    let result = if !cli && std::env::var_os("AZAMI_E2E_HERDR_DAY").is_some() {
+        day::run(&world, &host, &mut windows, member).await
+    } else if cli {
         exercise_cli(&world, &host, &mut windows).await
     } else {
         exercise(&world, &host, &mut windows).await

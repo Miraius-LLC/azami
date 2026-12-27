@@ -239,7 +239,7 @@ pub async fn prepare_host(
     setup(profile.clone()).await?;
     if let Some(session) = session {
         command.args(["--resume", session]);
-    } else {
+    } else if std::env::var_os("AZAMI_E2E_HERDR_DAY").is_none() {
         command.arg("Prepare the disposable conversation.");
     }
     Ok(crate::real::HostConversation {
