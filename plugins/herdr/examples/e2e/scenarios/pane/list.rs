@@ -2,7 +2,7 @@
 
 use std::{fs, future::Future, io, path::Path};
 
-use azami_e2e::{Result, World, providers::Provider, trace::Signal};
+use azami_e2e::{Result, World, providers::Provider, trace::Signal, world::formation::SeatedTeam};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -100,7 +100,12 @@ async fn lists_after_first_observation(
         unavailable["diagnostic"]["observation_stage"],
         "local_observation"
     );
-    Ok(())
+
+    let reviewer = provider.start(world, "first-pane-reviewer").await?;
+    let verifier = provider.start(world, "first-pane-verifier").await?;
+    let mut windows = [caller, reviewer, verifier];
+    let team = SeatedTeam::create(world, &mut windows, "first-pane-inventory").await?;
+    team.check_alive(&mut windows, &[], &[], &[], &[]).await
 }
 
 async fn first_lookup<T>(
