@@ -71,6 +71,24 @@ pub(super) async fn real_delivery(world: &mut World, host: &Session, event: &str
     use azami_e2e::{scenarios::message::write::real_delivery, trace::Signal};
     use tokio::time::{Duration, Instant, timeout_at};
 
+    if matches!(event, "long-steer" | "interrupted-steer" | "closed-steer") {
+        world.start_worker().await?;
+        return real_delivery::long_steer(world, event, async || {
+            let panes = host.invoke(&["pane", "list"]).await?;
+            let pane = panes["result"]["panes"]
+                .as_array()
+                .and_then(|panes| panes.iter().find(|pane| pane["label"] == "reviewer"))
+                .and_then(|pane| pane["pane_id"].as_str())
+                .ok_or_else(|| io::Error::other("The reviewer pane is missing"))?;
+            if event == "closed-steer" {
+                host.invoke(&["pane", "close", pane]).await?;
+            } else {
+                host.invoke(&["pane", "send-keys", pane, "escape"]).await?;
+            }
+            Ok(())
+        })
+        .await;
+    }
     let event = match event {
         "busy" => real_delivery::Event::Busy,
         "compact" => real_delivery::Event::Compact,

@@ -728,7 +728,7 @@ pub enum DirectMessageOutcome<'a> {
     NotHandedOff(&'a str),
     BeforeClaudeRebind,
     ReportNotSubmitted(&'a str),
-    ReconcilingCodex,
+    ReconcilingCodex(bool),
     InputUnknown(&'a str),
 }
 
@@ -757,7 +757,7 @@ pub(in crate::ledger) async fn state(
                     COALESCE(d.offer_route = 'direct', FALSE)
                         AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id,
                     COALESCE(d.reason = 'codex_queued', FALSE),
-                    COALESCE(d.reason = $2, FALSE), d.offer_route IS NULL AND d.input_unknown = 0
+                    COALESCE(d.reason IN ($2, 'codex_turn_pending'), FALSE), d.offer_route IS NULL AND d.input_unknown = 0
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
@@ -1860,7 +1860,12 @@ impl Storage {
             DirectMessageOutcome::BeforeInput(Some(reason))
             | DirectMessageOutcome::NotHandedOff(reason)
             | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
-            DirectMessageOutcome::ReconcilingCodex => (None, Some(CODEX_RECONCILING), true),
+            DirectMessageOutcome::ReconcilingCodex(true) => (
+                None,
+                Some(azami_formation::message::CODEX_TURN_PENDING),
+                true,
+            ),
+            DirectMessageOutcome::ReconcilingCodex(false) => (None, Some(CODEX_RECONCILING), true),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
         };
         if let Some(reason) = failure {
@@ -1918,11 +1923,11 @@ impl Storage {
                           offer_route = CASE WHEN EXISTS (SELECT 1 FROM retired)
                                                  THEN 'retired' ELSE offer_route END,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
-                         started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
+                         started_ms = CASE WHEN $15 OR ($16 AND d.reason = 'codex_turn_pending') THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
                          reason = CASE WHEN ($7 OR $19) AND d.reason = $20 THEN d.reason
                                   WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
-                                  AND $4 IS DISTINCT FROM $18
+                                  AND $4 IS DISTINCT FROM $18 AND $4 IS DISTINCT FROM 'codex_turn_pending'
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
                              WHEN EXISTS (SELECT 1 FROM retired) THEN 2
@@ -1984,7 +1989,7 @@ impl Storage {
                 .bind(closing)
                 .bind(CODEX_RECONCILING)
                 .bind(
-                    matches!(outcome, DirectMessageOutcome::ReconcilingCodex)
+                    matches!(outcome, DirectMessageOutcome::ReconcilingCodex(_))
                         || failure
                             == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
                 )
@@ -2161,7 +2166,7 @@ fn unsettled_messages(postgres: bool) -> String {
          WHERE s.node_id NOT IN ({workers}) AND d.team_id = s.team_id AND d.member_id = s.member_id
            AND d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
            AND d.started_ms IS NULL AND d.input_unknown <> 2
-           AND (d.outcome_ms IS NULL OR d.reason = $2) AND d.reason IS DISTINCT FROM $3
+           AND (d.outcome_ms IS NULL OR d.reason IN ($2, 'codex_turn_pending')) AND d.reason IS DISTINCT FROM $3
            AND m.source_member IS NOT NULL AND m.expires_ms > $4
          UNION ALL
          SELECT d.delivery_id, d.message_sequence FROM azami_direct_deliveries d

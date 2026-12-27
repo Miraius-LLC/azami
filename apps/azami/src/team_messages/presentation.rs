@@ -89,6 +89,9 @@ pub(super) fn write_sent(
                     "codex_queued" => {
                         render(language, "cli-message-delivery-codex-queued-reason", &[])
                     }
+                    azami_formation::message::CODEX_TURN_PENDING => {
+                        render(language, "cli-message-delivery-codex-turn-pending", &[])
+                    }
                     "expired" => render(language, "cli-message-notice-short-expired", &[]),
                     "awaiting_first_turn" => render(
                         language,
@@ -572,4 +575,30 @@ pub(super) fn write_page(
         .map_err(Failure::OutputFailed)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn sent_list_explains_that_codex_is_waiting_for_the_current_turn() {
+    let page = SentTeamMessagePage {
+        messages: vec![azami_protocol::azami::v1::SentTeamMessage {
+            receipt: TeamMessageReceipt {
+                delivery_stage: Some("awaiting_confirmation".into()),
+                notice_reason: Some(azami_formation::message::CODEX_TURN_PENDING.into()),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (language, expected) in [
+        (Language::English, "Waiting for the recipient's turn"),
+        (Language::Japanese, "相手の番を待っています"),
+    ] {
+        let mut text = Vec::new();
+        write_sent(&mut text, &page, false, language).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains(expected), "{text}");
+    }
 }

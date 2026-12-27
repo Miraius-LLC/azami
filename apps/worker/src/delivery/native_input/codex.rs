@@ -257,6 +257,7 @@ pub(super) enum QueueReply {
     Accepted,
     AwaitingPickup,
     Busy,
+    TurnPending,
     FoundInHistory,
     NoPickup,
     ReconciliationIncomplete,
@@ -336,14 +337,17 @@ pub(super) async fn find_submission(
     delivery: &str,
     reference: &str,
     history_scans: &AtomicU8,
-    mut activity: Option<ThreadStatus>,
+    (mut activity, checked_turn): (Option<ThreadStatus>, bool),
 ) -> Option<SubmissionEvidence> {
     const MAX_HISTORY_SCANS_PER_OFFER: u8 = 2;
     let mut request_id = 3;
     let mut incomplete = false;
     let mut busy = false;
     let mut skipped_history = false;
-    for read_history in [false, true, false] {
+    for read_history in [false, true, false]
+        .into_iter()
+        .skip(usize::from(checked_turn))
+    {
         if read_history {
             // A positive live queue check stays cheap. Bound requests that
             // replay a legacy rollout even if the thread reports busy.
@@ -927,7 +931,7 @@ mod tests {
                         budget,
                         CodexReconciliation::None,
                         false,
-                        &AtomicU8::default(),
+                        &super::super::CodexDeliveryProbe::default(),
                         None,
                     ),
                     (

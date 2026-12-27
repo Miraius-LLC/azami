@@ -377,3 +377,114 @@ async fn show(sender: &mut Member, team: &str, phase: &str) -> Result<String> {
     Signal::begin(format!("T2 sender Message list {phase}")).seen(text);
     Ok(text.to_owned())
 }
+
+/// A sender must see that the recipient is still busy before the original input arrives.
+pub async fn long_steer(
+    world: &World,
+    event: &str,
+    end_turn: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    let providers = crate::providers::available(world.agents())?;
+    let [sender, receiver] = providers.as_slice() else {
+        return Err(io::Error::other("Runner did not assign the Message seats").into());
+    };
+    let mut lead = sender.start(world, "lead").await?;
+    let mut recipient = receiver.start(world, "reviewer").await?;
+    let mut witness = receiver.start(world, "author").await?;
+    let seats = seat_team(world, &mut lead, &mut recipient, &mut witness).await?;
+    let prompt = "Keep this local model response open for the busy Message test.";
+    let body = "Read this Message in the original turn.";
+    let hold = recipient.hold_model_response(prompt, prompt).await?;
+    if event != "long-steer" {
+        let message = send(
+            &mut lead,
+            &Envelope {
+                team: &seats.team,
+                sender: &seats.lead_id,
+                recipient: &seats.reviewer_id,
+                body,
+            },
+            Destination::Member(&seats.reviewer_id),
+        )
+        .await?;
+        let deadline = world
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(15));
+        let mut polls = tokio::time::interval(Duration::from_millis(100));
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                polls.tick().await;
+                let row = list::sent_message(&mut lead, &seats.team, &message.id).await?;
+                if row["delivery_stage"] == "awaiting_confirmation" {
+                    return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
+                }
+            }
+        })
+        .await??;
+        let stopped = Instant::now();
+        end_turn().await?;
+        list::unknown(&mut lead, &seats.team, &message.id, deadline).await?;
+        while !lead.check_input_count(body)? {
+            tokio::time::timeout_at(deadline, polls.tick()).await?;
+        }
+        hold.release.notify_one();
+        assert!(!crate::scenarios::message::has_message_input(
+            &recipient, body
+        )?);
+        assert!(lead.check_input_count(body)?);
+        println!(
+            "STEER_END {event} notice_ms={} count=1",
+            stopped.elapsed().as_millis()
+        );
+        return Ok(());
+    }
+    let release = Instant::now() + Duration::from_secs(60);
+    let waiting: Result<_> = async {
+        let message = send(
+            &mut lead,
+            &Envelope {
+                team: &seats.team,
+                sender: &seats.lead_id,
+                recipient: &seats.reviewer_id,
+                body,
+            },
+            Destination::Member(&seats.reviewer_id),
+        )
+        .await?;
+        sleep_until(release).await;
+        let row = list::sent_message(&mut lead, &seats.team, &message.id).await?;
+        Signal::begin("sender status before the original turn resumes").seen(&row.to_string());
+        let notice = lead.check_input_count(body)?;
+        if row["delivery_stage"] == "unknown" || notice {
+            return Err(io::Error::other(format!(
+                "sender reported unknown while the original turn was still active: {row}"
+            ))
+            .into());
+        }
+        assert_eq!(row["reason"], "codex_turn_pending", "{row}");
+        assert!(!crate::scenarios::message::has_message_input(
+            &recipient, body
+        )?);
+        Ok(message)
+    }
+    .await;
+    hold.release.notify_one();
+    let message = waiting?;
+    await_message_input(&recipient, body).await?;
+    list::started(&mut lead, &seats.team, &[&message.id]).await?;
+    input_once(body, &recipient, &[&lead, &witness])?;
+    assert!(!lead.check_input_count(body)?);
+    let source = Seat {
+        team: &seats.team,
+        member: &seats.lead_id,
+    };
+    check_team(
+        &source,
+        &mut lead,
+        (&seats.reviewer_id, &mut recipient),
+        (&seats.author_id, &mut witness),
+        TeamCheck::new(&seats.team),
+    )
+    .await
+}

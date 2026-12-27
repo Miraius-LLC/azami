@@ -1888,7 +1888,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .error_for_status()
                 .unwrap();
         };
-        let reconcile_at = async |generation: &str, offer: &Delivery, pending: bool| {
+        let reconcile_at = async |generation: &str, offer: &Delivery, pending: bool, accepted_turn: bool| {
             fixture
                 .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
                 .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
@@ -1898,7 +1898,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     direct_offer_reference: offer.direct_offer_reference.clone(),
                     outcome: DirectDeliveryOutcome::InputUnknown.into(),
                     route: DirectDeliveryRoute::SessionQueue.into(),
-                    reason: if pending {
+                    reason: if accepted_turn {
+                        azami_formation::message::CODEX_TURN_PENDING
+                    } else if pending {
                         "Could not confirm input in the original conversation."
                     } else {
                         azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
@@ -1913,7 +1915,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap();
         };
         let reconcile = async |offer: &Delivery, pending: bool| {
-            reconcile_at("codex-after-input", offer, pending).await
+            reconcile_at("codex-after-input", offer, pending, false).await
         };
         let mut worker = connect("codex-worker");
         observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
@@ -2627,8 +2629,28 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             hook(generation, &read_only, "run:b").await.error_for_status().unwrap();
             assert_eq!(lookup(&short).await.delivery_stage.as_deref(), Some("started"));
 
+            let history_id = send("run:b", "Original input appears in Codex history").await;
+            let history = next_for(&mut resumed, &format!("delivery:{history_id}")).await;
+            reconcile_at(generation, &history, true, true).await;
+            assert_stored_stage(&history_id, "awaiting_confirmation").await;
+            fixture
+                .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: history.delivery_id,
+                    connection_generation: generation.into(),
+                    window_id: history.window_id,
+                    direct_offer_reference: history.direct_offer_reference,
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: DirectDeliveryRoute::SessionQueue.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+            assert_eq!(lookup(&history_id).await.delivery_stage.as_deref(), Some("started"));
+
             let long = send("run:b", "Worker does not reconnect").await;
             let offer = next_for(&mut resumed, &format!("delivery:{long}")).await;
+            reconcile_at(generation, &offer, true, true).await;
             let queued = send("run:b", "An accepted Codex queue entry").await;
             let queued_offer = next_for(&mut resumed, &format!("delivery:{queued}")).await;
             report_with_reference(
@@ -2667,10 +2689,10 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             };
             assert!(retry.retransmission);
             assert_eq!(retry.short_reference, offer.short_reference);
-            reconcile_at(generation, &retry, true).await;
+            reconcile_at(generation, &retry, true, false).await;
             assert_stored_stage(&long, "awaiting_confirmation").await;
             for outcome in [
-                azami_storage::messages::DirectMessageOutcome::ReconcilingCodex,
+                azami_storage::messages::DirectMessageOutcome::ReconcilingCodex(false),
                 azami_storage::messages::DirectMessageOutcome::InputUnknown(
                     azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED,
                 ),

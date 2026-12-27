@@ -109,6 +109,9 @@ pub(super) enum DirectFailure {
     #[error("Codex queued the delivery but its start is unconfirmed.")]
     CodexAwaitingPickup,
     #[cfg(unix)]
+    #[error("{}", azami_formation::message::CODEX_TURN_PENDING)]
+    CodexTurnPending,
+    #[cfg(unix)]
     #[error("{CODEX_THREAD_MISSING}")]
     CodexThreadMissing,
     #[cfg(unix)]
@@ -161,7 +164,9 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
             AttemptOutcome::RecheckOnReconnect
         }
         #[cfg(unix)]
-        Err(DirectFailure::CodexEndpointUnavailable) => AttemptOutcome::AwaitCodexEndpoint,
+        Err(DirectFailure::CodexEndpointUnavailable | DirectFailure::CodexTurnPending) => {
+            AttemptOutcome::AwaitCodexEndpoint
+        }
         _ => AttemptOutcome::Complete,
     }
 }
@@ -342,6 +347,7 @@ async fn report_attempt(
                 error,
                 DirectFailure::CodexAwaitingPickup
                     | DirectFailure::CodexUnconfirmed
+                    | DirectFailure::CodexTurnPending
                     | DirectFailure::Window(DirectWindowError::SavedStartReceipt)
             ) && tracking
                 .endpoint_wait_deadline
@@ -813,6 +819,11 @@ async fn submit_current(
             Err(DirectFailure::CodexAwaitingPickup),
         ),
         #[cfg(unix)]
+        DirectInput::CodexTurnPending => (
+            DirectDeliveryRoute::SessionQueue,
+            Err(DirectFailure::CodexTurnPending),
+        ),
+        #[cfg(unix)]
         DirectInput::CodexBusy => (
             DirectDeliveryRoute::SessionQueue,
             Err(DirectFailure::CodexEndpointUnavailable),
@@ -903,7 +914,7 @@ pub(super) struct DirectTracking {
     #[cfg(unix)]
     queue_reported: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(unix)]
-    history_scans: Arc<std::sync::atomic::AtomicU8>,
+    history_scans: Arc<crate::delivery::native_input::CodexDeliveryProbe>,
     #[cfg(unix)]
     endpoint_wait_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
@@ -961,7 +972,7 @@ struct Attempt {
     #[cfg(unix)]
     queue_reported: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(unix)]
-    history_scans: Arc<std::sync::atomic::AtomicU8>,
+    history_scans: Arc<crate::delivery::native_input::CodexDeliveryProbe>,
     offer: Delivery,
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
@@ -3016,7 +3027,12 @@ mod tests {
             .copied()
             .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
             .collect();
-        for resume in [Resume::Heartbeat, Resume::DelayedRetry, Resume::PaneQueue] {
+        for (resume, accepted_turn) in [
+            (Resume::Heartbeat, false),
+            (Resume::Heartbeat, true),
+            (Resume::DelayedRetry, false),
+            (Resume::PaneQueue, false),
+        ] {
             let (worker, server) = connect_fixture_worker_with_capabilities(
                 vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
                 &capabilities,
@@ -3039,7 +3055,11 @@ mod tests {
                         &tracking,
                         (
                             DirectDeliveryRoute::SessionQueue,
-                            Err(DirectFailure::CodexEndpointUnavailable),
+                            Err(if accepted_turn {
+                                DirectFailure::CodexTurnPending
+                            } else {
+                                DirectFailure::CodexEndpointUnavailable
+                            }),
                         ),
                     )
                     .await
@@ -3094,6 +3114,10 @@ mod tests {
                     Some(DirectDeliveryOutcome::InputUnknown)
                 );
                 assert_eq!(request.reconciliation_pending, Some(pending));
+                assert_eq!(
+                    request.reason == azami_formation::message::CODEX_TURN_PENDING,
+                    pending && accepted_turn
+                );
                 assert_eq!(
                     request.direct_offer_reference.as_deref(),
                     Some("original-offer")

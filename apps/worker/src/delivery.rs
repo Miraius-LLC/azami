@@ -32,6 +32,8 @@ pub(crate) enum DirectInput {
     #[cfg(unix)]
     CodexAwaitingPickup,
     #[cfg(unix)]
+    CodexTurnPending,
+    #[cfg(unix)]
     CodexThreadMissing,
     #[cfg(unix)]
     CodexBusy,
@@ -912,9 +914,15 @@ pub mod native_input {
         WaitForListener,
     }
 
+    #[derive(Default)]
+    pub(crate) struct CodexDeliveryProbe {
+        scans: AtomicU8,
+        turn: std::sync::OnceLock<String>,
+    }
+
     struct CodexHistoryCheck<'a> {
-        reference: &'a str,
-        scans: &'a AtomicU8,
+        reference: Option<&'a str>,
+        probe: &'a CodexDeliveryProbe,
     }
 
     /// Route definitions and presentation messages for native Delivery.
@@ -1299,7 +1307,7 @@ pub mod native_input {
             Instant,
             CodexReconciliation,
             bool,
-            &AtomicU8,
+            &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
         ),
         (watch, check_receipt): (
@@ -1336,7 +1344,7 @@ pub mod native_input {
             Instant,
             CodexReconciliation,
             bool,
-            &AtomicU8,
+            &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
         ),
         (find_queue, watch, check_receipt): (
@@ -1520,9 +1528,9 @@ pub mod native_input {
                                     }
                                     Ok(())
                                 },
-                                reconcile.then_some(CodexHistoryCheck {
-                                    reference: &offer.short_reference,
-                                    scans: history_scans,
+                                Some(CodexHistoryCheck {
+                                    reference: reconcile.then_some(offer.short_reference.as_str()),
+                                    probe: history_scans,
                                 }),
                                 (
                                     !offer.recovery_check_id.is_empty(),
@@ -1545,6 +1553,7 @@ pub mod native_input {
                             Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
+                            Ok(codex::QueueReply::TurnPending) => return Ok(DirectInput::CodexTurnPending),
                             Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
                             Ok(codex::QueueReply::FoundInHistory) => confirmed_handoff(),
                             Ok(codex::QueueReply::NoPickup | codex::QueueReply::ReconciliationIncomplete) => {
@@ -3775,6 +3784,7 @@ pub mod native_input {
         >,
         mut stage: Option<&mut DeadlineStage>,
     ) -> Result<codex::QueueReply, E> {
+        let history = reconciliation.as_ref().and_then(|check| check.reference);
         let verify_conversation = async |connection: &mut CodexConnection| {
             endpoint.window.is_none()
                 || until(
@@ -3794,7 +3804,7 @@ pub mod native_input {
             }
         };
         if held && endpoint.socket.is_none() {
-            return Ok(if reconciliation.is_some() {
+            return Ok(if history.is_some() {
                 codex::QueueReply::EndpointUnavailable
             } else {
                 codex::QueueReply::NotLoaded
@@ -3804,13 +3814,13 @@ pub mod native_input {
             request.deadline,
             CodexConnection::open_initialized(
                 endpoint,
-                reconciliation.is_some() || held,
+                history.is_some() || held,
                 stage.as_deref_mut(),
             ),
         )
         .await;
         let Some(Some(mut connection)) = ready else {
-            if reconciliation.is_some() {
+            if history.is_some() {
                 return Ok(codex::QueueReply::EndpointUnavailable);
             }
             return if held {
@@ -3831,12 +3841,12 @@ pub mod native_input {
                 .await
                 .flatten()
         };
-        let mut checked = if require_loaded && (reconciliation.is_some() || steer_message) {
+        let mut checked = if require_loaded && (history.is_some() || steer_message) {
             Some(probe_thread(&mut connection).await)
         } else {
             None
         };
-        if let Some(history) = reconciliation {
+        if let Some((reference, check)) = history.zip(reconciliation.as_ref()) {
             if endpoint.window.is_some()
                 && !checked
                     .flatten()
@@ -3844,21 +3854,45 @@ pub mod native_input {
             {
                 return Ok(codex::QueueReply::EndpointUnavailable);
             }
+            let turn = check.probe.turn.get();
+            let pending = if let Some(turn) = turn
+                && connection
+                    .send(&codex::latest_turn_request(session))
+                    .await
+                    .is_some()
+            {
+                until(request.deadline, connection.reply(3))
+                    .await
+                    .flatten()
+                    .filter(|reply| reply["result"]["data"].is_array())
+                    .map(|reply| codex::active_turn_id(&reply).as_ref() == Some(turn))
+            } else {
+                None
+            };
+            if pending == Some(true) {
+                verify_window().await?;
+                return Ok(codex::QueueReply::TurnPending);
+            }
             let found = until(
                 request.deadline,
                 codex::find_submission(
                     &mut connection,
                     session,
                     delivery_id,
-                    history.reference,
-                    history.scans,
-                    checked.flatten(),
+                    reference,
+                    &check.probe.scans,
+                    (checked.flatten(), turn.is_some()),
                 ),
             )
             .await
             .flatten();
             let message = delivery_id.starts_with("delivery:message:");
             return Ok(match found {
+                Some(codex::SubmissionEvidence::InHistory) => {
+                    verify_window().await?;
+                    codex::QueueReply::FoundInHistory
+                }
+                _ if pending == Some(false) => codex::QueueReply::NoPickup,
                 Some(codex::SubmissionEvidence::Busy) if message => {
                     verify_window().await?;
                     codex::QueueReply::Busy
@@ -3870,10 +3904,6 @@ pub mod native_input {
                 Some(codex::SubmissionEvidence::Idle) if message => {
                     verify_window().await?;
                     codex::QueueReply::NoPickup
-                }
-                Some(codex::SubmissionEvidence::InHistory) => {
-                    verify_window().await?;
-                    codex::QueueReply::FoundInHistory
                 }
                 _ => codex::QueueReply::ReconciliationIncomplete,
             });
@@ -3954,6 +3984,17 @@ pub mod native_input {
                 }
                 let reply = until(request.deadline, connection.reply(4)).await.flatten();
                 let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
+                    if let Some(check) = &reconciliation
+                        && delivery_id.starts_with("delivery:message:")
+                        && reply
+                            .as_ref()
+                            .filter(|reply| reply.get("error").is_none())
+                            .and_then(|reply| reply["result"]["turnId"].as_str())
+                            == Some(turn.as_str())
+                    {
+                        let _ = check.probe.turn.set(turn);
+                        return Ok(codex::QueueReply::TurnPending);
+                    }
                     // An acknowledged steer can still be dropped on interruption,
                     // before a hook or history records the input.
                     return Ok(codex::QueueReply::Uncertain);
@@ -5165,7 +5206,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         Instant::now() + Duration::from_secs(5),
                         reconciliation,
                         already_possible,
-                        &AtomicU8::default(),
+                        &CodexDeliveryProbe::default(),
                         None,
                     ),
                     (
@@ -5220,7 +5261,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         Instant::now() + Duration::from_secs(5),
                         CodexReconciliation::None,
                         false,
-                        &AtomicU8::default(),
+                        &CodexDeliveryProbe::default(),
                         None,
                     ),
                     (
@@ -5277,7 +5318,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     Instant::now() + Duration::from_secs(5),
                     CodexReconciliation::None,
                     false,
-                    &AtomicU8::default(),
+                    &CodexDeliveryProbe::default(),
                     None,
                 ),
                 (
@@ -5470,7 +5511,7 @@ done
                             Instant::now() + Duration::from_secs(5),
                             CodexReconciliation::None,
                             false,
-                            &AtomicU8::default(),
+                            &CodexDeliveryProbe::default(),
                             None,
                         ),
                         (
@@ -5919,7 +5960,10 @@ done
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
                 let reconcile = || async {
-                    let history_scans = AtomicU8::new(prior_scans);
+                    let history_scans = CodexDeliveryProbe {
+                        scans: AtomicU8::new(prior_scans),
+                        ..Default::default()
+                    };
                     submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
@@ -5935,8 +5979,8 @@ done
                             (|| false, None),
                             async || Ok(()),
                             Some(CodexHistoryCheck {
-                                reference,
-                                scans: &history_scans,
+                                reference: Some(reference),
+                                probe: &history_scans,
                             }),
                             (false, std::future::ready(Ok(false))),
                         ),
@@ -6086,7 +6130,11 @@ done
                     "probe-disconnect",
                     "probe-oversized",
                     "fresh-queue",
+                    "wrong-ack",
                     "steer",
+                    "turn-active",
+                    "turn-ended",
+                    "turn-recorded",
                     "active",
                     "idle",
                     "idle",
@@ -6112,7 +6160,10 @@ done
                         assert_eq!(enqueue["method"], "thread/queue/add");
                         assert_eq!(enqueue["params"]["input"][0]["text"], text);
                         reply(&mut socket, &enqueue, json!({})).await;
-                    } else if matches!(status, "steer" | "probe-disconnect" | "probe-oversized") {
+                    } else if matches!(
+                        status,
+                        "steer" | "wrong-ack" | "probe-disconnect" | "probe-oversized"
+                    ) {
                         let probe = request(&mut socket).await;
                         assert_eq!(probe["method"], "thread/turns/list");
                         let unsupported = json!({
@@ -6162,7 +6213,48 @@ done
                         assert_eq!(steer["params"]["expectedTurnId"], "turn");
                         assert_eq!(steer["params"]["clientUserMessageId"], delivery);
                         assert_eq!(steer["params"]["input"][0]["text"], text);
-                        reply(&mut socket, &steer, json!({"turnId": "turn"})).await;
+                        reply(
+                            &mut socket,
+                            &steer,
+                            json!({"turnId": if status == "wrong-ack" { "wrong" } else { "turn" }}),
+                        )
+                        .await;
+                    } else if status.starts_with("turn-") {
+                        let latest = request(&mut socket).await;
+                        assert_eq!(latest["method"], "thread/turns/list");
+                        assert_eq!(latest["params"]["itemsView"], "notLoaded");
+                        let (id, state) = match status {
+                            "turn-active" => ("turn", "inProgress"),
+                            "turn-ended" => ("next-turn", "inProgress"),
+                            _ => ("turn", "completed"),
+                        };
+                        reply(
+                            &mut socket,
+                            &latest,
+                            json!({"data":[{"id":id, "status":state}]}),
+                        )
+                        .await;
+                        if status != "turn-active" {
+                            let history = request(&mut socket).await;
+                            assert_eq!(history["method"], "thread/turns/list");
+                            assert_eq!(history["params"]["itemsView"], "summary");
+                            let items = if status == "turn-recorded" {
+                                vec![json!({"type":"userMessage", "clientId":delivery})]
+                            } else {
+                                Vec::new()
+                            };
+                            reply(
+                                &mut socket,
+                                &history,
+                                json!({"data":[{"itemsView":"summary","items":items}]}),
+                            )
+                            .await;
+                            if status == "turn-ended" {
+                                let queue = request(&mut socket).await;
+                                assert_eq!(queue["method"], "thread/queue/list");
+                                reply(&mut socket, &queue, json!({"data":[]})).await;
+                            }
+                        }
                     } else {
                         // Simulate the turn being interrupted before it records the
                         // accepted steer in history or invokes the start hook.
@@ -6209,16 +6301,24 @@ done
                 use codex::QueueReply;
                 let target = TargetId("pane".into());
                 let session = SessionId(SESSION.into());
-                for (reconciliation, expected) in [
+                let tracked = CodexDeliveryProbe::default();
+                for (index, (reconciliation, expected)) in [
                     (None, Err(NonSubmissionReason::RejectedBeforeInput)),
                     (None, Ok(QueueReply::AwaitingPickup)),
                     (None, Ok(QueueReply::Uncertain)),
+                    (None, Ok(QueueReply::TurnPending)),
+                    (Some(reference), Ok(QueueReply::TurnPending)),
+                    (Some(reference), Ok(QueueReply::NoPickup)),
+                    (Some(reference), Ok(QueueReply::FoundInHistory)),
                     (Some(reference), Ok(QueueReply::Busy)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::NoPickup)),
                     (Some(reference), Ok(QueueReply::AwaitingPickup)),
-                ] {
-                    let history_scans = AtomicU8::default();
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let untracked = CodexDeliveryProbe::default();
                     let outcome = submit_codex::<NonSubmissionReason, _>(
                         &endpoint,
                         SESSION,
@@ -6233,9 +6333,13 @@ done
                         (
                             (|| false, None),
                             async || Ok(()),
-                            reconciliation.map(|reference| CodexHistoryCheck {
-                                reference,
-                                scans: &history_scans,
+                            Some(CodexHistoryCheck {
+                                reference: reconciliation,
+                                probe: if (2..=6).contains(&index) {
+                                    &tracked
+                                } else {
+                                    &untracked
+                                },
                             }),
                             (false, std::future::ready(Ok(false))),
                         ),
@@ -6243,6 +6347,9 @@ done
                     )
                     .await;
                     assert_eq!(outcome, expected);
+                    if index == 2 {
+                        assert!(tracked.turn.get().is_none());
+                    }
                 }
             };
             tokio::time::timeout(Duration::from_secs(10), async {
@@ -6574,7 +6681,7 @@ done
                 retransmission: true,
                 ..Default::default()
             };
-            let history_scans = AtomicU8::default();
+            let history_scans = CodexDeliveryProbe::default();
             for saved in [true, false] {
                 let receipt_checks = AtomicUsize::new(0);
                 let outcome = try_direct_input(
@@ -6655,7 +6762,7 @@ done
                 ..Default::default()
             };
             let text = "Entire Claude message.\n[azami-delivery:v3 1234abcd]";
-            let history_scans = AtomicU8::default();
+            let history_scans = CodexDeliveryProbe::default();
             let (outcome, accepted) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
                     try_direct_input(

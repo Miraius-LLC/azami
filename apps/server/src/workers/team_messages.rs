@@ -177,7 +177,11 @@ impl WorkerTransport {
                                 .or_else(|| {
                                     item.reason.filter(|reason| {
                                         stage != "awaiting_confirmation"
-                                            || reason == azami_storage::messages::CODEX_QUEUED
+                                            || matches!(
+                                                reason.as_str(),
+                                                azami_storage::messages::CODEX_QUEUED
+                                                    | azami_formation::message::CODEX_TURN_PENDING
+                                            )
                                     })
                                 });
                             SentTeamMessage {

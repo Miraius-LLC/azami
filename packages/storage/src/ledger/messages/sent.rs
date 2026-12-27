@@ -239,7 +239,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN direct_reason = 'codex_queued' THEN
                            CASE WHEN expires_ms <= $3 THEN 'awaiting_confirmation' ELSE 'waiting' END
                        WHEN expires_ms <= $3 THEN 'unknown'
-                       WHEN direct_reason = '{reconciling}' THEN 'awaiting_confirmation'
+                       WHEN direct_reason IN ('{reconciling}', 'codex_turn_pending') THEN 'awaiting_confirmation'
                        WHEN input_unknown THEN 'unknown'
                        WHEN legacy_reason IN ('legacy_pending', 'legacy_expired_waiting') THEN 'waiting'
                        WHEN legacy_reason IS NOT NULL THEN 'unknown'

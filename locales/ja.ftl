@@ -924,6 +924,7 @@ cli-message-delivery-worker-offline = 宛先の機械がつながっていませ
 cli-message-delivery-awaiting-confirmation = 確認待ち
 cli-message-delivery-handed-off = 窓に渡した
 cli-message-delivery-codex-queued = Codex の列に入れました
+cli-message-delivery-codex-turn-pending = 相手の番を待っています
 cli-message-delivery-codex-awaiting-pickup = 会話が読み始めるのを待っています
 cli-message-delivery-codex-queued-reason = 今の作業が終わると順に読みます
 cli-message-delivery-started = 読み始めた
