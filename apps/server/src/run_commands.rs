@@ -559,6 +559,73 @@ pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPa
     }
 }
 
+async fn read_node_picker_view(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    context: &RequestContext,
+    mut request: ReadPickerViewRequest,
+) -> ServiceResult<ReadPickerViewResponse> {
+    if request.team_name.is_some()
+        || request.run_id.is_some()
+        || request.seating_command_id.is_some()
+        || request.seating_intent.is_some()
+        || request.worker_create_command_id.is_some()
+        || request.enrolled_team_status.is_set()
+        || (request.enrolled_current_panes && request.enrolled_team_directory.is_set())
+    {
+        return Err(worker_create_denied());
+    }
+    let (origin, digest) = crate::workers::request_credential(context)?;
+    let node = lifecycle
+        .enrolled_node(origin, &digest)
+        .await
+        .map_err(|_| ConnectError::unavailable("worker_registry_unavailable"))?
+        .ok_or_else(|| ConnectError::unauthenticated("Worker credential rejected"))?;
+    if let Some(directory) = request.enrolled_team_directory.take() {
+        let limit = crate::formation_reads::team_directory_limit(&directory)?;
+        let scope = vec!["picker_node".into(), origin.into(), node.clone()];
+        let view = lifecycle
+            .read_enrolled_team_directory(
+                &node,
+                (origin, &digest),
+                directory.machine_id.as_deref(),
+                scope,
+                || Ok(()),
+            )
+            .await
+            .map_err(ledger_error)?;
+        return Ok(Response::new(ReadPickerViewResponse {
+            enrolled_team_directory: Some(
+                crate::formation_reads::team_directory_response(lifecycle, view, &directory, limit)
+                    .await?,
+            )
+            .into(),
+            ..Default::default()
+        }));
+    }
+
+    let mut panes = workers.picker_observations();
+    panes.retain(|pane| pane.node_id == node && pane.freshness == ObservationFreshness::Current);
+    let candidates: Vec<_> = panes
+        .iter()
+        .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
+        .collect();
+    let vacant = lifecycle
+        .enrolled_vacancies(&node, (origin, &digest), &candidates, None)
+        .await
+        .map_err(ledger_error)?;
+    for pane in &mut panes {
+        if !vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone())) {
+            pane.binding_revision = None;
+        }
+    }
+    Ok(Response::new(ReadPickerViewResponse {
+        panes,
+        enrolled_current_panes: true,
+        ..Default::default()
+    }))
+}
+
 async fn read_picker_view(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
@@ -566,6 +633,11 @@ async fn read_picker_view(
     context: RequestContext,
     mut request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
+    if !request.worker_create.is_set()
+        && (request.enrolled_current_panes || request.enrolled_team_directory.is_set())
+    {
+        return read_node_picker_view(lifecycle, workers, &context, request).await;
+    }
     if let Some(source) = request.worker_create.take() {
         if request.team_name.is_some()
             || request.run_id.is_some()

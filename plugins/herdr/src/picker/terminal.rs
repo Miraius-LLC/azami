@@ -46,6 +46,7 @@ impl Tab {
 pub enum PaneState {
     Ready,
     Pending,
+    NoAgent,
     Stale,
     Unavailable,
     SessionChanged,
@@ -57,6 +58,7 @@ impl PaneState {
         match self {
             Self::Ready => None,
             Self::Pending => Some("herdr-picker-first-message-help"),
+            Self::NoAgent => Some("herdr-picker-no-agent-help"),
             Self::Stale => Some("herdr-picker-stale-help"),
             Self::Unavailable => Some("herdr-picker-unavailable-help"),
             Self::SessionChanged => Some("herdr-picker-session-changed-help"),
@@ -876,6 +878,7 @@ fn picker(
             let (marker, activity, ink) = match (pane.state, pane.activity) {
                 _ if changed => ("?", "herdr-picker-seat-changed", Ink::Yellow),
                 (PaneState::Pending, _) => ("…", "herdr-picker-identity-pending", Ink::Title),
+                (PaneState::NoAgent, _) => ("–", "herdr-picker-no-agent", Ink::Muted),
                 (PaneState::SessionChanged, _) => ("?", "herdr-picker-session-badge", Ink::Yellow),
                 (PaneState::RepoUnverified, _) => ("?", "herdr-picker-repo-badge", Ink::Yellow),
                 (PaneState::Stale, _) => ("?", "herdr-picker-stale", Ink::Yellow),
@@ -974,7 +977,7 @@ fn picker(
                 role_label(member.is_coordinator, t)
             } else if source_seat.is_some() && roster.is_some() {
                 role_label(popup.can_close, t)
-            } else if pane.state == PaneState::Pending {
+            } else if matches!(pane.state, PaneState::Pending | PaneState::NoAgent) {
                 (String::new(), Ink::Muted)
             } else {
                 (

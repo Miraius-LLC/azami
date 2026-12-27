@@ -17,7 +17,7 @@ use crate::{
 
 #[path = "seats.rs"]
 mod seats;
-pub(super) use seats::run as seats;
+pub(super) use seats::{create_from_shell, run as seats};
 
 const TEAM: &str = "picker-add";
 const ROLE: &str = "member-2";

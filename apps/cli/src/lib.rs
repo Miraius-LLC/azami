@@ -484,6 +484,25 @@ pub fn hook_receipt_invocation() -> Option<HookReceiptInvocation> {
     })
 }
 
+#[cfg(test)]
+#[test]
+fn ordinary_member_show_does_not_build_localized_help() {
+    let builds = help::LOCALIZED_BUILDS.with(std::cell::Cell::get);
+    let invocation = parse_invocation(
+        ["azami", "--lang", "ja", "--json", "member", "show"]
+            .map(OsString::from)
+            .to_vec(),
+    );
+    assert!(matches!(invocation.command, Ok(Some(Command::Member(_)))));
+    assert_eq!(invocation.language, Language::Japanese);
+    assert!(invocation.json);
+    assert_eq!(
+        help::LOCALIZED_BUILDS.with(std::cell::Cell::get) - builds,
+        0,
+        "localized help trees built for a successful Member show"
+    );
+}
+
 fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
     let (flag, remaining) = leading_language(args.get(1..).unwrap_or_default());
     let language = presentation::language(flag.as_ref().ok().copied().flatten());
@@ -492,8 +511,9 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
         .clone()
         .any(|arg| arg == "--lang" || arg.as_encoded_bytes().starts_with(b"--lang="));
     let parsed = (flag.is_ok() && !misplaced).then(|| {
-        help::command(language)
+        command_definition()
             .try_get_matches_from(&args)
+            .or_else(|_| help::command(language).try_get_matches_from(&args))
             .and_then(|matches| Cli::from_arg_matches(&matches).map(|cli| (cli, matches)))
     });
     let (json, command) = match parsed {

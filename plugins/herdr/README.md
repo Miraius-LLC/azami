@@ -57,12 +57,12 @@ return to the open Picker once the row is selectable.
 
 ### Create a Team
 
-From the unseated `lead` pane, open the
+From any pane in the working directory, open the
 [Herdr picker](../../docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker).
-Use the `formation.toml` in that pane's working directory and name the Team
-`first-review`. Press `l` to switch to **Other locations on this machine**
-and show the reviewer in the other workspace. Assign `lead` and `reviewer`
-to their matching Roles, then review and confirm.
+Use `formation.toml` and name the Team `first-review`. Focus the `lead`
+window and press C to select the coordinator. Press L to switch to
+**Other locations on this machine** and find the reviewer. Focus the
+reviewer and press Space, then review and confirm.
 
 Azami sends a short seating notice only when Herdr shows a fresh Codex prompt
 with its empty-input placeholder. If the notice is skipped, send your first

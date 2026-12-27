@@ -218,6 +218,7 @@ impl Backend for PopupBackend {
     ) -> Option<&'static str> {
         let target = match self.source(&source, &window, deadline).await {
             Ok(target) => target,
+            Err(reads::SOURCE_OBSERVATION) => return self.read_node(deadline, send).await,
             Err(error) => return Some(error),
         };
         let Ok(configuration) =
@@ -230,6 +231,55 @@ impl Backend for PopupBackend {
         };
         load_server(target, &settings, team_index, deadline, send).await
     }
+    async fn read_node(
+        &self,
+        deadline: Instant,
+        send: &mpsc::UnboundedSender<Update<Enrolled, seats::Team>>,
+    ) -> Option<&'static str> {
+        let client = match self.client() {
+            Ok(client) => client,
+            Err(error) => return Some(error),
+        };
+        match timeout_at(deadline, async {
+            let node = client.inspect_worker_enrollment().await?.node_id;
+            let view = client
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    enrolled_current_panes: true,
+                    ..Default::default()
+                })
+                .await?;
+            Ok::<_, azami_client::ClientError>((node, view))
+        })
+        .await
+        {
+            Ok(Ok((node, view))) => {
+                let _ = send.send(Update::Panes(node, observations(view)));
+                None
+            }
+            Ok(Err(error)) => Some(create::refusal(error)),
+            Err(_) => Some(READ_TIMEOUT),
+        }
+    }
+
+    async fn node_page(&self, page_token: String) -> Result<(Vec<TeamRow>, String), &'static str> {
+        let directory = self
+            .client()?
+            .read_picker_view(azami_client::ReadPickerViewRequest {
+                enrolled_team_directory: Some(ListActiveTeamsRequest {
+                    page_token,
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            })
+            .await
+            .map_err(create::refusal)?
+            .enrolled_team_directory
+            .into_option()
+            .ok_or("herdr-picker-incompatible")?;
+        Ok(team_rows(directory))
+    }
+
     async fn page(
         &self,
         source: &str,
@@ -252,20 +302,7 @@ impl Backend for PopupBackend {
         .await
         .map_err(|_| READ_TIMEOUT)?
         .map_err(|error| team_read_error(&error))?;
-        Ok((
-            response
-                .teams
-                .into_iter()
-                .map(|row| TeamRow {
-                    team_id: row.team_id,
-                    team_name: row.team_name,
-                    coordinator_node_id: row.coordinator_node_id,
-                    coordinator_node_name: row.coordinator_node_name,
-                    seat_only: false,
-                })
-                .collect(),
-            response.next_page_token,
-        ))
+        Ok(team_rows(response))
     }
 
     async fn detail(&self, source: &str, window: &str, team: &str) -> Result<Status, &'static str> {
@@ -503,17 +540,30 @@ impl Backend for PopupBackend {
         })
     }
 
-    async fn create(
-        &self,
-        enrolled: &Enrolled,
-        intent: Intent,
-    ) -> Result<Outcome<create::Unconfirmed>, &'static str> {
+    async fn create(&self, intent: Intent) -> Result<Outcome<create::Unconfirmed>, &'static str> {
         verify_reviewed_windows(
             intent.seats.iter().map(|seat| &seat.binding),
             "herdr-picker-create-changed",
         )
         .await?;
-        match enrolled.confirm(intent).await.map_err(create::refusal)? {
+        let config =
+            crate::LocalWorkerConfiguration::load().map_err(|_| "herdr-picker-create-connect")?;
+        let settings = config
+            .resolve()
+            .map_err(|_| "herdr-picker-create-connect")?;
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or("herdr-picker-create-connect")?;
+        let client = crate::enrolled_worker_client(
+            origin.value.as_str(),
+            settings.non_replayable_unary_deadline_ms().get(),
+        )
+        .map_err(|error| picker_connection_error(&error))?;
+        match create::confirm(client, intent)
+            .await
+            .map_err(create::refusal)?
+        {
             create::Outcome::Created { result, lookup } => Ok(Outcome::Created {
                 result: creation(result),
                 lookup,
@@ -525,9 +575,26 @@ impl Backend for PopupBackend {
         }
     }
 
-    async fn lookup(&self, enrolled: &Enrolled, pending: &create::Unconfirmed) -> Option<Creation> {
-        enrolled.lookup(pending).await.map(creation)
+    async fn lookup(&self, pending: &create::Unconfirmed) -> Option<Creation> {
+        create::lookup(pending).await.map(creation)
     }
+}
+
+fn team_rows(response: azami_client::ListActiveTeamsResponse) -> (Vec<TeamRow>, String) {
+    (
+        response
+            .teams
+            .into_iter()
+            .map(|row| TeamRow {
+                team_id: row.team_id,
+                team_name: row.team_name,
+                coordinator_node_id: row.coordinator_node_id,
+                coordinator_node_name: row.coordinator_node_name,
+                seat_only: false,
+            })
+            .collect(),
+        response.next_page_token,
+    )
 }
 
 fn creation(result: azami_client::StartRunResponse) -> Creation {
@@ -743,8 +810,8 @@ async fn load_server(
                     .iter()
                     .filter_map(Pane::vacancy)
                     .any(|binding| enrolled.is_source(binding));
+                let _ = send.send(Update::Panes(enrolled.node.clone(), panes));
                 let _ = send.send(Update::Enrolled(enrolled));
-                let _ = send.send(Update::Panes(panes));
                 Ok(vacant_source)
             }
             Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => Err(READ_TIMEOUT),
