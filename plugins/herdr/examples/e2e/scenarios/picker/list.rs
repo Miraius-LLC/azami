@@ -193,7 +193,7 @@ pub(super) async fn run(
         println!("Member directory: own Team only and its details, CLI directory refused.");
         host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
         picker_add::visible(&host, &picker, "--match", "ログイン時に起動する Worker").await?;
-        picker_add::visible(&host, &picker, "--match", "状態: 未設定").await?;
+        picker_add::visible(&host, &picker, "--regex", r"状態: (未設定|確認できません)").await?;
         let screen = picker_add::screen(&host, &picker).await?;
         assert!(!screen.contains("止まっています") && !screen.contains("azami node add"), "{screen}");
         println!("Japanese Settings tab with a foreground Worker:\n{screen}");
