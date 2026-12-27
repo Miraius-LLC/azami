@@ -365,8 +365,7 @@ pub(super) async fn resume_coordinator(
     .ok_or_else(|| io::Error::other("original coordinator has no saved conversation"))?;
     let new_pane = host.workspace_pane(world.root()).await?;
     let outcome: Result<()> = async {
-        let [worker, observer] = &mut windows.members;
-        let worker = &mut worker.member;
+        let worker = &mut windows.members[0].member;
         let target = format!("id={}", team.members[0]);
         let summary = "Task to report to the closed Herdr coordinator.";
         let task = windows
@@ -400,20 +399,20 @@ pub(super) async fn resume_coordinator(
             host.resume_member(&world, coordinator, "recovered", &new_pane, &session).await?
         };
         if let Err(error) = lead.conversation_shows_once(body).await {
-            let roster = ["team", "show", &team.id];
+            let seat = ["member", "show", "--team", &team.id];
             let panes = ["pane", "list"];
             let process = ["pane", "process-info", "--pane", &new_pane];
             match timeout_at(world.deadline.at(), async {
                 tokio::join!(
-                    worker.invoke(&roster, None),
-                    observer.member.invoke(&panes, None),
+                    lead.invoke(&seat, None),
+                    worker.invoke(&panes, None),
                     host.invoke(&process),
                 )
             })
             .await
             {
-                Ok((roster, panes, process)) => eprintln!(
-                    "Coordinator recovery evidence: old={old_pane} new={new_pane} roster={roster:?} worker_panes={panes:?} process={process:?}"
+                Ok((seat, panes, process)) => eprintln!(
+                    "Coordinator recovery evidence: old={old_pane} new={new_pane} seat={seat:?} worker_panes={panes:?} process={process:?}"
                 ),
                 Err(_) => eprintln!(
                     "Coordinator recovery evidence: old={old_pane} new={new_pane} scene deadline expired"
