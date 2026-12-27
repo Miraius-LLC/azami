@@ -2,6 +2,7 @@
 
 **Status** Accepted. Owned Codex seating is implemented, with rollout and
 release qualification tracked in the [roadmap](../roadmap/v0-0-3.md).
+Antigravity Member support is a [candidate for the next release](../roadmap/v0-0-3.md#later-releases).
 
 ## Context
 

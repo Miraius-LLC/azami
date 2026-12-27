@@ -1,3 +1,5 @@
+Candidate for the next release after v0.0.3 (2026-12-27).
+
 ## Why
 
 Antigravity users can read Azami's role guides. Completing a Task as a Member
