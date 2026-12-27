@@ -1158,7 +1158,7 @@ cli-enrollment-request =
     Ask the Server administrator to run azami server node add and enter this code. Waiting for approval.
 cli-enrollment-confirm-registration = The Server rejected the saved Node credential. Type yes to request a new registration.
 cli-enrollment-enter-code = Approval code:
-cli-enrollment-confirm-approval = Approve this registration? Type y to approve. Any other input exits:
+cli-enrollment-confirm-approval = Approve this registration? Type y or Y to approve. Any other input exits:
 cli-enrollment-preview =
     Server { $origin }
     Device name (self-reported, unverified) { $label }

@@ -21,16 +21,16 @@ machine.
 
 ### Requirement: Approve a reviewed registration with its code
 
-The requester SHALL show one approval code. After the preview, `y` SHALL
+The requester SHALL show one approval code. After the preview, `y` or `Y` SHALL
 approve the request and any other input SHALL leave it unapproved. The code
 SHALL keep its expiry, single use, and failed-attempt limits.
 
 #### Scenario: Approve a reviewed request
 
-- **WHEN** the administrator enters the code, reviews the preview, and types `y`
+- **WHEN** the administrator enters the code, reviews the preview, and types `y` or `Y`
 - **THEN** the Server approves that request in one step
 
 #### Scenario: Decline a reviewed request
 
-- **WHEN** the administrator enters anything other than `y` after the preview
+- **WHEN** the administrator enters anything other than `y` or `Y` after the preview
 - **THEN** the request stays unapproved

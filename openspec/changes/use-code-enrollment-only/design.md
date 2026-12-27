@@ -254,7 +254,7 @@ no seat or exchange authority. Neither the valid nor the rejected path
 depends on `auth.enrollment` after removal.
 Remove `operator save`, manual credential stdin, `AZAMI_TOKEN` selection
 and its source, and ordinary API authentication with bootstrap material.
-Code and phrase prompts, current server-origin settings, protected trust,
+Code and approval prompts, current server-origin settings, protected trust,
 and saved-scope credentials remain.
 
 Accept only current short rebind references for execution and recorded

@@ -360,9 +360,9 @@ the other. The existing `EnrollmentService.Enroll` stays intact.
 
 | RPC | Authority and payload |
 | --- | --- |
-| `Start` | Client-generated `start_id`, the exact 32-byte requester proof, one SHA-256 digest of the exact bearer bytes per requested scope, and optional device label and replacement Node ID. An existing Worker bearer is optional for explicit Node continuity. The original response or a pending replay can return the code and phrase to the proven requester. |
+| `Start` | Client-generated `start_id`, the exact 32-byte requester proof, one SHA-256 digest of the exact bearer bytes per requested scope, and optional device label and replacement Node ID. An existing Worker bearer is optional for explicit Node continuity. The original response or a pending replay can return the code to the proven requester. |
 | `Poll`, `Resume` | Select the exact attempt by public attempt ID or original Start ID and present the requester proof. Poll uses the pending lookup budget. Resume gives a valid approved requester access to its separate budget. |
-| `Preview`, `Decide`, `ApprovalStatus` | Deployment Operator bearer. Preview takes the code and returns an approval handle, origin, expiry, device label and requested effects. A Client effect grants Team management and carries no enrollment administration. Decide takes that handle and the explicit decision, with the entered phrase for approval. Use the handle to resolve a lost decision response. |
+| `Preview`, `Decide`, `ApprovalStatus` | Deployment Operator bearer. Preview takes the code and returns an approval handle, origin, expiry, device label and requested effects. A Client effect grants Team management and carries no enrollment administration. Decide takes that handle and the explicit decision. Use the handle to resolve a lost decision response. |
 | `Complete` | Present the requester proof and one exact candidate bearer per immutable scope in a single call. Persist scope-bound commitments on the Server and use the unbound SHA-256 bearer digest for equality checks across credential sources. Successful responses carry only public state and IDs. |
 | `Cancel`, `CancelByOperator` | The requester selects the attempt with its proof. The authenticated deployment Operator selects it by public attempt ID. |
 
