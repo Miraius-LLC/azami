@@ -209,7 +209,8 @@ pub(super) async fn run(
 async fn open_teams(world: &World, host: &Session, source: &str) -> Result<String> {
     let picker = picker_add::open_picker(world, host, source).await?;
     picker_add::visible(host, &picker, "--match", "Picker").await?;
-    host.invoke(&["pane", "send-keys", &picker, "right"])
+    // Enter through Settings while the opening seat read may still be in flight.
+    host.invoke(&["pane", "send-keys", &picker, "left", "left"])
         .await?;
     picker_add::visible(host, &picker, "--regex", r"Active Teams[^\n]*\d+ teams").await?;
     Ok(picker)
