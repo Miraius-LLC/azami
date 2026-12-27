@@ -39,6 +39,7 @@ pub async fn delete_from_fixture(
     assert!(!has_member(&membership, &original), "{membership}");
     // The same endpoint also identifies the window for member show.
     paused.resume()?;
+    a.await_seating_target(&pane).await?;
     assert_unseated(&mut b).await?;
     let destination = match label {
         Some(label) => {
