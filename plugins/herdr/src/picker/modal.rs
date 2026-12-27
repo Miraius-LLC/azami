@@ -106,10 +106,11 @@ impl Modal<'_> {
                     format!("{}  {name}", t("herdr-picker-name")),
                 ]
                 .into_iter()
-                .chain(status.map(|status| match status {
-                    "pending" | "awaiting_first_turn" => t("herdr-picker-created-notice-queued"),
-                    "unknown" | "input_unknown" => t("herdr-picker-created-notice-status"),
-                    _ => t(notice_status(Some(status))),
+                .chain(status.map(|status| {
+                    t(notice_status(
+                        Some(status),
+                        "herdr-picker-created-notice-status",
+                    ))
                 }))
                 .collect(),
                 t("herdr-picker-notice-result-help"),
@@ -139,7 +140,9 @@ impl Modal<'_> {
             }
             Self::Added(status) => (
                 std::iter::once(t("herdr-picker-add-committed"))
-                    .chain(status.map(|status| t(notice_status(Some(status)))))
+                    .chain(status.map(|status| {
+                        t(notice_status(Some(status), "herdr-picker-notice-pending"))
+                    }))
                     .collect(),
                 t(if status.is_some() {
                     "herdr-picker-notice-result-help"
@@ -300,10 +303,11 @@ impl Close<'_> {
     }
 }
 
-fn notice_status(status: Option<&str>) -> &'static str {
+fn notice_status(status: Option<&str>, unconfirmed: &'static str) -> &'static str {
     match status {
         Some("received" | "turn_started") => "herdr-picker-notice-received",
-        Some("pending" | "unknown" | "input_unknown") | None => "herdr-picker-notice-pending",
+        Some("pending" | "awaiting_first_turn") => "herdr-picker-created-notice-queued",
+        Some("unknown" | "input_unknown") | None => unconfirmed,
         _ => "herdr-picker-notice-unavailable",
     }
 }
@@ -327,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn created_modal_shows_team_name_and_notice_status_in_both_languages() {
+    fn formation_modals_show_notice_status_in_both_languages() {
         let mut frames = Vec::new();
         for (language, catalog) in [
             ("en", include_str!("../../locales/en.ftl")),
@@ -354,6 +358,22 @@ mod tests {
             };
             let (lines, help) = render(Some("pending"));
             println!("{language} team-created:\n{}\n{help}", lines.join("\n"));
+            for status in ["pending", "awaiting_first_turn"] {
+                let created = render(Some(status)).0;
+                let added = Modal::Added(Some(status)).render(&text, 20, 100, 0).0;
+                let queued = label("herdr-picker-created-notice-queued");
+                assert!(created.contains(&queued), "{language}: {created:?}");
+                assert!(added.contains(&queued), "{language}: {added:?}");
+            }
+            for status in ["unknown", "input_unknown"] {
+                let created = render(Some(status)).0;
+                let added = Modal::Added(Some(status)).render(&text, 20, 100, 0).0;
+                assert_eq!(
+                    created.last(),
+                    Some(&label("herdr-picker-created-notice-status"))
+                );
+                assert_eq!(added.last(), Some(&label("herdr-picker-notice-pending")));
+            }
             frames.push((
                 lines,
                 render(Some("expired")).0,
