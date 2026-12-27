@@ -47,8 +47,8 @@ off after its body expires.
 
 ## 2. Unanswered published Task recovery check
 
-- [ ] 2.1 Verify that an unanswered published read-only recovery check releases its slot once when expiry consumes it and ordinary recovery can issue a new check. Verify that an in-progress response owns its slot across expiry, including when it reports capacity or placement waiting.
-- [ ] 2.2 Verify that an unpolled subscription, an unarmed schedule after restart, and a retired or superseded check grant no new input authority. Preserve the existing display for capacity waits and unknown input outcomes. An expired check does not generate a missed-check notice.
+- [x] 2.1 Verify that an unanswered published read-only recovery check releases its slot once when expiry consumes it and ordinary recovery can issue a new check. Verify that an in-progress response owns its slot across expiry, including when it reports capacity or placement waiting.
+- [x] 2.2 Verify that an unpolled subscription, an unarmed schedule after restart, and a retired or superseded check grant no new input authority. Preserve the existing display for capacity waits and unknown input outcomes. An expired check does not generate a missed-check notice.
 
 ## 3. Verified turn completion
 

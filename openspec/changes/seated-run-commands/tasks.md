@@ -12,7 +12,7 @@ Use the [Team CLI command table](../archive/2026-12-24-rename-run-to-team/design
 
 ## 4. Prepare support for creating Roles with initial seats
 
-- [ ] 4.1 Verify Role creation honors the non-coordinator scope in ADR 0011 and confirm that the acceptance checks for filling vacant Roles are complete. Retain the acceptance goal of expanding an active Team beyond its original Roles.
+- [x] 4.1 Verify Role creation honors the non-coordinator scope in ADR 0011 and confirm that the acceptance checks for filling vacant Roles are complete. Retain the acceptance goal of expanding an active Team beyond its original Roles.
 
 ## 5. Create Roles with initial seats
 
