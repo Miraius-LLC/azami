@@ -26,7 +26,7 @@ This comes before every release item.
 
 ## Install and stay current
 
-- [ ] Qualify installation and use on one candidate in clean OS logins. Exercise install, registration, update, and uninstall through Homebrew and the Windows package. Verify login startup and matching hooks and skills, plus public-root TLS, first Task delivery, and Result without manual pickup in an ordinary Windows Codex terminal. On Linux, repeat the verified mise global-link walkthrough with the same candidate's archive. [Local updates](openspec/changes/converge-local-installations/tasks.md) · [Windows](openspec/changes/support-native-windows-worker/tasks.md)
+- [ ] Qualify installation and use on one candidate in clean OS logins. Exercise install, registration, update, and uninstall through Homebrew and the Windows package. Verify login startup, matching hooks and skills, public-root TLS, and the [Windows Task-to-Result walkthrough](docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker). On Linux, repeat the verified mise global-link walkthrough with the same candidate's archive. [Local updates](openspec/changes/converge-local-installations/tasks.md) · [Windows](openspec/changes/support-native-windows-worker/tasks.md)
 - [ ] Replace the Server and Worker separately during work. Close when the [operational replacement checks](docs/experiments/server/operational-replacement-acceptance.md#passing-a-cycle) pass with TLS, a verified fallback, and uninterrupted effects and Receipts.
 
 ## Release

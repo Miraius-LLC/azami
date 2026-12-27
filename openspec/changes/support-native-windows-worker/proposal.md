@@ -3,8 +3,7 @@
 ## Why
 
 The native Windows CLI supports enrollment and a manual seated workflow.
-The release candidate must qualify limited interactive login startup and
-ordinary-terminal Task pickup on installed Windows builds.
+See the [release qualification tasks](tasks.md) for the installed workflow.
 
 ## What Changes
 

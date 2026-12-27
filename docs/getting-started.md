@@ -189,7 +189,8 @@ Use an authenticated Codex CLI. Seating requires a connected, enrolled Worker.
 
 - On macOS and Linux, use an ordinary terminal or Herdr.
 - On Windows, open Codex in the Herdr session used by the enrolled Worker.
-  See [Windows Worker setup](#start-the-worker-at-sign-in-on-windows).
+  Without Herdr, a Windows Codex window cannot take a Member seat or receive
+  Tasks in v0.0.3. See [Windows Worker setup](#start-the-worker-at-sign-in-on-windows).
 
 In the working directory, run:
 

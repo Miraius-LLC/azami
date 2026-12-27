@@ -38,7 +38,7 @@ build completes the manual Member workflow.
   existing macOS and Linux verification against the tag ref.
 - [ ] 3.3 Exercise restart, the manual workflow and uninstall on an installed Windows candidate. Use the same candidate for macOS Homebrew and Linux mise and retain Linuxbrew tap behavior.
 
-## Consolidated acceptance
+## Next release: Windows Codex outside Herdr
 
 - [ ] Qualify automatic Task pickup on a standard-user Windows ordinary terminal via the supported Codex route. Verify one input and one correlated start Receipt, manual approval, Message and Report round trip, and continuity after Worker and agent restart.
 
@@ -48,4 +48,4 @@ build completes the manual Member workflow.
 
 ## Windows login startup
 
-- [ ] Qualify the limited interactive login task on the installed Windows candidate. Verify one task and one console-free Worker after repeat install and sign-in, saved enrollment and trust, separate registration/process/connection status, bounded cooperative restart and uninstall, and preservation of unowned tasks and configuration. Reuse the same standard-user session for the native delivery acceptance.
+- [ ] Qualify the limited interactive login task on the installed Windows candidate. Verify one task and one console-free Worker after repeat install and sign-in, saved enrollment and trust, separate registration/process/connection status, bounded cooperative restart and uninstall, and preservation of unowned tasks and configuration. Reuse the same standard-user session for the installed walkthrough.
