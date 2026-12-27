@@ -1495,6 +1495,26 @@ fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_language
 }
 
 #[test]
+fn pending_pane_list_points_to_the_same_read() {
+    let failure = Failure::MemberConnection(ClientError::MemberBinding(
+        MemberBindingFailure::ObservationUnavailable(Some(
+            azami_client::MemberObservationStage::ServerPrepare,
+        )),
+    ))
+    .for_window_read(WindowRead::PaneList);
+    let report = serde_json::to_value(failure.report()).unwrap();
+    assert_eq!(
+        report["next_commands"],
+        serde_json::json!(["azami pane list"])
+    );
+    assert_eq!(report["retry_safe"], true);
+    assert_eq!(
+        report["diagnostic"]["reason"],
+        "member_observation_unavailable"
+    );
+}
+
+#[test]
 fn outcome_unknown_first_line_keeps_formation_command_ids() {
     let run = "run:fixture";
     let command_id = "original-command";
