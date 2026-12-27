@@ -137,8 +137,9 @@ See the [raw samples](../fixtures/everyday-release/evidence/book-samples.tsv).
 Keep the current implementation for the measured command forms. This
 checks an idle-build window on one Mac with an isolated SQLite Ledger.
 Normal-service `node show`, remote HTTPS, and PostgreSQL remain distinct
-conditions. The everyday-command TODO stays open for coverage of the
-successful `node show` form.
+conditions. See the [follow-up](everyday-remote-latency.md) for successful
+Node status measurements, the cross-host PostgreSQL run, and the TODO
+decision.
 
 ## Revisit conditions
 

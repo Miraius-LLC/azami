@@ -1,0 +1,2 @@
+case	exit	first_ms	warm_n	p50_ms	p95_ms	min_ms	max_ms	warm_first_half_p50_ms	warm_second_half_p50_ms
+node-show	0	39.357	20	37.821	46.873	34.036	60.683	35.982	41.289

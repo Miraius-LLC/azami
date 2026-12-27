@@ -1,0 +1,64 @@
+baseline leaf	current measured cases	gate coverage
+agent run		Interactive or foreground session; no routine finite command boundary.
+approve		Interactive or foreground session; no routine finite command boundary.
+config explain	config-show	Renamed to config show.
+config plugin disable		Installation, enrollment, or administrative operation outside the everyday-command gate.
+config plugin enable		Installation, enrollment, or administrative operation outside the everyday-command gate.
+config plugin remove		Installation, enrollment, or administrative operation outside the everyday-command gate.
+help	root-help; setup-help; version	Included.
+hooks install		Installation, enrollment, or administrative operation outside the everyday-command gate.
+hooks uninstall		Installation, enrollment, or administrative operation outside the everyday-command gate.
+login		Interactive or foreground session; no routine finite command boundary.
+member add	member-add	Included.
+member delete	member-delete	Included.
+member list	member-list	Included.
+member move	member-move	Included.
+member rebind		Explicit recovery or restart workflow outside the everyday-command gate.
+member reconnect		Explicit recovery or restart workflow outside the everyday-command gate.
+member restart		Explicit recovery or restart workflow outside the everyday-command gate.
+member show	member-show	Included.
+message list	message-list	Included.
+message read	message-read; message-read-id; message-history	Included.
+message write	message-write	Included.
+operator forget		Installation, enrollment, or administrative operation outside the everyday-command gate.
+operator revoke-self		Installation, enrollment, or administrative operation outside the everyday-command gate.
+pane list	pane-list	Included.
+server admin approve		Interactive or foreground session; no routine finite command boundary.
+server admin cancel		Installation, enrollment, or administrative operation outside the everyday-command gate.
+server admin client-status		Installation, enrollment, or administrative operation outside the everyday-command gate.
+server admin reset		Explicit recovery or restart workflow outside the everyday-command gate.
+server admin revoke-client		Installation, enrollment, or administrative operation outside the everyday-command gate.
+server admin revoke-worker		Installation, enrollment, or administrative operation outside the everyday-command gate.
+server check-config	server-check-config	Renamed to server show config.
+server check-ready	server-check-ready	Renamed to server show.
+server migrate		Installation, enrollment, or administrative operation outside the everyday-command gate.
+server start		Foreground service startup measured to readiness in the separate baseline.
+server trust-export		Installation, enrollment, or administrative operation outside the everyday-command gate.
+setup		Installation, enrollment, or administrative operation outside the everyday-command gate.
+skills install		Installation, enrollment, or administrative operation outside the everyday-command gate.
+skills show	skills-read-member	Renamed to skills read member.
+skills status	skills-show	Renamed to skills show.
+skills uninstall		Installation, enrollment, or administrative operation outside the everyday-command gate.
+task cancel	task-cancel	Included.
+task close	task-close	Included.
+task create	task-create	Included.
+task list	task-list; task-list-all; task-list-history; task-list-all-history	Included.
+task read	task-read	Included.
+task wait	task-wait-existing	Existing Result only; deliberate waiting is outside the gate.
+task write	task-write-progress; task-write-result	Included.
+team abandon-input		Explicit recovery or restart workflow outside the everyday-command gate.
+team close		The command intentionally waits for a Delivery acknowledgement.
+team create	team-create	Included.
+team list	team-list	Included.
+team rename	team-rename	Included.
+team show	team-show	Included.
+worker forget		Installation, enrollment, or administrative operation outside the everyday-command gate.
+worker install		Installation, enrollment, or administrative operation outside the everyday-command gate.
+worker join		Interactive or foreground session; no routine finite command boundary.
+worker recover		Explicit recovery or restart workflow outside the everyday-command gate.
+worker restart		Explicit recovery or restart workflow outside the everyday-command gate.
+worker revoke		Installation, enrollment, or administrative operation outside the everyday-command gate.
+worker start		Foreground service startup measured to readiness in the separate baseline.
+worker status	node-show	Successful node show in the separate local service cohort.
+worker trust-import		Installation, enrollment, or administrative operation outside the everyday-command gate.
+worker uninstall		Installation, enrollment, or administrative operation outside the everyday-command gate.
