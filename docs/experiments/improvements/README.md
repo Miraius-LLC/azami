@@ -338,6 +338,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | cli | Screen everyday CLI commands before release | In progress | Measure the fixed release build against the everyday-command thresholds. | [Record](../cli/startup/everyday-release-latency.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
