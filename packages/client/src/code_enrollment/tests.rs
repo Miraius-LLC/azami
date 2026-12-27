@@ -168,7 +168,6 @@ async fn short_code_keeps_candidate_proofs_off_start() {
                             outcome: StartedCodeEnrollment {
                                 attempt: attempt.into(),
                                 code: Some("CODE-FIXTURE".into()),
-                                verification_phrase: Some("phrase fixture".into()),
                                 ..Default::default()
                             }
                             .into(),
@@ -232,17 +231,8 @@ async fn short_code_keeps_candidate_proofs_off_start() {
         started.code.as_ref().unwrap().expose_secret(),
         "CODE-FIXTURE"
     );
-    assert_eq!(
-        started
-            .verification_phrase
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "phrase fixture"
-    );
     let debug = format!("{started:?}");
     assert!(!debug.contains("CODE-FIXTURE"));
-    assert!(!debug.contains("phrase fixture"));
 
     let refusal = client
         .complete(CompleteCodeEnrollmentRequest {

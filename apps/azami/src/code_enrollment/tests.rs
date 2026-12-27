@@ -14,8 +14,6 @@ const ORIGIN: &str = "https://registration.example:8443";
 #[cfg(unix)]
 const FIXTURE_CODE: &str = "TEST-CODE";
 #[cfg(unix)]
-const FIXTURE_PHRASE: &str = "fixture blue river";
-
 #[cfg(unix)]
 struct FakeRegistry {
     state: Cell<State>,
@@ -137,8 +135,6 @@ impl Registry for FakeRegistry {
         Ok(StartedEnrollment {
             attempt: self.attempt(),
             code: (self.state.get() == State::Pending).then(|| FIXTURE_CODE.into()),
-            verification_phrase: (self.state.get() == State::Pending)
-                .then(|| FIXTURE_PHRASE.into()),
         })
     }
 
@@ -231,6 +227,7 @@ impl ApprovalRegistry for FakeRegistry {
         Ok(CodeEnrollmentPreview {
             approval_handle: "handle".into(),
             attempt: self.attempt().into(),
+            device_label: self.start.borrow().as_ref().unwrap().device_label.clone(),
             ..Default::default()
         })
     }
@@ -238,7 +235,6 @@ impl ApprovalRegistry for FakeRegistry {
     async fn decide(&self, request: DecideCodeEnrollmentRequest) -> Result<CodeEnrollmentAttempt> {
         assert_eq!(request.approval_handle, "handle");
         assert_eq!(request.decision.as_known(), Some(Decision::Approve));
-        assert_eq!(request.verification_phrase.as_deref(), Some(FIXTURE_PHRASE));
         self.decisions.set(self.decisions.get() + 1);
         self.state.set(State::Approved);
         if self.lose_decision.replace(false) {
@@ -267,10 +263,9 @@ struct TestTerminal {
 
 #[cfg(unix)]
 impl EnrollmentTerminal for TestTerminal {
-    fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()> {
+    fn request(&self, origin: &str, code: &SecretString) -> Result<()> {
         assert_eq!(origin, ORIGIN);
         assert_eq!(code.expose_secret(), FIXTURE_CODE);
-        assert_eq!(phrase.expose_secret(), FIXTURE_PHRASE);
         self.requester_display.set(true);
         Ok(())
     }
@@ -283,14 +278,24 @@ impl EnrollmentTerminal for TestTerminal {
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()> {
         let attempt = preview.attempt.as_option().unwrap();
         assert_eq!(attempt.origin, ORIGIN);
-        assert!(!format!("{preview:?}").contains(FIXTURE_PHRASE));
+        if let Ok(name) = sysinfo::System::host_name()
+            && !name.trim().is_empty()
+            && name.len() <= 256
+            && !name.chars().any(char::is_control)
+        {
+            assert!(
+                preview.device_label.as_deref() == Some(name.as_str()),
+                "the approval preview must carry the requesting machine name"
+            );
+        }
+        assert!(!format!("{preview:?}").contains(FIXTURE_CODE));
         self.preview.set(true);
         Ok(())
     }
 
-    async fn phrase(&self) -> Result<SecretString> {
+    async fn confirm_approval(&self) -> Result<bool> {
         assert!(self.preview.get());
-        Ok(if self.approve { FIXTURE_PHRASE } else { "" }.into())
+        Ok(self.approve)
     }
 
     fn approved(&self) -> Result<()> {
@@ -422,6 +427,43 @@ async fn node_enrollment_stages_and_selects_the_original_credential() {
     assert!(!paths.config.exists());
     assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), ORIGIN);
     assert!(load_pending(&slot).unwrap().unwrap().proof.is_none());
+}
+
+#[test]
+fn enrollment_preview_labels_a_fixture_machine_in_both_languages() {
+    use azami_i18n::MessageValue::Text;
+
+    for (language, label, reminder) in [
+        (
+            azami_cli::Language::English,
+            "Device name (self-reported, unverified)",
+            "Approve only a registration you started on the intended machine.",
+        ),
+        (
+            azami_cli::Language::Japanese,
+            "機械名（申告・未確認）",
+            "対象の機械で自分が始めた登録だけを承認してください。",
+        ),
+    ] {
+        let catalog = azami_cli::product_catalog(language).unwrap();
+        let preview = catalog
+            .render(
+                "cli-enrollment-preview",
+                &[
+                    ("origin", Text(ORIGIN)),
+                    ("label", Text("fixture-machine")),
+                    ("deadline", Text("2030-01-01")),
+                ],
+            )
+            .unwrap();
+        assert!(preview.contains(label) && preview.contains("fixture-machine"));
+        assert_eq!(
+            catalog
+                .render("cli-enrollment-verify-machine", &[])
+                .unwrap(),
+            reminder,
+        );
+    }
 }
 
 #[test]

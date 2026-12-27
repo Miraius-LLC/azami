@@ -2074,9 +2074,9 @@ message StartCodeEnrollmentResponse {
 
 message StartedCodeEnrollment {
   CodeEnrollmentAttempt attempt = 1;
-  // Sensitive values for the proven requester, returned only while pending.
+  reserved 3;
+  // Sensitive value for the proven requester, returned only while pending.
   optional string code = 2 [debug_redact = true];
-  optional string verification_phrase = 3 [debug_redact = true];
 }
 
 message CodeEnrollmentProofRequest {
@@ -2094,13 +2094,14 @@ message PreviewCodeEnrollmentRequest {
 }
 
 message CodeEnrollmentPreview {
-  // Opaque handle bound to the exact attempt and approver. No phrase is returned.
+  // Opaque handle bound to the exact attempt and approver.
   string approval_handle = 1;
   CodeEnrollmentAttempt attempt = 2;
   optional string device_label = 3;
 }
 
 message DecideCodeEnrollmentRequest {
+  reserved 3;
   enum Decision {
     DECISION_UNSPECIFIED = 0;
     DECISION_APPROVE = 1;
@@ -2108,8 +2109,6 @@ message DecideCodeEnrollmentRequest {
   }
   string approval_handle = 1;
   Decision decision = 2;
-  // Required for approval. Only the phrase entered by the approver is sent.
-  optional string verification_phrase = 3 [debug_redact = true];
 }
 
 message CodeEnrollmentApprovalStatusRequest {

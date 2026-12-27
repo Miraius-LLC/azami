@@ -571,19 +571,32 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
                 .find_map(|line| line.strip_prefix(prefix))
                 .unwrap_or_else(|| panic!("missing enrollment prompt: {prefix}"))
         };
-        let mut approval = Terminal::new();
-        let mut approve = spawn(
-            azami_command(&approver)
-                .args(["--lang", "en", "server", "node", "add", "--config"])
-                .arg(&admin_config),
-            &approval,
+        let review = |answer: &[u8]| {
+            let mut approval = Terminal::new();
+            let mut approve = spawn(
+                azami_command(&approver)
+                    .args(["--lang", "en", "server", "node", "add", "--config"])
+                    .arg(&admin_config),
+                &approval,
+            );
+            approval.wait_output(&mut approve, "Approval code:");
+            approval.wait_hidden(&mut approve);
+            approval.send(format!("{}\r", field("Approval code ")).as_bytes());
+            let preview = approval.wait_output(&mut approve, "Any other input exits:");
+            approval.wait_hidden(&mut approve);
+            approval.send(answer);
+            (approval, approve, preview)
+        };
+        for declined in [b"n\r".as_slice(), b"\r"] {
+            let (mut approval, approve, _) = review(declined);
+            assert!(!approval.finish(approve).status.success());
+        }
+        // The code still selects the request, so neither answer approved it.
+        let (mut approval, mut approve, preview) = review(b"y\r");
+        assert!(preview.contains("Device name (self-reported, unverified)"));
+        assert!(
+            preview.contains("Approve only a registration you started on the intended machine.")
         );
-        approval.wait_output(&mut approve, "Approval code:");
-        approval.wait_hidden(&mut approve);
-        approval.send(format!("{}\r", field("Approval code ")).as_bytes());
-        approval.wait_output(&mut approve, "Leave it blank to exit:");
-        approval.wait_hidden(&mut approve);
-        approval.send(format!("{}\r", field("Verification phrase ")).as_bytes());
         approval.wait_output(
             &mut approve,
             "Approved. The requester can finish registration.",

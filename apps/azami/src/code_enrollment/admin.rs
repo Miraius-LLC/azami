@@ -369,20 +369,16 @@ impl ApprovalRegistry for LocalApproval<'_> {
     }
 
     async fn decide(&self, request: DecideCodeEnrollmentRequest) -> Result<CodeEnrollmentAttempt> {
-        let phrase = match request.decision.as_known() {
-            Some(Decision::Approve) => Some(
-                request
-                    .verification_phrase
-                    .ok_or(ClientError::ProtocolIncompatible)?,
-            ),
-            Some(Decision::Deny) => None,
+        let approve = match request.decision.as_known() {
+            Some(Decision::Approve) => true,
+            Some(Decision::Deny) => false,
             _ => return Err(ClientError::ProtocolIncompatible.into()),
         };
         let response = self
             .selected()?
             .request(Request::Decide {
                 handle: request.approval_handle,
-                phrase,
+                approve,
             })
             .await
             .map_err(|error| match error {

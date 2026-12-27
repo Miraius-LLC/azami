@@ -1158,15 +1158,16 @@ cli-enrollment-origin = Server { $origin }
 cli-enrollment-request =
     Server { $origin }
     Approval code { $code }
-    Verification phrase { $phrase }
-    Ask the Server administrator to run azami server node add and compare this screen. Waiting for approval.
+    Ask the Server administrator to run azami server node add and enter this code. Waiting for approval.
 cli-enrollment-confirm-registration = The Server rejected the saved Node credential. Type yes to request a new registration.
 cli-enrollment-enter-code = Approval code:
-cli-enrollment-enter-phrase = To approve this request, enter the verification phrase from the requester's live screen. Leave it blank to exit:
+cli-enrollment-confirm-approval = Approve this registration? Type y or Y to approve. Any other input exits:
 cli-enrollment-preview =
     Server { $origin }
-    Device label (unverified) { $label }
+    Device name (self-reported, unverified) { $label }
     Expires at { $deadline }
+cli-enrollment-device-name-unavailable = Unavailable
+cli-enrollment-verify-machine = Approve only a registration you started on the intended machine.
 cli-enrollment-worker-effect = Register Worker Node { $node }.
 cli-enrollment-replace-effect = Replace the Worker credential for Node { $node }.
 cli-enrollment-credential-id = Credential { $id }

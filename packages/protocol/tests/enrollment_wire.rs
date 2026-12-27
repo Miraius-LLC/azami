@@ -2,8 +2,7 @@
 fn generated_enrollment_debug_redacts_secrets_in_all_message_forms() {
     use azami_protocol::azami::v1::{
         CodeEnrollmentBearerProof, CodeEnrollmentProofRequest, CompleteCodeEnrollmentRequest,
-        CompleteCodeEnrollmentRequestOwnedView, DecideCodeEnrollmentRequest,
-        DecideCodeEnrollmentRequestOwnedView, PreviewCodeEnrollmentRequest,
+        CompleteCodeEnrollmentRequestOwnedView, PreviewCodeEnrollmentRequest,
         PreviewCodeEnrollmentRequestOwnedView, StartCodeEnrollmentRequest,
         StartCodeEnrollmentRequestOwnedView, StartCodeEnrollmentResponse,
         StartCodeEnrollmentResponseOwnedView, StartedCodeEnrollment,
@@ -12,12 +11,7 @@ fn generated_enrollment_debug_redacts_secrets_in_all_message_forms() {
     fn check_debug(message: &dyn std::fmt::Debug, redaction_count: usize) {
         let debug = format!("{message:?}");
         assert_eq!(debug.matches("[REDACTED]").count(), redaction_count);
-        for secret in [
-            "sample-code",
-            "sample-phrase",
-            "211, 212, 213",
-            "221, 222, 223",
-        ] {
+        for secret in ["sample-code", "211, 212, 213", "221, 222, 223"] {
             assert!(!debug.contains(secret));
         }
     }
@@ -44,14 +38,13 @@ fn generated_enrollment_debug_redacts_secrets_in_all_message_forms() {
         StartCodeEnrollmentResponse {
             outcome: StartedCodeEnrollment {
                 code: Some("sample-code".into()),
-                verification_phrase: Some("sample-phrase".into()),
                 ..Default::default()
             }
             .into(),
             ..Default::default()
         },
         StartCodeEnrollmentResponseOwnedView,
-        2
+        1
     );
     check_forms!(
         PreviewCodeEnrollmentRequest {
@@ -59,14 +52,6 @@ fn generated_enrollment_debug_redacts_secrets_in_all_message_forms() {
             ..Default::default()
         },
         PreviewCodeEnrollmentRequestOwnedView,
-        1
-    );
-    check_forms!(
-        DecideCodeEnrollmentRequest {
-            verification_phrase: Some("sample-phrase".into()),
-            ..Default::default()
-        },
-        DecideCodeEnrollmentRequestOwnedView,
         1
     );
     check_forms!(

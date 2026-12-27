@@ -4,20 +4,19 @@
 
 The Client and Worker SHALL share one short-code flow over verified HTTPS.
 The CLI SHALL prompt on a terminal, select one exact origin before
-authentication, and require a live phrase comparison and separate
-affirmative confirmation. The expected phrase SHALL be shown only to
-the verified requester and omitted from the approval preview and errors. The Server SHALL bind confirmation to the same
+authentication, and require an affirmative confirmation after the
+preview. The Server SHALL bind confirmation to the same
 origin, attempt, scopes, and currently authorized approver.
 
 #### Scenario: Approve a combined request
 
-- **WHEN** the approver compares the phrase against the live screen of the intended device they control or have independently verified
-- **THEN** approval requires re-entering that phrase and confirming the displayed Node registration and Operator Team management grant
+- **WHEN** the approver enters the code from the intended device they control or have independently verified
+- **THEN** approval requires confirming the displayed Node registration and Operator Team management grant
 - **AND** the preview shows that the Operator credential does not grant enrollment administration
 
 #### Scenario: No verified device or no selected origin
 
-- **WHEN** the approver cannot compare the live screen, the phrase differs, or the exact Server origin is ambiguous
+- **WHEN** the approver does not confirm the previewed request, or the exact Server origin is ambiguous
 - **THEN** the CLI does not commit approval
 
 ### Requirement: Bound short-code issuance and lookup

@@ -75,7 +75,7 @@ This discovery SHALL grant no authority or Worker generation.
 ### Requirement: Explain the next enrollment action without secrets
 
 **Reason**: The pairing command is retired.
-**Migration**: Use the existing code registration instructions and verification phrase.
+**Migration**: Use the existing code registration instructions.
 
 ### Requirement: Hide terminal input for Worker join
 

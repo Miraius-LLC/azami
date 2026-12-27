@@ -97,7 +97,6 @@ pub struct Attempt {
 pub struct Started {
     pub attempt: Attempt,
     pub code: Option<String>,
-    pub phrase: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,7 +138,7 @@ pub enum Request<'a> {
     Decide {
         authority: Digest,
         handle: &'a str,
-        decision: Decision<'a>,
+        decision: Decision,
     },
     ApprovalStatus {
         authority: Digest,
@@ -163,8 +162,8 @@ impl Request<'_> {
     }
 }
 
-pub enum Decision<'a> {
-    Approve(&'a str),
+pub enum Decision {
+    Approve,
     Deny,
 }
 
@@ -201,7 +200,9 @@ struct Candidate {
 #[serde(deny_unknown_fields)]
 struct Record {
     nonce: Digest,
-    phrase_digest: Digest,
+    /// Earlier development builds saved a digest here. New records omit it.
+    #[serde(default, rename = "phrase_digest", skip_serializing)]
+    _phrase_digest: serde::de::IgnoredAny,
     label: Option<String>,
     candidates: Vec<Candidate>,
     replacement: Option<String>,
@@ -529,7 +530,6 @@ impl Operation<'_, '_> {
             if db::lookup_code(self.tx, &index).await?.is_some() {
                 continue;
             }
-            let phrase = short_code(self.registry.code_key, b"phrase", origin, &id, &nonce);
             let row = Row {
                 requester: binding(
                     b"requester",
@@ -545,7 +545,7 @@ impl Operation<'_, '_> {
                 deadline: self.now + PENDING_WINDOW,
                 record: Record {
                     nonce,
-                    phrase_digest: binding(b"phrase-proof", &[phrase.as_bytes()]),
+                    _phrase_digest: serde::de::IgnoredAny,
                     label: start.label,
                     candidates,
                     replacement: start.replacement,
@@ -565,22 +565,19 @@ impl Operation<'_, '_> {
     }
 
     fn started(&self, row: &Row) -> Reply {
-        let display = |purpose| {
-            (row.state == State::Pending).then(|| {
-                let code = short_code(
-                    self.registry.code_key,
-                    purpose,
-                    &row.origin,
-                    &row.id,
-                    &row.record.nonce,
-                );
-                format!("{}-{}", &code[..5], &code[5..])
-            })
-        };
+        let code = (row.state == State::Pending).then(|| {
+            let code = short_code(
+                self.registry.code_key,
+                b"code",
+                &row.origin,
+                &row.id,
+                &row.record.nonce,
+            );
+            format!("{}-{}", &code[..5], &code[5..])
+        });
         Reply::Started(Started {
             attempt: row.attempt(),
-            code: display(b"code"),
-            phrase: display(b"phrase"),
+            code,
         })
     }
 
@@ -632,7 +629,7 @@ impl Operation<'_, '_> {
         &mut self,
         authority: Digest,
         supplied: &str,
-        decision: Option<Decision<'_>>,
+        decision: Option<Decision>,
     ) -> Result<Verdict, LedgerError> {
         if let Some(refusal) = self.review_budget(&authority).await? {
             return Ok(Err(refusal));
@@ -655,16 +652,7 @@ impl Operation<'_, '_> {
             && row.state == State::Pending
         {
             match decision {
-                Decision::Approve(phrase) => {
-                    let valid = normalize(phrase).is_some_and(|phrase| {
-                        equal(
-                            &row.record.phrase_digest,
-                            &binding(b"phrase-proof", &[phrase.as_bytes()]),
-                        )
-                    });
-                    if !valid {
-                        return self.failed_lookup(&authority).await;
-                    }
+                Decision::Approve => {
                     if let Some(ms) = db::capacity(self.tx, State::Approved, None, self.now).await?
                     {
                         return Ok(Err(Refusal::Capacity(ms)));

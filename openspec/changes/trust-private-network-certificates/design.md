@@ -196,7 +196,7 @@ for totals already represented by the registry.
 | --- | --- |
 | Start | 3/min per source, 30/min per deployment, 4 pending per source, 48 pending per deployment |
 | Preview and approval decisions | 10/min per approver and 60/min per deployment |
-| Failed code or phrase lookup | 5 per five minutes per approver and 30 per five minutes per deployment |
+| Failed code lookup | 5 per five minutes per approver and 30 per five minutes per deployment |
 | Poll and invalid or unknown requester proof | 30/min per source, 240/min per deployment; poll at least 5 seconds apart, adding 5 seconds on slow-down |
 | Valid-proof resume and completion | 12/min per approved attempt in its own budget |
 | Approved and incomplete | 16 per deployment; the total live capacity is the sum of the pending and approved capacities |
@@ -221,24 +221,18 @@ selection, require an origin choice. Show the selected origin before
 entering the code. Never discover an origin from the code, search other
 profiles, follow a redirect, or fall back to another credential or origin.
 
-Preview shows origin, expiry, unverified device label, and each requested
-effect. For combined approval show **Register Worker Node** (including
+Preview shows origin, expiry, self-reported machine name, and each requested
+effect. The name is unverified. Remind the approver to confirm the request
+on the intended machine before approving. For combined approval show
+**Register Worker Node** (including
 the allocated Node ID or verified existing Node) and **Grant Operator
 Team management authority** as separate effects. Show that the issued
 credential has no enrollment administration.
 
-Show the expected verification phrase only on the initiating terminal.
-The public request ID, code and preview cannot derive or retrieve it.
-Derive the phrase with the existing deployment-held key under a purpose
-distinct from the approval code, and return it only to the proven
-requester. Require the approver to read the phrase from the live screen
-they control or have independently verified, enter it at the approval
-prompt, review the effects, and give a separate default-No confirmation.
-Preview, validation errors, and diagnostics never reveal the expected
-phrase. The Server checks the submitted phrase with the exact attempt,
-origin, approver, scopes and deadline on commit. A wrong phrase counts
-against the failed-lookup budget. The Server checks the value; it
-cannot attest which screen the approver saw.
+Require a default-No confirmation after the approver reviews the effects.
+The Server checks the exact attempt, origin, approver, scopes and deadline on
+commit. It cannot attest which screen the approver saw, and a forwarded code
+does not establish that the approver inspected the requesting machine.
 [RFC 8628, section 5.4](https://www.rfc-editor.org/rfc/rfc8628.html#section-5.4)
 
 - **Client:** Enroll a distinct installation credential for the existing
@@ -366,9 +360,9 @@ the other. The existing `EnrollmentService.Enroll` stays intact.
 
 | RPC | Authority and payload |
 | --- | --- |
-| `Start` | Client-generated `start_id`, the exact 32-byte requester proof, one SHA-256 digest of the exact bearer bytes per requested scope, and optional device label and replacement Node ID. An existing Worker bearer is optional for explicit Node continuity. The original response or a pending replay can return the code and phrase to the proven requester. |
+| `Start` | Client-generated `start_id`, the exact 32-byte requester proof, one SHA-256 digest of the exact bearer bytes per requested scope, and optional device label and replacement Node ID. An existing Worker bearer is optional for explicit Node continuity. The original response or a pending replay can return the code to the proven requester. |
 | `Poll`, `Resume` | Select the exact attempt by public attempt ID or original Start ID and present the requester proof. Poll uses the pending lookup budget. Resume gives a valid approved requester access to its separate budget. |
-| `Preview`, `Decide`, `ApprovalStatus` | Deployment Operator bearer. Preview takes the code and returns an approval handle, origin, expiry, device label and requested effects. A Client effect grants Team management and carries no enrollment administration. Decide takes that handle and the explicit decision, with the entered phrase for approval. Use the handle to resolve a lost decision response. |
+| `Preview`, `Decide`, `ApprovalStatus` | Deployment Operator bearer. Preview takes the code and returns an approval handle, origin, expiry, device label and requested effects. A Client effect grants Team management and carries no enrollment administration. Decide takes that handle and the explicit decision. Use the handle to resolve a lost decision response. |
 | `Complete` | Present the requester proof and one exact candidate bearer per immutable scope in a single call. Persist scope-bound commitments on the Server and use the unbound SHA-256 bearer digest for equality checks across credential sources. Successful responses carry only public state and IDs. |
 | `Cancel`, `CancelByOperator` | The requester selects the attempt with its proof. The authenticated deployment Operator selects it by public attempt ID. |
 
