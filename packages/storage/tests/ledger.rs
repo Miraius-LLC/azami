@@ -3747,6 +3747,121 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
 }
 
 #[tokio::test]
+async fn managed_restart_rejects_an_unsettled_message_for_either_provider() {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::{
+        managed_restart::{ExitedLaunch, RestartIntent},
+        messages::{DirectMessageOutcome, MessageScope},
+    };
+    use sha2::{Digest, Sha256};
+
+    for (session, queued) in [
+        (r#"["herdr:codex","codex","old-thread"]"#, true),
+        ("claude:tty:42:123:old-thread", false),
+    ] {
+        let db = tempfile::tempdir().unwrap();
+        let storage = Storage::connect(&format!(
+            "sqlite://{}?mode=rwc",
+            db.path().join("ledger.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let f = Fixture::with_worker_binding(
+            db,
+            storage,
+            RunId("run".into()),
+            SeatBinding {
+                session_id: session.into(),
+                ..binding("worker")
+            },
+        )
+        .await;
+        let origin = "https://fixture.invalid";
+        let token = [2; 32];
+        azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, "node", origin, &token)
+            .await
+            .unwrap();
+        let scope = MessageScope {
+            team: &f.run,
+            member: &f.lead,
+            binding: &f.lead_binding,
+            credential: (origin, &token),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let body = b"Message for the original conversation";
+        let prepared = f
+            .storage
+            .prepare_message(
+                scope,
+                MessageRoute::OwnMember(f.worker.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let written = f
+            .storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        if queued {
+            let window = "worker-window";
+            let delivery = format!("delivery:{}", written.receipt.id);
+            f.storage
+                .remember_direct_window("node", &f.worker_binding.pane_id, session, window)
+                .await
+                .unwrap();
+            assert!(
+                f.storage
+                    .claim_direct_offer(&delivery, "node", window, session, &f.worker, "feedface")
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                f.storage
+                    .record_direct_message_outcome(
+                        &delivery,
+                        "node",
+                        (window, None),
+                        (origin, &token),
+                        DirectMessageOutcome::CodexAwaitingPickup
+                    )
+                    .await
+                    .unwrap()
+                    .0
+            );
+        }
+
+        let actual = f
+            .storage
+            .managed_restart_request(
+                ("restart", &f.worker),
+                (&f.run, &f.lead, &f.lead_binding, (origin, &token)),
+                Some(RestartIntent {
+                    origin,
+                    successor_session: "successor-session",
+                    successor_member: "successor",
+                }),
+                None,
+                |_| {
+                    Ok(ExitedLaunch {
+                        parent: "parent".into(),
+                        session: session.into(),
+                    })
+                },
+                |_| Ok(()),
+            )
+            .await;
+        assert!(
+            matches!(actual, Err(LedgerError::ManagedRestartWorkUnresolved)),
+            "{session}: {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn managed_restart_claim_is_single_and_transfer_retires_old_seat() {
     let fixture = Fixture::new().await;
     let path = fixture._directory.path().join("ledger.sqlite");
