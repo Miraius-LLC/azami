@@ -524,8 +524,9 @@ fn remove_launch(directory: &Path) {
 
 fn restore_tui_modes() {
     // An abruptly stopped TUI cannot turn off its input reporting modes.
+    // Return to the normal screen without rewinding over Codex's stderr.
     if let Ok(mut tty) = File::options().write(true).open("/dev/tty") {
-        let _ = tty.write_all(b"\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[?1049l\x1b[?25h");
+        let _ = tty.write_all(b"\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[?1047l\x1b[?25h");
     }
 }
 
