@@ -228,7 +228,7 @@ pub async fn first_task(
     if explicit.is_some() {
         let command_id = format!("start-{}", uuid::Uuid::new_v4().simple());
         let current = lead.invoke(&["pane", "list"], None).await?;
-        let mut directory = coordinator
+        let mut directory = recipient
             .start_selected(world, "directory", &format!("run:{command_id}"), None)
             .await?;
         lead.await_targets(target_rows(&current)?.len() + 1).await?;
