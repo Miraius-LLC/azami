@@ -559,7 +559,6 @@ enum ConsoleEvent {
 }
 
 enum ConsoleAction {
-    Interrupt,
     Line(String),
     Closed,
 }
@@ -1242,8 +1241,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     match action {
                         ConsoleAction::Closed => break Ok(()),
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        ConsoleAction::Interrupt => break Ok(()),
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         ConsoleAction::Continue => {}
                         ConsoleAction::Line(line) if matches!(line.trim(), "/exit" | "/interrupt") => break Ok(()),
                         ConsoleAction::Line(line) => deferred_lines.push_back(line),
@@ -1254,11 +1251,6 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     ConsoleAction::Closed => break Ok(()),
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     ConsoleAction::Continue => {}
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    ConsoleAction::Interrupt => {
-                        write = None;
-                        state.interrupt(connection, thread).await?;
-                    }
                     ConsoleAction::Line(line) => {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if let Some(console) = input.terminal()
