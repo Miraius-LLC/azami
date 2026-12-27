@@ -1191,6 +1191,7 @@ fn declared_install_api_reports_a_skipped_codex_only_destination() {
         format!("[[skills.config]]\nname = '{DECLARED_NAME}'\nenabled = false\n"),
     )
     .unwrap();
+    let home = context.home.canonicalize().unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -1199,7 +1200,8 @@ fn declared_install_api_reports_a_skipped_codex_only_destination() {
         ])
         .current_dir(&context.cwd)
         .env(CHILD, "1")
-        .env("HOME", context.home.canonicalize().unwrap())
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env_remove("PATH")
         .env_remove("CODEX_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")

@@ -21,6 +21,7 @@ fn missing_local_pane_is_failure_without_operator_fallback() {
             let output = Command::new(env!("CARGO_BIN_EXE_azami"))
                 .env_clear()
                 .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
                 .env("AZAMI_TOKEN", "secret-operator-sentinel")
                 .env("AZAMI_SERVER_URL", "not-a-valid-url")
                 .current_dir(home.path())

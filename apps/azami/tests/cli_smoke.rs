@@ -130,6 +130,7 @@ fn assert_install_skips_disabled_legacy_role_in_workspace(
         Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .env("CODEX_HOME", &codex_home)
             .current_dir(&workspace)
             .args(["--lang", "en", "--json", "skills", "install"])
@@ -2392,6 +2393,7 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
         let output = fixture
             .azami()
             .env("HOME", &fixture.0)
+            .env("USERPROFILE", &fixture.0)
             .args(["config", "show"])
             .args(args)
             .output()
@@ -2444,6 +2446,7 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     let outside_home = fixture
         .azami()
         .env("HOME", fixture.0.join("xd"))
+        .env("USERPROFILE", fixture.0.join("xd"))
         .args(["config", "show", "--json"])
         .output()
         .unwrap();
@@ -2597,7 +2600,6 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
     let run = |args: &[&str], overrides: &[(&str, &str)]| {
         let output = fixture
             .azami()
-            .env("HOME", fixture.0.join("home"))
             .env("AZAMI_SERVER_URL", "invalid-origin")
             .envs(overrides.iter().copied())
             .arg("--json")
@@ -2792,6 +2794,7 @@ impl ServerConfigFixture {
             .env_clear()
             .current_dir(&self.0)
             .env("HOME", self.0.join("home"))
+            .env("USERPROFILE", self.0.join("home"))
             .env("XDG_CONFIG_HOME", self.0.join("xdg"))
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env(
@@ -13991,7 +13994,6 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
 
     let output = fixture
         .azami()
-        .env("HOME", fixture.0.join("home"))
         .env_remove("AZAMI_DATABASE_URL")
         .args(["config", "show"])
         .output()
@@ -14450,7 +14452,6 @@ fn hook_uninstall_does_not_write_when_uninstalled() {
     let json = fixture
         .azami()
         .args(["--json", "hooks", "uninstall"])
-        .env("HOME", fixture.0.join("home"))
         .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
         .env("CODEX_HOME", fixture.0.join("codex"))
         .output()
@@ -14548,7 +14549,6 @@ fn run_hook_settings(fixture: &ServerConfigFixture, verb: &str) -> std::process:
     fixture
         .azami()
         .args(["--lang", "en", "hooks", verb])
-        .env("HOME", fixture.0.join("home"))
         .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
         .env("CODEX_HOME", fixture.0.join("codex"))
         .output()
@@ -14663,7 +14663,6 @@ fn hook_install_does_not_replace_an_invalid_config() {
     let output = fixture
         .azami()
         .args(["hooks", "install"])
-        .env("HOME", fixture.0.join("home"))
         .env("CLAUDE_CONFIG_DIR", fixture.0.join("claude"))
         .env("CODEX_HOME", fixture.0.join("codex"))
         .output()
