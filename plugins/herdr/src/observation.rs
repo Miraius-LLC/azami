@@ -441,6 +441,12 @@ pub(crate) async fn qualify_dedicated_codex(
 type SocketProcess = (u32, NonZeroU64);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+enum DedicatedProbeFailure {
+    Unavailable(Option<(SocketProcess, SessionId)>),
+    Changed,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct DedicatedCodexSession {
     window: String,
     id: SessionId,
@@ -473,7 +479,7 @@ impl DedicatedSessions {
         target: &str,
         window: &str,
         reported: Option<&SessionId>,
-        probe: Result<Option<(SocketProcess, SessionId)>, ()>,
+        probe: Result<Option<(SocketProcess, SessionId)>, DedicatedProbeFailure>,
         readiness: Option<(SocketProcess, HostFuture<'static, Option<()>>)>,
         continuity_only: &mut BTreeSet<String>,
     ) -> Option<SessionId> {
@@ -512,6 +518,12 @@ impl DedicatedSessions {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(test)]
+tokio::task_local! {
+    static DEDICATED_TEST_DISCOVERY: std::cell::RefCell<VecDeque<Option<azami_plugin::worker::NativeSocket>>>;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn qualify_observed_dedicated_codex(
     read: WindowRead<'_>,
     pane: &mut PaneObservation,
@@ -519,6 +531,8 @@ async fn qualify_observed_dedicated_codex(
     deadline: Instant,
     mut observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
 ) -> bool {
+    use WindowProofFailure::{Changed, Unavailable};
+
     let (Some(probe), Some(window)) = (probe, pane.window_id.as_deref()) else {
         return false;
     };
@@ -536,29 +550,50 @@ async fn qualify_observed_dedicated_codex(
     }
 
     let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
+    #[cfg(test)]
+    let discover = || async {
+        if let Ok(endpoint) =
+            DEDICATED_TEST_DISCOVERY.try_with(|replies| replies.borrow_mut().pop_front().unwrap())
+        {
+            return Ok(endpoint);
+        }
+        discover().await
+    };
     let mut readiness = None;
     let mut watched_process = None;
-    let mut probe_completed = false;
-    let mut verified = None;
-    if Instant::now() < deadline {
-        verified = tokio::time::timeout_at(deadline, async {
-            let endpoint = discover().await.ok()??;
+    let mut answer = None;
+    let result = if Instant::now() < deadline {
+        tokio::time::timeout_at(deadline, async {
+            let endpoint = discover().await.unwrap_or_default().ok_or(Unavailable)?;
             let process = (endpoint.process_id, endpoint.process_generation);
             let watch = observations
                 .as_mut()
                 .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
             watched_process = Some(process);
-            let id = probe(&endpoint, watch.then_some(&mut readiness)).await;
-            probe_completed = true;
-            let id = id?;
-            (read.require_current(&pane.target, window).await.is_ok()
-                && discover().await.ok()?.as_ref() == Some(&endpoint))
-            .then(|| (process, session_binding("herdr:codex", "codex", &id)))
+            let Some(id) = probe(&endpoint, watch.then_some(&mut readiness)).await else {
+                return Ok(None);
+            };
+            let identity = answer.insert((process, session_binding("herdr:codex", "codex", &id)));
+            read.require_current(&pane.target, window).await?;
+            let current = discover().await.unwrap_or_default().ok_or(Unavailable)?;
+            if current != endpoint {
+                return Err(Changed);
+            }
+            Ok(Some(identity.clone()))
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or(Err(Unavailable))
+    } else {
+        Err(Unavailable)
+    };
+    // An unverified conversation cannot qualify as a newly opened empty window.
+    if result.is_err() && (answer.is_some() || matches!(result, Err(Changed))) {
+        pane.kind = azami_plugin::worker::TargetKind::Adapter;
     }
+    let result = result.map_err(|failure| match failure {
+        Unavailable => DedicatedProbeFailure::Unavailable(answer),
+        Changed => DedicatedProbeFailure::Changed,
+    });
 
     let reported = pane.session.take();
     let id = if let Some((sessions, continuity_only)) = observations {
@@ -566,12 +601,12 @@ async fn qualify_observed_dedicated_codex(
             &pane.target.0,
             window,
             reported.as_ref().map(|session| &session.id),
-            probe_completed.then_some(verified).ok_or(()),
+            result,
             watched_process.zip(readiness),
             continuity_only,
         )
     } else {
-        verified.map(|(_, id)| id)
+        result.ok().flatten().map(|(_, id)| id)
     };
     pane.session = id.map(|id| SessionObservation {
         ended_predecessor: None,
@@ -588,7 +623,7 @@ fn update_dedicated_session(
     entry: Entry<'_, String, DedicatedCodexSession>,
     window: &str,
     reported: Option<&SessionId>,
-    probe: Result<Option<(SocketProcess, SessionId)>, ()>,
+    probe: Result<Option<(SocketProcess, SessionId)>, DedicatedProbeFailure>,
     continuity_only: &mut BTreeSet<String>,
 ) -> Option<SessionId> {
     if let Ok(Some((process, id))) = probe {
@@ -605,7 +640,8 @@ fn update_dedicated_session(
     let proof = old.get();
     // The same live App Server preserves continuity without authorizing delivery.
     let (pid, generation) = proof.process;
-    if probe.is_err()
+    if let Err(DedicatedProbeFailure::Unavailable(answer)) = probe
+        && answer.is_none_or(|(process, id)| process == proof.process && id == proof.id)
         && proof.window == window
         && reported.is_none_or(|id| id == &proof.id)
         && worker_effective_uid()
@@ -2743,6 +2779,95 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_probe_keeps_only_the_same_reply_after_recheck_is_unavailable() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let window = hex::encode(Sha256::digest(
+            fixture.path().as_os_str().as_encoded_bytes(),
+        ));
+        let directory = codex_launch_directory(&window).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let socket = fixture.path().join("herdr.sock");
+        let target = TargetId("pane".into());
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let previous = session_binding("herdr:codex", "codex", "previous");
+        let mut outcomes = Vec::new();
+        for (reply, changed_endpoint) in [
+            ("previous", false),
+            ("replacement", false),
+            ("previous", true),
+        ] {
+            let endpoint = azami_plugin::worker::NativeSocket {
+                path: reply.into(),
+                process_id: pid,
+                process_generation: generation,
+                #[cfg(target_os = "macos")]
+                identity: NativeSessionIdentity {
+                    target: target.clone(),
+                    binding: previous.clone(),
+                    agent_label: "codex".into(),
+                    id: "previous".into(),
+                },
+            };
+            let rechecked = changed_endpoint.then(|| azami_plugin::worker::NativeSocket {
+                path: "other-socket".into(),
+                ..endpoint.clone()
+            });
+            let mut sessions = DedicatedSessions::default();
+            let mut continuity = BTreeSet::new();
+            sessions.sessions.insert(
+                target.0.clone(),
+                DedicatedCodexSession {
+                    window: window.clone(),
+                    id: previous.clone(),
+                    process: (pid, generation),
+                },
+            );
+            let mut pane = PaneObservation {
+                kind: azami_plugin::worker::TargetKind::Adapter,
+                target: target.clone(),
+                window_id: Some(window.clone()),
+                workspace_id: None,
+                label: None,
+                session: None,
+            };
+            let qualified = DEDICATED_TEST_DISCOVERY
+                .scope(
+                    std::cell::RefCell::new(VecDeque::from([Some(endpoint), rechecked])),
+                    qualify_observed_dedicated_codex(
+                        WindowRead {
+                            socket: &socket,
+                            recheck: false,
+                        },
+                        &mut pane,
+                        Some(|endpoint, _| {
+                            Box::pin(async { Some(endpoint.path.to_str().unwrap().into()) })
+                        }),
+                        Instant::now() + Duration::from_secs(2),
+                        Some((&mut sessions, &mut continuity)),
+                    ),
+                )
+                .await;
+            outcomes.push((
+                qualified,
+                pane.session.map(|session| session.id),
+                sessions.sessions.contains_key(&target.0),
+                continuity.contains(&target.0),
+            ));
+        }
+        std::fs::remove_dir(directory).unwrap();
+        assert_eq!(
+            outcomes,
+            [
+                (true, Some(previous), true, true),
+                (true, None, false, false),
+                (true, None, false, false)
+            ]
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn dedicated_discovery_gap_preserves_only_conversation_continuity() {
         let pid = std::process::id();
@@ -2790,7 +2915,7 @@ mod tests {
                 sessions.entry("pane".into()),
                 window,
                 reported,
-                Err(()),
+                Err(DedicatedProbeFailure::Unavailable(None)),
                 &mut continuity,
             );
             assert_eq!(observed.as_ref(), keep.then_some(&previous));
@@ -2858,7 +2983,7 @@ mod tests {
                 sessions.entry(target.into()),
                 window,
                 Some(reported),
-                Err(()),
+                Err(DedicatedProbeFailure::Unavailable(None)),
                 &mut continuity,
             );
             assert_eq!(observed.as_ref(), kept.then_some(&previous));
