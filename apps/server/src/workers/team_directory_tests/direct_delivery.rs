@@ -6365,7 +6365,7 @@ async fn postgres_committed_seating_cleanup_respects_the_placement_after_restart
 
 async fn verify_committed_seating_cleanup(url: &str) {
     use azami_formation::message::MessageRoute;
-    use azami_protocol::azami::v1::EndRunRequest;
+    use azami_protocol::azami::v1::{DirectDeliveryRoute, EndRunRequest};
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
     use sha2::Digest as _;
 
