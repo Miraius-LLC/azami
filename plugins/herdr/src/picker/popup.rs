@@ -1571,47 +1571,143 @@ mod tests {
 
     #[test]
     fn a_reused_pane_number_does_not_select_the_original_member_for_removal() {
-        assert_reused_pane_does_not_replace_seat(Some("original"), "");
+        assert_reused_pane_does_not_replace_seat(Some("original"), "", Some("new-conversation"));
     }
 
     #[test]
     fn a_reused_pane_number_does_not_replace_a_seat_after_session_attachment() {
-        assert_reused_pane_does_not_replace_seat(None, "original-conversation");
+        assert_reused_pane_does_not_replace_seat(
+            None,
+            "original-conversation",
+            Some("new-conversation"),
+        );
     }
 
-    fn assert_reused_pane_does_not_replace_seat(window_id: Option<&str>, session: &str) {
-        let mut original = picker_pane("original", session);
-        original.window_id = window_id.map(str::to_owned);
-        let replacement = picker_pane("replacement", "new-conversation");
+    #[test]
+    fn attached_seat_uses_one_row_when_its_conversation_is_observed() {
+        assert_one_attached_seat_row(Some("original-conversation"), true);
+        assert_one_attached_seat_row(Some("original-conversation"), false);
+    }
+
+    #[test]
+    fn an_unprompted_codex_is_distinct_from_the_attached_seat() {
+        assert_reused_pane_does_not_replace_seat(None, "original-conversation", None);
+    }
+
+    #[test]
+    fn the_same_window_with_missing_adoption_displays_the_member_name() {
+        assert_unconfirmed_window_displays_only_the_seat("original");
+    }
+
+    #[test]
+    fn a_reused_window_number_displays_only_the_seat_until_adoption_is_known() {
+        assert_unconfirmed_window_displays_only_the_seat("replacement");
+        assert_reused_pane_does_not_replace_seat(
+            None,
+            "original-conversation",
+            Some("new-conversation"),
+        );
+    }
+
+    fn assert_unconfirmed_window_displays_only_the_seat(window: &str) {
+        let mut original = picker_pane("original", "original-conversation");
+        original.window_id = None;
+        let visible = picker_pane(window, "");
+        let rows = seat_rows(&original, visible, None, false);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].label, "Original seat",
+            "an unconfirmed window supplied the seat's name"
+        );
+        assert!(rows[0].window_id.is_none());
+        assert!(rows[0].vacancy().is_none());
+        assert!(matches!(rows[0].state, PaneState::Unavailable));
+        assert_eq!(
+            screen::window_name(&rows, &original.node, &original.id, None, &original.session)
+                .as_deref(),
+            Some("Original seat")
+        );
+        let mut team = team_with_seat(&original);
+        assert_eq!(team.toggle(&rows[0], None), None);
+        assert_eq!(team.draft.removals[0].member, "member");
+        assert_eq!(team.mark(&rows[0]), Some("herdr-picker-mark-remove"));
+    }
+
+    fn seat_rows(
+        original: &Pane,
+        visible: Pane,
+        adopted: Option<&str>,
+        verified: bool,
+    ) -> Vec<Pane> {
         let data = PaneData {
             windows: vec![crate::picker::PickerWindow {
-                id: replacement.id.clone(),
-                adopted: Some((replacement.id.clone(), Some("new-conversation".into()))),
-                name: "Replacement terminal".into(),
+                id: visible.id.clone(),
+                adopted: adopted.map(|session| (visible.id.clone(), Some(session.into()))),
+                name: "Visible terminal".into(),
                 group: String::new(),
                 group_id: String::new(),
                 nearby: true,
                 activity: Activity::Unknown,
                 agent: Some(crate::picker::PickerAgent::Codex),
                 agent_reported: true,
-                window_id: replacement.window_id.clone(),
+                window_id: visible.window_id.clone(),
                 repo_unverified: false,
             }],
-            server_panes: vec![replacement],
-            verified: true,
+            server_panes: vec![visible],
+            verified,
             node: Some(original.node.clone()),
         };
-        let rows = data.displayed(
+        data.displayed(
             data.node.as_deref(),
             None,
             [panes::UnobservedSeat {
                 node: &original.node,
                 id: &original.id,
                 window_id: original.window_id.as_deref(),
-                session,
+                session: &original.session,
                 details: || ("Original seat".into(), Activity::Unknown),
             }],
+        )
+    }
+
+    fn assert_one_attached_seat_row(adopted: Option<&str>, verified: bool) {
+        let mut original = picker_pane("original", "original-conversation");
+        original.window_id = None;
+        let visible = picker_pane("original", "original-conversation");
+        let rows = seat_rows(&original, visible, adopted, verified);
+
+        assert_eq!(rows.len(), 1, "the same seat was displayed twice");
+        assert_eq!(rows[0].vacancy().is_some(), verified);
+        let expected_state = if verified {
+            PaneState::Ready
+        } else {
+            PaneState::Unavailable
+        };
+        assert!(matches!(
+            (&rows[0].state, expected_state),
+            (PaneState::Ready, PaneState::Ready) | (PaneState::Unavailable, PaneState::Unavailable)
+        ));
+        assert_eq!(
+            screen::window_name(&rows, &original.node, &original.id, None, &original.session)
+                .as_deref(),
+            Some("Visible terminal")
         );
+        let mut team = team_with_seat(&original);
+        assert_eq!(team.toggle(&rows[0], None), None);
+        assert_eq!(team.draft.removals[0].member, "member");
+        assert_eq!(team.mark(&rows[0]), Some("herdr-picker-mark-remove"));
+    }
+
+    fn assert_reused_pane_does_not_replace_seat(
+        window_id: Option<&str>,
+        session: &str,
+        replacement_session: Option<&str>,
+    ) {
+        let mut original = picker_pane("original", session);
+        original.window_id = window_id.map(str::to_owned);
+        let replacement = picker_pane("replacement", replacement_session.unwrap_or_default());
+        let rows = seat_rows(&original, replacement, replacement_session, true);
         assert_eq!(rows.len(), 2, "the replacement hid the original seat");
         let [replacement, original] = rows.as_slice() else {
             unreachable!()
@@ -1638,32 +1734,7 @@ mod tests {
             "the replacement name must not be shown for the original seat"
         );
         assert_eq!(panes::restore_focus(&rows, |_| true, Some(original),), 1,);
-        let mut team = TeamView {
-            value: Team {
-                status: Status {
-                    members: Some(vec![Member {
-                        member_id: "member".into(),
-                        role_id: "reviewer".into(),
-                        seat: Some(MemberPlace {
-                            node_id: original.node.clone(),
-                            pane_id: original.id.clone(),
-                            node_display_name: None,
-                            evidence: Some(SeatEvidence {
-                                session: session.into(),
-                                window: window_id.map(str::to_owned),
-                                revision: None,
-                            }),
-                        }),
-                        ..Member::default()
-                    }]),
-                    ..Status::default()
-                },
-                is_coordinator: true,
-                can_add: true,
-                token: (),
-            },
-            draft: SeatDraft::default(),
-        };
+        let mut team = team_with_seat(original);
 
         assert_eq!(team.toggle(replacement, None), None);
         assert!(
@@ -1679,6 +1750,35 @@ mod tests {
         assert!(!team.reconcile(&rows));
         assert_eq!(team.mark(original), Some("herdr-picker-mark-remove"));
         assert_eq!(team.mark(replacement), Some("herdr-picker-mark-member"));
+    }
+
+    fn team_with_seat(original: &Pane) -> TeamView<()> {
+        TeamView {
+            value: Team {
+                status: Status {
+                    members: Some(vec![Member {
+                        member_id: "member".into(),
+                        role_id: "reviewer".into(),
+                        seat: Some(MemberPlace {
+                            node_id: original.node.clone(),
+                            pane_id: original.id.clone(),
+                            node_display_name: None,
+                            evidence: Some(SeatEvidence {
+                                session: original.session.clone(),
+                                window: original.window_id.clone(),
+                                revision: None,
+                            }),
+                        }),
+                        ..Member::default()
+                    }]),
+                    ..Status::default()
+                },
+                is_coordinator: true,
+                can_add: true,
+                token: (),
+            },
+            draft: SeatDraft::default(),
+        }
     }
 
     #[test]
