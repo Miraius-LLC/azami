@@ -672,7 +672,7 @@ exec "$AZAMI_FIXTURE_NATIVE_BINARY" --exact native_seats::native_seat_fixture_en
             settled["result"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("Inspect the terminal and Team")
+                .contains("azami team show TEAM")
         );
         assert_eq!(settled["result"]["next_commands"], serde_json::json!([]));
         let run = azami_formation::Run::replay(
