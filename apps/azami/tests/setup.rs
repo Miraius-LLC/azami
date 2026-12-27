@@ -60,14 +60,13 @@ fn unattended_full_setup_saves_only_a_missing_machine_name() {
     let hostname = std::env::var("COMPUTERNAME").unwrap();
     let expected = hostname.strip_suffix(".local").unwrap_or(&hostname);
     let run = || {
-        let report = env(root.path(), &[])
+        env(root.path(), &[])
             .env("COMPUTERNAME", &hostname)
             .args(["setup", "--yes", "--json"])
             .output()
-            .unwrap();
-        result(&report);
+            .unwrap()
     };
-    run();
+    result(&run());
     assert_eq!(
         azami_config::worker_display_name(None, Some(&config), None)
             .unwrap()
@@ -84,14 +83,33 @@ fn unattended_full_setup_saves_only_a_missing_machine_name() {
     for existing in ["", "Chosen name"] {
         let unchanged = format!("{original}display_name = '{existing}' # existing name\n");
         fs::write(&worker, &unchanged).unwrap();
-        run();
+        result(&run());
         assert_eq!(fs::read_to_string(&worker).unwrap(), unchanged);
+    }
+    let malformed = "[worker\ndisplay_name = 'Do not rewrite'";
+    fs::write(&worker, malformed).unwrap();
+    assert!(!run().status.success());
+    assert_eq!(fs::read_to_string(&worker).unwrap(), malformed);
+    #[cfg(windows)]
+    {
+        fs::remove_file(&worker).unwrap();
+        result(
+            &env(root.path(), &[])
+                .args(["setup", "--yes", "--json"])
+                .output()
+                .unwrap(),
+        );
+        assert!(!worker.exists());
     }
 }
 
 #[test]
 #[cfg(unix)]
 fn interactive_full_setup_offers_a_name_before_saving() {
+    use azami_config::{
+        CredentialScope, CredentialStore, CredentialTarget, OsKeyring, SecretString,
+    };
+
     let root = setup_root();
     let config = root.path().join("home/.config");
     let worker = config.join("azami/worker.toml");
@@ -100,17 +118,53 @@ fn interactive_full_setup_offers_a_name_before_saving() {
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    terminal.wait_output(&mut child, "Name of this machine");
+    let hostname = sysinfo::System::host_name().unwrap();
+    let name = hostname.strip_suffix(".local").unwrap_or(&hostname);
+    let prompt = format!("Name of this machine [{name}]");
+    let screen = terminal.wait_output(&mut child, &prompt);
+    assert!(screen.contains("Authorized readers on this Server can see this name."));
     assert!(!worker.exists());
-    terminal.send(b"Build room\r");
+    terminal.send(b"\r");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         azami_config::worker_display_name(None, Some(&config), None)
             .unwrap()
             .as_deref(),
-        Some("Build room"),
+        Some(name),
     );
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring)
+        .save_enrollment(&target, Ok(SecretString::from("fixture-worker-credential")))
+        .unwrap();
+    let (mut terminal, mut child) = spawn_setup(
+        env(root.path(), &[])
+            .env("AZAMI_SERVER_URL", origin)
+            .args(["--lang", "en", "setup"]),
+    );
+    let checklist = terminal.wait_output(&mut child, "Esc Cancel");
+    if checklist.contains("[x] Worker service") {
+        terminal.send(b" ");
+    }
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, &prompt);
+    terminal.send(b"Review room\r");
+    let output = terminal.finish(child);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("Machine name saved (Review room)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("same command and configuration"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("azami node add"), "{stdout}");
 }
 
 #[test]
@@ -212,6 +266,8 @@ fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
         .env("XDG_DATA_HOME", root.join("data"))
         .env("PATH", bin)
         .current_dir(root);
+    #[cfg(windows)]
+    command.env("LOCALAPPDATA", &home);
     isolated_service::isolate_service(&mut command, &home);
     command
 }
@@ -559,6 +615,23 @@ fn wait_review(
     )
 }
 
+#[cfg(unix)]
+fn accept_machine_name(
+    terminal: &mut pairing_terminal::Terminal,
+    child: &mut std::process::Child,
+    language: &str,
+) {
+    terminal.wait_output(
+        child,
+        if language == "ja" {
+            "この機械の名前"
+        } else {
+            "Name of this machine"
+        },
+    );
+    terminal.send(b"\r");
+}
+
 #[test]
 #[cfg(unix)]
 fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
@@ -595,6 +668,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "\x1b[?1049l");
+    accept_machine_name(&mut terminal, &mut child, "ja");
     let output = terminal.finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
@@ -933,6 +1007,7 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "en");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -980,6 +1055,7 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "en");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     let output = String::from_utf8(output.stdout).unwrap();
@@ -1577,6 +1653,7 @@ fn interactive_language_change_preserves_user_settings() {
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "ja");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -1597,6 +1674,7 @@ fn interactive_language_change_preserves_user_settings() {
     let plan = review(&mut terminal, &mut child, "en");
     assert!(!plan.contains("Language:"), "{plan}");
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "en");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fs::read_to_string(&config).unwrap(), expected);
@@ -1616,6 +1694,7 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
     assert!(!first.contains("Language  ["), "{first}");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "en");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
 
@@ -1638,6 +1717,7 @@ fn interactive_language_change_creates_versioned_user_configuration() {
     terminal.wait_output(&mut child, "Language  [ English ]");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "en");
     assert!(terminal.finish(child).status.success());
     assert_eq!(
         fs::read_to_string(root.path().join("home/.config/azami/config.toml")).unwrap(),
@@ -1742,6 +1822,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
         assert!(!plan.contains(hooks), "{plan}");
         terminal.send(b"\r");
         terminal.wait_output(&mut child, "\x1b[?1049l");
+        accept_machine_name(&mut terminal, &mut child, language);
         let output = terminal.finish(child);
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let result = String::from_utf8(output.stdout).unwrap();
@@ -1799,6 +1880,7 @@ fn herdr_commands_wait_for_confirmation() {
     let plugins = review(&mut terminal, &mut child, "en");
     assert!(!plugins.contains("Herdr"), "{plugins}");
     terminal.send(b"\r");
+    accept_machine_name(&mut terminal, &mut child, "en");
     let output = terminal.finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(!started.exists());

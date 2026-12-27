@@ -1135,6 +1135,12 @@ cli-setup-deferred = Worker の登録待ち
 cli-setup-failed = 失敗
 cli-setup-next = 次のコマンド
 cli-setup-registration = この機械を登録
+cli-setup-name-prompt =
+    この名前は、同じサーバーでチームや席を見られる人に表示されます。
+    この機械の名前
+cli-setup-name-none = （Enter で名前なし）
+cli-setup-name-saved = 機械の名前を保存しました
+cli-setup-name-foreground = 手動で起動した Worker は、同じコマンドと設定で起動し直してください。
 cli-error-setup-terminal-required = setup の一覧表示と入力には端末が必要です。対話せずに設定する場合は --yes を指定してください。
 cli-error-setup-input-closed = 入力が終了したためセットアップを中断しました。端末からやり直してください。導入済みの部品はそのまま使えます。
 cli-error-setup-agent-unavailable = 指定したエージェントが見つかりませんでした。

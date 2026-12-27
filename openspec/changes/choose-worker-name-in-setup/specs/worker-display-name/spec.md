@@ -7,7 +7,7 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 #### Scenario: Choose a name with a default
 
 - **WHEN** full interactive setup reaches the name prompt
-- **THEN** Enter retains a configured value, including an explicit empty value
+- **THEN** Enter or end of input retains a configured value, including an explicit empty value
 - **AND** when the key is absent, the default is the OS machine name with a trailing `.local` removed, if the result is a valid nonempty display name
 - **AND** the user may enter a different valid nonempty name
 
@@ -24,7 +24,7 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 
 ### Requirement: Save the chosen name for the selected Worker
 
-Setup SHALL edit only `[worker].display_name` in the verified configuration selected for the Worker. It SHALL preserve other settings and comments and leave unreadable, malformed, conflicting, or unchanged files untouched.
+Setup SHALL edit only `[worker].display_name` in the configuration selected for the Worker. It SHALL preserve other settings, comments, and file permissions and leave unreadable, malformed, or unchanged files untouched.
 
 #### Scenario: Name a machine before Node enrollment
 

@@ -597,6 +597,29 @@ pub fn prepare_worker_adapter(
     })
 }
 
+/// Save one Worker setting without rewriting adjacent TOML.
+pub fn save_worker_display_name(path: PathBuf, name: &str) -> io::Result<()> {
+    use toml_edit::{DocumentMut, Item, Table, Value};
+    let (path, source, permissions) = editable_user_config(path)?;
+    let mut document = if permissions.is_some() {
+        source.parse::<DocumentMut>().map_err(io::Error::other)?
+    } else {
+        DocumentMut::new()
+    };
+    let worker = document
+        .entry("worker")
+        .or_insert_with(|| Item::Table(Table::new()));
+    let table = worker
+        .as_table_like_mut()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let mut value = Value::from(name);
+    if let Some(Item::Value(previous)) = table.get("display_name") {
+        *value.decor_mut() = previous.decor().clone();
+    }
+    table.insert("display_name", Item::Value(value));
+    write_config_atomically(&path, document.to_string().as_bytes(), permissions, None)
+}
+
 fn editable_user_config(path: PathBuf) -> io::Result<(PathBuf, String, Option<fs::Permissions>)> {
     // Follow the same file as the resolver when the user links their configuration.
     match fs::canonicalize(&path) {

@@ -384,6 +384,10 @@ impl Fixture {
     }
 
     async fn join(&self) -> (ExitStatus, String) {
+        self.join_with_config(None).await
+    }
+
+    async fn join_with_config(&self, config: Option<&Path>) -> (ExitStatus, String) {
         static PIPE: AtomicUsize = AtomicUsize::new(0);
         let suffix = PIPE.fetch_add(1, Ordering::Relaxed);
         // Rust recognizes MSYS PTY handles on Windows. These local pipes exercise its
@@ -418,6 +422,9 @@ impl Fixture {
         if self.peer.replace {
             command.arg("--replace");
         }
+        if let Some(path) = config {
+            command.arg("--config").arg(path);
+        }
         let mut child = command.spawn().unwrap();
         drop(command);
         timeout(TIMEOUT, async {
@@ -429,6 +436,41 @@ impl Fixture {
         .await
         .expect("Worker registration did not finish")
     }
+}
+
+#[tokio::test]
+async fn unattended_setup_names_the_saved_worker_deployment_without_restarting() {
+    let fixture = Fixture::new(None, false).await;
+    let root = fixture.profile.path();
+    let saved = root.join("deployment.toml");
+    fs::write(&saved, "[worker]\nheartbeat_interval_ms = 500 # keep\n").unwrap();
+    fixture.seed(BEARER).await;
+    let (status, diagnostic) = fixture.join_with_config(Some(&saved)).await;
+    assert!(status.success(), "{diagnostic}");
+    let name = std::env::var("COMPUTERNAME").unwrap();
+    let output = fixture
+        .binary()
+        .env("COMPUTERNAME", &name)
+        .args(["--lang", "en", "setup", "--yes"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("Machine name saved"), "{stdout}");
+    assert!(stdout.contains("azami worker restart"), "{stdout}");
+    let deployment = azami_config::load_worker_deployment(&saved).unwrap();
+    assert_eq!(
+        azami_config::worker_display_name(Some(&deployment), None, None)
+            .unwrap()
+            .as_deref(),
+        Some(name.strip_suffix(".local").unwrap_or(&name))
+    );
+    assert!(!root.join("config/azami/worker.toml").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("scheduler-fixture-starts")).unwrap(),
+        "start\n"
+    );
 }
 
 #[cfg(feature = "bundled-herdr")]

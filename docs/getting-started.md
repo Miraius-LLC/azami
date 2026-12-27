@@ -46,6 +46,12 @@ have the Server administrator approve it. To switch Servers, use
 and run `azami node add SERVER` for the new origin. Setup shows the
 registration command when needed.
 
+Full `azami setup` can save a machine name before enrollment and change it
+later. On macOS and Linux, the prompt follows the setup review. Enter keeps the
+configured name or accepts the OS name. On all three platforms, `azami setup
+--yes` uses the OS name only when no name is configured. After changing a
+registered Worker’s name, follow setup’s restart instruction to publish it.
+
 ## Start the Worker at sign-in on Windows
 
 Open a terminal in the Windows account that will run the Worker. Use the
