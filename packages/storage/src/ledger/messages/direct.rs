@@ -5,6 +5,7 @@ use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
 use message_notices::{LEGACY_EXPIRED_UNCONFIRMED, direct_waiting_after_legacy_expiry};
 use std::collections::{HashMap, HashSet};
 
+pub(in crate::ledger) mod first_input;
 #[cfg(test)]
 mod waiting_tests;
 mod window_notices;
@@ -1003,6 +1004,7 @@ impl Storage {
         let Some((delivery, offer_node, offer_window, offer_session)) = offered? else {
             return Ok(None);
         };
+        let first_input = offer_session.is_empty();
         let matches = |observed: &str| {
             observed == session
                 || serde_json::from_str::<[String; 3]>(observed)
@@ -1025,6 +1027,7 @@ impl Storage {
             match observe_session(&offer_window) {
                 Some(observed) if matches(&observed) => None,
                 Some(_) => Some("session_mismatch"),
+                None if first_input => return Err(MessageError::OutcomeUnavailable),
                 None => Some("current_session_unavailable"),
             }
         };
@@ -1047,6 +1050,19 @@ impl Storage {
             )
             .await?;
             let now = database_time_ms(&mut tx).await?;
+            if first_input {
+                let recorded = first_input::record_start(
+                    &mut tx,
+                    &delivery,
+                    node,
+                    &offer_window,
+                    session,
+                    reference,
+                    now,
+                )
+                .await?;
+                return Ok(recorded);
+            }
             let notice = format!("{NON_DELIVERY_PREFIX}{delivery}");
             let found = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, Option<bool>>(
@@ -1353,31 +1369,11 @@ impl Storage {
             if let Some((reference, retry)) = existing {
                 return Ok(Some((reference, retry, task_body, placement)));
             }
-            for attempt in 0..8 {
-                let reference = if attempt == 0 {
-                    preferred_reference.to_owned()
-                } else {
-                    let mut bytes = [0; 4];
-                    getrandom::fill(&mut bytes).map_err(|_| MessageError::Storage)?;
-                    hex::encode(bytes)
-                };
-                let digest: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
-                let inserted = execute!(&mut tx, |conn| {
-                    sqlx::query(
-                        "INSERT INTO azami_delivery_references
-                         (digest, delivery_id, bind_command_id, direct_node, direct_window, direct_session, direct_reference)
-                         VALUES ($1, $2, $2, $3, $4, $5, $6)
-                         ON CONFLICT (digest) DO NOTHING",
-                    )
-                    .bind(digest.as_slice()).bind(delivery).bind(node).bind(window).bind(session)
-                    .bind(&reference).execute(conn)
-                })?;
-                if inserted != 0 {
-                    inserted_task_notice = is_task_notice;
-                    return Ok(Some((reference, false, task_body, placement)));
-                }
-            }
-            Err(MessageError::Storage)
+            let reference = register_direct_reference(
+                &mut tx, delivery, (node, window, session), Some(preferred_reference)
+            ).await?;
+            inserted_task_notice = is_task_notice;
+            Ok(Some((reference, false, task_body, placement)))
         }
         .await;
         let claim = match result {
@@ -2078,6 +2074,38 @@ impl Storage {
         tx.finish(Ok(())).await?;
         result
     }
+}
+
+async fn register_direct_reference(
+    tx: &mut LedgerWriteTx,
+    delivery: &str,
+    (node, window, session): (&str, &str, &str),
+    mut preferred: Option<&str>,
+) -> Result<String, MessageError> {
+    for _ in 0..8 {
+        let reference = if let Some(preferred) = preferred.take() {
+            preferred.to_owned()
+        } else {
+            let mut bytes = [0; 4];
+            getrandom::fill(&mut bytes).map_err(|_| MessageError::Storage)?;
+            hex::encode(bytes)
+        };
+        let digest: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
+        let inserted = execute!(tx, |conn| {
+            sqlx::query(
+                "INSERT INTO azami_delivery_references
+                 (digest, delivery_id, bind_command_id, direct_node, direct_window, direct_session, direct_reference)
+                 VALUES ($1, $2, $2, $3, $4, $5, $6)
+                 ON CONFLICT (digest) DO NOTHING",
+            )
+            .bind(digest.as_slice()).bind(delivery).bind(node).bind(window).bind(session)
+            .bind(&reference).execute(conn)
+        })?;
+        if inserted != 0 {
+            return Ok(reference);
+        }
+    }
+    Err(MessageError::Storage)
 }
 
 #[cfg(feature = "test-fixtures")]

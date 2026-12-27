@@ -24,7 +24,7 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct TerminalClaude {
@@ -255,8 +255,19 @@ impl WorkerHost for QualifiedHost {
         self.provider.submit_to_window(submission, window)
     }
 
-    fn supports_seating_notice(&self) -> bool {
-        self.provider.supports_seating_notice()
+    fn supports_first_input(&self) -> bool {
+        self.provider.supports_first_input()
+    }
+
+    fn submit_first_input<'a>(
+        &'a self,
+        target: &'a TargetId,
+        window_id: &'a str,
+        body: &'a str,
+        deadline: Instant,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        self.provider
+            .submit_first_input(target, window_id, body, deadline)
     }
 
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {

@@ -60,7 +60,7 @@ pub use azami_protocol::azami::v1::{
 };
 pub use azami_protocol::azami::v1::{CodexDeliveryCheck, codex_delivery_check};
 pub use azami_protocol::azami::v1::{
-    DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
+    DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
 };
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
@@ -716,7 +716,7 @@ pub struct Client {
     delivery_offers: bool,
     direct_delivery: bool,
     worker_display_name: Option<String>,
-    seating_notices: bool,
+    first_input: bool,
     owned_observations: bool,
     owned_task_delivery: bool,
     owned_message_delivery: bool,
@@ -1875,7 +1875,7 @@ impl Client {
             delivery_offers: false,
             direct_delivery: false,
             worker_display_name: None,
-            seating_notices: false,
+            first_input: false,
             owned_observations: false,
             owned_task_delivery: false,
             owned_message_delivery: false,
@@ -2044,8 +2044,8 @@ impl Client {
 
     /// Advertise a terminal provider that can submit a fixed seating notice.
     #[must_use]
-    pub fn with_seating_notices(mut self) -> Self {
-        self.seating_notices = true;
+    pub fn with_first_input(mut self) -> Self {
+        self.first_input = true;
         self
     }
 
@@ -2184,8 +2184,8 @@ impl Client {
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY);
-            if self.seating_notices {
-                capabilities.push(azami_protocol::WORKER_SEATING_NOTICE_CAPABILITY);
+            if self.first_input {
+                capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
             }
         }
         let deadline = deadline_after(self.unary_budget)?;

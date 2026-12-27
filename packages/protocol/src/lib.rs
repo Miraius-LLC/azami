@@ -93,7 +93,7 @@ pub const WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY: &str = "worker.direct-delivery
 /// The Server can record a Codex Message awaiting pickup without settling its offer.
 pub const WORKER_CODEX_AWAITING_PICKUP_CAPABILITY: &str = "worker.codex-awaiting-pickup";
 /// Ability to submit a fixed seating notice before a conversation is known.
-pub const WORKER_SEATING_NOTICE_CAPABILITY: &str = "worker.seating-notice";
+pub const WORKER_FIRST_INPUT_CAPABILITY: &str = "worker.first-input";
 /// Worker and server can consume an expiring, one-time native input admission.
 pub const WORKER_DELIVERY_INPUT_CAPABILITY: &str = "worker.delivery-input";
 /// A Worker can bind a new token after a fenced offer changes generation.

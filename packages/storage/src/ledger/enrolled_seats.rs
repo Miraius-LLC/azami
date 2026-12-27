@@ -802,6 +802,12 @@ impl crate::Storage {
                     .await?;
                 }
                 for (delivery, task) in projection.first_turn_deliveries(&member) {
+                    if super::messages::direct::first_input::reserved(&mut tx, &delivery)
+                        .await
+                        .map_err(|_| LedgerError::Read)?
+                    {
+                        continue;
+                    }
                     let Some((generation, fenced, reservation)) = reserve(&offer_destination)
                     else {
                         break;

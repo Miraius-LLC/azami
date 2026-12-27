@@ -148,6 +148,7 @@ enum DirectDeliveryRoute {
   DIRECT_DELIVERY_ROUTE_SESSION_SOCKET = 2;
   DIRECT_DELIVERY_ROUTE_TERMINAL = 3;
   DIRECT_DELIVERY_ROUTE_CODEX_QUEUED = 4;
+  DIRECT_DELIVERY_ROUTE_FIRST_INPUT = 5;
 }
 
 message RequestManagedRestartRequest {
@@ -725,8 +726,10 @@ enum DeliveryAction {
   DELIVERY_ACTION_DIRECT_HAND_OFF = 5;
   // Stop any pending input from the identified direct offer.
   DELIVERY_ACTION_WITHDRAW_DIRECT = 6;
-  // Submit only the fixed seating notice to a verified window without a conversation.
-  DELIVERY_ACTION_SEATING_NOTICE = 7;
+  reserved 7;
+  reserved "DELIVERY_ACTION_SEATING_NOTICE";
+  // Offer the first Delivery to a verified window before its conversation is known.
+  DELIVERY_ACTION_FIRST_INPUT = 8;
 }
 
 // A server-managed handoff of an Assignment Message to an existing pane.
@@ -775,20 +778,13 @@ message Delivery {
   // The same Delivery may already have reached the recipient.
   bool retransmission = 16;
 
-  // Display labels for the fixed first-turn notice. No Task or Message body.
-  SeatingNotice seating_notice = 17;
+  reserved 17;
+  reserved "seating_notice";
 
   // Identifies this direct offer, independent of its reusable hook reference.
   optional string direct_offer_reference = 18;
   // Committed placement checked by the owned Message relay before input.
   optional string owned_message_placement = 19;
-}
-
-message SeatingNotice {
-  string team_name = 1;
-  string role_name = 2;
-  string coordinator_name = 3;
-  optional string body = 4;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.

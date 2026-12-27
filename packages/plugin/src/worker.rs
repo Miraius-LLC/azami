@@ -459,17 +459,17 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(outcome))
     }
 
-    /// Whether the host can start a fresh conversation with a seating notice.
-    fn supports_seating_notice(&self) -> bool {
+    /// Whether the host can deliver the first input to a window awaiting its conversation.
+    fn supports_first_input(&self) -> bool {
         false
     }
 
-    /// Inspect a fresh window immediately before submitting the fixed seating notice once.
-    fn submit_seating_notice<'a>(
+    /// Inspect the expected fresh window and submit the first Delivery body once.
+    fn submit_first_input<'a>(
         &'a self,
         _target: &'a TargetId,
         _window_id: &'a str,
-        _notice: &'a str,
+        _body: &'a str,
         _deadline: Instant,
     ) -> HostFuture<'a, SubmissionOutcome> {
         Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
@@ -592,18 +592,18 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).submit_to_window(submission, expected_window_id)
     }
 
-    fn supports_seating_notice(&self) -> bool {
-        (**self).supports_seating_notice()
+    fn supports_first_input(&self) -> bool {
+        (**self).supports_first_input()
     }
 
-    fn submit_seating_notice<'a>(
+    fn submit_first_input<'a>(
         &'a self,
         target: &'a TargetId,
         window_id: &'a str,
-        notice: &'a str,
+        body: &'a str,
         deadline: Instant,
     ) -> HostFuture<'a, SubmissionOutcome> {
-        (**self).submit_seating_notice(target, window_id, notice, deadline)
+        (**self).submit_first_input(target, window_id, body, deadline)
     }
 }
 

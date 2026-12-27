@@ -69,6 +69,17 @@ impl Session {
         for name in ["config", "data", "state", "cache", "runtime"] {
             fs::create_dir(root.join(name))?;
         }
+        if let Some(manifest) = env::var_os("AZAMI_E2E_HERDR_CODEX_MANIFEST") {
+            let remote = root.join("state/herdr/agent-detection/remote");
+            fs::create_dir_all(&remote)?;
+            fs::copy(manifest, remote.join("codex.toml"))?;
+            let config = root.join("config/herdr");
+            fs::create_dir_all(&config)?;
+            fs::write(
+                config.join("config.toml"),
+                "[update]\nversion_check = false\nmanifest_check = false\n",
+            )?;
+        }
         write_codex_first_input_hook(&root, &executable)?;
         Self::start_server(executable, root, fixture, deadline).await
     }

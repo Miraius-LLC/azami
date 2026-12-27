@@ -514,76 +514,42 @@ impl WorkerHost for HerdrWorkerHost {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn supports_seating_notice(&self) -> bool {
+    fn supports_first_input(&self) -> bool {
         true
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn submit_seating_notice<'a>(
+    fn submit_first_input<'a>(
         &'a self,
         target: &'a azami_plugin::TargetId,
         window_id: &'a str,
-        notice: &'a str,
+        text: &'a str,
         deadline: Instant,
     ) -> HostFuture<'a, SubmissionOutcome> {
         Box::pin(async move {
-            use crate::observation::{SeatingNoticeWait, check_seating_screen, fresh_window_at};
+            use crate::observation::{first_input_is_ready, foreground_processes, fresh_window_at};
 
             let socket = self.socket_path();
-            let same_fresh_window = async || {
-                if fresh_window_at(&socket, target)
-                    .await
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == Some(window_id)
-                {
-                    Ok(())
-                } else {
-                    Err(SeatingNoticeWait::WindowOrConversationChanged)
-                }
-            };
             let ready = async {
-                let foreground = crate::observation::foreground_processes(&socket, target)
-                    .await
-                    .map_err(|_| SeatingNoticeWait::WindowOrConversationChanged)?;
-                if !matches!(foreground.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
-                {
-                    return Err(SeatingNoticeWait::WindowOrConversationChanged);
-                }
-                same_fresh_window().await?;
-                check_seating_screen(&socket, target).await?;
-                same_fresh_window().await
-            };
-            if let Err(reason) = tokio::time::timeout_at(deadline.into(), ready)
-                .await
-                .unwrap_or(Err(SeatingNoticeWait::ScreenUnavailable))
-            {
-                if reason == SeatingNoticeWait::WindowOrConversationChanged {
-                    // A conversation can appear after the Server selected the
-                    // empty window. Let the observation stream reconcile it
-                    // now rather than waiting for the quiet refresh.
+                if !foreground_processes(&socket, target).await.is_ok_and(|processes| {
+                    matches!(processes.as_slice(), [agent] if agent.pid != 0 && agent.name == "codex")
+                }) || !fresh_window_at(&socket, target).await.is_ok_and(|window| window.as_deref() == Some(window_id)) {
                     self.refresh.notify_one();
+                    return false;
                 }
-
-                use std::io::Write as _;
-
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "{}",
-                    json!({
-                        "event": "seating_notice_waiting",
-                        "pane_id": target.0,
-                        "reason": reason.to_string(),
-                        "next": "Send your first message in that window to continue seating."
-                    })
-                );
+                // Do not let Azami answer a confirmation that belongs to the user.
+                first_input_is_ready(&socket, target).await
+            };
+            if !tokio::time::timeout_at(deadline.into(), ready)
+                .await
+                .unwrap_or(false)
+            {
                 return SubmissionOutcome::Unavailable;
             }
-            match crate::observation::seating_prompt_before(
+            match crate::observation::prompt_before(
                 &socket,
                 deadline.into(),
-                json!({"target": target.0, "text": notice}),
+                json!({"target": target.0, "text": text}),
             )
             .await
             {
