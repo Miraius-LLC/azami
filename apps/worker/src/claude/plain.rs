@@ -25,7 +25,7 @@ use super::{LocalClaudeStart, terminal::TerminalWindow};
 use azami_plugin::claude_process::{
     ProcessConversation, RegisteredConversation, claude_process_config,
     claude_process_config_in_home, connect_claude_peer, parent_process, process_ids, process_stamp,
-    worker_effective_uid,
+    read_claude_registration, worker_effective_uid,
 };
 
 #[derive(Clone, Default)]
@@ -84,8 +84,8 @@ impl Route {
     fn pending_pane(&self, uid: u32) -> Option<PaneObservation> {
         let (window, conversation) = self.claude.as_ref()?;
         if !window.still_hosts(self.pid, uid, self.start)
-            || RegisteredConversation::read(&self.config, self.pid, self.start, None, uid)
-                .is_ok_and(|record| record.conversation.session_id != conversation.session_id)
+            || read_claude_registration(&self.config, self.pid, uid)
+                .is_ok_and(|(record, _)| record.session_id != conversation.session_id)
         {
             return None;
         }
@@ -970,6 +970,18 @@ mod tests {
         let mut registration: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         registration["sessionId"] = serde_json::json!(changed);
+        let socket = registration["messagingSocketPath"].clone();
+        let unverified_socket = root.path().join("not-a-socket");
+        std::fs::write(&unverified_socket, "").unwrap();
+        registration["messagingSocketPath"] = serde_json::json!(unverified_socket);
+        std::fs::write(&record, registration.to_string()).unwrap();
+        host.changed.notify_one();
+        assert_eq!(
+            next(&mut subscription.updates).await,
+            ObservationChange::PaneRemoved(original.target.clone())
+        );
+
+        registration["messagingSocketPath"] = socket;
         std::fs::write(&record, registration.to_string()).unwrap();
         host.changed.notify_one();
         assert!(matches!(
