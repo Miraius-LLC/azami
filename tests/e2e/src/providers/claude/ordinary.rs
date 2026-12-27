@@ -253,3 +253,18 @@ pub async fn prepare_host(
         ready: &["❯"],
     })
 }
+
+pub(in crate::providers) async fn reset_conversation(member: &mut crate::Member) -> Result<String> {
+    let previous = member.control_session_id()?;
+    member.wait_for_cli_turn().await?;
+    member.send_real_terminal_line("/clear")?;
+    let mut updates = tokio::time::interval(std::time::Duration::from_millis(20));
+    loop {
+        updates.tick().await;
+        if let Ok(current) = member.control_session_id()
+            && current != previous
+        {
+            return Ok(current.to_string());
+        }
+    }
+}

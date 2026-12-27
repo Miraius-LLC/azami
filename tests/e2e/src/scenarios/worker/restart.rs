@@ -114,3 +114,31 @@ async fn interrupted_worker(
         Err(io::Error::other(failures.join(" | ")).into())
     }
 }
+
+/// Submit the start Receipt for an already received Task after the Worker returns.
+pub async fn late_start_receipt(
+    world: &mut World,
+    sender: &Provider,
+    recipient: &Provider,
+    candidate: Option<&Path>,
+) -> Result<()> {
+    use crate::{
+        providers::release_receipt,
+        team::TaskReceipt,
+        world::formation::replacement::{PendingTask, SUMMARY},
+    };
+    world.start_worker().await?;
+    let reviewer = recipient
+        .start_with_held_receipts(world, "reviewer", "Task ")
+        .await?;
+    let mut task = PendingTask::issue(world, sender, recipient, reviewer).await?;
+    task.windows[1].await_task_input(&task.id, SUMMARY).await?;
+    task.receipt(world, TaskReceipt::RECEIVED, 0).await?;
+    world.stop_worker_for_restart().await?;
+    if let Some(candidate) = candidate {
+        world.replace_staged_binary(candidate)?;
+    }
+    world.start_worker().await?;
+    release_receipt(&mut task.windows[1], SUMMARY).await?;
+    task.check(world).await
+}

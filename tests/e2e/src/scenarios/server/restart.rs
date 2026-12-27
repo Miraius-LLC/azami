@@ -130,18 +130,10 @@ async fn keep_real_seats(
     order: Order<'_>,
 ) -> Result<()> {
     world.start_worker().await?;
-    let mut windows = [
-        sender.start(world, "coordinator").await?,
-        recipient.start(world, "reviewer").await?,
-        recipient.start(world, "verifier").await?,
-    ];
-    let team = SeatedTeam::create(world, &mut windows, "restart-team").await?;
-    let mut neighbors = [
-        sender.start(world, "neighbor-coordinator").await?,
-        recipient.start(world, "neighbor-reviewer").await?,
-        recipient.start(world, "neighbor-verifier").await?,
-    ];
-    let neighbor = SeatedTeam::create(world, &mut neighbors, "neighbor-team").await?;
+    let reviewer = recipient.start(world, "reviewer").await?;
+    let (team, mut windows) =
+        SeatedTeam::start_with_reviewer(world, sender, recipient, reviewer, "restart-team").await?;
+    let mut neighbor = crate::world::departure::Neighbor::start(world, sender, recipient).await?;
 
     order.stop(world).await?;
     assert_server_refuses_connections(world).await?;
@@ -153,10 +145,8 @@ async fn keep_real_seats(
         ready_target(world, verifier),
     )?;
 
-    let alive = team
-        .check_alive(&mut windows, &neighbors, &[&neighbor.id], &[], &[])
-        .await;
-    for window in windows.into_iter().chain(neighbors) {
+    let alive = neighbor.check(&team, &mut windows, &[]).await;
+    for window in windows.into_iter().chain(neighbor.windows) {
         window.stop().await?;
     }
     alive
@@ -456,5 +446,80 @@ fn expect_held_inputs(member: &Member, inputs: &[String], message: &str, task: &
     if inputs.len() != 2 || messages != 1 || tasks != 1 {
         return Err(io::Error::other(format!("hold gate reported {messages} matching Messages and {tasks} matching inputs for Task {task}")).into());
     }
+    Ok(())
+}
+
+/// Keep one original Task and a Result whose write starts while the Server is down.
+pub async fn pending_receipt(
+    world: &mut World,
+    sender: &Provider,
+    recipient: &Provider,
+    candidate: Option<&Path>,
+) -> Result<()> {
+    use crate::world::{
+        formation::replacement::{DELIVERY, PendingTask},
+        rpc_fault::{Boundary, PREPARE, RECEIPT},
+    };
+    const BODY: &str = "Keep the Result written during the Server outage.";
+    const REPORT: &str = "replacement-result";
+    world.start_worker().await?;
+    let relay = world.rpc_relay()?;
+    let mut held = relay.arm(RECEIPT, Boundary::BeforeWriter, Some(DELIVERY))?;
+    let reviewer = recipient.start(world, "reviewer").await?;
+    let mut task = PendingTask::issue(world, sender, recipient, reviewer).await?;
+    held.arrived(world.deadline.at(), DELIVERY).await?;
+    let mut prepare = world
+        .rpc_relay()?
+        .arm(PREPARE, Boundary::BeforeWriter, Some(REPORT))?;
+    world.stop_server().await?;
+    held.release(false)?;
+    if let Some(candidate) = candidate {
+        world.replace_staged_binary(candidate)?;
+    }
+    let report = [
+        "task",
+        "write",
+        &task.id,
+        "--kind",
+        "result",
+        "--team",
+        &task.team.id,
+        "--command-id",
+        REPORT,
+    ];
+    let write = task.windows[1].invoke(&report, Some(BODY));
+    let restart = async {
+        prepare.arrived(world.deadline.at(), REPORT).await?;
+        prepare.release(false)?;
+        world.start_server().await
+    };
+    tokio::try_join!(write, restart)?;
+    task.check(world).await?;
+    let history = task.windows[0]
+        .invoke(
+            &[
+                "task",
+                "read",
+                &task.id,
+                "--team",
+                &task.team.id,
+                "--history",
+            ],
+            None,
+        )
+        .await?;
+    let mut matching = history["result"]["reports"]
+        .as_array()
+        .expect("Task Reports")
+        .iter()
+        .filter(|row| row["body"] == BODY);
+    let row = matching
+        .next()
+        .expect("the Result written during the outage");
+    assert!(
+        matching.next().is_none(),
+        "the Result body must be stored once"
+    );
+    assert_eq!(row["report_id"], format!("report:{REPORT}"));
     Ok(())
 }

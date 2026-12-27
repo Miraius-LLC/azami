@@ -446,3 +446,32 @@ pub(crate) async fn prepare_host_with_profile(
         ready,
     })
 }
+
+pub(in crate::providers) async fn reset_conversation(member: &mut crate::Member) -> Result<String> {
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use serde_json::json;
+    use tokio_tungstenite::{client_async, tungstenite::Message};
+
+    let previous = member.control_session_id()?.to_string();
+    let socket = tokio::net::UnixStream::connect(member.real_delivery_socket()?).await?;
+    let (mut app, _) = client_async("ws://localhost", socket).await?;
+    super::peer_request(&mut app, json!({
+        "id": 1, "method": "initialize",
+        "params": { "clientInfo": { "name": "azami-e2e", "version": "0.0.0" } }
+    })).await?;
+    app.send(Message::Text(json!({"method": "initialized"}).to_string().into())).await?;
+    member.wait_for_cli_turn().await?;
+    member.send_real_terminal_line("/new")?;
+    while let Some(event) = app.next().await {
+        let event = event?;
+        let Ok(text) = event.to_text() else { continue; };
+        let event: serde_json::Value = serde_json::from_str(text)?;
+        if event["method"] == "thread/started"
+            && let Some(session) = event["params"]["thread"]["id"].as_str()
+            && session != previous
+        {
+            return Ok(session.to_owned());
+        }
+    }
+    Err(io::Error::other("Codex closed the observation connection before thread/started").into())
+}

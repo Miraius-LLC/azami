@@ -29,6 +29,7 @@ mod restore;
 
 pub mod departure;
 pub mod formation;
+pub(crate) mod rpc_fault;
 mod seat_evidence;
 
 use seat_evidence::{Proof, SeatHistory, observed_seats};
@@ -154,6 +155,10 @@ impl SceneDeadline {
         self.budget.lock().unwrap().deadline
     }
 
+    pub(crate) fn within(&self, duration: Duration) -> Instant {
+        self.at().min(Instant::now() + duration)
+    }
+
     pub(crate) fn limit(&self) -> Instant {
         self.limit
     }
@@ -217,6 +222,7 @@ pub struct World {
     root: std::sync::Arc<tempfile::TempDir>,
     codex_root: std::cell::OnceCell<tempfile::TempDir>,
     seat_history: Rc<SeatHistory>,
+    rpc_relay: Option<rpc_fault::Relay>,
 }
 
 impl World {
@@ -226,7 +232,7 @@ impl World {
                 io::Error::other("this scenario has no registered real agent launcher").into(),
             );
         }
-        Self::start_isolated(binary, peer, AgentMode::Substitute).await
+        Self::start_isolated(binary, peer, AgentMode::Substitute, false).await
     }
 
     pub async fn start_real(binary: &Path, peer: &Path) -> Result<Self> {
@@ -235,10 +241,29 @@ impl World {
         {
             return Err(io::Error::other("real agents were not selected").into());
         }
-        Self::start_isolated(binary, peer, AgentMode::Real).await
+        Self::start_isolated(binary, peer, AgentMode::Real, false).await
     }
 
-    async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
+    pub async fn start_with_rpc_faults(
+        binary: &Path,
+        peer: &Path,
+        agents: AgentMode,
+    ) -> Result<Self> {
+        Self::start_isolated(binary, peer, agents, true).await
+    }
+
+    pub(crate) fn rpc_relay(&self) -> Result<&rpc_fault::Relay> {
+        self.rpc_relay
+            .as_ref()
+            .ok_or_else(|| io::Error::other("RPC fault relay not started").into())
+    }
+
+    async fn start_isolated(
+        binary: &Path,
+        peer: &Path,
+        agents: AgentMode,
+        faults: bool,
+    ) -> Result<Self> {
         let root = node_root()?;
         let path = root.path().canonicalize()?;
         let started = Instant::now();
@@ -257,9 +282,17 @@ impl World {
         let api = TcpListener::bind("127.0.0.1:0")?;
         let health = TcpListener::bind("127.0.0.1:0")?;
         let port = api.local_addr()?.port();
-        let origin = format!("https://localhost:{port}");
+        let server_origin = format!("https://localhost:{port}");
         let bootstrap = uuid::Uuid::new_v4().simple().to_string().repeat(2);
         install_tls(&path)?;
+        let rpc_relay = if faults {
+            Some(rpc_fault::Relay::start(&path, &server_origin).await?)
+        } else {
+            None
+        };
+        let origin = rpc_relay
+            .as_ref()
+            .map_or(server_origin, |relay| relay.origin.clone());
         let (database, postgres) = match std::env::var("AZAMI_E2E_LEDGER").as_deref() {
             Ok("postgres") => {
                 let (database, child) = start_postgres(&path, deadline.at()).await?;
@@ -305,6 +338,7 @@ impl World {
             root: root.into(),
             codex_root: std::cell::OnceCell::new(),
             seat_history: Rc::default(),
+            rpc_relay,
         };
         if agents == AgentMode::Real {
             crate::providers::stage_real(&world)?;
@@ -337,6 +371,7 @@ impl World {
             root: root.into(),
             codex_root: std::cell::OnceCell::new(),
             seat_history: Rc::default(),
+            rpc_relay: None,
         };
         if node.agents == AgentMode::Real {
             crate::providers::stage_real(&node)?;
@@ -1883,6 +1918,23 @@ impl Member {
             }
             MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
         }
+    }
+
+    pub(crate) fn send_real_terminal_line(&self, line: &str) -> Result<()> {
+        let MemberWindow::Real(window) = &self.window else {
+            return Err(io::Error::other("expected an ordinary real-agent terminal").into());
+        };
+        Ok(window.send_terminal_line(line)?)
+    }
+
+    pub(crate) fn real_delivery_socket(&self) -> Result<&Path> {
+        let MemberWindow::Real(window) = &self.window else {
+            return Err(io::Error::other("expected an ordinary real-agent terminal").into());
+        };
+        window
+            .delivery_socket
+            .as_deref()
+            .ok_or_else(|| io::Error::other("no real delivery socket").into())
     }
 
     pub async fn await_turn_after(&self, text: &str) -> Result<()> {

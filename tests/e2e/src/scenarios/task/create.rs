@@ -1,3 +1,5 @@
+pub mod clear_before_input;
+
 use crate::{Member, Result, World, providers::Provider};
 
 use super::{list, seat, string};

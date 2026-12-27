@@ -55,8 +55,9 @@ pub(super) const PROVIDER: Provider = Provider {
     real_unprompted: ordinary::launch,
     reset_substitute: None,
     reset_real: None,
+    reset_real_while_held: |member| Box::pin(ordinary::reset_conversation(member)),
+    queue_hold_prompt: Some(("/compact", real::COMPACT_PROMPT)),
     peer,
-    task_prompt: Some(crate::codex_task_prompt),
     held_launch: Some(|world, name, prefix, reply, launcher| {
         Box::pin(async move {
             let turn = InputGate::new(world, name, reply)?;
@@ -153,6 +154,8 @@ fn configure_child_process(command: &mut Command) {
 }
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
+pub(crate) const QUEUED_REASON: &str = "codex_queued";
+
 const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
 const DEFER_THREAD: &str = "AZAMI_E2E_CODEX_DEFER_THREAD";
 
