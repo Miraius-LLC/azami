@@ -6,6 +6,7 @@ fn command(root: &Path) -> tokio::process::Command {
         .env_remove("AZAMI_TOKEN")
         .env_remove("AZAMI_SERVER_URL")
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .env("LOCALAPPDATA", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))

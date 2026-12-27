@@ -183,6 +183,7 @@ fn rendered_help_has_no_removed_command_forms() {
                 .current_dir(isolated.path())
                 .env_clear()
                 .env("HOME", isolated.path())
+                .env("USERPROFILE", isolated.path())
                 .env("XDG_CONFIG_HOME", isolated.path())
                 .args(["--lang", language])
                 .args(args)
