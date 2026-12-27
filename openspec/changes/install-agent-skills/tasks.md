@@ -8,7 +8,7 @@
 
 - [ ] 2.1 Implement default provider detection and --agent selection using documented roots; test none/one/both providers, pre-mutation rejection of config overrides, shared-root symlinks, same-target links, linked files, legacy/repository collisions and uninspectable roots. Document the inspected scope and unsupported cloud distribution.
 - [x] 2.2 Implement owned manifests, per-destination staging and retained backup renames and mutation locks; test repeat install, same-version changed-content updates, interrupted renames without cleanup, foreign files, manual edits, added files and retargeted links without changing real user skill directories.
-- [ ] 2.3 Implement status and uninstall; verify current/outdated/modified/foreign/duplicate/absent output, short update guidance and preservation of all retained backups and refusal of edited, foreign or linked installed files. Document that loaded conversation context requires a fresh session to disappear.
+- [x] 2.3 Implement status and uninstall; verify current/outdated/modified/foreign/duplicate/absent output, short update guidance and preservation of all retained backups and refusal of edited, foreign or linked installed files. Document that loaded conversation context requires a fresh session to disappear.
 
 ## 3. Workflow acceptance and verification
 
