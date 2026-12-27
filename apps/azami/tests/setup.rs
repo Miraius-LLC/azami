@@ -33,7 +33,9 @@ fn setup_root() -> tempfile::TempDir {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let root = azami_config::test_fixtures::windows_profile().unwrap();
+    #[cfg(not(any(unix, windows)))]
     let root = tempfile::tempdir().unwrap();
     skill_discovery::isolate_skill_discovery(root.path());
     root
@@ -269,7 +271,7 @@ fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
         .env("PATH", bin)
         .current_dir(root);
     #[cfg(windows)]
-    command.env("LOCALAPPDATA", &home);
+    command.env("LOCALAPPDATA", root);
     isolated_service::isolate_service(&mut command, &home);
     command
 }

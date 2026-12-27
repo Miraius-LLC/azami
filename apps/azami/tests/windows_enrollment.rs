@@ -451,6 +451,11 @@ async fn unattended_setup_names_the_saved_worker_deployment_without_restarting()
     let output = fixture
         .binary()
         .env("COMPUTERNAME", &name)
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
+        .env("CODEX_HOME", root.join(".codex"))
+        .env("PATH", root.join("bin"))
         .args(["--lang", "en", "setup", "--yes"])
         .output()
         .await
