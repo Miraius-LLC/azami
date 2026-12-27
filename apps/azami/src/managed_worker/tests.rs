@@ -957,6 +957,7 @@ impl Fixture {
         let adapter_observation = Arc::default();
         (
             DeliveryChild {
+                receipt: None,
                 adapter: None,
                 adapter_observation: Arc::clone(&adapter_observation),
                 build: "azami fixture".into(),
@@ -1911,4 +1912,362 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     .await
     .unwrap();
     result.unwrap();
+}
+
+#[allow(
+    dead_code,
+    reason = "The worker_receipts integration binary supplies the real Ledger."
+)]
+pub(crate) async fn exercise_held_receipt(
+    deliveries: [&str; 2],
+    record: impl AsyncFn(azami_client::RecordDeliveryReceiptRequest) -> String,
+) {
+    let fixture = Fixture::new();
+    let (initial, mut peer) = fixture.child();
+    fixture
+        .save_receipts_for(deliveries.map(str::to_owned), "test-session")
+        .await;
+    let mut child = Some(initial);
+    let activation = fixture.activation();
+    let (_install, mut installs) = mpsc::channel(1);
+    let (_seat, mut seat) = mpsc::channel(1);
+    let (_hint, mut hints) = mpsc::channel(1);
+    let (lookups, mut targets) = TargetLookups::new();
+
+    async fn next_receipt(
+        peer: &mut UnixStream,
+    ) -> (FromChild, azami_client::RecordDeliveryReceiptRequest) {
+        let ToChild::Receipt {
+            attempt,
+            generation,
+            receipt,
+        } = recv(peer).await.unwrap()
+        else {
+            panic!("expected the next Receipt");
+        };
+        let request = receipt.into_request();
+        let reply = FromChild::Receipt {
+            attempt,
+            generation,
+            command: request.command_id.clone(),
+            settlement: ReceiptSettlement::Accepted,
+        };
+        (reply, request)
+    }
+
+    let select_window = async |peer: &mut UnixStream| {
+        let (local, caller) = UnixStream::pair().unwrap();
+        lookups.enqueue(
+            "old-generation".into(),
+            target_resolution::Request {
+                sources: vec!["fixture-pane".into()],
+            },
+            local,
+        );
+        let ToChild::ResolveTargets {
+            attempt,
+            generation,
+            ..
+        } = recv(peer).await.unwrap()
+        else {
+            panic!("another Receipt was sent before the held attempt ended");
+        };
+        send(
+            peer,
+            &FromChild::ResolvedTargets {
+                attempt,
+                generation,
+                targets: Some(Vec::new()),
+            },
+        )
+        .await
+        .unwrap();
+        use tokio::io::AsyncReadExt as _;
+        let mut response = Vec::new();
+        let mut caller = caller;
+        caller.read_to_end(&mut response).await.unwrap();
+        assert_eq!(response, b"[]");
+    };
+
+    let stage = std::cell::Cell::new("first Receipt");
+    let exercised = external_io_with_paused_time(Duration::from_secs(12), async {
+        tokio::select! {
+            result = serve_host(&mut installs, &mut seat, &mut targets, &mut hints, &mut child, &activation) => {
+                panic!("host exited during Receipt forwarding: {result:?}");
+            }
+            () = async {
+                let (late_a, a) = next_receipt(&mut peer).await;
+                assert_eq!(a.receipt.as_option().unwrap().delivery_id, deliveries[0]);
+                stage.set("record A");
+                let a_event = record(a.clone()).await;
+                stage.set("lookup before expiry");
+                // The Server committed A. Withhold its bridge acknowledgment.
+                select_window(&mut peer).await;
+                tokio::time::pause();
+                tokio::time::advance(RECEIPT_REPLY_BUDGET + Duration::from_millis(150)).await;
+                stage.set("lookup after expiry");
+                select_window(&mut peer).await;
+                send(&mut peer, &late_a).await.unwrap();
+
+                tokio::time::resume();
+                stage.set("second Receipt");
+                let (accept_b, b) = next_receipt(&mut peer).await;
+                assert_eq!(b.receipt.as_option().unwrap().delivery_id, deliveries[1]);
+                stage.set("record B");
+                assert_ne!(record(b).await, a_event);
+                send(&mut peer, &accept_b).await.unwrap();
+
+                stage.set("retry A");
+                let (accept_a, replay) = next_receipt(&mut peer).await;
+                assert_eq!(replay, a);
+                stage.set("record retry A");
+                assert_eq!(record(replay).await, a_event);
+                send(&mut peer, &accept_a).await.unwrap();
+                stage.set("final lookup");
+                select_window(&mut peer).await;
+            } => {}
+        }
+    }).await;
+    assert!(
+        exercised.is_some(),
+        "Receipt exercise stopped at {}",
+        stage.get()
+    );
+}
+
+mod held_receipt_control {
+    use super::*;
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        http::{Response, header},
+        routing::post,
+    };
+    use azami_protocol::{
+        WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+        azami::v1::{
+            HandshakeResponse, PeerCompatibility, RecordDeliveryReceiptResponse, WorkerConnection,
+            handshake_response::Outcome,
+        },
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    fn protobuf(body: Result<Bytes, connectrpc::ConnectError>) -> Response<Body> {
+        Response::builder()
+            .header(header::CONTENT_TYPE, "application/proto")
+            .body(Body::from(body.unwrap()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn selected_window_lookup_replies_while_receipt_response_is_held() {
+        tokio::task::LocalSet::new()
+            .run_until(timeout(Duration::from_secs(12), exercise()))
+            .await
+            .unwrap();
+    }
+
+    async fn exercise() {
+        let (arrived, arrival) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        let gate = Arc::new(Mutex::new(Some((arrived, released))));
+        let count = Arc::new(AtomicUsize::new(0));
+        let server = Router::new()
+            .route(
+                "/azami.v1.HandshakeService/Handshake",
+                post(|| async {
+                    protobuf(connectrpc::codec::encode_proto(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: [
+                                WORKER_CONNECTION_CAPABILITY,
+                                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                            ]
+                            .map(str::to_owned)
+                            .to_vec(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        worker: WorkerConnection {
+                            node_id: "fixture-node".into(),
+                            generation: "fixture-generation".into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    }))
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                post({
+                    let count = Arc::clone(&count);
+                    move |_: Bytes| {
+                        let gate = gate.lock().unwrap().take();
+                        count.fetch_add(1, Ordering::Relaxed);
+                        async move {
+                            let (arrived, released) = gate.expect("one Receipt submission");
+                            arrived.send(()).unwrap();
+                            released.await.unwrap();
+                            protobuf(connectrpc::codec::encode_proto(
+                                &RecordDeliveryReceiptResponse {
+                                    event_id: "fixture-receipt".into(),
+                                    ..Default::default()
+                                },
+                            ))
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let client = Client::new(
+            &origin,
+            8_000,
+            azami_client::Credential::Worker("fixture-token".into()),
+        )
+        .unwrap();
+        let worker = client
+            .connect_worker(azami_client::WorkerHandshake::default())
+            .await
+            .unwrap();
+        let generation = worker.generation().to_owned();
+        let (host_stream, child_stream) = UnixStream::pair().unwrap();
+        let mut host: Link<FromChild> = Link::new(host_stream);
+        let (ready, readiness) = mpsc::channel(1);
+        let (retirements, _retirement_receiver) = mpsc::channel(1);
+        let (active, _activation) = watch::channel(None);
+        let child = tokio::task::spawn_local(async move {
+            child_bridge(
+                Link::new(child_stream),
+                readiness,
+                retirements,
+                origin,
+                None,
+                (
+                    false,
+                    AdapterSource {
+                        endpoint: None,
+                        observations: None,
+                    },
+                ),
+                (
+                    Arc::new(azami_worker::claude::ClaudeHost::new(None)),
+                    &active,
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let (open, opening) = oneshot::channel();
+        let (opened, waiting) = oneshot::channel();
+        ready
+            .send(GenerationReady {
+                worker,
+                open,
+                opened: waiting,
+            })
+            .await
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            host.incoming.recv().await,
+            Some(FromChild::Ready { .. })
+        ));
+        host.send(&ToChild::Open {
+            generation: generation.clone(),
+        })
+        .await
+        .unwrap();
+        opening.await.unwrap();
+        opened.send(()).unwrap();
+        assert!(matches!(
+            host.incoming.recv().await,
+            Some(FromChild::Opened { .. })
+        ));
+
+        let lookup = |attempt| ToChild::ResolveTargets {
+            attempt,
+            generation: generation.clone(),
+            request: target_resolution::Request {
+                sources: vec!["fixture-pane".into()],
+            },
+        };
+        host.send(&lookup(1)).await.unwrap();
+        assert!(matches!(
+            host.incoming.recv().await,
+            Some(FromChild::ResolvedTargets {
+                attempt: 1,
+                targets: Some(_),
+                ..
+            })
+        ));
+        eprintln!("Control: original selected-window lookup replied");
+        let receipt = ReceiptPayload::from_request(&azami_client::RecordDeliveryReceiptRequest {
+            command_id: "hook-turn-started:fixture-delivery".into(),
+            hook_evidence: azami_client::DeliveryHookEvidence {
+                session_id: "fixture-conversation".into(),
+                token_digest: vec![7; 32],
+                ..Default::default()
+            }
+            .into(),
+            receipt: azami_client::DeliveryReceipt {
+                delivery_id: "fixture-delivery".into(),
+                stage: azami_client::ReceiptStage::TurnStarted.into(),
+                source: azami_client::ReceiptSource::AgentHook.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .unwrap();
+        host.send(&ToChild::Receipt {
+            attempt: 1,
+            generation: generation.clone(),
+            receipt: Box::new(receipt),
+        })
+        .await
+        .unwrap();
+        arrival.await.unwrap();
+        host.send(&lookup(2)).await.unwrap();
+        let early = timeout(Duration::from_secs(1), host.incoming.recv()).await;
+        let replied_while_held = match early {
+            Ok(Some(FromChild::ResolvedTargets {
+                attempt: 2,
+                targets: Some(_),
+                ..
+            })) => true,
+            Err(_) => false,
+            _ => panic!("unexpected child reply while the Receipt response is held"),
+        };
+
+        release.send(()).unwrap();
+        assert!(
+            matches!(host.incoming.recv().await, Some(FromChild::Receipt {
+            attempt: 1, command, settlement: ReceiptSettlement::Accepted, ..
+            }) if command == "hook-turn-started:fixture-delivery")
+        );
+        if !replied_while_held {
+            assert!(matches!(
+                host.incoming.recv().await,
+                Some(FromChild::ResolvedTargets {
+                    attempt: 2,
+                    targets: Some(_),
+                    ..
+                })
+            ));
+            eprintln!("Control: lookup replied only after the original Receipt settled");
+        }
+        host.send(&ToChild::Stop).await.unwrap();
+        child.await.unwrap();
+        server.abort();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(
+            replied_while_held,
+            "the child could not reply to the lookup while the Receipt response was held"
+        );
+    }
 }

@@ -25,7 +25,7 @@ use azami_worker::{
     hook_receipts::LocalHookReport,
     hook_receipts::{Listener, ReceiptPayload, ReceiptStore},
     managed_connection::{AdmissionProgress, GenerationReady, ManagedConnection, Retirement},
-    receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
+    receipt_host::{ReceiptChild, ReceiptClaim, ReceiptHost, ReceiptHostError, ReceiptSettlement},
     reconnect::{
         REQUEST_BUDGET, Reply as ReconnectReply, VerifiedReconnect, reply as reconnect_reply,
     },
@@ -51,7 +51,7 @@ pub(super) struct OwnedDispatch {
 
 #[cfg(test)]
 #[path = "managed_worker/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) const CHILD_TOKEN: &str = "AZAMI_MANAGED_WORKER_CHILD_TOKEN";
 const CHILD_SOCKET: &str = "AZAMI_MANAGED_WORKER_CHILD_SOCKET";
@@ -85,6 +85,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
 const FRAME_LIMIT: usize = 128 * 1024;
 const START_BUDGET: Duration = Duration::from_secs(12);
 const DRAIN_BUDGET: Duration = Duration::from_secs(26);
+const RECEIPT_REPLY_BUDGET: Duration = Duration::from_secs(5);
 const EXIT_BUDGET: Duration = Duration::from_secs(8);
 const ACTIVATE_BUDGET: Duration = Duration::from_secs(60);
 
@@ -835,7 +836,13 @@ impl LocalReply {
 
 type LocalReplies = BTreeMap<(String, u64), LocalReply>;
 
+struct ReceiptFlight {
+    claim: ReceiptClaim,
+    deadline: Option<Instant>,
+}
+
 struct DeliveryChild {
+    receipt: Option<ReceiptFlight>,
     reconnects: Arc<Mutex<LocalReplies>>,
     process: Child,
     // The selected executable can be replaced by its package manager. The
@@ -1006,6 +1013,7 @@ async fn spawn_child(
     let incoming_reconnects = Arc::clone(&reconnects);
     let adapter_observation = Arc::default();
     Ok(DeliveryChild {
+        receipt: None,
         reconnects,
         process,
         _image: image.directory,
@@ -1131,6 +1139,7 @@ impl DeliveryChild {
     }
 
     fn detach(&mut self, receipts: &ReceiptHost) {
+        self.receipt = None;
         self.reconnects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1168,6 +1177,88 @@ impl DeliveryChild {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
+
+    async fn start_receipt(&mut self, context: &Activation<'_>) -> Result<Option<Instant>, Error> {
+        if !self.opened
+            || self.committing.is_some()
+            || self.receipt.is_some()
+            || *context.stop.borrow()
+        {
+            return Ok(None);
+        }
+        let Some(identity) = self.identity.as_ref() else {
+            return Ok(None);
+        };
+        let Some(claim) = context.receipts.claim(identity)? else {
+            return Ok(None);
+        };
+        self.link
+            .send(&ToChild::Receipt {
+                attempt: claim.attempt(),
+                generation: identity.generation.clone(),
+                receipt: Box::new(ReceiptPayload::from_request(claim.request())?),
+            })
+            .await?;
+        let deadline = Instant::now() + RECEIPT_REPLY_BUDGET;
+        self.receipt = Some(ReceiptFlight {
+            claim,
+            deadline: Some(deadline),
+        });
+        Ok(Some(deadline))
+    }
+
+    fn expire_receipt(&mut self, receipts: &ReceiptHost) -> Result<(), Error> {
+        if let Some(ReceiptFlight { claim, deadline }) = self.receipt.as_mut()
+            && deadline.take().is_some()
+        {
+            // The spool can retry, but the child still owns this wire slot.
+            receipts.confirm_classified(claim, ReceiptSettlement::Retained)?;
+        }
+        Ok(())
+    }
+
+    fn settle_receipt(
+        &mut self,
+        receipts: &ReceiptHost,
+        message: FromChild,
+    ) -> Result<Option<bool>, Error> {
+        let FromChild::Receipt {
+            attempt,
+            generation,
+            command,
+            settlement,
+        } = message
+        else {
+            return Err(Error::Protocol);
+        };
+        if self
+            .identity
+            .as_ref()
+            .is_none_or(|identity| identity.generation != generation)
+        {
+            return Ok(None);
+        }
+        let Some(ReceiptFlight { claim, deadline }) = self.receipt.take_if(|flight| {
+            flight.claim.attempt() == attempt && flight.claim.request().command_id == command
+        }) else {
+            return Ok(None);
+        };
+        if deadline.is_none() {
+            return Ok(Some(false));
+        }
+        match receipts.confirm_classified(&claim, settlement) {
+            Ok(_) => Ok(Some(true)),
+            Err(ReceiptHostError::Store(error)) => {
+                emit(
+                    Priority::Important,
+                    format_args!("Could not settle the local Receipt, will retry: {error}"),
+                );
+                receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
+                Ok(Some(false))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 fn publish_record(plan: &HostPlan, pending: tempfile::NamedTempFile) -> io::Result<()> {
@@ -1180,56 +1271,16 @@ async fn forward_one(
     context: &Activation<'_>,
     replacing: bool,
 ) -> Result<bool, Error> {
-    if !child.opened || child.committing.is_some() || *context.stop.borrow() {
-        return Ok(false);
-    }
-    let receipts = context.receipts;
-    let Some(identity) = child.identity.as_ref() else {
+    let Some(deadline) = child.start_receipt(context).await? else {
         return Ok(false);
     };
-    let Some(claim) = receipts.claim(identity)? else {
-        return Ok(false);
-    };
-    let generation = identity.generation.clone();
-    let attempt = claim.attempt();
-    child
-        .link
-        .send(&ToChild::Receipt {
-            attempt,
-            generation: generation.clone(),
-            receipt: Box::new(ReceiptPayload::from_request(claim.request())?),
-        })
-        .await?;
-    let outcome = timeout(Duration::from_secs(5), async {
+    match tokio::time::timeout_at(deadline, async {
         loop {
             match child.link.incoming.recv().await {
-                Some(FromChild::Receipt {
-                    attempt: reply,
-                    generation: epoch,
-                    command,
-                    settlement,
-                }) if reply == attempt
-                    && epoch == generation
-                    && command == claim.request().command_id =>
-                {
-                    return match receipts.confirm_classified(&claim, settlement) {
-                        Ok(_) => Ok(true),
-                        Err(ReceiptHostError::Store(error)) => {
-                            emit(
-                                Priority::Important,
-                                format_args!(
-                                    "Could not settle the local Receipt, will retry: {error}"
-                                ),
-                            );
-                            receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
-                            Ok(false)
-                        }
-                        Err(error) => Err(error.into()),
-                    };
-                }
-                Some(FromChild::Receipt { .. }) => {
-                    // A prior attempt timed out. A delayed result cannot
-                    // settle this claim even when the command ID matches.
+                Some(message @ FromChild::Receipt { .. }) => {
+                    if let Some(settled) = child.settle_receipt(context.receipts, message)? {
+                        return Ok(settled);
+                    }
                 }
                 Some(ready @ FromChild::Ready { .. }) => {
                     child.ready(context, ready, replacing).await?;
@@ -1239,13 +1290,11 @@ async fn forward_one(
             }
         }
     })
-    .await;
-    match outcome {
+    .await
+    {
         Ok(result) => result,
         Err(_) => {
-            // No definitive result reached the host. Leave the exact command
-            // pending rather than detaching a healthy forwarding generation.
-            receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
+            child.expire_receipt(context.receipts)?;
             Ok(false)
         }
     }
@@ -1582,7 +1631,19 @@ async fn activate(
         transition: id,
         outcome,
         refusal,
-    } = current.link.next(EXIT_BUDGET).await?
+    } = timeout(EXIT_BUDGET, async {
+        loop {
+            match current.link.incoming.recv().await {
+                Some(message @ FromChild::Receipt { .. }) => {
+                    current.settle_receipt(receipts, message)?;
+                }
+                Some(message) => break Ok(message),
+                None => break Err(Error::Protocol),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)??
     else {
         return Err(Error::Protocol);
     };
@@ -1979,6 +2040,9 @@ async fn serve_host(
     let mut tick = tokio::time::interval(Duration::from_millis(150));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let receipt = child.as_ref().and_then(|current| current.receipt.as_ref());
+        let receipt_idle = receipt.is_none();
+        let receipt_deadline = receipt.and_then(|flight| flight.deadline);
         let lookup_idle = child
             .as_ref()
             .is_none_or(|current| current.link.lookup.is_none());
@@ -1995,7 +2059,7 @@ async fn serve_host(
         tokio::select! {
             biased;
             () = stopping(&activation.stop) => break,
-            request = requests.recv() => {
+            request = requests.recv(), if receipt_idle => {
                 let Some((request, mut connection)) = request else { break; };
                 let result = match activate(request, &connection, child, &mut recovery, activation).await {
                     Ok(result) => result,
@@ -2008,6 +2072,9 @@ async fn serve_host(
                 };
                 let _ = timeout(Duration::from_millis(250), send(&mut connection, &result)).await;
             }
+            () = tokio::time::sleep_until(receipt_deadline.unwrap_or_else(Instant::now)), if receipt_deadline.is_some() => {
+                child.as_mut().ok_or(Error::Protocol)?.expire_receipt(activation.receipts)?;
+            }
             message = async {
                 match incoming {
                     Some(incoming) => incoming.recv().await,
@@ -2016,6 +2083,11 @@ async fn serve_host(
             } => {
                 if let Some(current) = child.as_mut() {
                     match message {
+                        Some(message @ FromChild::Receipt { .. }) => {
+                            if current.settle_receipt(activation.receipts, message).is_err() {
+                                current.disconnect(activation.receipts);
+                            }
+                        }
                         Some(FromChild::Retired { transition, outcome, refusal }) => {
                             if let Err(error) = finish_retirement(&transition, (outcome, refusal), child, &mut recovery, activation, None).await {
                                 emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
@@ -2084,7 +2156,7 @@ async fn serve_host(
             }
             _ = tick.tick() => {
                 if let Some(current) = child.as_mut()
-                    && forward_one(current, activation, recovery.is_some()).await.is_err()
+                    && current.start_receipt(activation).await.is_err()
                 {
                     current.detach(activation.receipts);
                     current.admission.update(|previous| match previous {
@@ -2289,6 +2361,7 @@ async fn child_bridge(
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
     let mut pending_open = None;
+    let mut receipt: Option<std::pin::Pin<Box<_>>> = None;
     if progress.is_some() {
         link.send(&FromChild::Admission {
             progress: AdmissionProgress::Connecting,
@@ -2318,7 +2391,7 @@ async fn child_bridge(
                 Some(progress) => link.send(&FromChild::Admission { progress }).await?,
                 None => progress = None,
             },
-            next = ready.recv() => {
+            next = ready.recv(), if receipt.is_none() => {
                 let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
                 active.send_replace(None);
                 let generation = connection.generation().to_owned();
@@ -2356,22 +2429,29 @@ async fn child_bridge(
                     link.send(&FromChild::Reconnected { generation, attempt, reply }).await?;
                 }
             },
+            reply = async { receipt.as_mut().expect("active Receipt").await }, if receipt.is_some() => {
+                receipt = None;
+                link.send(&reply).await?;
+            }
             command = link.incoming.recv() => match command {
-                Some(ToChild::Receipt { attempt, generation, receipt }) => {
-                    let request = receipt.into_request();
+                Some(ToChild::Receipt { attempt, generation, receipt: payload }) => {
+                    let request = payload.into_request();
                     let command = request.command_id.clone();
-                    let settlement = if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
-                        let owned = request.owned_evidence.as_option().is_some();
-                        let result = connection.record_delivery_receipt(request).await.map(|_| ());
-                        if owned && result == Err(ClientError::ProtocolIncompatible) {
-                            ReceiptSettlement::Retained
-                        } else {
-                            ReceiptSettlement::from_submission(result)
-                        }
+                    if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation && receipt.is_none()) {
+                        let connection = connection.clone();
+                        receipt = Some(Box::pin(async move {
+                            let owned = request.owned_evidence.as_option().is_some();
+                            let result = connection.record_delivery_receipt(request).await.map(|_| ());
+                            let settlement = if owned && result == Err(ClientError::ProtocolIncompatible) {
+                                ReceiptSettlement::Retained
+                            } else {
+                                ReceiptSettlement::from_submission(result)
+                            };
+                            FromChild::Receipt { attempt, generation, command, settlement }
+                        }));
                     } else {
-                        ReceiptSettlement::Retained
-                    };
-                    link.send(&FromChild::Receipt { attempt, generation, command, settlement }).await?;
+                        link.send(&FromChild::Receipt { attempt, generation, command, settlement: ReceiptSettlement::Retained }).await?;
+                    }
                 }
                 Some(ToChild::Continuation(evidence)) => {
                     if uses.len() < 8
@@ -2429,6 +2509,7 @@ async fn child_bridge(
                     }
                 }
                 Some(ToChild::Prepare { transition, generation }) => {
+                    if let Some(active) = receipt.take() { link.send(&active.await).await?; }
                     let (prepared, wait_prepared) = oneshot::channel();
                     let (commit, wait_commit) = oneshot::channel();
                     let (retired, wait_retired) = oneshot::channel();
@@ -2460,6 +2541,7 @@ async fn child_bridge(
                     link.send(&FromChild::Prepared { transition, ok, refusal }).await?;
                 }
                 Some(ToChild::Commit { transition }) => {
+                    if let Some(active) = receipt.take() { link.send(&active.await).await?; }
                     let mut refusal = None;
                     let outcome = if let Some((expected, commit, retired, committed)) = pending_commit.take()
                         && expected == transition
@@ -2487,7 +2569,10 @@ async fn child_bridge(
                         return Ok(());
                     }
                 }
-                Some(ToChild::Stop) | None => return Ok(()),
+                Some(ToChild::Stop) | None => {
+                    if let Some(active) = receipt.take() { link.send(&active.await).await?; }
+                    return Ok(());
+                }
                 Some(ToChild::Open { generation }) => {
                     let Some((connection, open, opened)) = pending_open.take() else { return Err(Error::Protocol); };
                     if connection.generation() != generation || open.send(()).is_err() {

@@ -3018,6 +3018,80 @@ mod managed_worker;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
+async fn managed_receipt_wait_preserves_lookup_and_ledger_order() {
+    verify_managed_receipt_wait(None).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_managed_receipt_wait_preserves_lookup_and_ledger_order() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    verify_managed_receipt_wait(Some(database.url())).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn verify_managed_receipt_wait(postgres_url: Option<&str>) {
+    use azami_client::BindDeliverySessionRequest;
+    use sha2::{Digest as _, Sha256};
+
+    let root = tempfile::tempdir().unwrap();
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let url = receipt_database_url(root.path(), postgres_url).await;
+    let config = server_config(root.path().join("server.toml"), &url, &listeners);
+    let server = listeners.start(&config).await;
+    let enrolled = seed_receipt_worker(&url, &origin).await;
+    let deliveries = ["receipt-wait-a", "receipt-wait-b"];
+    let runs = deliveries.map(|id| RunId(format!("run:{id}")));
+    for (run, delivery) in runs.iter().zip(deliveries) {
+        seed_delivery_with_id(&url, run, &enrolled.node_id, delivery).await;
+    }
+    let client = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrolled.credential),
+    )
+    .unwrap();
+    let worker = client
+        .connect_worker(WorkerHandshake {
+            heartbeat_interval_ms: 10_000,
+            ..handshake()
+        })
+        .await
+        .unwrap();
+    let subscription = worker.subscribe_deliveries().await.unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    for (run, delivery) in runs.iter().zip(deliveries) {
+        admit_fixture_hook_input(
+            &storage,
+            run,
+            &worker,
+            BindDeliverySessionRequest {
+                command_id: format!("receipt-wait-bind:{delivery}"),
+                delivery_id: delivery.into(),
+                session_id: fixture_session(delivery),
+                native_session_id: Some("test-session".into()),
+                token_digest: Sha256::digest("a".repeat(64)).to_vec(),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
+    managed_worker::tests::exercise_held_receipt(deliveries, async |request| {
+        worker.record_delivery_receipt(request).await.unwrap()
+    })
+    .await;
+    for (run, delivery) in runs.iter().zip(deliveries) {
+        assert_eq!(receipt_events_for(&url, run, delivery).await.len(), 1);
+    }
+    drop(subscription);
+    stop_server(server).await;
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
 async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_receipt_socket() {
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
