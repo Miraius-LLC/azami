@@ -244,21 +244,22 @@ impl<T> TeamView<T> {
                 })
             });
             ledger_changed
-                || current_pane(
-                    &row.node,
-                    &row.pane,
-                    row.evidence.window.as_deref(),
-                    &row.evidence.session,
-                )
-                .map_or_else(
-                    || {
-                        row.observed
-                            || !panes.iter().any(|pane| {
-                                pane.unobserved_member.as_deref() == Some(row.member.as_str())
-                            })
-                    },
-                    |pane| pane_changed(pane, row.binding.as_ref()),
-                )
+                || panes
+                    .iter()
+                    .filter(|pane| {
+                        pane.unobserved_member.is_none()
+                            && pane.node == row.node
+                            && pane.id == row.pane
+                    })
+                    .any(|pane| {
+                        pane.window_match(
+                            &row.node,
+                            &row.pane,
+                            row.evidence.window.as_deref(),
+                            &row.evidence.session,
+                        ) == panes::WindowMatch::Different
+                            || pane_changed(pane, row.binding.as_ref())
+                    })
         };
         draft.additions.retain(|binding| {
             let differs = current_pane(
@@ -318,7 +319,6 @@ fn seated_member(member: &Member, pane: &Pane) -> Option<SeatedMember> {
         pane: seat.pane_id.clone(),
         evidence: seat.evidence.clone()?,
         binding: pane.binding.clone(),
-        observed: pane.unobserved_member.is_none(),
     })
 }
 
@@ -1627,6 +1627,13 @@ mod tests {
         );
         let mut team = team_with_seat(&original);
         assert_eq!(team.toggle(&observed[0], None), None);
+        let mut unidentified = picker_pane("terminal", "");
+        unidentified.window_id = None;
+        let missing = seat_rows(&[&original], unidentified, None, false);
+        assert!(!team.reconcile(&[]));
+        assert!(!team.reconcile(&missing));
+        assert!(!team.reconcile(&observed));
+        assert_eq!(team.mark(&observed[0]), Some("herdr-picker-mark-remove"));
         assert!(team.reconcile(&current));
         assert!(team.draft.removals.is_empty());
         assert_eq!(
@@ -1639,13 +1646,14 @@ mod tests {
     fn a_removal_marked_on_an_unobserved_seat_survives_refresh() {
         let mut original = picker_pane("terminal", "original");
         original.window_id = None;
-        let rows = seat_rows(
-            &[&original],
-            picker_pane("terminal", "replacement"),
-            Some("replacement"),
-            true,
-        );
+        let rows = seat_rows(&[&original], picker_pane("terminal", ""), None, false);
         let seat = rows.last().unwrap();
+        let mut matching_window = seat.clone();
+        matching_window.unobserved_member = None;
+        assert_eq!(
+            panes::restore_focus(&[matching_window, seat.clone()], |_| true, Some(seat)),
+            1,
+        );
         let mut team = team_with_seat(&original);
         assert_eq!(team.toggle(seat, None), None);
         assert!(!team.reconcile(&rows));
@@ -1674,6 +1682,18 @@ mod tests {
         assert!(team.draft.exchange.is_some());
 
         assert!(!team.reconcile(&[coordinator.clone(), observed[0].clone()]));
+        let mut unidentified = picker_pane("terminal", "");
+        unidentified.window_id = None;
+        let mut missing = seat_rows(&[&original], unidentified, None, false);
+        assert!(!team.reconcile(std::slice::from_ref(&coordinator)));
+        missing.push(coordinator.clone());
+        assert!(!team.reconcile(&missing));
+        assert!(!team.reconcile(&[coordinator.clone(), observed[0].clone()]));
+        assert_eq!(
+            team.mark(&observed[0]),
+            Some("herdr-picker-mark-coordinator")
+        );
+        assert_eq!(team.mark(&coordinator), Some("herdr-picker-mark-member"));
         let mut current = seat_rows(
             &[&original],
             picker_pane("terminal", "replacement"),
@@ -1909,8 +1929,8 @@ mod tests {
         );
         assert_eq!(team.toggle(original, None), None);
         assert_eq!(team.draft.removals[0].member, "member");
-        assert!(!team.reconcile(&rows));
-        assert_eq!(team.mark(original), Some("herdr-picker-mark-remove"));
+        assert!(team.reconcile(&rows));
+        assert_eq!(team.mark(original), Some("herdr-picker-seat-changed"));
         assert_eq!(team.mark(replacement), Some("herdr-picker-mark-member"));
     }
 

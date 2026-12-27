@@ -71,7 +71,7 @@ pub struct Pane {
 }
 
 #[derive(PartialEq, Eq)]
-enum WindowMatch {
+pub(super) enum WindowMatch {
     Same,
     Unconfirmed,
     Different,
@@ -88,7 +88,7 @@ impl Pane {
         self.window_match(node, pane, window, session) == WindowMatch::Same
     }
 
-    fn window_match(
+    pub(super) fn window_match(
         &self,
         node: &str,
         pane: &str,
@@ -354,16 +354,20 @@ pub fn restore_focus(
     include: impl Fn(&Pane) -> bool + Copy,
     previous: Option<&Pane>,
 ) -> usize {
+    if let Some(previous) = previous
+        && let Some(member) = &previous.unobserved_member
+        && let Some((index, _)) = visible(panes, include).find(|(_, pane)| {
+            pane.unobserved_member.as_ref() == Some(member) && pane.node == previous.node
+        })
+    {
+        return index;
+    }
     previous
         .and_then(|previous| {
             visible(panes, include)
                 .find(|(_, pane)| {
-                    if let Some((previous_member, current_member)) = previous
-                        .unobserved_member
-                        .as_ref()
-                        .zip(pane.unobserved_member.as_ref())
-                    {
-                        return previous_member == current_member && previous.node == pane.node;
+                    if previous.unobserved_member.is_some() && pane.unobserved_member.is_some() {
+                        return false;
                     }
                     let node = if previous.place != Place::Remote
                         && pane.place != Place::Remote
