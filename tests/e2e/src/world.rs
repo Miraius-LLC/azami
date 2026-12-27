@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
@@ -1035,11 +1035,10 @@ fn install_tls(root: &Path) -> Result<()> {
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
     let ca_key = KeyPair::generate()?;
-    let ca = params.self_signed(&ca_key)?;
-    let issuer = Issuer::new(params, ca_key);
+    let issuer = CertifiedIssuer::self_signed(params, ca_key)?;
     let key = KeyPair::generate()?;
     let leaf = CertificateParams::new(vec!["localhost".into()])?.signed_by(&key, &issuer)?;
-    fs::write(root.join("ca.pem"), ca.pem())?;
+    fs::write(root.join("ca.pem"), issuer.pem())?;
     fs::write(root.join("cert.pem"), leaf.pem())?;
     fs::write(root.join("key.pem"), key.serialize_pem())?;
     Ok(())

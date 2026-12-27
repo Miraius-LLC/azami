@@ -7261,15 +7261,16 @@ async fn credential_fixture_with_lifetime(
 }
 
 fn install_recovery_fixture_tls(path: &Path, config: &Path, address: SocketAddr) -> String {
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose,
+    };
     use std::io::Write as _;
 
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
     let key = KeyPair::generate().unwrap();
-    let pem = params.self_signed(&key).unwrap().pem();
-    let issuer = Issuer::new(params, key);
+    let issuer = CertifiedIssuer::self_signed(params, key).unwrap();
     let leaf = CertificateParams::new(vec![address.ip().to_string()]).unwrap();
     let key = KeyPair::generate().unwrap();
     let certificate = leaf.signed_by(&key, &issuer).unwrap();
@@ -7279,7 +7280,7 @@ fn install_recovery_fixture_tls(path: &Path, config: &Path, address: SocketAddr)
     let ca = path.join("ca.pem");
     std::fs::write(&cert, certificate.pem()).unwrap();
     std::fs::write(&private_key, key.serialize_pem()).unwrap();
-    std::fs::write(&ca, &pem).unwrap();
+    std::fs::write(&ca, issuer.pem()).unwrap();
     let origin = format!("https://{address}");
     let runtime = path.join("admin");
     std::fs::DirBuilder::new()

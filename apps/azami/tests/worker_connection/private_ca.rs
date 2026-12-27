@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair, KeyUsagePurpose};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::{process::Command, task::JoinHandle, time::timeout};
@@ -18,10 +18,7 @@ use crate::{
     support::{ServerListeners, migrate_fixture_ledger},
 };
 
-struct FixtureCa {
-    pem: String,
-    issuer: Issuer<'static, KeyPair>,
-}
+struct FixtureCa(CertifiedIssuer<'static, KeyPair>);
 
 impl FixtureCa {
     fn new() -> Self {
@@ -29,11 +26,11 @@ impl FixtureCa {
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
         let key = KeyPair::generate().unwrap();
-        let pem = params.self_signed(&key).unwrap().pem();
-        Self {
-            pem,
-            issuer: Issuer::new(params, key),
-        }
+        Self(CertifiedIssuer::self_signed(params, key).unwrap())
+    }
+
+    fn pem(&self) -> String {
+        self.0.pem()
     }
 
     fn leaf(&self, expired: bool) -> (String, String) {
@@ -42,7 +39,7 @@ impl FixtureCa {
             leaf.not_after = rcgen::date_time_ymd(2000, 1, 1);
         }
         let key = KeyPair::generate().unwrap();
-        let certificate = leaf.signed_by(&key, &self.issuer).unwrap();
+        let certificate = leaf.signed_by(&key, &self.0).unwrap();
         (certificate.pem(), key.serialize_pem())
     }
 }
@@ -313,7 +310,7 @@ async fn macos_default_rejects_an_unknown_ca_and_honors_the_file_override() {
     let enrollment =
         azami_client::code_enrollment::CodeEnrollmentClient::new(&server.origin, 4_000)
             .unwrap()
-            .with_private_ca(azami_client::CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+            .with_private_ca(azami_client::CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
             .unwrap();
     code_enrollment::activate_enrollment(
         &enrollment,
@@ -347,7 +344,7 @@ async fn macos_default_rejects_an_unknown_ca_and_honors_the_file_override() {
     let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
     assert_eq!(error["code"], "client_tls_failed");
 
-    fs::write(home.join("trusted.pem"), ca.pem.as_bytes()).unwrap();
+    fs::write(home.join("trusted.pem"), ca.pem().as_bytes()).unwrap();
     success(node_add().output().await.unwrap());
 }
 
@@ -401,11 +398,11 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     let expired = Server::start(&root.join("expired"), &ca, true).await;
     let wrong_identity = server.origin.replace("127.0.0.1", "localhost");
 
-    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem}});
+    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem()}});
 
     let client = CodeEnrollmentClient::new(&server.origin, 4_000)
         .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .with_private_ca(CaCertificates::from_pem(ca.pem().as_bytes()).unwrap())
         .unwrap();
     let secret = "fixture-worker-private-ca-credential";
     let attempt = code_enrollment::activate_enrollment(
@@ -441,10 +438,10 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     let before = snapshot();
     let origin_path = home.join("config/azami/worker-origin");
     for (origin, pem) in [
-        (&server.origin, Some(FixtureCa::new().pem)),
+        (&server.origin, Some(FixtureCa::new().pem())),
         (&wrong_port.origin, None),
-        (&wrong_identity, Some(ca.pem.clone())),
-        (&expired.origin, Some(ca.pem.clone())),
+        (&wrong_identity, Some(ca.pem())),
+        (&expired.origin, Some(ca.pem())),
     ] {
         if let Some(pem) = pem {
             let alternate = serde_json::json!({"result":{"origin":origin,"ca_pem":pem}});
@@ -496,7 +493,7 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
 
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
-    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem}});
+    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem()}});
     import(&home, &bundle, &server.origin);
 
     let admin_config = server.config.clone();

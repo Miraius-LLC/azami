@@ -281,7 +281,6 @@ impl Fixture {
     async fn new(after_complete: Option<AfterComplete>, replace: bool) -> Self {
         let profile = azami_config::test_fixtures::windows_profile().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let peer = Arc::new(Peer {
             origin: format!("https://{}", listener.local_addr().unwrap()),
             worker_dir: profile.path().join(PROFILE_PATH),
@@ -299,8 +298,7 @@ impl Fixture {
         let mut ca = rcgen::CertificateParams::default();
         ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let ca_key = rcgen::KeyPair::generate().unwrap();
-        let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
-        let issuer = rcgen::Issuer::new(ca, ca_key);
+        let issuer = rcgen::CertifiedIssuer::self_signed(ca, ca_key).unwrap();
         let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
         let key = rcgen::KeyPair::generate().unwrap();
         let leaf = leaf.signed_by(&key, &issuer).unwrap();
@@ -315,7 +313,7 @@ impl Fixture {
             profile,
             server,
         };
-        fs::write(fixture.profile.path().join("trusted.pem"), ca_pem).unwrap();
+        fs::write(fixture.profile.path().join("trusted.pem"), issuer.pem()).unwrap();
         fixture
     }
 
