@@ -268,38 +268,55 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             }
             ClosureHandoff::EndpointUnavailable => {
                 use futures_util::FutureExt as _;
-                fixture
-                    .rpc(
-                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                        "directory-worker",
-                    )
-                    .body(
-                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                            delivery_id: offer.delivery_id.clone(),
-                            connection_generation: generation.clone(),
-                            window_id: offer.window_id.clone(),
-                            direct_offer_reference: offer.direct_offer_reference.clone(),
-                            outcome: DirectDeliveryOutcome::NotHandedOff.into(),
-                            reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap();
+                let refuse = async |offer: &Delivery| {
+                    fixture
+                        .rpc(
+                            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                            "directory-worker",
+                        )
+                        .body(
+                            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                                delivery_id: offer.delivery_id.clone(),
+                                connection_generation: generation.clone(),
+                                window_id: offer.window_id.clone(),
+                                direct_offer_reference: offer.direct_offer_reference.clone(),
+                                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                                reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                };
+                refuse(&offer).await;
                 transport.push_direct_node("node", None).await;
                 assert!(deliveries.next().now_or_never().is_none());
                 let retry = next(&mut deliveries).await;
+                refuse(&retry).await;
+                // Advance the offer's clock without sleeping through the notice deadline.
+                assert!(
+                    !transport.connections.retry_unavailable_agents(
+                        "node",
+                        &generation,
+                        Instant::now() + Duration::from_secs(301),
+                    ),
+                    "an expired closure notice must not wake dispatch"
+                );
+                transport.maintain_direct_offers("node", &generation).await;
+                let resumed = next(&mut deliveries).await;
+                assert_eq!(resumed.delivery_id, retry.delivery_id);
+                assert_ne!(resumed.direct_offer_reference, retry.direct_offer_reference);
                 assert_eq!(retry.delivery_id, offer.delivery_id);
-                assert_eq!(retry.expected_session_id, offer.expected_session_id);
-                assert_eq!(retry.window_id, offer.window_id);
-                assert_eq!(retry.message, offer.message);
                 assert_ne!(retry.direct_offer_reference, offer.direct_offer_reference);
-                assert!(!retry.retransmission);
-                retry
+                assert_eq!(resumed.expected_session_id, offer.expected_session_id);
+                assert_eq!(resumed.window_id, offer.window_id);
+                assert_eq!(resumed.message, offer.message);
+                assert!(!resumed.retransmission);
+                resumed
             }
             _ => offer,
         };
@@ -6651,6 +6668,26 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                     row.reason.as_deref(),
                     Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
                 );
+                transport.maintain_direct_offers("node", generation).await;
+                let still_unavailable = next_for(&mut stream, &delivery_id).await;
+                assert!(!still_unavailable.retransmission);
+                report(
+                    &still_unavailable,
+                    DirectDeliveryOutcome::NotHandedOff,
+                    azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+                )
+                .await;
+                transport.maintain_direct_offers("node", generation).await;
+                let resumed = next_for(&mut stream, &delivery_id).await;
+                assert!(!resumed.retransmission);
+                assert_ne!(
+                    resumed.direct_offer_reference,
+                    still_unavailable.direct_offer_reference
+                );
+                assert_eq!(resumed.expected_session_id, target.0);
+                assert_eq!(resumed.message.body.as_bytes(), body);
+                report(&resumed, DirectDeliveryOutcome::HandedOff, "").await;
+                transport.maintain_direct_offers("node", generation).await;
             } else {
                 report(&replacement, DirectDeliveryOutcome::HandedOff, "").await;
             }

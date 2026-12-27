@@ -24,6 +24,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | I/O | Measure direct Message writes during a prolonged endpoint outage | Adopted | Recorded 120 and 1200 committed writes in five minutes with one and ten pending destinations, using the existing Server claim and refusal paths. | [Record](../server/direct-message-heartbeat-write-cost.md) |
 | 2026-12-24 | Latency | Diagnose the PostgreSQL reoffer query plan switch | Adopted | ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one, with no new index or setting. | [Record](../server/current-recovery-contention.md#reoffer-plan) |
 | 2026-12-24 | Latency | Resolve Node directory Team starts once | Adopted | On the analyzed copy, the median for the enrolled Team directory fell from 1,798.360 to 0.312 ms. The separate local Node inventory and revocation queries fell from about 9 ms to about 1 ms. | [Record](../server/current-recovery-contention.md#node-directory) |
 | 2026-12-24 | Latency | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |

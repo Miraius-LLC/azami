@@ -21,6 +21,7 @@ use super::registry::{DirectOfferExpiry, DirectWindow};
 pub(super) enum DirectOfferOutcome {
     HandedOff,
     Failed,
+    AwaitingAvailableAgent,
     ReconcilingCodex,
 }
 
@@ -229,6 +230,12 @@ impl WorkerTransport {
         generation: &str,
         now: Instant,
     ) {
+        if self
+            .connections
+            .retry_unavailable_agents(node, generation, now)
+        {
+            self.direct_dispatcher().retry_node(node, generation, None);
+        }
         let waiting = self.connections.codex_waits(node, generation, now);
         if waiting.is_empty() {
             return;

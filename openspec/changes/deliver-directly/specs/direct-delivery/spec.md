@@ -7,17 +7,20 @@ provider write SHALL use the authorized destination and committed input
 permission. Queue acceptance or possible input SHALL prevent another
 submission. A late matching Receipt SHALL settle its original attempt.
 
-#### Scenario: A transient refusal proves that an ordinary Message did not enter
+#### Scenario: A Message or closure notice cannot identify the agent before input
 
-- **WHEN** the Worker proves that an ordinary Message was not submitted
-- **THEN** the Server uses each existing heartbeat until the delivery deadline to claim the Message for the current authorized recipient
-- **AND** removal, expiry, or newer input evidence prevents a write
+- **WHEN** the Worker cannot verify the recipient agent before input
+- **THEN** the Worker reports definitive non-submission for the original offer
+- **AND** the Server waits at least 250 ms before the first retry and revalidates the current seat or frozen closure destination before reoffering the original item
+- **AND** after another such refusal, each existing Worker heartbeat can reoffer a matching Message until its delivery deadline
+- **AND** the sender can see why the Message is waiting and is advised to leave the original delivery in place
 
-#### Scenario: A Team closure notice is still waiting after five minutes
+#### Scenario: A Team closure notice is waiting for the original conversation
 
-- **WHEN** five minutes have passed since the first verified refusal
-- **THEN** heartbeat alone no longer reoffers the closure notice
-- **AND** an eligible connection or observation change within the existing delivery lifetime rechecks the frozen recipient before a claim
+- **WHEN** the notice is held before input and the original conversation becomes available within five minutes of the notice being recorded
+- **THEN** the Server can reoffer the original notice only to the frozen Node, window, conversation, and placement
+- **AND** an expired notice does not trigger another offer
+- **AND** ordinary Messages to the retired seat remain ineligible for input
 
 #### Scenario: A previous attempt may already have entered
 
