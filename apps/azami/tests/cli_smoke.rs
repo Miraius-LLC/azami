@@ -4429,6 +4429,58 @@ mod worker_connection {
         any(target_os = "macos", target_os = "linux")
     ))]
     async fn enrolled_team_create_fixture(fixture: ServerFixture, popup: Option<picker::Scenario>) {
+        enrolled_seating_fixture(fixture, popup, None, false).await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[tokio::test]
+    async fn enrolled_team_create_resolves_local_window_aliases() {
+        enrolled_seating_fixture(
+            ServerFixture::new("create-window-alias"),
+            None,
+            Some(true),
+            false,
+        )
+        .await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[tokio::test]
+    async fn enrolled_member_add_resolves_local_window_aliases() {
+        enrolled_seating_fixture(
+            ServerFixture::new("add-window-alias"),
+            None,
+            Some(false),
+            false,
+        )
+        .await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    #[tokio::test]
+    async fn enrolled_seating_restricts_explicit_ids_to_the_caller_node() {
+        enrolled_seating_fixture(ServerFixture::new("local-seat-id"), None, None, true).await;
+    }
+
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "macos", target_os = "linux")
+    ))]
+    async fn enrolled_seating_fixture(
+        fixture: ServerFixture,
+        popup: Option<picker::Scenario>,
+        test_create_aliases: Option<bool>,
+        test_node_scope: bool,
+    ) {
         use azami_client::{
             ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationReport,
         };
@@ -4445,6 +4497,35 @@ mod worker_connection {
             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'verify'\n"
                 .to_owned();
         let test_pending_seats = popup.is_none();
+        let aliases = test_create_aliases.map(|_| {
+            [
+                (
+                    "w1:p2",
+                    "tty:verify",
+                    "verify-window",
+                    Some(r#"["fixture","codex","verify-session"]"#),
+                ),
+                ("w1:p3", "tty:first-turn", "first-turn-window", None),
+                ("w1:p4", "w1:p4", "shell-window", None),
+                (
+                    "tty:public",
+                    "tty:public",
+                    "public-window",
+                    Some(r#"["fixture","codex","public-session"]"#),
+                ),
+                (
+                    "tty:named",
+                    "tty:named",
+                    "named-window",
+                    Some(r#"["fixture","codex","named-session"]"#),
+                ),
+            ]
+        });
+        if aliases.is_some() {
+            formation.push_str(
+                "[[roles]]\nid = 'shell'\n[[roles]]\nid = 'public'\n[[roles]]\nid = 'named'\n",
+            );
+        }
         let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
         if test_pending_seats
@@ -4528,7 +4609,11 @@ mod worker_connection {
                 async move {
                     let panes = [
                         ("lead-pane", "lead desk", Some("lead-session")),
-                        ("verify-pane", "verify desk", verification_session),
+                        (
+                            "verify-pane",
+                            "verify desk",
+                            verification_session.filter(|_| aliases.is_none()),
+                        ),
                     ]
                     .into_iter()
                     .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
@@ -4551,6 +4636,24 @@ mod worker_connection {
                             .into(),
                         ..Default::default()
                     })
+                    .chain(
+                        aliases
+                            .into_iter()
+                            .flatten()
+                            .map(|(source, pane, window, session)| ObservedPane {
+                                alternate_target_id: (source != pane).then(|| source.into()),
+                                pane_id: pane.into(),
+                                label: Some(window.into()),
+                                window_id: Some(window.into()),
+                                session: session
+                                    .map(|session_id| ObservedSession {
+                                        session_id: session_id.into(),
+                                        ..Default::default()
+                                    })
+                                    .into(),
+                                ..Default::default()
+                            }),
+                    )
                     .collect();
                     worker
                         .report_observations(
@@ -4835,6 +4938,98 @@ mod worker_connection {
                 extra,
             )
         };
+        if let Some(create) = test_create_aliases {
+            report_panes(1, Some("verify-session"), false, "test-session").await;
+            let mut failures = Vec::new();
+            for (role, source, public) in [
+                ("verify", "w1:p2", "tty:verify"),
+                ("observe", "w1:p3", "tty:first-turn"),
+                ("shell", "w1:p4", "w1:p4"),
+                ("public", "tty:public", "tty:public"),
+                ("named", "named-window", "tty:named"),
+            ] {
+                let name = format!("alias-{role}");
+                let command = |args: &[&str]| {
+                    let mut command = fixture.directory.azami();
+                    command
+                        .env_remove("AZAMI_SERVER_URL")
+                        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                        .env("HERDR_PANE_ID", "lead-pane")
+                        .env("XDG_RUNTIME_DIR", socket_dir.path())
+                        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                        .arg("--json")
+                        .args(args);
+                    tokio::task::spawn_blocking(move || command.output().unwrap())
+                };
+                let result = if create {
+                    let seat = format!("{role}={role}-member@{source}");
+                    invoke(&["--json"], &name, &name, false, &["--seat", &seat])
+                        .await
+                        .unwrap()
+                } else {
+                    let run = azami_client::start_run_id("alias-add");
+                    if role == "verify" {
+                        let created = invoke(&["--json"], "alias-add", "alias-add", false, &[])
+                            .await
+                            .unwrap();
+                        assert!(created.status.success(), "{created:?}");
+                    }
+                    command(&["member", "add", "--team", &run, &format!("{role}@{source}")])
+                        .await
+                        .unwrap()
+                };
+                if !result.status.success() {
+                    failures.push((
+                        role,
+                        result.status.code(),
+                        String::from_utf8_lossy(&result.stderr).into_owned(),
+                    ));
+                    continue;
+                }
+                if create {
+                    let run = azami_client::start_run_id(&name);
+                    assert_eq!(
+                        picker::coordinator_status(&fixture, &run)
+                            .await
+                            .seated_roles,
+                        2
+                    );
+                    let closed = command(&["team", "close", &run]).await.unwrap();
+                    assert!(closed.status.success(), "{closed:?}");
+                } else {
+                    let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+                    assert_eq!(reply["result"]["added"][0]["pane_id"], public);
+                }
+            }
+            assert!(failures.is_empty(), "{failures:#?}");
+            if create {
+                let source = invoke(&["--json"], "alias-source", "alias-source", false, &[])
+                    .await
+                    .unwrap();
+                assert!(source.status.success(), "{source:?}");
+                let run = azami_client::start_run_id("alias-source");
+                let follow_on = invoke(
+                    &["--json"],
+                    "alias-follow-on",
+                    "alias-follow-on",
+                    false,
+                    &["--team", &run, "--seat", "verify=verify-member@w1:p2"],
+                )
+                .await
+                .unwrap();
+                assert!(follow_on.status.success(), "{follow_on:?}");
+                let run = azami_client::start_run_id("alias-follow-on");
+                assert_eq!(
+                    picker::coordinator_status(&fixture, &run)
+                        .await
+                        .seated_roles,
+                    2
+                );
+            }
+            herdr.abort();
+            server.abort();
+            return;
+        }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let unobserved = tokio::time::timeout_at(
             deadline,
@@ -4914,6 +5109,129 @@ mod worker_connection {
                 .unwrap(),
             azami_client::WorkerObservationOutcome::Accepted,
         );
+        if test_node_scope {
+            let make_pane = |id: &str, name: &str| ObservedPane {
+                pane_id: id.into(),
+                label: Some(name.into()),
+                session: ObservedSession {
+                    session_id: format!(r#"["fixture","codex","session-{id}"]"#),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            let publish = async |worker: &azami_client::ConnectedWorker, panes| {
+                assert_eq!(
+                    worker
+                        .report_observations(
+                            2,
+                            WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            }))
+                        )
+                        .await
+                        .unwrap(),
+                    azami_client::WorkerObservationOutcome::Accepted
+                );
+            };
+            let lead = ObservedPane {
+                session: ObservedSession {
+                    session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..make_pane("lead-pane", "lead desk")
+            };
+            publish(&worker, vec![lead, make_pane("tty:local", "Local window")]).await;
+            publish(
+                &remote,
+                vec![
+                    make_pane("w1:p1", "Remote add"),
+                    make_pane("w1:p2", "Remote create"),
+                ],
+            )
+            .await;
+            let source = invoke(
+                &["--json"],
+                "local-seat-source",
+                "local-seat-source",
+                false,
+                &[],
+            )
+            .await
+            .unwrap();
+            assert!(source.status.success(), "{source:?}");
+            let run = azami_client::start_run_id("local-seat-source");
+            let add = |role: &str, selector: &str| {
+                let mut command = fixture.directory.azami();
+                command
+                    .env_remove("AZAMI_SERVER_URL")
+                    .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                    .env("HERDR_PANE_ID", "lead-pane")
+                    .env("XDG_RUNTIME_DIR", socket_dir.path())
+                    .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                    .args([
+                        "--json",
+                        "member",
+                        "add",
+                        "--team",
+                        &run,
+                        "--new-role",
+                        &format!("{role}@{selector}"),
+                    ]);
+                tokio::task::spawn_blocking(move || command.output().unwrap())
+            };
+            let create = |id: &'static str, choice: &str| {
+                invoke(
+                    &["--json"],
+                    id,
+                    id,
+                    false,
+                    &["--team", &run, "--seat", choice],
+                )
+            };
+            let number_add = add("by-number", "w1:p1").await.unwrap();
+            let number_create = create("by-number", "verify=reviewer@w1:p2").await.unwrap();
+            let statuses = [number_add.status.code(), number_create.status.code()];
+            assert_eq!(
+                statuses,
+                [Some(2), Some(2)],
+                "{number_add:?}\n{number_create:?}"
+            );
+            for failure in [number_add, number_create] {
+                let report: serde_json::Value = serde_json::from_slice(&failure.stderr).unwrap();
+                assert_eq!(report["code"], "invalid_arguments");
+                assert!(
+                    report["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("For a window on another Node, use its name.")
+                );
+            }
+            assert!(history("by-number").await.is_empty());
+            let named_add = add("by-name", "Remote add").await.unwrap();
+            assert!(named_add.status.success(), "{named_add:?}");
+            let named: serde_json::Value = serde_json::from_slice(&named_add.stdout).unwrap();
+            assert_eq!(
+                named["result"]["added"][0]["node_id"],
+                remote_registration.node_id
+            );
+            assert_eq!(named["result"]["added"][0]["pane_id"], "w1:p1");
+            let named_create = create("by-name", "verify=reviewer@Remote create")
+                .await
+                .unwrap();
+            assert!(named_create.status.success(), "{named_create:?}");
+            assert_eq!(
+                picker::coordinator_status(&fixture, &azami_client::start_run_id("by-name"))
+                    .await
+                    .seated_roles,
+                2
+            );
+            herdr.abort();
+            server.abort();
+            return;
+        }
         let source = azami_cli::enrolled_create_source(
             ("lead-pane", r#"["fixture","codex","lead-session"]"#),
             &"cross-node-initial",
@@ -7117,6 +7435,7 @@ mod worker_connection {
             let panes = ["work-a", "work-b"]
                 .into_iter()
                 .map(|name| azami_plugin::PaneObservation {
+                    alternate_target_id: None,
                     kind: azami_plugin::worker::TargetKind::Adapter,
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),

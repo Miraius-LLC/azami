@@ -21,6 +21,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
     let returned = binding("a", "new-a");
     let pane = |seat: &MemberBinding| PaneObservation {
         window_seatable: false,
+        alternate_target_id: None,
         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
         window_id: None,
         workspace_id: None,
@@ -97,6 +98,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
     let returned = binding("a", "new-a");
     let pane = |seat: &MemberBinding| PaneObservation {
         window_seatable: false,
+        alternate_target_id: None,
         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
         owned_launch: None,
         pane_id: seat.pane_id.clone(),
@@ -194,6 +196,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     let binding = MemberBinding::from_run(&run, &member, "placement").unwrap();
     let pane = |session_id: &str| PaneObservation {
         window_seatable: false,
+        alternate_target_id: None,
         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
         pane_id: binding.pane_id.clone(),
         window_id: None,
@@ -391,6 +394,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     let reviewer_seat = seat("reviewer-pane", "reviewer-session");
     let observed = |binding: &SeatBinding| PaneObservation {
         window_seatable: false,
+        alternate_target_id: None,
         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
         pane_id: binding.pane_id.clone(),
         window_id: None,

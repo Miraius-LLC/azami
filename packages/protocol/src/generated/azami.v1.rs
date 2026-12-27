@@ -11675,6 +11675,10 @@ pub struct ObservedPane {
     ///
     /// Field 7: `window_seatable`
     pub window_seatable: bool,
+    /// Another verified address of the same live window on this Node.
+    ///
+    /// Field 8: `alternate_target_id`
+    pub alternate_target_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11688,6 +11692,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("workspace_id", &self.workspace_id)
             .field("target_kind", &self.target_kind)
             .field("window_seatable", &self.window_seatable)
+            .field("alternate_target_id", &self.alternate_target_id)
             .finish()
     }
 }
@@ -11727,6 +11732,16 @@ impl ObservedPane {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.workspace_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::alternate_target_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_alternate_target_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.alternate_target_id = Some(value.into());
         self
     }
 }
@@ -11779,6 +11794,9 @@ impl ::buffa::Message for ObservedPane {
         if self.window_seatable {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if let Some(ref v) = self.alternate_target_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11817,6 +11835,9 @@ impl ::buffa::Message for ObservedPane {
         }
         if self.window_seatable {
             ::buffa::types::put_bool_field(7u32, self.window_seatable, buf);
+        }
+        if let Some(ref v) = self.alternate_target_id {
+            ::buffa::types::put_string_field(8u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11898,6 +11919,18 @@ impl ::buffa::Message for ObservedPane {
                     ::buffa::encoding::WireType::Varint,
                 )?;
                 self.window_seatable = ::buffa::types::decode_bool(buf)?;
+                }
+                8u32 => {
+                    ::buffa::encoding::check_wire_type(
+                        tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .alternate_target_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
             }
             _ => {
                 self.__buffa_unknown_fields
@@ -11914,6 +11947,7 @@ impl ::buffa::Message for ObservedPane {
         self.workspace_id = ::core::option::Option::None;
         self.target_kind = ::buffa::EnumValue::from(0);
         self.window_seatable = false;
+        self.alternate_target_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -25898,6 +25932,10 @@ pub struct ReadPickerViewResponse {
     ///
     /// Field 7: `enrolled_current_panes`
     pub enrolled_current_panes: bool,
+    /// The authenticated caller's Node for interpreting explicit target IDs.
+    ///
+    /// Field 8: `caller_node_id`
+    pub caller_node_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -25911,6 +25949,7 @@ impl ::core::fmt::Debug for ReadPickerViewResponse {
             .field("enrolled_team_directory", &self.enrolled_team_directory)
             .field("enrolled_team_status", &self.enrolled_team_status)
             .field("enrolled_current_panes", &self.enrolled_current_panes)
+            .field("caller_node_id", &self.caller_node_id)
             .finish()
     }
 }
@@ -25999,6 +26038,11 @@ impl ::buffa::Message for ReadPickerViewResponse {
         if self.enrolled_current_panes {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if !self.caller_node_id.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.caller_node_id) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -26054,6 +26098,9 @@ impl ::buffa::Message for ReadPickerViewResponse {
         }
         if self.enrolled_current_panes {
             ::buffa::types::put_bool_field(7u32, self.enrolled_current_panes, buf);
+        }
+        if !self.caller_node_id.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.caller_node_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -26143,6 +26190,13 @@ impl ::buffa::Message for ReadPickerViewResponse {
                 )?;
                 self.enrolled_current_panes = ::buffa::types::decode_bool(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.caller_node_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -26158,6 +26212,7 @@ impl ::buffa::Message for ReadPickerViewResponse {
         self.enrolled_team_directory = ::buffa::MessageField::none();
         self.enrolled_team_status = ::buffa::MessageField::none();
         self.enrolled_current_panes = false;
+        self.caller_node_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -53773,6 +53828,10 @@ pub mod __buffa {
             ///
             /// Field 7: `window_seatable`
             pub window_seatable: bool,
+            /// Another verified address of the same live window on this Node.
+            ///
+            /// Field 8: `alternate_target_id`
+            pub alternate_target_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -53879,6 +53938,15 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::Varint,
                         )?;
                         view.window_seatable = ::buffa::types::decode_bool(&mut cur)?;
+                        }
+                        8u32 => {
+                            ::buffa::encoding::check_wire_type(
+                                tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.alternate_target_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
                     }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
@@ -53924,6 +53992,7 @@ pub mod __buffa {
                     workspace_id: self.workspace_id.map(|s| s.to_string()),
                     target_kind: self.target_kind,
                     window_seatable: self.window_seatable,
+                    alternate_target_id: self.alternate_target_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -53969,6 +54038,9 @@ pub mod __buffa {
                 if self.window_seatable {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if let Some(ref v) = self.alternate_target_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -54008,6 +54080,9 @@ pub mod __buffa {
                 }
                 if self.window_seatable {
                     ::buffa::types::put_bool_field(7u32, self.window_seatable, buf);
+                }
+                if let Some(ref v) = self.alternate_target_id {
+                    ::buffa::types::put_string_field(8u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -54154,6 +54229,13 @@ pub mod __buffa {
             #[must_use]
             pub fn window_seatable(&self) -> bool {
                 self.0.reborrow().window_seatable
+            }
+            /// Another verified address of the same live window on this Node.
+            ///
+            /// Field 8: `alternate_target_id`
+            #[must_use]
+            pub fn alternate_target_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().alternate_target_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>
@@ -80652,6 +80734,10 @@ pub mod __buffa {
             ///
             /// Field 7: `enrolled_current_panes`
             pub enrolled_current_panes: bool,
+            /// The authenticated caller's Node for interpreting explicit target IDs.
+            ///
+            /// Field 8: `caller_node_id`
+            pub caller_node_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewResponseView<'a> {
@@ -80808,6 +80894,13 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.caller_node_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -80908,6 +81001,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     enrolled_current_panes: self.enrolled_current_panes,
+                    caller_node_id: self.caller_node_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -80967,6 +81061,12 @@ pub mod __buffa {
                 }
                 if self.enrolled_current_panes {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if !self.caller_node_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.caller_node_id)
+                                as u64;
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
@@ -81028,6 +81128,9 @@ pub mod __buffa {
                         self.enrolled_current_panes,
                         buf,
                     );
+                }
+                if !self.caller_node_id.is_empty() {
+                    ::buffa::types::put_string_field(8u32, &self.caller_node_id, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -81190,6 +81293,13 @@ pub mod __buffa {
             #[must_use]
             pub fn enrolled_current_panes(&self) -> bool {
                 self.0.reborrow().enrolled_current_panes
+            }
+            /// The authenticated caller's Node for interpreting explicit target IDs.
+            ///
+            /// Field 8: `caller_node_id`
+            #[must_use]
+            pub fn caller_node_id(&self) -> &'_ str {
+                self.0.reborrow().caller_node_id
             }
         }
         impl ::core::convert::From<

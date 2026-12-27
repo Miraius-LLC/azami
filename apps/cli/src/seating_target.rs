@@ -51,10 +51,12 @@ pub(crate) fn target_by_label(
     allow_window_only: bool,
 ) -> Result<PaneTarget, TargetSelectionError> {
     let mut matches = view.panes.iter().filter(|observation| {
-        observation
-            .pane
-            .as_option()
-            .is_some_and(|pane| pane.label.as_deref() == Some(label) || pane.pane_id == label)
+        observation.pane.as_option().is_some_and(|pane| {
+            pane.label.as_deref() == Some(label)
+                || (observation.node_id == view.caller_node_id
+                    && (pane.pane_id == label
+                        || pane.alternate_target_id.as_deref() == Some(label)))
+        })
     });
     let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
     if matches.next().is_some() {
@@ -165,6 +167,7 @@ mod tests {
             ..Default::default()
         };
         let mut view = ReadPickerViewResponse {
+            caller_node_id: "first".into(),
             panes: vec![
                 observed("first", "violet", "Review"),
                 observed("first", "amber", "Review"),
@@ -182,10 +185,14 @@ mod tests {
         );
 
         view.panes.push(observed("second", "violet", "Other"));
-        assert!(matches!(
-            target_by_label(&view, "violet", false),
-            Err(TargetSelectionError::Invalid)
-        ));
+        assert_eq!(
+            target_by_label(&view, "violet", false).unwrap().node_id,
+            "first"
+        );
+        assert_eq!(
+            target_by_label(&view, "Other", false).unwrap().node_id,
+            "second"
+        );
         view.panes.pop();
         view.panes.push(observed("second", "jade", "violet"));
         assert!(matches!(
@@ -195,8 +202,50 @@ mod tests {
     }
 
     #[test]
+    fn alternate_address_shares_the_exact_target_and_rejects_collisions() {
+        let pane = |id: &str, label: &str, alias: Option<&str>| PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: id.into(),
+                label: Some(label.into()),
+                alternate_target_id: alias.map(str::to_owned),
+                window_id: Some(format!("window-{id}")),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some("revision".into()),
+            ..Default::default()
+        };
+        let mut view = ReadPickerViewResponse {
+            caller_node_id: "node".into(),
+            panes: vec![pane("public", "Working window", Some("alternate"))],
+            ..Default::default()
+        };
+        for selection in ["public", "Working window", "alternate"] {
+            let target = target_by_label(&view, selection, true).unwrap();
+            assert_eq!(target.pane_id, "public");
+            assert_eq!(target.window_id.as_deref(), Some("window-public"));
+            assert_eq!(target.binding_revision.as_deref(), Some("revision"));
+        }
+        for collision in [
+            pane("alternate", "Other window", None),
+            pane("other", "alternate", None),
+            pane("other", "Other window", Some("alternate")),
+        ] {
+            view.panes.push(collision);
+            assert!(matches!(
+                target_by_label(&view, "alternate", true),
+                Err(TargetSelectionError::Invalid)
+            ));
+            view.panes.pop();
+        }
+    }
+
+    #[test]
     fn unlabeled_owned_launch_can_be_selected_by_its_exact_target() {
         let view = ReadPickerViewResponse {
+            caller_node_id: "node".into(),
             panes: vec![PickerPaneObservation {
                 node_id: "node".into(),
                 pane: ObservedPane {

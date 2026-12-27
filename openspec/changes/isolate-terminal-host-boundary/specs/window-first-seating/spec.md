@@ -29,3 +29,12 @@ confirmation, including when a conversation begins during confirmation.
 - **WHEN** a window-only choice gains a conversation before the seating write commits
 - **THEN** the same verified window may still be seated and the existing attachment path binds its conversation
 - **AND** a different window at the same address cannot take the selected seat
+
+#### Scenario: Select a window by its alternate address
+
+- **WHEN** an explicit seating selector matches a current address verified by the caller's Node
+- **THEN** the selector SHALL resolve to the window's existing public identity and binding revision
+- **AND** a selector that matches distinct windows SHALL be rejected as ambiguous
+- **AND** an alternate address without a conversation SHALL require proof of the same live window
+- **AND** public and alternate IDs SHALL match only on the caller's Node
+- **AND** a window on another Node SHALL be selected by its unique name

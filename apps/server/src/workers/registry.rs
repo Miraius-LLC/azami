@@ -1542,6 +1542,10 @@ impl WorkerConnections {
         }
     }
 
+    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+        self.picker_panes_for(None)
+    }
+
     pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
         self.with_active_projection(node, |_, projection| {
             let PaneView::Current(current) = projection.pane(pane) else {
@@ -1565,7 +1569,7 @@ impl WorkerConnections {
         .flatten()
     }
 
-    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+    pub(crate) fn picker_panes_for(&self, caller: Option<&str>) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
@@ -1623,6 +1627,9 @@ impl WorkerConnections {
                         target_kind: observation.target_kind.into(),
                         pane_id: observation.pane_id.clone(),
                         window_id: observation.window_id.clone(),
+                        alternate_target_id: (current && caller == Some(node_id.as_str()))
+                            .then(|| observation.alternate_target_id.as_deref().cloned())
+                            .flatten(),
                         label: observation.label.clone(),
                         session: observation
                             .session
@@ -2317,10 +2324,18 @@ fn projectable_pane(
         .target_kind
         .as_known()
         .ok_or_else(|| ConnectError::invalid_argument("Invalid Worker target kind"))?;
+    let window_id = pane.window_id.filter(|id| !id.is_empty());
+    let alternate = pane.alternate_target_id.filter(|id| {
+        id != &pane.pane_id
+            && !id.is_empty()
+            && id.len() <= 512
+            && !id.chars().any(char::is_control)
+    });
     let mut projection = PaneObservation {
+        alternate_target_id: window_id.as_ref().and(alternate).map(Arc::new),
         target_kind,
         window_seatable: pane.window_seatable,
-        window_id: pane.window_id.filter(|id| !id.is_empty()),
+        window_id,
         workspace_id: pane
             .workspace_id
             .filter(|id| !id.is_empty() && id.len() <= 256)
@@ -3053,6 +3068,7 @@ mod tests {
                     "generation",
                     sequence,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        alternate_target_id: None,
                         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
@@ -3177,6 +3193,7 @@ mod tests {
         };
         connections.connect("node", "generation", WorkerResources::default(), vec![]);
         let report = ObservationReport::Snapshot(vec![PaneObservation {
+            alternate_target_id: Some(Arc::new("alternate".into())),
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: binding.pane_id.clone(),
             window_id: None,
@@ -3201,6 +3218,19 @@ mod tests {
             .projection
             .report("node", "generation", 1, report);
 
+        assert_eq!(
+            connections.picker_panes_for(Some("node"))[0]
+                .pane
+                .alternate_target_id
+                .as_deref(),
+            Some("alternate"),
+        );
+        assert_eq!(
+            connections.picker_panes_for(Some("different-node"))[0]
+                .pane
+                .alternate_target_id,
+            None
+        );
         let revision = connections.picker_observations()[0]
             .binding_revision
             .clone()
@@ -3217,12 +3247,13 @@ mod tests {
             connections.check_seating_bindings(&targets),
             Err(SeatingBindingRejection::ObservationStale)
         );
-        let retained = connections.picker_observations();
+        let retained = connections.picker_panes_for(Some("node"));
         assert_eq!(
             retained[0].freshness.as_known(),
             Some(ObservationFreshness::Stale)
         );
         assert_eq!(retained[0].binding_revision, None);
+        assert_eq!(retained[0].pane.alternate_target_id, None);
     }
 
     #[tokio::test]
@@ -3246,6 +3277,7 @@ mod tests {
                     generation,
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        alternate_target_id: None,
                         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         owned_launch: None,
                         window_seatable: false,
@@ -3287,6 +3319,7 @@ mod tests {
             (
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
+                    alternate_target_id: None,
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     owned_launch: None,
                     window_seatable: false,
@@ -3350,6 +3383,7 @@ mod tests {
                     generation,
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        alternate_target_id: None,
                         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         window_id: None,
                         workspace_id: None,
@@ -3390,6 +3424,7 @@ mod tests {
             (
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
+                    alternate_target_id: None,
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     window_id: None,
                     workspace_id: None,
@@ -3520,6 +3555,7 @@ mod tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    alternate_target_id: None,
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     window_id: None,
                     workspace_id: None,
@@ -3607,6 +3643,7 @@ mod tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    alternate_target_id: None,
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     owned_launch: None,
                     window_seatable: false,
@@ -4276,6 +4313,7 @@ mod member_status_tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    alternate_target_id: None,
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     pane_id: "pane".into(),
                     window_id: None,

@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -24,6 +25,7 @@ pub struct SessionObservation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
+    pub alternate_target_id: Option<Arc<String>>,
     pub target_kind: ObservedTargetKind,
     pub pane_id: String,
     pub window_id: Option<String>,
@@ -703,6 +705,7 @@ mod tests {
 
     fn observed_pane(session_id: &str) -> PaneObservation {
         PaneObservation {
+            alternate_target_id: None,
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: PANE.into(),
             window_id: None,
@@ -793,6 +796,7 @@ mod tests {
             window_id: None,
         };
         let pane = PaneObservation {
+            alternate_target_id: None,
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::IndependentLaunch,
             pane_id,
             session: None,
@@ -1247,6 +1251,38 @@ mod tests {
     }
 
     #[test]
+    fn alternate_address_does_not_change_the_binding_revision() {
+        let mut projection = current_projection();
+        let revisions =
+            [(2, None), (3, Some("alternate")), (4, None)].map(|(sequence, address)| {
+                let mut observation = observed_pane(SESSION);
+                observation.window_id = Some("window".into());
+                observation.alternate_target_id = address.map(|id| Arc::new(id.to_owned()));
+                assert_eq!(
+                    projection.report(
+                        NODE,
+                        GENERATION,
+                        sequence,
+                        ObservationReport::PaneUpdated(observation)
+                    ),
+                    ReportOutcome::Accepted
+                );
+                let PaneView::Current(pane) = projection.pane(PANE) else {
+                    panic!("the address update did not keep a current observation");
+                };
+                assert_eq!(
+                    pane.observation
+                        .alternate_target_id
+                        .as_deref()
+                        .map(String::as_str),
+                    address
+                );
+                pane.revision.clone()
+            });
+        assert_eq!(revisions, std::array::from_fn(|_| revisions[0].clone()));
+    }
+
+    #[test]
     fn another_node_cannot_claim_a_binding_or_advance_its_sequence() {
         let mut projection = current_projection();
         let revision = projection
@@ -1419,6 +1455,7 @@ mod receipt_time_tests {
         let tick = Instant::now();
         let wall = UNIX_EPOCH + Duration::from_secs(100);
         let pane = |id: &str| PaneObservation {
+            alternate_target_id: None,
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: id.into(),
             window_id: None,

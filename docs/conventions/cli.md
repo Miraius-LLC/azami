@@ -358,7 +358,9 @@ only one eligible window is free in that Team. Use `azami member add` when
 the Team also has exactly one vacant Role. If several windows qualify,
 the CLI lists Node, pane, and label. If windows share a label, use the Node
 and pane to identify the intended window, give it a unique label, then use
-`ROLE@LABEL`.
+`ROLE@LABEL`. Window IDs select only windows on the caller's Node. For a
+window on another Node, use its unique label. The same applies to
+`team create --seat`.
 The Team's existing Tasks and Deliveries keep their identities.
 
 If an addition with an explicit window has an unknown outcome, use the

@@ -1933,6 +1933,7 @@ impl Pane {
             })
         });
         Ok(PaneObservation {
+            alternate_target_id: None,
             kind,
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
@@ -2787,6 +2788,7 @@ mod tests {
             let socket = directory.path().join("herdr.sock");
             let mut listener = UnixListener::bind(&socket).unwrap();
             let pane = PaneObservation {
+                alternate_target_id: None,
                 kind: azami_plugin::worker::TargetKind::Adapter,
                 target: TargetId("pane".into()),
                 workspace_id: None,
@@ -2850,6 +2852,7 @@ mod tests {
         let directory = codex_launch_directory(&window).unwrap();
         std::fs::create_dir(&directory).unwrap();
         let mut pane = PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId("pane".into()),
             window_id: Some(window),
@@ -3120,6 +3123,7 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         let session = "00000000-0000-0000-0000-000000000001";
         let mut pane = PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId("picked".into()),
             window_id: Some("window".into()),
@@ -3196,6 +3200,7 @@ mod tests {
         let mut panes = Panes::from([(
             "pane".into(),
             PaneObservation {
+                alternate_target_id: None,
                 kind: azami_plugin::worker::TargetKind::Adapter,
                 target: TargetId("pane".into()),
                 window_id: Some("window".into()),
@@ -4205,6 +4210,7 @@ mod tests {
                 (
                     name.clone(),
                     PaneObservation {
+                        alternate_target_id: None,
                         kind: azami_plugin::worker::TargetKind::Adapter,
                         target: TargetId(name),
                         window_id: None,

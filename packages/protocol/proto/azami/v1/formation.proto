@@ -634,6 +634,9 @@ message ObservedPane {
 
   // The adapter identified an agent that can be seated by window identity.
   bool window_seatable = 7;
+
+  // Another verified address of the same live window on this Node.
+  optional string alternate_target_id = 8;
 }
 
 enum ObservedTargetKind {
@@ -1620,6 +1623,8 @@ message ReadPickerViewResponse {
   EnrolledTeamSummary enrolled_team_status = 6;
   // Confirms the request used the enrolled inventory view.
   bool enrolled_current_panes = 7;
+  // The authenticated caller's Node for interpreting explicit target IDs.
+  string caller_node_id = 8;
 }
 
 message EnrolledTeamSummary {

@@ -639,6 +639,7 @@ mod tests {
             continuity_only: false,
         };
         let pane = |session: &str| PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             target: target.clone(),
             label: None,
@@ -730,6 +731,7 @@ mod tests {
             Some((old, ReconnectSource::Alive))
         );
         let pane = PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             window_id: None,
             workspace_id: None,
@@ -809,6 +811,7 @@ mod tests {
                 (
                     name.clone(),
                     PaneObservation {
+                        alternate_target_id: None,
                         kind: azami_plugin::worker::TargetKind::Adapter,
                         window_id: None,
                         workspace_id: None,
