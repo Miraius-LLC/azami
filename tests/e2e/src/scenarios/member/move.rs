@@ -156,11 +156,7 @@ const MESSAGE: &str = "Replacement fixture: Message awaiting first input.";
 
 enum Destination<'a> {
     Ordinary(&'a Provider),
-    External {
-        member: Box<Member>,
-        label: String,
-        pane: String,
-    },
+    External(Box<Member>, String, String),
 }
 
 /// Move active work to an already published replacement in an external terminal.
@@ -178,11 +174,7 @@ pub async fn replace_live_agent(
         team,
         Incident::Live,
         None,
-        Destination::External {
-            member: Box::new(replacement),
-            label,
-            pane,
-        },
+        Destination::External(Box::new(replacement), label, pane),
     )
     .await
 }
@@ -219,15 +211,29 @@ async fn check_replacement(
         None
     };
 
-    if matches!(incident, Incident::SendWhileAbsent) {
+    let (mut next, next_target, selector) = match destination {
+        Destination::Ordinary(provider) => {
+            let mut next = provider.start(world, "next").await?;
+            let target = ready_target(world, &mut next).await?;
+            (next, target.clone(), target)
+        }
+        Destination::External(member, label, pane) => (*member, pane, label),
+    };
+    let move_seat = ["member", "move", member, &selector, "--team", id];
+    if matches!(incident, Incident::Live) {
+        next.await_seating_target(&next_target).await?;
+        let refusal = lead.invoke_failure(&move_seat, None).await?;
+        assert_eq!(refusal["code"], "target_session_ineligible", "{refusal}");
+    }
+    if matches!(incident, Incident::Live | Incident::SendWhileAbsent) {
         old.end_conversation().await?;
         wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
     }
     // Park the endpoint without ending the conversation so pending input is
     // distinct from the Task already started by the original agent.
-    let paused = if matches!(
+    let _paused = if matches!(
         incident,
-        Incident::SendWhileAbsent | Incident::Accepted | Incident::ReplyLost
+        Incident::Live | Incident::SendWhileAbsent | Incident::Accepted | Incident::ReplyLost
     ) {
         None
     } else {
@@ -274,22 +280,8 @@ async fn check_replacement(
     let waiting_task_row = list::entry(&tasks, &waiting_task)?;
     println!("EVIDENCE waiting Message {sent}; waiting Task {waiting_task_row}");
 
-    let (mut next, next_target, selector) = match destination {
-        Destination::Ordinary(provider) => {
-            let mut next = provider.start(world, "next").await?;
-            let target = ready_target(world, &mut next).await?;
-            (next, target.clone(), target)
-        }
-        Destination::External {
-            member,
-            label,
-            pane,
-        } => (*member, pane, label),
-    };
     assert_unseated(&mut next).await?;
-    let moved = lead
-        .invoke(&["member", "move", member, &selector, "--team", id], None)
-        .await;
+    let moved = lead.invoke(&move_seat, None).await;
     let mut final_windows = [lead, next, observer];
     let [lead, next, ..] = &mut final_windows;
     let outcome = async {
@@ -298,10 +290,6 @@ async fn check_replacement(
             own_pane(next, id, member).await? == next_target,
             "move did not preserve the seat",
         )?;
-        if let (Incident::Live, Some(paused)) = (incident, paused) {
-            paused.resume()?;
-        }
-
         let listed = list::get(next, false).await?;
         for task in active.iter().chain([&waiting_task]) {
             require(
