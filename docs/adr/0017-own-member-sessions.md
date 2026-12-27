@@ -43,5 +43,5 @@ automatic Delivery. The development deployment keeps existing stock seats
 active while the owned workflow qualifies. Preserve
 eligible native routes on mixed Nodes and reconcile valid Receipts against
 their original admissions under [ADR 0004](0004-delivery-and-state.md).
-See the [OpenSpec design](../../openspec/changes/own-member-sessions/design.md)
+See the [OpenSpec design](../../openspec/changes/archive/2026-12-27-own-member-sessions/design.md)
 and the [release roadmap](../roadmap/v0-0-3.md) for rollout and qualification.

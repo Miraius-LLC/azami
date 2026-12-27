@@ -95,7 +95,7 @@ and Windows stays manual.
   unknown outcome. Check old-Ledger reconciliation in the cutover
   rehearsal. Include an in-flight owned Delivery in the common planned
   Worker and Server replacement checks defined by
-  [owned Member stage 3](../../own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
+  [owned Member stage 3](../2026-12-27-own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
   and the [roadmap](../../../../docs/roadmap/v0-0-3.md#completion-criteria).
 - [ ] 3.3a Implement Herdr owned Member Message reply, same-window
   observation rebind and surviving-owner reattachment in that order.

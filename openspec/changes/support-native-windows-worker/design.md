@@ -89,7 +89,7 @@ failure with a recovery action. There is no unprotected file fallback.
 #### Prove live identity before enabling Member commands
 
 Qualify the standard-user Windows launch against the
-[common owned-session design](../own-member-sessions/design.md#one-foreground-client-owns-the-conversation).
+[common owned-session design](../archive/2026-12-27-own-member-sessions/design.md#one-foreground-client-owns-the-conversation).
 The foreground client gets its one thread ID from its Codex App Server
 stdio connection before the first prompt. Herdr provides a native pane and
 the existing picker uses the Worker observation and Server revision.
@@ -249,4 +249,4 @@ pane and full Task-to-Result walkthrough as well as install and upgrade.
 
 The remaining Windows-specific estimate is **15–24 files**, in addition
 to shared owner and Codex work. The cross-provider total is in the
-[common design](../own-member-sessions/design.md#risks--trade-offs).
+[common design](../archive/2026-12-27-own-member-sessions/design.md#risks--trade-offs).

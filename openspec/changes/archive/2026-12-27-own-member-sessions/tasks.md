@@ -266,7 +266,7 @@ and the Claude attachment cases remain open in their respective work.
   Task Delivery on qualified Codex panes and the manual Task list and
   Result flow for manual panes. Use a separate supported coordinator
   seat for read and close. Follow
-  [the Windows tasks](../support-native-windows-worker/tasks.md#3-publish-the-manual-workflow-through-winget)
+  [the Windows tasks](../../support-native-windows-worker/tasks.md#3-publish-the-manual-workflow-through-winget)
   for installed acceptance. Keep v0.0.3 gated on Windows Codex, macOS
   Codex and macOS Antigravity. Run workspace, OpenSpec and docs checks on
   the implementation candidate.

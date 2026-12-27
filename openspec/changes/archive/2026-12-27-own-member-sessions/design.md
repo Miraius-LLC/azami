@@ -9,8 +9,8 @@ another thread in the same process. In an isolated Windows trial,
 its first prompt. In a macOS trial, a private App Server accepted an
 enqueue to A after the attached TUI selected B. The new client owns the
 conversation instead of inferring which thread another UI has selected.
-[Windows feasibility record](../support-native-windows-worker/design.md#stage-2-live-identity-trial) ·
-[macOS ordering probe](../archive/2026-12-24-own-codex-pane-sessions/design.md#installed-build-ordering-probe)
+[Windows feasibility record](../../support-native-windows-worker/design.md#stage-2-live-identity-trial) ·
+[macOS ordering probe](../2026-12-24-own-codex-pane-sessions/design.md#installed-build-ordering-probe)
 
 ## Goals / Non-Goals
 
@@ -36,7 +36,7 @@ permissions, sign-in and trust flow, with only launch-scoped integration
 settings. The provider gets neither Worker nor Operator credentials,
 including inherited Azami credentials or access to an Azami credential
 helper. This preserves the same-user boundary in
-[ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#binding-scoped-member-discovery).
+[ADR 0003](../../../../docs/adr/0003-protocol-transport-and-auth.md#binding-scoped-member-discovery).
 
 - Codex uses App Server stdio. Complete `initialize` / `initialized`,
   then use the exact `thread.id` returned by `thread/start`. Use the ID
@@ -66,7 +66,7 @@ The pane displays live responses, accepts user prompts and offers explicit
 approval, denial, interruption and exit. Preserve provider policy and show
 the request being approved. Do not simulate assent or replay a pending
 approval. Automatic Task turns follow the
-[owned Codex Delivery gate](../archive/2026-12-25-deliver-tasks-to-owned-codex/design.md#use-one-input-boundary).
+[owned Codex Delivery gate](../2026-12-25-deliver-tasks-to-owned-codex/design.md#use-one-input-boundary).
 Process terminal/provider EOF,
 quit and cancellation while an approval is pending. Revoke the launch and
 close the tool path first, discard queued input and deny or cancel pending
@@ -144,7 +144,7 @@ without ending the surviving foreground client. Reestablishing the same
 attachment identity requires live continuity evidence. A fresh launch has a
 fresh launch ID. It can acquire the previous Member placement only through
 existing authorized seating or the verified same-window observation rebind
-defined by [direct delivery](../deliver-directly/design.md). An identical
+defined by [direct delivery](../../deliver-directly/design.md). An identical
 provider ID or a late notification cannot restore an expired launch.
 No Ledger schema or Server RPC changes are planned.
 
@@ -233,7 +233,7 @@ missing or ambiguous selection, later placement changes and attempts to
 select a different actor through the tools. The first owned MCP client
 supplies a Member seat only. The coordinator acts from another
 supported coordinator seat. The
-[terminal boundary change](../isolate-terminal-host-boundary/design.md#seat-the-coordinator-through-the-verified-cli)
+[terminal boundary change](../../isolate-terminal-host-boundary/design.md#seat-the-coordinator-through-the-verified-cli)
 qualifies a separate CLI entry for a verified CLI-owned coordinator
 launch using the existing enrolled unseated creation and placement
 authority. The verified CLI-owned caller can seat its own launch as
@@ -379,7 +379,7 @@ Do not release v0.0.3 until Windows Codex, macOS Codex and macOS
 Antigravity each pass the checks in [tasks](tasks.md) and other release
 criteria pass.
 WinGet requires the manual workflow on the installed Windows build and
-the exact-SHA evidence in the [Windows release plan](../support-native-windows-worker/design.md#3-publish-the-manual-workflow-through-winget).
+the exact-SHA evidence in the [Windows release plan](../../support-native-windows-worker/design.md#3-publish-the-manual-workflow-through-winget).
 
 ## Risks / Trade-offs
 

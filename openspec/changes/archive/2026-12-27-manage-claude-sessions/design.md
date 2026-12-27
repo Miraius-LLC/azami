@@ -119,7 +119,7 @@ placement. The restart path does not issue an additional proof, set up a
 second submission route or replay old input.
 
 These checks do not serialize a live Claude clear or resume with enqueue
-or Ledger COMMIT. The [disposable Claude Code 2.1.348 probe](../../../docs/research/claude-managed-admission-probe.md)
+or Ledger COMMIT. The [disposable Claude Code 2.1.348 probe](../../../../docs/research/claude-managed-admission-probe.md)
 observed the same socket accepting its original UUID after a resume.
 The dedicated managed authority for strict ordering remains disabled on
 that build. Reopen that work only when a real supported runtime can

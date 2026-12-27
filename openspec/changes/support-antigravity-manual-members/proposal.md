@@ -15,7 +15,7 @@ after the user changes conversations.
 
 ### New Capabilities
 
-None. [The shared change](../own-member-sessions/proposal.md) owns the
+None. [The shared change](../archive/2026-12-27-own-member-sessions/proposal.md) owns the
 common launch and authorization contract.
 
 ### Modified Capabilities

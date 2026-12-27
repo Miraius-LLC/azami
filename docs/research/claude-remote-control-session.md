@@ -88,7 +88,7 @@ describe the distinct observation inputs.
    separately authorized recovery path. Preserve original Delivery
    evidence and send again only when existing non-submission checks
    permit it. [Seat continuity probe](../reviews/seat-continuity-after-clear.md)
-   and [Member rebind design](../../openspec/changes/rebind-member-session/design.md).
+   and [Member rebind design](../../openspec/changes/archive/2026-12-27-rebind-member-session/design.md).
 3. **Classify the disagreement at the existing checks.** At one before,
    connected, and disconnected observation, record the same pane, native
    hook source and ID, PID and process generation, the matching

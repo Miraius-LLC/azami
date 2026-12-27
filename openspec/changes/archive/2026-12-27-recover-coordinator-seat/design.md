@@ -2,7 +2,7 @@
 
 ## Context
 
-The verified coordinator can [rebind another Member](../rebind-member-session/design.md).
+The verified coordinator can [rebind another Member](../2026-12-27-rebind-member-session/design.md).
 If the coordinator's own binding changes, that operation has no
 authorized Member caller. This can occur after a session change during
 Remote Control or after an agent restart. Preserve the logical
@@ -60,7 +60,7 @@ The existing seated Member form restores another Member. The explicit
 owner intent here requires the current owning Operator. An ordinary
 Member, another Operator and a Worker credential cannot request,
 preview or reconcile that intent. A CLI refusal does not switch
-credentials. The separate [same-pane reconnect design](../archive/2026-12-21-reconnect-member-seat/design.md)
+credentials. The separate [same-pane reconnect design](../2026-12-21-reconnect-member-seat/design.md)
 defines the narrow evidence under which a replacement conversation can
 recover itself. When that evidence is unavailable, the owning Operator
 uses the command described here.
@@ -200,7 +200,7 @@ normal Member command and get one matching native Receipt on that
 binding. A simulated session replacement or Codex fixture covers a
 separate test.
 
-[The native mismatch investigation](../../../docs/research/native-session-mismatch.md)
+[The native mismatch investigation](../../../../docs/research/native-session-mismatch.md)
 found a Herdr observation that disagreed with the Claude registry
 record for the same foreground process. If the real switch leaves
 the observation stale, correct the source at the Worker/provider
@@ -227,7 +227,7 @@ subsequent Execute and Receipt remain unverified.
 
 Use a disposable Team, Ledger and Worker with the candidate build and
 an eligible Claude Code account. Install its native Receipt hooks using the
-[Claude Code setup](../../../docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
+[Claude Code setup](../../../../docs/architecture/agent-and-shell-integration.md#delivery-receipt-hooks).
 Give the coordinator one open test Task or retained Message. Record the
 Team ID, coordinator Member and Role, enrolled Node, opaque target,
 foreground process ID and start identity, and the verified local session.
