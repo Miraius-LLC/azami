@@ -12,13 +12,16 @@ use crate::{
     providers::{HeldTurn, release_receipt},
 };
 
-pub const EVENTS: [&str; 6] = [
+const RECONCILIATION_OBSERVATION: Duration = Duration::from_millis(3_200);
+
+pub const EVENTS: [&str; 7] = [
     "active-turn",
     "sequential",
     "concurrent",
     "independent-receipts",
     "held-turn",
     "distinct-teams",
+    "held-turn-lost-reply",
 ];
 
 pub struct Seat<'a> {
@@ -262,7 +265,7 @@ pub async fn waits_for_disappeared(
         body,
     };
     let message = send(sender, &envelope, Destination::Member(absent_member)).await?;
-    list::waiting(sender, &envelope, &message.id).await?;
+    list::awaiting_pickup(sender, source.team, &message.id).await?;
     for window in windows.iter().copied().chain([&*sender]) {
         window_has_no_input(window, body)?;
     }
@@ -363,8 +366,8 @@ pub(super) async fn held_turn(
     };
     let message = send(sender, &envelope, Destination::Coordinator).await?;
     turn.wait_for_queue().await?;
-    let after_reconciliation = Instant::now() + Duration::from_millis(3_200);
-    list::awaiting_pickup(sender, source.team, &message.id).await?;
+    let after_reconciliation = Instant::now() + RECONCILIATION_OBSERVATION;
+    list::waiting(sender, &envelope, &message.id).await?;
 
     received_once(
         sender,
@@ -378,12 +381,12 @@ pub(super) async fn held_turn(
     .await?;
     // The earlier regression marked the accepted input unknown around three seconds later.
     sleep_until(after_reconciliation).await;
-    list::awaiting_pickup(sender, source.team, &message.id).await?;
+    list::waiting(sender, &envelope, &message.id).await?;
     println!("The queued Message still shows as waiting after the reconciliation interval");
     window_has_no_input(recipient, envelope.body)?;
     turn.release().await?;
 
-    list::delivered_batch(sender, source.team, &[&message.id]).await?;
+    list::started(sender, source.team, &[&message.id]).await?;
     check_delivery(recipient, envelope.body, &[sender, other]).await?;
     assert!(
         !sender.check_input_count(envelope.body)?,
@@ -405,11 +408,14 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         return Err(std::io::Error::other("Runner did not assign the Message seats").into());
     };
     let (mut lead, turn) = lead_provider
-        .start_with_held_turn(world, "lead", "Held turn:")
+        .start_with_hidden_pickup(world, "lead", "Held turn:", false)
         .await?;
     let mut reviewer = receiving_provider.start(world, "reviewer").await?;
     let mut author = super::start_author_with_held_receipts(receiving_provider, world).await?;
-    let mut spare = receiving_provider.start(world, "spare").await?;
+    let lost_reply_body = "Deliver this Message after the queue reply is lost.";
+    let (mut spare, lost_reply) = lead_provider
+        .start_with_hidden_pickup(world, "spare", lost_reply_body, true)
+        .await?;
     let super::Seating {
         team,
         lead_id,
@@ -424,7 +430,15 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         team: &team,
         member: &reviewer_id,
     };
-    let [active, sequential, concurrent, receipts, held, distinct] = EVENTS;
+    let [
+        active,
+        sequential,
+        concurrent,
+        receipts,
+        held,
+        distinct,
+        lost,
+    ] = EVENTS;
     println!("EVENT BEGIN {active}");
     let lookup = Envelope {
         team: &team,
@@ -534,13 +548,15 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     )
     .await?;
 
-    let neighbor = TeamCheck {
-        other_windows: &[&lead],
-        other_teams: &[&team],
+    let other_windows = [&lead];
+    let other_teams = [team.as_str()];
+    let neighbor = || TeamCheck {
+        other_windows: &other_windows,
+        other_teams: &other_teams,
         ..TeamCheck::new(&second)
     };
     assert_team_alive(
-        neighbor,
+        neighbor(),
         [
             TeamSeat::new(&second_lead_id, "lead", second_lead),
             TeamSeat::new(&other_reviewer, "reviewer", &mut reviewer),
@@ -549,5 +565,41 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     )
     .await?;
     println!("EVENT PASS {distinct}");
+
+    println!("EVENT BEGIN {lost}");
+    let message = send(
+        &mut reviewer,
+        &Envelope {
+            team: &second,
+            sender: &other_reviewer,
+            recipient: &second_lead_id,
+            body: lost_reply_body,
+        },
+        Destination::Coordinator,
+    )
+    .await?;
+    lost_reply.wait_for_queue().await?;
+    let queued_at = Instant::now();
+    sleep_until(queued_at + RECONCILIATION_OBSERVATION).await;
+    list::awaiting_pickup(&mut reviewer, &second, &message.id).await?;
+    lost_reply.finish_without_pickup()?;
+    list::unknown(&mut reviewer, &second, &message.id, world.deadline.at()).await?;
+    println!(
+        "Lost queue reply was reported unknown after {:?}",
+        queued_at.elapsed()
+    );
+    window_has_no_input(second_lead, lost_reply_body)?;
+    lost_reply.release().await?;
+    check_delivery(second_lead, lost_reply_body, &[&lead, &reviewer, &author]).await?;
+    assert_team_alive(
+        neighbor(),
+        [
+            TeamSeat::new(&second_lead_id, "lead", second_lead),
+            TeamSeat::new(&other_reviewer, "reviewer", &mut reviewer),
+            TeamSeat::new(&other_author, "author", &mut author),
+        ],
+    )
+    .await?;
+    println!("EVENT PASS {lost}");
     Ok(())
 }

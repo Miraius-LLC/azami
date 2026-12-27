@@ -53,10 +53,13 @@ type HeldLaunch = for<'a> fn(
 enum QueueReply {
     Send,
     Drop,
+    Hidden,
+    HiddenDrop,
 }
 
 pub trait HeldTurn {
     fn wait_for_queue(&self) -> ActionResult<'_, String>;
+    fn finish_without_pickup(&self) -> io::Result<()>;
     fn release(&self) -> ActionResult<'_, Vec<String>>;
 }
 
@@ -136,7 +139,23 @@ impl Provider {
         name: &str,
         prefix: &str,
     ) -> Result<(Member, Box<dyn HeldTurn>)> {
-        self.start_held_turn(world, name, prefix, None).await
+        self.start_held_turn(world, name, prefix, QueueReply::Send, None)
+            .await
+    }
+
+    pub(crate) async fn start_with_hidden_pickup(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+        lose_reply: bool,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let reply = if lose_reply {
+            QueueReply::HiddenDrop
+        } else {
+            QueueReply::Hidden
+        };
+        self.start_held_turn(world, name, prefix, reply, None).await
     }
 
     /// Start the existing substitute turn gate in a host-owned terminal.
@@ -147,7 +166,7 @@ impl Provider {
         launcher: &'a TerminalLauncher<'a>,
         prefix: &'a str,
     ) -> Result<(Member, Box<dyn HeldTurn>)> {
-        self.start_held_turn(world, name, prefix, Some(launcher))
+        self.start_held_turn(world, name, prefix, QueueReply::Send, Some(launcher))
             .await
     }
 
@@ -156,13 +175,14 @@ impl Provider {
         world: &'a World,
         name: &'a str,
         prefix: &'a str,
+        reply: QueueReply,
         launcher: Option<&'a TerminalLauncher<'a>>,
     ) -> Result<(Member, Box<dyn HeldTurn>)> {
         let launch = self
             .held_launch
             .filter(|_| world.agents() == AgentMode::Substitute)
             .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
-        launch(world, name, prefix, QueueReply::Send, launcher).await
+        launch(world, name, prefix, reply, launcher).await
     }
 
     /// Keep matching input in the substitute receiver until the gate is released.
@@ -188,11 +208,8 @@ impl Provider {
         name: &str,
         prefix: &str,
     ) -> Result<(Member, Box<dyn HeldTurn>)> {
-        let launch = self
-            .held_launch
-            .filter(|_| world.agents() == AgentMode::Substitute)
-            .ok_or_else(|| io::Error::other("provider cannot lose a queue reply"))?;
-        launch(world, name, prefix, QueueReply::Drop, None).await
+        self.start_held_turn(world, name, prefix, QueueReply::Drop, None)
+            .await
     }
 
     pub(crate) async fn start_with_held_receipts(
@@ -500,8 +517,8 @@ pub(crate) fn stage_real(world: &World) -> Result<()> {
 impl QueueReply {
     fn signal(self) -> &'static str {
         match self {
-            Self::Send => "queued",
-            Self::Drop => "queued-reply-dropped",
+            Self::Send | Self::Hidden => "queued",
+            Self::Drop | Self::HiddenDrop => "queued-reply-dropped",
         }
     }
 }
@@ -516,7 +533,7 @@ struct InputGate {
 
 impl InputGate {
     fn new(world: &World, member: &str, reply: QueueReply) -> Result<Self> {
-        let queued_path = world.root().join("held-queue.sock");
+        let queued_path = world.root().join(format!("{member}-queue.sock"));
         Ok(Self {
             queued: UnixListener::bind(&queued_path)?,
             queued_path,
@@ -532,8 +549,13 @@ impl InputGate {
             ("AZAMI_E2E_HOLD_TURN_INPUT", prefix),
             ("AZAMI_E2E_QUEUED_SIGNAL", queued_path),
         ];
-        if matches!(self.reply, QueueReply::Drop) {
+        if matches!(self.reply, QueueReply::Drop | QueueReply::HiddenDrop) {
             environment.push(("AZAMI_E2E_DROP_QUEUE_REPLY", "1"));
+        }
+        match self.reply {
+            QueueReply::Hidden => environment.push(("AZAMI_E2E_HIDDEN_PICKUP", "accepted")),
+            QueueReply::HiddenDrop => environment.push(("AZAMI_E2E_HIDDEN_PICKUP", "reply-lost")),
+            _ => {}
         }
         Ok(environment)
     }
@@ -566,6 +588,10 @@ impl InputGate {
 impl HeldTurn for InputGate {
     fn wait_for_queue(&self) -> ActionResult<'_, String> {
         Box::pin(self.wait_for_queue_signal())
+    }
+
+    fn finish_without_pickup(&self) -> io::Result<()> {
+        std::fs::write(self.release_path.with_file_name("compaction-finished"), [])
     }
 
     fn release(&self) -> ActionResult<'_, Vec<String>> {

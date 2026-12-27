@@ -46,6 +46,34 @@ pub(super) async fn awaiting_pickup(sender: &mut Member, team: &str, id: &str) -
     Ok(())
 }
 
+pub(super) async fn unknown(
+    sender: &mut Member,
+    team: &str,
+    id: &str,
+    deadline: Instant,
+) -> Result<()> {
+    let mut polls = tokio::time::interval(Duration::from_millis(100));
+    tokio::time::timeout_at(deadline, async {
+        loop {
+            polls.tick().await;
+            let output = sent(sender, team, false).await?;
+            let row = only_message(rows(&output, "/messages")?, id)?;
+            match row["delivery_stage"].as_str() {
+                Some("unknown") => return Ok(()),
+                Some("awaiting_confirmation" | "waiting") => {}
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "Unexpected lost queue reply state: {row}"
+                    ))
+                    .into());
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other("The lost queue reply never appeared as unknown"))?
+}
+
 pub(super) async fn has_not_started(sender: &mut Member, team: &str, id: &str) -> Result<()> {
     let output = sent(sender, team, false).await?;
     let row = only_message(rows(&output, "/messages")?, id)?;
