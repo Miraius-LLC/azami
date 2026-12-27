@@ -14881,52 +14881,65 @@ async fn seated_reads_recover_a_dropped_local_lookup_after_server_replacement() 
         successful_member(&fixture, cli, PANE, args, None).await;
     }
 
-    fixture.restart(binary).await;
-    timeout(Duration::from_secs(8), async {
-        loop {
-            if fixture_seating_view(&fixture).await.is_some_and(|view| {
-                view.panes
-                    .iter()
-                    .any(|entry| entry.pane.pane_id == PANE && entry.binding_revision.is_some())
-            }) {
-                break;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the existing Worker republished the caller on the replacement Server");
-
     let mut failures = Vec::new();
     for args in reads {
+        stop(&mut worker).await;
+        fixture.restart(binary).await;
         let local = tempfile::tempdir_in("/tmp").unwrap();
         fixture.member_runtime = Some(local.path().into());
         let listener = fixture.bind_local_terminal();
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
 
+        let mut observed = trace.observation_replied.subscribe();
         let started = std::time::Instant::now();
-        let ((status, result), local_worker) =
-            tokio::join!(fixture.invoke_from(cli, PANE, args, None, false), async {
+        let ((status, result, elapsed), (local_worker, reconnected)) = tokio::join!(
+            async {
+                let (status, result) = fixture.invoke_from(cli, PANE, args, None, false).await;
+                (status, result, started.elapsed())
+            },
+            async {
                 let (request, peer) = listener.receive_hook(BUDGET).await.unwrap();
                 assert!(matches!(request, LocalHookReport::ResolveTargets(_)));
                 drop(peer);
-                receipt_socket::serve_fixture_targets(listener, &fixture.socket)
-            },);
+                let local_worker = receipt_socket::serve_fixture_targets(listener, &fixture.socket);
+                let worker = fixture_command(fixture.directory.path(), binary)
+                    .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+                    .args(["--json", "worker", "start"])
+                    .stdin(Stdio::null())
+                    .stdout(fixture_log(fixture.directory.path(), "worker.log"))
+                    .stderr(fixture_log(fixture.directory.path(), "worker.stderr.log"))
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap();
+                (local_worker, worker)
+            },
+        );
+        worker = reconnected;
         let calls = trace.take();
         println!(
             "{args:?} exit={} elapsed_ms={} code={} reason={} Server={calls:?}",
             status.code().unwrap(),
-            started.elapsed().as_millis(),
+            elapsed.as_millis(),
             result["code"],
             result["diagnostic"]["reason"],
         );
         if status.success() {
-            assert_eq!(calls, [PREPARE_ENTRY, EXECUTE_ENTRY]);
+            assert_eq!(calls.last(), Some(&EXECUTE_ENTRY));
+            assert!(
+                calls[..calls.len() - 1]
+                    .iter()
+                    .all(|&route| route == PREPARE_ENTRY),
+                "{calls:?}"
+            );
         } else {
             failures.push((args, status.code(), result));
         }
         drop(local_worker);
+        timeout(Duration::from_secs(5), observed.changed())
+            .await
+            .unwrap()
+            .unwrap();
         fixture.member_runtime = None;
         successful_member(&fixture, cli, PANE, args, None).await;
     }
