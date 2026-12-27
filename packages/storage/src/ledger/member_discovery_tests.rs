@@ -151,10 +151,10 @@ async fn contract(storage: Storage) {
             .await,
         Err(LedgerError::WorkerCredentialRejected)
     ));
+    discovery_integrity_contract(&storage, &binding, origin, &digest).await;
     committed_history_snapshot_contract(&storage, origin, &digest).await;
     named_report_prepare_history_contract(&storage, origin, &digest, &binding).await;
     member_entry_placement_contract(&storage, origin, &digest).await;
-    discovery_integrity_contract(&storage, &binding, origin, &digest).await;
     let team = RunId("first".into());
     let placement = storage
         .with_member_entry(
