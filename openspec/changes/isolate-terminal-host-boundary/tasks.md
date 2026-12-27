@@ -242,13 +242,16 @@ without waiting for A2 or changing what existing installations do.
 - [ ] **4.1 Finish moving picker presentation while preserving command authority.**
   Render, handle keys, select the origin and read shortcuts in
   `plugins/herdr`. These pieces and the private manifest entry have moved.
-  Keep the manifest command and its arguments. Composition dispatches it
-  before clap, after the existing plugin activation check.
-  Finish moving the display-specific screen and settings presentation.
-  Keep authorization, scoped inventory and preview, writes, and lookup by
-  the original Command ID in the product. Managed Claude keeps its native
-  launch entry. Shared display helpers and wiring may stay in the executable
-  when moving them would duplicate code or create a broader interface.
+  Keep the manifest command and its arguments. Executable composition
+  dispatches the private entry before clap and owns approval checks at
+  popup entry and before connecting to the host. The adapter reports its
+  installation registration.
+  Expose the scoped Picker operations through `packages/plugin`. The
+  executable currently supplies them through the bundled Picker's own
+  `Backend` trait. Keep authorization, inventory and preview, writes,
+  and lookup by the original Command ID in the product. Managed Claude
+  keeps its native launch entry. The executable may supply display helpers
+  shared with setup.
   - **Files** `apps/azami/src/composition.rs`, `composition/picker_entry.rs`,
     `composition/seating.rs` and `composition/seating/` under `apps/azami/src/`,
     `plugins/herdr/src/picker/`, `plugins/herdr/popup/herdr-plugin.toml`,
