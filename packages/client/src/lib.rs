@@ -170,7 +170,7 @@ pub enum ClientError {
     HandshakeMismatch {
         local: (u32, u32),
         peer: Option<(u32, u32)>,
-        missing: Option<&'static str>,
+        missing: Option<HandshakeCapability>,
     },
     #[error("The peer does not support reporting an oversized Delivery payload")]
     DeliveryPayloadSizeUnsupported,
@@ -185,6 +185,40 @@ pub enum ClientError {
     LedgerReaderUnavailable,
     LedgerReaderDeadlineExceeded,
     OutcomeUnknown,
+}
+
+/// Capabilities required by individual handshake callers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HandshakeCapability {
+    ActiveTeamDirectory,
+    EnrolledTeamCreate,
+    ExactMessageRecipient,
+    MemberCredential,
+    MemberIdentity,
+    PickerView,
+    RoleAddition,
+    RunMemberStatus,
+    WorkerConnection,
+    WorkerEnrollmentInspection,
+}
+
+impl HandshakeCapability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ActiveTeamDirectory => azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY,
+            Self::EnrolledTeamCreate => azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY,
+            Self::ExactMessageRecipient => azami_protocol::EXACT_MESSAGE_RECIPIENT_CAPABILITY,
+            Self::MemberCredential => MEMBER_CREDENTIAL_CAPABILITY,
+            Self::MemberIdentity => MEMBER_IDENTITY_CAPABILITY,
+            Self::PickerView => PICKER_VIEW_CAPABILITY,
+            Self::RoleAddition => azami_protocol::ROLE_ADDITION_CAPABILITY,
+            Self::RunMemberStatus => azami_protocol::RUN_MEMBER_STATUS_CAPABILITY,
+            Self::WorkerConnection => WORKER_CONNECTION_CAPABILITY,
+            Self::WorkerEnrollmentInspection => {
+                azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY
+            }
+        }
+    }
 }
 
 /// A definitive refusal from the Worker retirement protocol.
@@ -1837,7 +1871,7 @@ impl Client {
             &handshake,
             &bearer,
             deadline_after(self.unary_budget)?,
-            Some(MEMBER_IDENTITY_CAPABILITY),
+            Some(HandshakeCapability::MemberIdentity),
         )
         .await?;
         Ok(ManagedLaunchChannel {
@@ -1917,7 +1951,7 @@ impl Client {
         let deadline = deadline_after(self.unary_budget)?;
         timeout_at(deadline, async {
             let channel = self
-                .member_channel(azami_protocol::WORKER_ENROLLMENT_INSPECTION_CAPABILITY)
+                .member_channel(HandshakeCapability::WorkerEnrollmentInspection)
                 .await?;
             let response = channel
                 .member_credential_unary(async |client, options| {
@@ -1951,9 +1985,12 @@ impl Client {
         binding: DiscoverMemberSeatsRequest,
     ) -> Result<DiscoverMemberSeatsResponse, ClientError> {
         let deadline = deadline_after(self.unary_budget)?;
-        let channel = timeout_at(deadline, self.member_channel(MEMBER_IDENTITY_CAPABILITY))
-            .await
-            .map_err(|_| ClientError::DeadlineExceeded)??;
+        let channel = timeout_at(
+            deadline,
+            self.member_channel(HandshakeCapability::MemberIdentity),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)??;
         let response = retry_unavailable(deadline, async |_| {
             channel
                 .member_credential_unary(async |client, options| {
@@ -1980,12 +2017,13 @@ impl Client {
     pub async fn member_credential_exchange(
         &self,
     ) -> Result<MemberCredentialExchange, ClientError> {
-        self.member_channel(MEMBER_CREDENTIAL_CAPABILITY).await
+        self.member_channel(HandshakeCapability::MemberCredential)
+            .await
     }
 
     async fn member_channel(
         &self,
-        capability: &'static str,
+        capability: HandshakeCapability,
     ) -> Result<MemberCredentialExchange, ClientError> {
         if !matches!(self.credential, Credential::Worker(_)) {
             return Err(ClientError::AuthenticationFailed);
@@ -2013,7 +2051,12 @@ impl Client {
                     }
                     code_enrollment::CodeEnrollmentError::Connection(failure) => failure,
                 })?;
-            if !peer.peer.capabilities.iter().any(|id| id == capability) {
+            if !peer
+                .peer
+                .capabilities
+                .iter()
+                .any(|id| id == capability.as_str())
+            {
                 return Err(ClientError::ProtocolIncompatible);
             }
         }
@@ -2194,7 +2237,7 @@ impl Client {
                 &client,
                 &bearer,
                 deadline,
-                Some(WORKER_CONNECTION_CAPABILITY),
+                Some(HandshakeCapability::WorkerConnection),
                 Some(report),
                 &capabilities,
             )
@@ -2328,7 +2371,7 @@ impl Client {
         let capability = request
             .worker_create
             .as_option()
-            .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY);
+            .map(|_| HandshakeCapability::EnrolledTeamCreate);
         let send = async |client: &FormationServiceClient<OriginTransport>, options| {
             client
                 .start_run_with_options(request.clone(), options)
@@ -2343,7 +2386,7 @@ impl Client {
     async fn replay_formation_write<T, E>(
         &self,
         policy: ReplayPolicy,
-        capability: Option<&'static str>,
+        capability: Option<HandshakeCapability>,
         send: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
             CallOptions,
@@ -2416,7 +2459,7 @@ impl Client {
     ) -> Result<ReadRunStatusResponse, ClientError> {
         let require_overview = require_overview && !request.message_recipients_only;
         let capability = azami_protocol::RUN_MEMBER_STATUS_CAPABILITY;
-        let required = require_overview.then_some(capability);
+        let required = require_overview.then_some(HandshakeCapability::RunMemberStatus);
         let optional = if require_overview {
             &[][..]
         } else {
@@ -2519,7 +2562,7 @@ impl Client {
     ) -> Result<ListActiveTeamsResponse, ClientError> {
         self.formation_unary(
             ReplayPolicy::ReadOnly,
-            Some(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY),
+            Some(HandshakeCapability::ActiveTeamDirectory),
             |error| {
                 RunRejection::exact(
                     &error,
@@ -2550,9 +2593,9 @@ impl Client {
                 (request.worker_create.is_set()
                     || request.enrolled_current_panes
                     || request.enrolled_team_directory.is_set())
-                .then_some(azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY)
+                .then_some(HandshakeCapability::EnrolledTeamCreate)
                 .or_else(|| role_add_capability(request.seating_intent.as_deref()))
-                .or(Some(PICKER_VIEW_CAPABILITY)),
+                .or(Some(HandshakeCapability::PickerView)),
                 |error| {
                     if request.worker_create.is_set()
                         && error.code == ErrorCode::Unavailable
@@ -2605,7 +2648,7 @@ impl Client {
     async fn formation_unary<T>(
         &self,
         policy: ReplayPolicy,
-        required_capability: Option<&'static str>,
+        required_capability: Option<HandshakeCapability>,
         classify_error: impl Fn(ConnectError) -> ClientError,
         call: impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
@@ -2630,7 +2673,7 @@ impl Client {
         &self,
         deadline: Instant,
         policy: ReplayPolicy,
-        required_capability: Option<&'static str>,
+        required_capability: Option<HandshakeCapability>,
         classify_error: &impl Fn(ConnectError) -> ClientError,
         call: &impl AsyncFn(
             &FormationServiceClient<OriginTransport>,
@@ -2662,7 +2705,7 @@ impl Client {
         &self,
         deadline: Instant,
         policy: ReplayPolicy,
-        required_capability: Option<&'static str>,
+        required_capability: Option<HandshakeCapability>,
     ) -> Result<PreparedFormationAttempt, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
@@ -2708,7 +2751,7 @@ impl Client {
         client: &HandshakeServiceClient<OriginTransport>,
         bearer: &HeaderValue,
         deadline: Instant,
-        required_capability: Option<&'static str>,
+        required_capability: Option<HandshakeCapability>,
     ) -> Result<u32, ClientError> {
         self.negotiate(client, bearer, deadline, required_capability, None, &[])
             .await
@@ -2720,7 +2763,7 @@ impl Client {
         client: &HandshakeServiceClient<OriginTransport>,
         bearer: &HeaderValue,
         deadline: Instant,
-        required_capability: Option<&'static str>,
+        required_capability: Option<HandshakeCapability>,
         worker: Option<WorkerHandshake>,
         optional_capabilities: &[&str],
     ) -> Result<(u32, HandshakeResponse), ClientError> {
@@ -2731,8 +2774,12 @@ impl Client {
                 version: HIGHEST_WIRE_VERSION,
                 capabilities: required_capability
                     .into_iter()
-                    .chain(optional_capabilities.iter().copied())
-                    .map(str::to_owned)
+                    .map(|capability| capability.as_str().to_owned())
+                    .chain(
+                        optional_capabilities
+                            .iter()
+                            .map(|capability| (*capability).to_owned()),
+                    )
                     .collect(),
                 ..Default::default()
             }
@@ -2758,7 +2805,7 @@ impl Client {
                 .peer
                 .capabilities
                 .iter()
-                .any(|capability| capability == required)
+                .any(|capability| capability == required.as_str())
         {
             return Err(handshake_mismatch(&response, Some(required)));
         }
@@ -3177,7 +3224,10 @@ fn validate_origin(origin: &str) -> Result<Uri, ClientError> {
         .map_err(|_| ClientError::EndpointRejected)
 }
 
-fn handshake_mismatch(response: &HandshakeResponse, missing: Option<&'static str>) -> ClientError {
+fn handshake_mismatch(
+    response: &HandshakeResponse,
+    missing: Option<HandshakeCapability>,
+) -> ClientError {
     ClientError::HandshakeMismatch {
         local: (MINIMUM_WIRE_VERSION, HIGHEST_WIRE_VERSION),
         peer: response
@@ -3740,7 +3790,7 @@ async fn status_requires_the_fields_consumed_by_each_route() {
                 ClientError::HandshakeMismatch {
                     local: (1, 1),
                     peer: Some((1, 1)),
-                    missing: Some(azami_protocol::RUN_MEMBER_STATUS_CAPABILITY),
+                    missing: Some(HandshakeCapability::RunMemberStatus),
                 }
             );
         }
@@ -3786,10 +3836,10 @@ async fn status_requires_the_fields_consumed_by_each_route() {
     }
 }
 
-fn role_add_capability(intent: Option<&[u8]>) -> Option<&'static str> {
+fn role_add_capability(intent: Option<&[u8]>) -> Option<HandshakeCapability> {
     intent
         .filter(|bytes| {
             SeatingIntentVersion::from_bytes(bytes) == Some(SeatingIntentVersion::NewRoles)
         })
-        .map(|_| azami_protocol::ROLE_ADDITION_CAPABILITY)
+        .map(|_| HandshakeCapability::RoleAddition)
 }

@@ -1,9 +1,8 @@
 //! Two-step Formation command entry over the enrolled Worker's connection.
 
 use azami_protocol::{
-    EXACT_MESSAGE_RECIPIENT_CAPABILITY, FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER,
-    FORMATION_PREPARATION_HEADER, FORMATION_REPORT_READER_HEADER,
-    FORMATION_REPORT_READER_TTL_HEADER,
+    FORMATION_ENTRY_CAPABILITY, FORMATION_ISSUER_HEADER, FORMATION_PREPARATION_HEADER,
+    FORMATION_REPORT_READER_HEADER, FORMATION_REPORT_READER_TTL_HEADER,
     azami::v1::{
         OpenPreparedReportReader, execute_formation_entry_request::Command,
         execute_formation_entry_response::Result as WireResult, prepare_team_message::Destination,
@@ -131,7 +130,7 @@ impl Client {
                     &handshake,
                     &bearer,
                     deadline,
-                    Some(EXACT_MESSAGE_RECIPIENT_CAPABILITY),
+                    Some(HandshakeCapability::ExactMessageRecipient),
                     None,
                     &[MEMBER_CREDENTIAL_CAPABILITY],
                 )

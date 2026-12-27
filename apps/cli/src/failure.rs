@@ -934,7 +934,7 @@ impl Failure {
             _ => "CLI",
         };
         let (key, detail) = match (peer, missing) {
-            (_, Some(capability)) => ("cli-handshake-missing", capability),
+            (_, Some(capability)) => ("cli-handshake-missing", capability.as_str()),
             (Some((min, max)), None) if (1..=max).contains(&min) && max < low => {
                 ("cli-handshake-older", "Server")
             }

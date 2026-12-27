@@ -1660,7 +1660,7 @@ async fn refuses_picker_reads_when_the_server_lacks_the_capability() {
         Err(ClientError::HandshakeMismatch {
             local: (1, 1),
             peer: Some((1, 1)),
-            missing: Some(azami_protocol::PICKER_VIEW_CAPABILITY),
+            missing: Some(crate::HandshakeCapability::PickerView),
         })
     );
 }
@@ -1858,7 +1858,7 @@ async fn discovery_rejects_old_peers_without_sending_the_read() {
         ClientError::HandshakeMismatch {
             local: (1, 1),
             peer: Some((1, 1)),
-            missing: Some(azami_protocol::MEMBER_IDENTITY_CAPABILITY),
+            missing: Some(crate::HandshakeCapability::MemberIdentity),
         }
     );
 }
@@ -2068,7 +2068,7 @@ async fn team_directory_is_capability_gated_without_actor_fallback() {
             let error = ClientError::HandshakeMismatch {
                 local: (1, 1),
                 peer: Some((1, 1)),
-                missing: Some(azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY),
+                missing: Some(crate::HandshakeCapability::ActiveTeamDirectory),
             };
             assert_eq!(result, Err(error));
             assert_eq!(error.code(), "client_protocol_incompatible");

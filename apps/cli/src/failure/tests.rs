@@ -51,7 +51,7 @@ fn missing_role_addition_names_the_capability_without_dating_the_server() {
         error: ClientError::HandshakeMismatch {
             local: (1, 1),
             peer: Some((1, 1)),
-            missing: Some("formation.role-addition"),
+            missing: Some(azami_client::HandshakeCapability::RoleAddition),
         },
         subcommand: "member-add",
         command_id: Some("seat-fixture".into()),
@@ -74,6 +74,16 @@ fn missing_role_addition_names_the_capability_without_dating_the_server() {
         assert!(report.message.contains(action));
         assert!(!report.message.contains("1–1"));
         assert!(!report.message.contains(older));
+        let message = report.message.clone();
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["code"], "client_protocol_incompatible");
+        assert_eq!(json["exit_code"], 13);
+        assert_eq!(json["retry_safe"], false);
+        assert_eq!(
+            json["next_commands"],
+            serde_json::json!(["azami --version"])
+        );
+        assert_eq!(json["message"], message);
     }
 }
 
