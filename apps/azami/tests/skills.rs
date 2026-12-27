@@ -3,10 +3,26 @@
 mod skill_discovery;
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut paths = BTreeMap::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = if path.is_dir() {
+            paths.extend(snapshot(&path));
+            None
+        } else {
+            Some(fs::read(&path).unwrap())
+        };
+        paths.insert(path, bytes);
+    }
+    paths
+}
 fn isolated_home(root: &Path) -> PathBuf {
     skill_discovery::isolate_skill_discovery(root);
     let home = root.join("home");
@@ -104,6 +120,39 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert_eq!(status["result"][1]["state"], "current");
     let japanese = run(root, &["--lang", "ja", "skills", "show"]);
     assert!(String::from_utf8_lossy(&japanese.stdout).contains("標準"));
+    for (path, contents) in [
+        (".claude/skills/azami-member/SKILL.md", "foreign skill"),
+        (".agents/skills/local-guide/SKILL.md", "personal guide"),
+        (
+            ".azami-skill-backups/codex-azami-member-old/previous/SKILL.md",
+            "older edits",
+        ),
+        (
+            ".azami-skill-backups/claude-azami-member-other/extra",
+            "another backup",
+        ),
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let shown = run(root, &["--lang", "en", "skills", "show"]);
+    assert!(shown.status.success(), "{shown:?}");
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    for text in [
+        "claude / azami-member: foreign",
+        "claude / azami-coordinator: absent",
+        "run azami skills install",
+    ] {
+        assert!(shown.contains(text), "{shown}");
+    }
+    let duplicate = root.join(".codex/skills/azami-member");
+    fs::create_dir_all(&duplicate).unwrap();
+    fs::write(duplicate.join("SKILL.md"), "legacy duplicate").unwrap();
+    let listed = run(root, &["--json", "skills", "show"]);
+    assert_eq!(listed.status.code(), Some(2), "{listed:?}");
+    assert!(String::from_utf8_lossy(&listed.stderr).contains("skills_duplicate"));
+    fs::rename(duplicate, root.join("legacy-copy")).unwrap();
     let p = root.join(".agents/skills/azami-member/SKILL.md");
     let entry = fs::read(&p).unwrap();
     fs::write(&p, "local edit").unwrap();
@@ -111,13 +160,23 @@ fn isolated_cli_lifecycle_and_offline_display() {
     assert_eq!(reinstall.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&reinstall.stderr).contains("skills_conflict"));
     assert_eq!(fs::read_to_string(&p).unwrap(), "local edit");
+    let before = snapshot(root);
     let refused = run(root, &["--json", "skills", "uninstall"]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("skills_conflict"));
-    assert_eq!(fs::read_to_string(&p).unwrap(), "local edit");
+    assert_eq!(snapshot(root), before);
     fs::write(&p, entry).unwrap();
     assert!(run(root, &["skills", "uninstall"]).status.success());
     assert!(!p.exists());
+    let after = snapshot(root);
+    let installed =
+        ["azami-coordinator", "azami-member"].map(|name| root.join(".agents/skills").join(name));
+    for (path, bytes) in before
+        .iter()
+        .filter(|(p, _)| !installed.iter().any(|owned| p.starts_with(owned)))
+    {
+        assert_eq!(after.get(path), Some(bytes), "{}", path.display());
+    }
 }
 #[cfg(windows)]
 #[test]

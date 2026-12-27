@@ -721,7 +721,7 @@ async fn seed_team_seats(
 async fn existing_prepare(
     storage: &Storage,
     seat: &Seat,
-    route: MessageRoute,
+    route: impl Into<MessageDestination> + Send,
     body: &str,
 ) -> MessagePreparation {
     storage
@@ -2511,6 +2511,52 @@ async fn contract(storage: Storage) {
     Box::pin(formation_messages_use_each_committed_seat(&storage)).await;
     Box::pin(cross_team_notice_receipt(&storage)).await;
     Box::pin(lookup_waits_for_a_staged_commit(&storage)).await;
+    Box::pin(named_message_does_not_follow_reused_names(&storage, &lead)).await;
+}
+
+async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Seat) {
+    const BODY: &str = "Private Message for the original Team.";
+    let actor = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let seed = async |id: &str, name| {
+        seed_team_with_name(storage, id, "owner", "node-a", 1, Some(name)).await
+    };
+    for selector in ["review", "coordinator", "member"] {
+        let name = TeamName::parse_selector(selector).unwrap();
+        let route = || MessageDestination::TeamName(name.clone());
+        let original_id = format!("run:original-{selector}");
+        seed(&original_id, name.clone()).await;
+        let record = existing_prepare(storage, lead, route(), BODY).await;
+        storage
+            .submit_message(lead.scope(), &record.command_id, BODY)
+            .await
+            .unwrap();
+        let pending = existing_prepare(storage, lead, route(), BODY).await;
+        assert_eq!(pending.recipient.team.0, original_id, "{selector}");
+        let rename = crate::TeamRename {
+            run: &RunId(original_id),
+            command_id: &format!("release-{selector}"),
+            occurred_at: 2,
+            name: &TeamName::parse(&format!("released-{selector}")).unwrap(),
+            actor: &actor,
+            member: None,
+        };
+        storage.rename_team(rename, || Ok(())).await.unwrap();
+        let successor_id = format!("run:successor-{selector}");
+        let [successor, _] = seed(&successor_id, name.clone()).await;
+        let stale = storage
+            .submit_message(lead.scope(), &pending.command_id, BODY)
+            .await;
+        assert_eq!(stale, Err(MessageError::DestinationChanged), "{selector}");
+        let fresh = existing_prepare(storage, lead, route(), BODY).await;
+        assert_eq!(fresh.recipient.team.0, successor_id, "{selector}");
+        let inbox = storage
+            .message_inbox(successor.scope(), None, None)
+            .await
+            .unwrap();
+        assert!(inbox.messages.is_empty(), "{selector}");
+    }
 }
 
 async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {

@@ -957,7 +957,8 @@ async fn named_message_with_no_source_seat_reports_the_missing_seat() {
 
     Fixture::sqlite(async |fixture| {
         fixture.seed_node_team("a").await;
-        fixture.seed_node_team("b").await;
+        let target = "coordinator";
+        fixture.seed_node_team(target).await;
         fixture.observe(1, "a").await;
         let digest = [1_u8; 32];
         let intent = Intent::MessageWrite(digest);
@@ -973,7 +974,7 @@ async fn named_message_with_no_source_seat_reports_the_missing_seat() {
                         session_id: session.into(),
                         payload_digest: intent.payload_digest().to_vec(),
                         message_write: Some(PrepareTeamMessage {
-                            destination: Some(Destination::CoordinatorTeamName("b".into())),
+                            destination: Some(Destination::CoordinatorTeamName(target.into())),
                             body_sha256: digest.to_vec(),
                             ..Default::default()
                         })
