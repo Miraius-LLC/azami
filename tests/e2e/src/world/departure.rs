@@ -128,7 +128,10 @@ impl Fixture {
         let pending = send(&mut a, &team, &original, PENDING).await?;
         // The original endpoint is parked before submission, so no input can reach it.
         let waiting = Signal::begin("parked Message waiting");
-        let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = world
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(8));
         wait_for_parked_message(deadline, async || {
             message_receipt(&mut a, &team, &original, &pending).await
         })
@@ -207,7 +210,7 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
     let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
     member
-        .await_inventory(world.deadline, None, |targets| {
+        .await_inventory(world.deadline.at(), None, |targets| {
             targets
                 .iter()
                 .find(|row| {

@@ -100,7 +100,7 @@ async fn start_claude(
         inputs: claude::inputs,
         model,
         control,
-        deadline: world.deadline,
+        deadline: world.deadline.at(),
         submit: Some(submit),
         turn_finished: claude::turn_finished,
     })

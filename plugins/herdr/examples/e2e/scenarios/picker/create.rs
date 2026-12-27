@@ -521,7 +521,7 @@ async fn exercise(
             AgentMode::Real => host.submit_prompt(pane, "Reply ready.").await?,
         }
     }
-    tokio::time::timeout_at(world.deadline, async {
+    tokio::time::timeout_at(world.deadline.at(), async {
         loop {
             let view = lead.member.invoke(&["team", "show", &team], None).await?;
             let current =

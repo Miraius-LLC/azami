@@ -76,7 +76,10 @@ pub async fn first_task(
     let known = target_rows(&before)?;
     let mut reviewer = recipient.start_unprompted(world, "reviewer").await?;
     let mut last_inventory = before.clone();
-    let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+    let deadline = world
+        .deadline
+        .at()
+        .min(Instant::now() + Duration::from_secs(8));
     let target = timeout_at(deadline, async {
         loop {
             last_inventory = lead.invoke(&["pane", "list"], None).await?;
@@ -118,7 +121,10 @@ pub async fn first_task(
         task.strip_prefix("task:").ok_or("invalid first Task ID")?
     );
     if let Some(on_dedicated_route) = recipient.first_task_route {
-        let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = world
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(8));
         let observed = timeout_at(deadline, async {
             loop {
                 let log = std::fs::read_to_string(worker_log)?;

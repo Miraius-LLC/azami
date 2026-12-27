@@ -64,7 +64,7 @@ pub(super) async fn init_repository(world: &World) -> Result<()> {
     git.args(["init", "--quiet", "--template="])
         .current_dir(world.root())
         .kill_on_drop(true);
-    let initialized = tokio::time::timeout_at(world.deadline, git.output()).await??;
+    let initialized = tokio::time::timeout_at(world.deadline.at(), git.output()).await??;
     if !initialized.status.success() {
         return Err(io::Error::other(format!(
             "initialize the Picker's shared repository: {}",
@@ -806,7 +806,7 @@ mod real_cases {
         window: &Window,
         previous: Option<&str>,
     ) -> Result<String> {
-        timeout_at(world.deadline, async {
+        timeout_at(world.deadline.at(), async {
             loop {
                 if let Some(current) = session(host, &window.pane).await?
                     && Some(current.as_str()) != previous

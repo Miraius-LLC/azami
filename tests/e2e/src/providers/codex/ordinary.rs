@@ -123,7 +123,7 @@ async fn start_codex(
         inputs: codex::inputs,
         model,
         control,
-        deadline: world.deadline,
+        deadline: world.deadline.at(),
         submit: None,
         turn_finished: codex::turn_finished,
     })
@@ -135,6 +135,7 @@ async fn start_codex(
         .ok_or_else(|| io::Error::other("managed Codex exited"))?;
     let deadline = world
         .deadline
+        .at()
         .min(tokio::time::Instant::now() + std::time::Duration::from_secs(8));
     let (pid, delivery_socket) = tokio::time::timeout_at(deadline, async {
         loop {
@@ -235,7 +236,7 @@ async fn seed_session(
             "--json",
             "Prepare an isolated conversation.",
         ]);
-    let output = tokio::time::timeout_at(world.deadline, command.output()).await??;
+    let output = tokio::time::timeout_at(world.deadline.at(), command.output()).await??;
     if !output.status.success() {
         return Err(io::Error::other(format!(
             "Codex could not seed a resumable conversation: {}",
@@ -293,7 +294,7 @@ async fn install_hooks(
         .arg(world.root().join("bin/codex"))
         .current_dir(directory)
         .env("RUST_LOG", "error");
-    codex::trust_fixture_hook(trust, directory, profile, world.deadline).await?;
+    codex::trust_fixture_hook(trust, directory, profile, world.deadline.at()).await?;
     Ok(())
 }
 

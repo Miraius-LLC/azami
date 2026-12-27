@@ -209,7 +209,10 @@ async fn exercise(
         .ok_or_else(|| io::Error::other("Accepted Message has no ID"))?;
     let pending_task = task_id(&lead.invoke(&assignment(PENDING_TASK), None).await?)?;
     let queue = Signal::begin("pre-shutdown Message and Task accepted by the hold gate");
-    let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+    let deadline = world
+        .deadline
+        .at()
+        .min(Instant::now() + Duration::from_secs(8));
     timeout_at(deadline, async {
         let first = gate.wait_for_queue().await?;
         record_held_input(
@@ -265,7 +268,10 @@ async fn exercise(
         ready_target(world, reviewer),
         ready_target(world, verifier),
     )?;
-    let delivery_deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+    let delivery_deadline = world
+        .deadline
+        .at()
+        .min(Instant::now() + Duration::from_secs(8));
     let pending = timeout_at(delivery_deadline, async {
         let release = Signal::begin("hold gate released the pre-shutdown Message and Task");
         let released = gate.release().await.inspect_err(|_| release.missing())?;
@@ -354,7 +360,7 @@ async fn assert_server_refuses_connections(world: &World) -> Result<()> {
         .strip_prefix("https://localhost:")
         .ok_or_else(|| io::Error::other("Server fixture has no loopback origin"))?
         .parse()?;
-    let result = timeout_at(world.deadline, TcpStream::connect(("127.0.0.1", port))).await?;
+    let result = timeout_at(world.deadline.at(), TcpStream::connect(("127.0.0.1", port))).await?;
     match result {
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
             println!("STOPPED Server exited and its API refused a connection");

@@ -8,6 +8,7 @@ use std::{
     pin::Pin,
     process::Stdio,
     rc::Rc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -111,6 +112,84 @@ impl AgentMode {
     }
 }
 
+/// Scene time available to product checks. Only official fixture prompts can
+/// add back time, and no operation can extend the wall-clock limit.
+#[derive(Clone)]
+pub struct SceneDeadline {
+    budget: Arc<Mutex<SceneBudget>>,
+    limit: Instant,
+}
+
+struct SceneBudget {
+    deadline: Instant,
+    last_prompt_end: Option<Instant>,
+}
+
+impl From<Instant> for SceneDeadline {
+    fn from(at: Instant) -> Self {
+        Self {
+            budget: Arc::new(Mutex::new(SceneBudget {
+                deadline: at,
+                last_prompt_end: None,
+            })),
+            limit: at,
+        }
+    }
+}
+
+impl SceneDeadline {
+    pub fn at(&self) -> Instant {
+        self.budget.lock().unwrap().deadline
+    }
+
+    pub(crate) fn limit(&self) -> Instant {
+        self.limit
+    }
+
+    pub async fn official_fixture_prompt(
+        &self,
+        prompt: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let started = Instant::now();
+        if started >= self.at() {
+            return Err(
+                io::Error::other("the scene deadline expired before the fixture prompt").into(),
+            );
+        }
+        timeout_at(self.limit, prompt).await??;
+        self.credit_prompt_time(started, Instant::now());
+        Ok(())
+    }
+
+    fn credit_prompt_time(&self, started: Instant, ended: Instant) {
+        // Concurrent prompts must not both claim time in the same interval.
+        let mut budget = self.budget.lock().unwrap();
+        let previous = budget.last_prompt_end.unwrap_or(started);
+        let elapsed = ended.saturating_duration_since(started.max(previous));
+        budget.last_prompt_end = Some(ended.max(previous));
+        budget.deadline = (budget.deadline + elapsed).min(self.limit);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fixture_prompts_only_credit_their_elapsed_time_up_to_the_scene_limit() {
+    let started = Instant::now();
+    let after = |seconds| started + Duration::from_secs(seconds);
+    let deadline = SceneDeadline {
+        limit: after(240),
+        ..after(120).into()
+    };
+    let observer = deadline.clone();
+    assert_eq!(observer.at(), after(120));
+    deadline.credit_prompt_time(after(20), after(30));
+    assert_eq!(observer.at(), after(130));
+    deadline.credit_prompt_time(after(25), after(40));
+    assert_eq!(observer.at(), after(140));
+    deadline.credit_prompt_time(after(50), after(170));
+    assert_eq!(observer.at(), after(240));
+}
+
 /// Owns a disposable enrolled Server. The caller chooses when to start the Worker.
 pub struct World {
     server: Option<Child>,
@@ -118,7 +197,7 @@ pub struct World {
     connected: std::sync::Arc<tokio::sync::Notify>,
     binary: PathBuf,
     pub peer: PathBuf,
-    pub deadline: Instant,
+    pub deadline: SceneDeadline,
     origin: String,
     agents: AgentMode,
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
@@ -150,11 +229,14 @@ impl World {
     async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
         let root = node_root()?;
         let path = root.path().canonicalize()?;
-        let deadline = Instant::now()
-            + match agents {
-                AgentMode::Substitute => crate::counts::SUBSTITUTE_SCENE_TIMEOUT,
-                AgentMode::Real => crate::counts::REAL_SCENE_TIMEOUT,
-            };
+        let started = Instant::now();
+        let deadline = match agents {
+            AgentMode::Substitute => (started + crate::counts::SUBSTITUTE_SCENE_TIMEOUT).into(),
+            AgentMode::Real => SceneDeadline {
+                limit: started + crate::counts::REAL_SCENE_LIMIT,
+                ..(started + crate::counts::REAL_SCENE_TIMEOUT).into()
+            },
+        };
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
         if agents == AgentMode::Substitute {
@@ -168,7 +250,7 @@ impl World {
         install_tls(&path)?;
         let (database, postgres) = match std::env::var("AZAMI_E2E_LEDGER").as_deref() {
             Ok("postgres") => {
-                let (database, child) = start_postgres(&path, deadline).await?;
+                let (database, child) = start_postgres(&path, deadline.at()).await?;
                 (database, Some(child))
             }
             Ok("sqlite") | Err(std::env::VarError::NotPresent) => {
@@ -192,7 +274,7 @@ impl World {
             &path,
             &origin,
             &binary,
-            deadline,
+            deadline.at(),
             connected.clone(),
             "server.log",
         )
@@ -235,7 +317,7 @@ impl World {
             connected: self.connected.clone(),
             binary,
             peer,
-            deadline: self.deadline,
+            deadline: self.deadline.clone(),
             origin: self.origin.clone(),
             agents: self.agents,
             member_launcher: None,
@@ -352,7 +434,7 @@ impl World {
             .kill_on_drop(true);
         let mut owner = command.spawn()?;
         tokio::select! {
-            result = ready.until("retained terminal ready", self.deadline) => result?,
+            result = ready.until("retained terminal ready", self.deadline.at()) => result?,
             status = owner.wait() => return Err(io::Error::other(format!("terminal owner exited: {}", status?)).into()),
         }
         terminal.retained = Some(std::sync::Arc::new(RetainedTerminal {
@@ -451,7 +533,7 @@ impl World {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()?;
-        let control = timeout_at(self.deadline, async {
+        let control = timeout_at(self.deadline.at(), async {
             tokio::select! {
                 accepted = listener.accept() => accepted.map(|(stream, _)| stream),
                 status = child.wait() => Err(io::Error::other(format!("terminal owner exited: {}", status?))),
@@ -501,7 +583,7 @@ impl World {
             .worker
             .as_mut()
             .ok_or_else(|| io::Error::other("Worker has not started"))?;
-        timeout_at(self.deadline, async {
+        timeout_at(self.deadline.at(), async {
             tokio::select! {
                 () = self.connected.notified() => Ok(()),
                 status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
@@ -532,7 +614,7 @@ impl World {
             .worker
             .as_mut()
             .ok_or_else(|| io::Error::other("Worker has not started"))?;
-        stop_process(worker, self.deadline, "Worker").await?;
+        stop_process(worker, self.deadline.at(), "Worker").await?;
         self.seat_history.restarted();
         self.worker.take();
         Ok(())
@@ -544,7 +626,7 @@ impl World {
             .as_mut()
             .ok_or_else(|| io::Error::other("this Node does not own the Server"))?;
         if server.id().is_some() {
-            stop_process(server, self.deadline, "Server").await?;
+            stop_process(server, self.deadline.at(), "Server").await?;
             self.seat_history.restarted();
         }
         Ok(())
@@ -566,7 +648,7 @@ impl World {
             self.root.path(),
             &self.origin,
             &self.binary,
-            self.deadline,
+            self.deadline.at(),
             self.connected.clone(),
             "server-restart.log",
         )
@@ -601,7 +683,7 @@ impl World {
             {
                 rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
             }
-            timeout_at(self.deadline, postgres.wait()).await??;
+            timeout_at(self.deadline.at(), postgres.wait()).await??;
         }
         Ok(())
     }
@@ -615,7 +697,7 @@ impl World {
         drop(requester);
         let mut request_terminal = Console::new(master)?;
         request_terminal
-            .until("Waiting for approval.", self.deadline)
+            .until("Waiting for approval.", self.deadline.at())
             .await?;
         let line = |prefix: &str| {
             request_terminal
@@ -643,15 +725,15 @@ impl World {
             .spawn()?;
         drop(approver);
         let mut approval = Console::new(master)?;
-        approval.until("Approval code:", self.deadline).await?;
+        approval.until("Approval code:", self.deadline.at()).await?;
         approval.send(&code)?;
         approval
-            .until("Leave it blank to exit:", self.deadline)
+            .until("Leave it blank to exit:", self.deadline.at())
             .await?;
         approval.send(&phrase)?;
-        approval.until("Approved.", self.deadline).await?;
+        approval.until("Approved.", self.deadline.at()).await?;
         request_terminal
-            .until("Registration is ready", self.deadline)
+            .until("Registration is ready", self.deadline.at())
             .await?;
         // The deliberately absent installed Worker leaves the enrolled Node
         // available for a disposable foreground Worker.
@@ -662,10 +744,10 @@ impl World {
                     "service_manager_unavailable",
                     "service_definition_conflict",
                 ],
-                self.deadline,
+                self.deadline.at(),
             )
             .await?;
-        timeout_at(self.deadline, async {
+        timeout_at(self.deadline.at(), async {
             let approved = approve.wait().await?;
             let registered = request.wait().await?;
             if approved.success() && registered.code() == Some(5) {
@@ -757,7 +839,7 @@ impl World {
         }
         let stderr = directory.join("stderr.log");
         let control = Signal::begin("fixture terminal CLI connection");
-        let stream = timeout_at(self.deadline, async {
+        let stream = timeout_at(self.deadline.at(), async {
             if let Some(launcher) = launcher {
                 let mut command = self.command(executable).map_err(io::Error::other)?;
                 command.args(args).envs(environment);
@@ -816,7 +898,7 @@ impl World {
                 input,
                 transcript,
             }),
-            deadline: self.deadline,
+            deadline: self.deadline.clone(),
             seat_history: self.seat_history.clone(),
         })
     }
@@ -1131,7 +1213,7 @@ pub struct Member {
     session_id: Option<String>,
     pub pid: u32,
     window: MemberWindow,
-    deadline: Instant,
+    deadline: SceneDeadline,
     seat_history: Rc<SeatHistory>,
 }
 
@@ -1163,7 +1245,7 @@ impl Member {
             session_id: None,
             pid,
             window: MemberWindow::Real(conversation),
-            deadline: world.deadline,
+            deadline: world.deadline.clone(),
             seat_history: world.seat_history.clone(),
         })
     }
@@ -1180,7 +1262,7 @@ impl Member {
             session_id: None,
             pid,
             window: MemberWindow::ExternalReal(Box::new(conversation), label),
-            deadline: world.deadline,
+            deadline: world.deadline.clone(),
             seat_history: world.seat_history.clone(),
         }
     }
@@ -1266,7 +1348,7 @@ impl Member {
     ) -> Result<Value> {
         match &mut self.window {
             MemberWindow::Substitute(window) => {
-                invoke_peer(&mut window.cli, self.deadline, args, stdin).await
+                invoke_peer(&mut window.cli, self.deadline.at(), args, stdin).await
             }
             MemberWindow::Real(window) => {
                 window
@@ -1366,7 +1448,10 @@ impl Member {
 
     async fn observe_seat_return(&mut self, proof: &Proof, key: &str) -> Result<Option<Value>> {
         let signal = Signal::begin("seat temporarily unavailable");
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = self
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(8));
         let args = ["member", "show", "--team", &proof.seat.team];
         let observation = timeout_at(deadline, async {
             loop {
@@ -1414,7 +1499,7 @@ impl Member {
         let request = json!({"provider_event": event});
         exchange_with_peer(
             &mut window.cli,
-            self.deadline,
+            self.deadline.at(),
             request,
             &["provider event", event],
         )
@@ -1437,7 +1522,7 @@ impl Member {
                 io::Error::other("parallel invocation requires a substitute window").into(),
             );
         };
-        let output = exchange_with_peer(&mut window.cli, self.deadline, request, args).await?;
+        let output = exchange_with_peer(&mut window.cli, self.deadline.at(), request, args).await?;
         let rows = output
             .as_array()
             .ok_or_else(|| io::Error::other("Expected parallel CLI results"))?;
@@ -1464,7 +1549,7 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
-        self.await_inventory(self.deadline, None, |targets| {
+        self.await_inventory(self.deadline.at(), None, |targets| {
             (targets.len() >= expected).then_some(())
         })
         .await
@@ -1472,7 +1557,7 @@ impl Member {
 
     /// Wait for specific fixture windows, even if unrelated windows are already listed.
     pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
-        self.await_inventory(self.deadline, None, |targets| {
+        self.await_inventory(self.deadline.at(), None, |targets| {
             labels
                 .iter()
                 .all(|label| targets.iter().any(|target| target["label"] == *label))
@@ -1482,7 +1567,7 @@ impl Member {
     }
 
     pub(crate) async fn await_target_id(&mut self, id: &str) -> Result<()> {
-        self.await_inventory(self.deadline, None, |targets| {
+        self.await_inventory(self.deadline.at(), None, |targets| {
             targets
                 .iter()
                 .any(|target| target["target_id"] == id)
@@ -1493,7 +1578,7 @@ impl Member {
 
     /// Wait for a particular target to become eligible for seating.
     pub async fn await_seating_target(&mut self, id: &str) -> Result<()> {
-        self.await_seating_target_at(id, self.deadline).await
+        self.await_seating_target_at(id, self.deadline.at()).await
     }
 
     /// Return the public seating ID for a window identified by its host.
@@ -1504,7 +1589,10 @@ impl Member {
             .ok_or_else(|| io::Error::other("missing fixture root"))?;
         let socket = root.join("runtime/azami-hooks/receipt.sock");
         let request = json!({"resolve_targets": {"sources": [source]}}).to_string();
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = self
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(8));
         let target = timeout_at(deadline, async {
             let mut poll = tokio::time::interval(Duration::from_millis(20));
             loop {
@@ -1555,7 +1643,7 @@ impl Member {
         team_id: &str,
         ready: impl Fn(&[Value]) -> bool,
     ) -> Result<()> {
-        self.await_inventory(self.deadline, Some(team_id), |targets| {
+        self.await_inventory(self.deadline.at(), Some(team_id), |targets| {
             ready(targets).then_some(())
         })
         .await
@@ -1675,7 +1763,7 @@ impl Member {
         let MemberWindow::Real(window) = self.window else {
             return Err(io::Error::other("expected an ordinary real-agent terminal").into());
         };
-        window.await_exit(self.deadline).await
+        window.await_exit(self.deadline.at()).await
     }
 
     pub async fn close_terminal(self) -> Result<()> {
@@ -1696,7 +1784,7 @@ impl Member {
         drop(master);
         drop(slave);
         if let Some(mut owner) = owner {
-            timeout_at(self.deadline, owner.child.wait()).await??;
+            timeout_at(self.deadline.at(), owner.child.wait()).await??;
         }
         Ok(())
     }
@@ -1716,7 +1804,7 @@ impl Member {
                 io::Error::other("in-place terminal restart requires a substitute window").into(),
             );
         };
-        timeout_at(self.deadline, async {
+        timeout_at(self.deadline.at(), async {
             window.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
             if let Some(terminal) = &mut window.terminal {
                 let owner = terminal.owner.as_mut().expect("started terminal owner");
@@ -1799,7 +1887,7 @@ impl Member {
             MemberWindow::ExternalReal(window, _) => window.input_timeout(),
             _ => crate::team::DEFAULT_INPUT_TIMEOUT,
         };
-        let deadline = self.deadline.min(Instant::now() + input_timeout);
+        let deadline = self.deadline.at().min(Instant::now() + input_timeout);
         let mut flush = tokio::time::interval(Duration::from_millis(20));
         crate::team::wait_for_conversation_input(
             deadline,
@@ -2089,7 +2177,7 @@ mod seat_recovery_tests {
                 input: UnixListener::bind(directory.path().join("input.sock"))?,
                 transcript: directory.path().join("conversation.jsonl"),
             }),
-            deadline: Instant::now() + budget,
+            deadline: (Instant::now() + budget).into(),
             seat_history: Rc::default(),
         };
         Ok((directory, member, BufReader::new(peer)))
@@ -2183,7 +2271,7 @@ mod seat_recovery_tests {
             observed,
             "never exercised the inventory without the requested window"
         );
-        assert!(Instant::now() >= member.deadline);
+        assert!(Instant::now() >= member.deadline.at());
         Ok(())
     }
 
@@ -2257,7 +2345,7 @@ mod seat_recovery_tests {
         assert!(result.is_err());
         let _peer = peer?;
         member.seat_history.restarted();
-        member.deadline = Instant::now();
+        member.deadline = Instant::now().into();
         assert!(member.classify_cli_result(&change, denial).await.is_err());
         Ok(())
     }

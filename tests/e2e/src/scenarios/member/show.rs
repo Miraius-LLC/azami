@@ -83,7 +83,7 @@ async fn lose_conversation(
         b.close_terminal().await?;
         None
     };
-    wait_for_departure(&mut a, world.deadline, &pane).await?;
+    wait_for_departure(&mut a, world.deadline.at(), &pane).await?;
 
     let mut next = if let Some(terminal) = terminal {
         receiver.reopen(&world, "next", terminal).await?
@@ -153,7 +153,7 @@ async fn resume(
             drop(terminal);
             None
         };
-        wait_for_departure(&mut lead, world.deadline, &target).await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &target).await?;
         let body = format!("Message {round} sent while the saved conversation was offline.");
         let message = send(&mut lead, &team.id, &team.reviewer_id, &body).await?;
         subject = receiver
@@ -350,7 +350,7 @@ pub(in crate::scenarios) async fn codex_lifecycle(
         )
         .await?;
         paused.resume()?;
-        wait_for_departure(&mut lead, world.deadline, &target).await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &target).await?;
         let assert_no_old_input = |reviewer: &Member| -> Result<()> {
             // The dedicated substitute records inputs to every loaded thread.
             assert!(!reviewer.has_input_line(old_body)?);

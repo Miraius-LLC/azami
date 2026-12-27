@@ -15,7 +15,7 @@ use super::{Control, ConversationInput, LocalModel};
 use crate::{
     Result,
     team::{Conversation, DEFAULT_INPUT_TIMEOUT, one_input},
-    world::successful_cli_output,
+    world::{SceneDeadline, successful_cli_output},
 };
 
 pub(crate) type Submit<'a> = dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
@@ -31,7 +31,7 @@ pub struct RealConversation<'a> {
     model: LocalModel,
     control: Control,
     submit: Box<Submit<'a>>,
-    deadline: Instant,
+    deadline: SceneDeadline,
     input_timeout: Duration,
     turn_finished: Option<TurnFinished>,
     last_prompt: Option<String>,
@@ -46,7 +46,7 @@ impl<'a> RealConversation<'a> {
         model: LocalModel,
         control: Control,
         submit: Box<Submit<'a>>,
-        deadline: Instant,
+        deadline: impl Into<SceneDeadline>,
     ) -> Self {
         Self {
             profile,
@@ -54,7 +54,7 @@ impl<'a> RealConversation<'a> {
             model,
             control,
             submit,
-            deadline,
+            deadline: deadline.into(),
             input_timeout: DEFAULT_INPUT_TIMEOUT,
             turn_finished: None,
             last_prompt: None,
@@ -123,7 +123,10 @@ impl<'a> RealConversation<'a> {
         let finished = self
             .turn_finished
             .ok_or_else(|| io::Error::other("no turn completion observer"))?;
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = self
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(8));
         timeout_at(deadline, async {
             let mut flush = tokio::time::interval(Duration::from_millis(20));
             while !finished(&self.profile, text)? {
@@ -139,7 +142,7 @@ impl<'a> RealConversation<'a> {
     pub(crate) async fn wait_for_cli_turn(&self) -> Result<()> {
         if let Some((finished, previous)) = self.turn_finished.zip(self.last_prompt.as_deref()) {
             let signal = crate::trace::Signal::begin("previous conversation turn");
-            let finished = timeout_at(self.deadline, async {
+            let finished = timeout_at(self.deadline.at(), async {
                 let mut flush = tokio::time::interval(Duration::from_millis(20));
                 while !finished(&self.profile, previous)? {
                     flush.tick().await;
@@ -167,7 +170,7 @@ impl<'a> RealConversation<'a> {
         self.model
             .state
             .command(marker.clone(), self.control.tool().into());
-        timeout_at(self.deadline, (self.submit)(marker.clone())).await??;
+        timeout_at(self.deadline.limit(), (self.submit)(marker.clone())).await??;
         if std::env::var_os("AZAMI_E2E_TRACE_CODEX_TOOLS").is_some() {
             let command = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
             prompt.seen(&format!(
@@ -177,7 +180,7 @@ impl<'a> RealConversation<'a> {
             prompt.seen("control prompt submitted to the terminal");
         }
         self.last_prompt = Some(marker.clone());
-        self.control.invoke(args, stdin, self.deadline).await.map_err(|error| {
+        self.control.invoke(args, stdin, self.deadline.at()).await.map_err(|error| {
             let transcript = self.inputs().map(|inputs| inputs.iter().any(|input| input.text.contains(&marker)));
             let model = self.model.state.has_read(&marker);
             io::Error::other(format!("{args:?}: {error}; prompt in transcript: {transcript:?}; prompt reached model: {model}")).into()
@@ -200,7 +203,7 @@ impl Conversation for RealConversation<'_> {
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
-        let deadline = self.deadline.min(Instant::now() + self.input_timeout);
+        let deadline = self.deadline.at().min(Instant::now() + self.input_timeout);
         // The model request and the agent's transcript may be written in either order.
         let mut flush = tokio::time::interval(Duration::from_millis(20));
         crate::team::wait_for_conversation_input(
