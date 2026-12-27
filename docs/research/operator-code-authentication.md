@@ -157,8 +157,8 @@ The [enrollment design](../../openspec/changes/trust-private-network-certificate
 owns budgets, deadlines and the completion transaction. Use the
 [deployment procedure](../operations/server.md#enrollment-after-server-replacement-or-restore)
 for replacement or recovery. The
-[legacy transition](../../openspec/changes/trust-private-network-certificates/design.md#retire-pre-issued-worker-pairing-in-two-releases)
-applies ADR 0003 to explicit pairing input.
+[code registration decision](../../openspec/changes/trust-private-network-certificates/design.md#use-code-registration-on-matching-builds)
+describes enrollment with matching builds.
 
 Verification and approval remain separate. Public HTTPS, tailnet HTTPS,
 and provisioned private CA can use the same verified-origin flow. A
