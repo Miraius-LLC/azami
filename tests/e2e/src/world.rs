@@ -76,6 +76,17 @@ impl Terminal {
         })
     }
 
+    pub(crate) async fn close_retained(mut self) -> Result<()> {
+        let retained = self
+            .retained
+            .take()
+            .and_then(std::sync::Arc::into_inner)
+            .ok_or_else(|| io::Error::other("the retained terminal still has another owner"))?;
+        let mut owner = retained._owner;
+        owner.kill().await?;
+        Ok(())
+    }
+
     pub(crate) fn request_agent_exit(&self) -> io::Result<()> {
         use std::io::Write as _;
         (&self.master).write_all(b"/exit\r")
