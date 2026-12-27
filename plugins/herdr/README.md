@@ -139,3 +139,5 @@ In `reviewer`, send the Result on standard input using the delivered
 `azami task write` command. On an eligible route the Result arrives in
 `lead` with the command to close the Task. If you need to reread the Result,
 use `azami task read TASK_ID --team first-review`.
+
+The Herdr Server restart scene checks command success and single delivery around replacement. The stopped-Server refusal and write recovery are covered in `apps/azami/tests/shared_entry_compat.rs`.

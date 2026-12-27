@@ -1,6 +1,6 @@
 //! Keep working Teams through an Azami Server restart or a Herdr restart.
 
-use std::{io, path::Path, time::Duration};
+use std::{io, path::Path};
 
 use azami_e2e::{
     Result, World, counts::RESTART_ROUNDS, providers::Provider, team::Conversation,
@@ -68,7 +68,7 @@ async fn restart(
                         .await?;
                 } else {
                     if round == 1 {
-                        write_during_outage(&mut world, &mut main, &team).await?;
+                        write_around_restart(&mut world, &mut main, &team).await?;
                     } else {
                         world.restart_server().await?;
                     }
@@ -86,13 +86,13 @@ async fn restart(
     Ok(())
 }
 
-async fn write_during_outage(
+async fn write_around_restart(
     world: &mut World,
     panes: &mut TeamPanes,
     team: &FormedTeam,
 ) -> Result<()> {
-    const MESSAGE: &str = "Message submitted during the Server outage.";
-    const TASK: &str = "Task submitted during the Server outage.";
+    const MESSAGE: &str = "Message submitted around the Server restart.";
+    const TASK: &str = "Task submitted around the Server restart.";
     let [recipient, sender] = &mut panes.members;
     let target = format!("id={}", team.members[0]);
     let message = ["message", "write", "member", &target, "--team", &team.id];
@@ -111,19 +111,16 @@ async fn write_during_outage(
         sender.member.invoke(&message, Some(MESSAGE)),
         panes.lead.member.invoke(&task, None),
         recipient.member.invoke(&read, None),
-        async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            world.start_server().await
-        },
+        world.start_server(),
     );
-    println!("Outage Message: {message:?}; outage Task: {task:?}");
+    println!("Restart Message: {message:?}; restart Task: {task:?}; restart read: {listed:?}");
     restart?;
     message?;
     listed?;
     let task = task?;
     let task_id = task["result"]["task_id"]
         .as_str()
-        .ok_or_else(|| io::Error::other("Outage Task had no ID"))?;
+        .ok_or_else(|| io::Error::other("Restart Task had no ID"))?;
     recipient.member.await_input_line(MESSAGE).await?;
     recipient.member.await_task_input(task_id, TASK).await?;
     let messages = sender
@@ -156,7 +153,9 @@ async fn write_during_outage(
     );
     assert!(recipient.member.has_input_line(MESSAGE)?);
     assert!(recipient.member.has_task_input(task_id, TASK)?);
-    println!("PASS outage Message and Task were recorded and received once");
+    println!(
+        "PASS all three restart operations succeeded; Message and Task were recorded and received once"
+    );
 
     Ok(())
 }
