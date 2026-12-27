@@ -36,7 +36,8 @@ struct Pane {
 }
 
 impl Pane {
-    fn read(observation: PaneObservation, updates: &dyn ObservationUpdates) -> Self {
+    fn read(mut observation: PaneObservation, updates: &dyn ObservationUpdates) -> Self {
+        observation.alternate_target_id = None;
         let target = &observation.target;
         let process = updates.qualified_foreground_process(target);
         let conversation = updates
@@ -237,6 +238,7 @@ impl Windows {
                     );
                     Choice {
                         observation: PaneObservation {
+                            alternate_target_id: None,
                             kind,
                             target: TargetId(target),
                             label: None,
@@ -684,6 +686,8 @@ impl Windows {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
                     if fresh_alias.is_some() {
+                        local.observation.alternate_target_id =
+                            Some(other.observation.target.0.clone());
                         local.observation.label.clone_from(&other.observation.label);
                         if let (Some(local_session), Some(adapter_session)) =
                             (&mut local.observation.session, &other.observation.session)
@@ -934,6 +938,7 @@ mod tests {
     fn pane(target: &str, window_id: &str, pid: u32) -> (TargetId, Pane) {
         let target = TargetId(target.into());
         let observation = PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             target: target.clone(),
             window_id: Some(window_id.into()),
@@ -1041,15 +1046,20 @@ mod tests {
                     before[&target].observation.window_id
                 );
                 assert!(partial[&target].observation.session.is_none());
+                assert!(partial[&target].observation.alternate_target_id.is_none());
             }
             let first =
                 replacement.merge(&native, first_plugin, replacement.pins.as_deref(), evidence);
             assert_eq!(first.len(), 1);
-            assert_eq!(first[&target].observation, before[&target].observation);
+            let mut restored = before[&target].observation.clone();
+            if expected == "tty:plain" {
+                restored.alternate_target_id = Some("pane".into());
+            }
+            assert_eq!(first[&target].observation, restored);
             let current =
                 replacement.merge(&native, &plugin, replacement.pins.as_deref(), evidence);
             assert_eq!(current.len(), 1);
-            assert_eq!(current[&target].observation, before[&target].observation);
+            assert_eq!(current[&target].observation, restored);
             if expected == "pane" {
                 let mut ambiguous = plugin.clone();
                 ambiguous.extend([pane("other-pane", "other-window", SYNTHETIC_PID)]);
@@ -1797,7 +1807,9 @@ mod tests {
         );
         let running = windows.merge(&native, &plugin, windows.pins.as_deref(), observed_terminal);
         assert_eq!(running.len(), 2);
-        assert_eq!(running[&plain], initial[&plain]);
+        let mut adopted = initial[&plain].clone();
+        adopted.observation.alternate_target_id = Some("pane".into());
+        assert_eq!(running[&plain], adopted);
         let adapter = TargetId("pane".into());
         assert!(windows.hidden(&adapter));
         let other = TargetId("other".into());

@@ -46,15 +46,6 @@ pub(super) fn serve_fixture_targets(
     listener: azami_worker::hook_receipts::Listener,
     terminal: &Path,
 ) -> FixtureTargets {
-    serve_fixture_targets_with_aliases(listener, terminal, Vec::new())
-}
-
-#[cfg(feature = "bundled-herdr")]
-pub(super) fn serve_fixture_targets_with_aliases(
-    listener: azami_worker::hook_receipts::Listener,
-    terminal: &Path,
-    aliases: Vec<azami_worker::target_resolution::Target>,
-) -> FixtureTargets {
     use azami_plugin::WorkerHost as _;
     use azami_worker::{hook_receipts::LocalHookReport, target_resolution};
 
@@ -76,7 +67,6 @@ pub(super) fn serve_fixture_targets_with_aliases(
         String,
         Option<String>,
     >::new()));
-    let aliases = std::sync::Arc::new(aliases);
     FixtureTargets(tokio::spawn(async move {
         let mut requests = tokio::task::JoinSet::new();
         while let Ok((report, peer)) = listener.receive_hook(target_resolution::BUDGET).await {
@@ -86,7 +76,6 @@ pub(super) fn serve_fixture_targets_with_aliases(
             };
             let host = host.clone();
             let windows = windows.clone();
-            let aliases = aliases.clone();
             requests.spawn(async move {
                 let targets = if request.sources.is_empty() {
                     let Ok(subscription) = host.observe().await else {
@@ -111,16 +100,11 @@ pub(super) fn serve_fixture_targets_with_aliases(
                                 window: pane.window_id,
                             }
                         })
-                        .chain(aliases.iter().cloned())
                         .collect()
                 } else {
                     let mut targets = Vec::new();
                     let mut failed = false;
                     for source in request.sources {
-                        if let Some(alias) = aliases.iter().find(|alias| alias.source == source) {
-                            targets.push(alias.clone());
-                            continue;
-                        }
                         let target = azami_plugin::TargetId(source.clone());
                         let session = match host.member_binding_at(&target, None).await {
                             Ok(Some(session)) => session.0,

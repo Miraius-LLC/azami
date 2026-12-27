@@ -59,6 +59,7 @@ struct Route {
 impl Route {
     fn pane(&self) -> PaneObservation {
         PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::NativeTerminal,
             target: self.identity.target.clone(),
             window_id: Some(self.identity.target.0.clone()),
@@ -529,6 +530,7 @@ fn observed_panes(
         panes.insert(
             target.clone(),
             PaneObservation {
+                alternate_target_id: None,
                 kind: azami_plugin::worker::TargetKind::NativeTerminal,
                 target: target.clone(),
                 window_id: Some(target.0.clone()),

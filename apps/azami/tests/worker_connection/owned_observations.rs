@@ -40,6 +40,7 @@ impl WorkerHost for OwnedHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         let number = self.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
         let pane = PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             window_id: None,
             workspace_id: None,
@@ -51,6 +52,7 @@ impl WorkerHost for OwnedHost {
             initial: ObservationSnapshot {
                 panes: vec![
                     PaneObservation {
+                        alternate_target_id: None,
                         kind: azami_plugin::worker::TargetKind::Adapter,
                         window_id: None,
                         workspace_id: None,
@@ -436,6 +438,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         async |_| panic!("observation must not submit input"),
     );
     let pane = |id: &str, session: &str| PaneObservation {
+        alternate_target_id: None,
         kind: azami_plugin::worker::TargetKind::Adapter,
         window_id: None,
         workspace_id: None,

@@ -11659,6 +11659,10 @@ pub struct ObservedPane {
     ///
     /// Field 6: `target_kind`
     pub target_kind: ::buffa::EnumValue<ObservedTargetKind>,
+    /// Another verified address of the same live window on this Node.
+    ///
+    /// Field 7: `alternate_target_id`
+    pub alternate_target_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -11671,6 +11675,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("window_id", &self.window_id)
             .field("workspace_id", &self.workspace_id)
             .field("target_kind", &self.target_kind)
+            .field("alternate_target_id", &self.alternate_target_id)
             .finish()
     }
 }
@@ -11710,6 +11715,16 @@ impl ObservedPane {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.workspace_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::alternate_target_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_alternate_target_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.alternate_target_id = Some(value.into());
         self
     }
 }
@@ -11759,6 +11774,9 @@ impl ::buffa::Message for ObservedPane {
                 size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
             }
         }
+        if let Some(ref v) = self.alternate_target_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -11794,6 +11812,9 @@ impl ::buffa::Message for ObservedPane {
             if val != 0 {
                 ::buffa::types::put_int32_field(6u32, val, buf);
             }
+        }
+        if let Some(ref v) = self.alternate_target_id {
+            ::buffa::types::put_string_field(7u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -11869,6 +11890,18 @@ impl ::buffa::Message for ObservedPane {
                     ::buffa::types::decode_int32(buf)?,
                 );
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .alternate_target_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -11883,6 +11916,7 @@ impl ::buffa::Message for ObservedPane {
         self.window_id = ::core::option::Option::None;
         self.workspace_id = ::core::option::Option::None;
         self.target_kind = ::buffa::EnumValue::from(0);
+        self.alternate_target_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -53874,6 +53908,10 @@ pub mod __buffa {
             ///
             /// Field 6: `target_kind`
             pub target_kind: ::buffa::EnumValue<super::super::ObservedTargetKind>,
+            /// Another verified address of the same live window on this Node.
+            ///
+            /// Field 7: `alternate_target_id`
+            pub alternate_target_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -53974,6 +54012,15 @@ pub mod __buffa {
                             ::buffa::types::decode_int32(&mut cur)?,
                         );
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.alternate_target_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -54017,6 +54064,7 @@ pub mod __buffa {
                     window_id: self.window_id.map(|s| s.to_string()),
                     workspace_id: self.workspace_id.map(|s| s.to_string()),
                     target_kind: self.target_kind,
+                    alternate_target_id: self.alternate_target_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -54059,6 +54107,9 @@ pub mod __buffa {
                         size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
                     }
                 }
+                if let Some(ref v) = self.alternate_target_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -54095,6 +54146,9 @@ pub mod __buffa {
                     if val != 0 {
                         ::buffa::types::put_int32_field(6u32, val, buf);
                     }
+                }
+                if let Some(ref v) = self.alternate_target_id {
+                    ::buffa::types::put_string_field(7u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -54234,6 +54288,13 @@ pub mod __buffa {
                 &self,
             ) -> ::buffa::EnumValue<super::super::ObservedTargetKind> {
                 self.0.reborrow().target_kind
+            }
+            /// Another verified address of the same live window on this Node.
+            ///
+            /// Field 7: `alternate_target_id`
+            #[must_use]
+            pub fn alternate_target_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().alternate_target_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>

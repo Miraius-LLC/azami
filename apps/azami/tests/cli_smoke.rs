@@ -4483,12 +4483,26 @@ mod worker_connection {
                     "verify-window",
                     Some(r#"["fixture","codex","verify-session"]"#),
                 ),
-                ("w1:p3", "w1:p3", "first-turn-window", None),
+                ("w1:p3", "tty:first-turn", "first-turn-window", None),
                 ("w1:p4", "w1:p4", "shell-window", None),
+                (
+                    "tty:public",
+                    "tty:public",
+                    "public-window",
+                    Some(r#"["fixture","codex","public-session"]"#),
+                ),
+                (
+                    "tty:named",
+                    "tty:named",
+                    "named-window",
+                    Some(r#"["fixture","codex","named-session"]"#),
+                ),
             ]
         });
         if aliases.is_some() {
-            formation.push_str("[[roles]]\nid = 'shell'\n");
+            formation.push_str(
+                "[[roles]]\nid = 'shell'\n[[roles]]\nid = 'public'\n[[roles]]\nid = 'named'\n",
+            );
         }
         let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
@@ -4604,7 +4618,8 @@ mod worker_connection {
                         aliases
                             .into_iter()
                             .flatten()
-                            .map(|(_, pane, window, session)| ObservedPane {
+                            .map(|(source, pane, window, session)| ObservedPane {
+                                alternate_target_id: (source != pane).then(|| source.into()),
                                 pane_id: pane.into(),
                                 label: Some(window.into()),
                                 window_id: Some(window.into()),
@@ -4671,42 +4686,8 @@ mod worker_connection {
         } else {
             None
         };
-        let _member_terminal = if let Some(aliases) = aliases {
-            let config = fixture.directory.0.join("xdg");
-            azami_config::save_worker_adapter(
-                &config.join("azami/config.toml"),
-                "herdr",
-                true,
-                None,
-            )
-            .unwrap();
-            crate::herdr_registration::register(&config);
-            let receipt =
-                azami_worker::hook_receipts::socket_path_for_runtime(Some(socket_dir.path()))
-                    .unwrap();
-            let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
-            listener.publish_provider_socket(&socket).unwrap();
-            let aliases = aliases
-                .into_iter()
-                .filter(|(source, target, _, _)| source != target)
-                .map(
-                    |(source, target, window, session)| azami_worker::target_resolution::Target {
-                        source: source.into(),
-                        source_session: session.map(str::to_owned),
-                        source_window: Some(window.into()),
-                        target: target.into(),
-                        session: session.map(str::to_owned),
-                        window: Some(window.into()),
-                    },
-                )
-                .collect();
-            Some(crate::receipt_socket::serve_fixture_targets_with_aliases(
-                listener, &socket, aliases,
-            ))
-        } else {
-            (!matches!(popup, Some(picker::Scenario::ReadGuards)))
-                .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket))
-        };
+        let _member_terminal = (!matches!(popup, Some(picker::Scenario::ReadGuards)))
+            .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket));
         if popup.is_some() {
             assert!(
                 std::process::Command::new("git")
@@ -4940,8 +4921,10 @@ mod worker_connection {
             let mut failures = Vec::new();
             for (role, source, public) in [
                 ("verify", "w1:p2", "tty:verify"),
-                ("observe", "w1:p3", "w1:p3"),
+                ("observe", "w1:p3", "tty:first-turn"),
                 ("shell", "w1:p4", "w1:p4"),
+                ("public", "tty:public", "tty:public"),
+                ("named", "named-window", "tty:named"),
             ] {
                 let name = format!("alias-{role}");
                 let command = |args: &[&str]| {
@@ -4997,6 +4980,30 @@ mod worker_connection {
                 }
             }
             assert!(failures.is_empty(), "{failures:#?}");
+            if create {
+                let source = invoke(&["--json"], "alias-source", "alias-source", false, &[])
+                    .await
+                    .unwrap();
+                assert!(source.status.success(), "{source:?}");
+                let run = azami_client::start_run_id("alias-source");
+                let follow_on = invoke(
+                    &["--json"],
+                    "alias-follow-on",
+                    "alias-follow-on",
+                    false,
+                    &["--team", &run, "--seat", "verify=verify-member@w1:p2"],
+                )
+                .await
+                .unwrap();
+                assert!(follow_on.status.success(), "{follow_on:?}");
+                let run = azami_client::start_run_id("alias-follow-on");
+                assert_eq!(
+                    picker::coordinator_status(&fixture, &run)
+                        .await
+                        .seated_roles,
+                    2
+                );
+            }
             herdr.abort();
             server.abort();
             return;
@@ -7288,6 +7295,7 @@ mod worker_connection {
             let panes = ["work-a", "work-b"]
                 .into_iter()
                 .map(|name| azami_plugin::PaneObservation {
+                    alternate_target_id: None,
                     kind: azami_plugin::worker::TargetKind::Adapter,
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),

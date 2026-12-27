@@ -62,6 +62,7 @@ impl WorkerHost for TestHost {
             Ok(ObservationSubscription {
                 initial: ObservationSnapshot {
                     panes: vec![PaneObservation {
+                        alternate_target_id: None,
                         kind: azami_plugin::worker::TargetKind::Adapter,
                         target: TargetId("pane".into()),
                         window_id: Some("window".into()),

@@ -470,6 +470,7 @@ impl MixedObservations {
         if let Some(launch) = launch {
             let pane = observed_pane(
                 &PaneObservation {
+                    alternate_target_id: None,
                     kind: azami_plugin::worker::TargetKind::IndependentLaunch,
                     target: TargetId(id.clone()),
                     window_id: None,
@@ -689,6 +690,7 @@ fn observed_pane(
         }
         .into(),
         pane_id: pane.target.0.clone(),
+        alternate_target_id: pane.alternate_target_id.clone(),
         window_id: pane
             .window_id
             .as_ref()
@@ -794,6 +796,7 @@ mod tests {
 
     fn pane(id: &str, agent: &str) -> PaneObservation {
         PaneObservation {
+            alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId(id.into()),
             window_id: None,

@@ -297,6 +297,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     }
 
     let pane = |target: &str, role: &str| PaneObservation {
+        alternate_target_id: None,
         kind: azami_plugin::worker::TargetKind::Adapter,
         workspace_id: None,
         target: TargetId(target.into()),
@@ -2462,6 +2463,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
             azami_plugin::ObservationSubscription {
                 initial: azami_plugin::ObservationSnapshot {
                     panes: vec![azami_plugin::PaneObservation {
+                        alternate_target_id: None,
                         kind: azami_plugin::worker::TargetKind::Adapter,
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,

@@ -826,6 +826,8 @@ pub struct ObservationSnapshot {
 /// Structured host facts for a single pane.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
+    /// A Worker-verified alternate address of this live window.
+    pub alternate_target_id: Option<String>,
     pub target: TargetId,
     pub kind: TargetKind,
     /// The opaque identity of this window for its lifetime.

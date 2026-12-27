@@ -630,6 +630,9 @@ message ObservedPane {
 
   // The authenticated Worker's verification source for this opaque target.
   ObservedTargetKind target_kind = 6;
+
+  // Another verified address of the same live window on this Node.
+  optional string alternate_target_id = 7;
 }
 
 enum ObservedTargetKind {

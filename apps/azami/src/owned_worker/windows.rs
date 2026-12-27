@@ -434,6 +434,7 @@ struct Changes {
 
 fn observation(pane: &str, observed: &WindowsPane) -> PaneObservation {
     PaneObservation {
+        alternate_target_id: None,
         kind: azami_plugin::worker::TargetKind::NativeTerminal,
         target: TargetId(pane.to_owned()),
         window_id: observed

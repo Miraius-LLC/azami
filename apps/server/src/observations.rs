@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -24,6 +25,7 @@ pub struct SessionObservation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
+    pub alternate_target_id: Option<Arc<String>>,
     pub target_kind: ObservedTargetKind,
     pub pane_id: String,
     pub window_id: Option<String>,
@@ -672,6 +674,7 @@ impl ObservationProjection {
                 && previous.observation.target_kind == pane.target_kind
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.window_id == pane.window_id
+                && previous.observation.alternate_target_id == pane.alternate_target_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
                 && previous.observation.owned_launch == pane.owned_launch
         });
@@ -702,6 +705,7 @@ mod tests {
 
     fn observed_pane(session_id: &str) -> PaneObservation {
         PaneObservation {
+            alternate_target_id: None,
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: PANE.into(),
             window_id: None,
@@ -791,6 +795,7 @@ mod tests {
             window_id: None,
         };
         let pane = PaneObservation {
+            alternate_target_id: None,
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::IndependentLaunch,
             pane_id,
             session: None,
@@ -1417,6 +1422,7 @@ mod receipt_time_tests {
         let tick = Instant::now();
         let wall = UNIX_EPOCH + Duration::from_secs(100);
         let pane = |id: &str| PaneObservation {
+            alternate_target_id: None,
             target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: id.into(),
             window_id: None,
