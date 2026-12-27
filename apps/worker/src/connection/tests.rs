@@ -783,8 +783,18 @@ async fn rejected_bind_does_not_disconnect_other_seats() {
     assert_eq!(server.await.unwrap().len(), 1, "Bind was the only RPC");
     assert_eq!(failure.code(), "delivery_invalid_transition");
     assert!(!failure.retry_safe());
+    for connection_failure in [
+        ClientError::RemoteAuthenticationRejected,
+        ClientError::MemberCredentialRejected,
+        ClientError::Unavailable,
+        ClientError::DeadlineExceeded,
+        ClientError::OutcomeUnknown,
+        ClientError::ProtocolIncompatible,
+    ] {
+        assert!(!crate::delivery::admission_refused(connection_failure));
+    }
     assert!(
-        offer_refused(&failure),
+        crate::delivery::admission_refused(failure),
         "the pre-input Bind refusal must stay local to its offer: {failure:?}"
     );
 }
@@ -819,6 +829,7 @@ async fn expired_bind_and_receipt_reconnect_without_repeating_either_rpc() {
     ] {
         assert_eq!(failure.code(), "worker_delivery_connection_expired");
         assert!(!failure.retry_safe());
+        assert!(!crate::delivery::admission_refused(failure));
         assert!(should_reconnect(failure));
     }
     server.await.unwrap();

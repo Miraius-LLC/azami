@@ -11061,6 +11061,28 @@ async fn a_late_bind_after_seat_replacement_leaves_other_deliveries_live() {
             .contains(rejected_body)
     );
     assert_eq!(*trace.admission_requests.lock().unwrap(), [BIND_DELIVERY]);
+    let notices = lifecycle
+        .load_run(&run)
+        .await
+        .unwrap()
+        .unwrap()
+        .cancellation_notice_summaries();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].state, "binding_changed");
+    let diagnostics = std::fs::read_to_string(root.join("worker.stderr.log")).unwrap();
+    let refused = diagnostics
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|entry| entry["reason"] == "delivery_invalid_transition")
+        .unwrap();
+    assert_eq!(refused["delivery_id"], notices[0].delivery_id);
+    assert_eq!(refused["stage"], "bind_session");
+    assert!(
+        refused["purpose"]
+            .as_str()
+            .unwrap()
+            .contains("TaskCancellation")
+    );
 
     stop(&mut worker).await;
     native.process.kill().await.unwrap();

@@ -19,6 +19,8 @@ use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
 
+use crate::diagnostics::{Priority, emit};
+
 pub(crate) enum DirectInput {
     Unobserved,
     #[cfg(unix)]
@@ -293,6 +295,20 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
         )
 }
 
+pub(crate) fn admission_refused(error: ClientError) -> bool {
+    matches!(error, ClientError::RunRejected(_))
+        && error.code() != "worker_delivery_connection_expired"
+}
+
+fn owned_admission_refused(offer: &Delivery, error: ClientError) -> bool {
+    let refused = admission_refused(error);
+    if refused {
+        let detail = (&offer.delivery_id, offer.purpose, error.code());
+        emit(Priority::Cause, format_args!("Rejected {detail:?}"));
+    }
+    refused
+}
+
 /// Reasons a Worker may report before requesting input admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OfferDeferralReason {
@@ -511,13 +527,21 @@ pub async fn handle_owned_task_offer(
             owned_binding_revision: Some(revision),
             ..Default::default()
         })
-        .await?;
+        .await;
+    let bind = match bind {
+        Err(error) if owned_admission_refused(&offer, error) => return Ok(()),
+        reply => reply?,
+    };
     if gate.admission_started.swap(true, Ordering::AcqRel) || !gate.is_open() {
         return Ok(());
     }
     let permit = worker
         .begin_delivery_input(&offer.delivery_id, &offer.expected_session_id, &bind)
-        .await?;
+        .await;
+    let permit = match permit {
+        Err(error) if owned_admission_refused(&offer, error) => return Ok(()),
+        reply => reply?,
+    };
     let admission_event_id = permit.admission_event_id().to_owned();
     let not_submitted = match permit.deadline_for(
         &offer.delivery_id,
@@ -2275,7 +2299,7 @@ pub mod native_input {
                 }
                 Ok(())
             }
-            Err(error) if delivery_refused(&error) => Ok(()),
+            Err(error) if super::admission_refused(error) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -2482,6 +2506,8 @@ pub mod native_input {
                 failure.reason(),
                 failure.outcome(),
             );
+            diagnostic["delivery_id"] = serde_json::json!(offer.delivery_id);
+            diagnostic["purpose"] = serde_json::json!(format!("{:?}", offer.purpose));
             if matches!(
                 failure,
                 AdmissionFailure::Deadline | AdmissionFailure::Rpc(ClientError::DeadlineExceeded)
@@ -8168,7 +8194,20 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
 
             for (replace, responses) in [
                 (false, vec![already_bound]),
-                (false, vec![bind_ack(), denied]),
+                (false, vec![bind_ack(), denied.clone()]),
+                (
+                    false,
+                    vec![
+                        bind_ack(),
+                        (
+                            denied.0,
+                            denied.1,
+                            denied.2,
+                            br#"{"code":"failed_precondition","message":"delivery_invalid_transition"}"#
+                                .to_vec(),
+                        ),
+                    ],
+                ),
                 (true, vec![bind_ack(), admit(), deferral]),
             ] {
                 let (worker, server) = connect_fixture_worker(responses).await;
