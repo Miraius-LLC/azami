@@ -111,6 +111,17 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         return Ok(ExitCode::from(77));
                     }
                     let replacement = matches!(selection, "server/restart-receipt" | "worker/restart-receipt");
+                    if replacement && available.get(1).is_none_or(|recipient| !recipient.defers_receipts()) {
+                        println!("SKIP {selection}: the recipient has no controllable Receipt");
+                        return Ok(ExitCode::from(77));
+                    }
+                    if selection == "task/create-conversation-changed"
+                        && mode == AgentMode::Substitute
+                        && available.get(1).is_none_or(|recipient| !recipient.supports_conversation_reset(mode))
+                    {
+                        println!("SKIP {selection}: the recipient has no conversation-reset signal");
+                        return Ok(ExitCode::from(77));
+                    }
                     let previous = if replacement { env::var_os("AZAMI_E2E_PREVIOUS_AZAMI") } else { None };
                     let original = previous.as_deref().map_or(binary, std::path::Path::new);
                     let mut world = World::start_with_rpc_faults(original, &peer, mode).await?;

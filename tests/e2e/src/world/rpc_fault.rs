@@ -46,6 +46,7 @@ struct RelayState {
 
 struct Fault {
     path: &'static str,
+    marker: Option<&'static str>,
     boundary: Boundary,
     observed: oneshot::Sender<Vec<u8>>,
     forward: oneshot::Receiver<bool>,
@@ -96,6 +97,15 @@ impl Relay {
     }
 
     pub fn arm(&self, path: &'static str, boundary: Boundary) -> Result<Gate> {
+        self.arm_matching(path, boundary, None)
+    }
+
+    pub fn arm_matching(
+        &self,
+        path: &'static str,
+        boundary: Boundary,
+        marker: Option<&'static str>,
+    ) -> Result<Gate> {
         let (observed, arrival) = oneshot::channel();
         let (release, forward) = oneshot::channel();
         let mut slot = self.state.armed.lock().unwrap();
@@ -104,6 +114,7 @@ impl Relay {
         }
         slot.push(Fault {
             path,
+            marker,
             boundary,
             observed,
             forward,
@@ -157,9 +168,14 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
     let fault = {
         let mut armed = state.armed.lock().unwrap();
         let matches_queue = path != OUTCOME || body.windows(2).any(|field| field == [0x18, 7]);
-        let matched = armed
-            .iter()
-            .position(|fault| matches_queue && fault.path == path);
+        let matched = armed.iter().position(|fault| {
+            matches_queue
+                && fault.path == path
+                && fault.marker.is_none_or(|marker| {
+                    body.windows(marker.len())
+                        .any(|field| field == marker.as_bytes())
+                })
+        });
         matched.map(|index| armed.remove(index))
     };
     let mut after_commit = None;

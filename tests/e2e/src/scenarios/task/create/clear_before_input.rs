@@ -20,13 +20,6 @@ pub async fn run(world: &mut World) -> Result<()> {
     world.start_worker().await?;
     let mut lead = sender.start(world, "lead").await?;
     let mut recipient = provider.start(world, "reviewer").await?;
-    if world.agents() == AgentMode::Substitute
-        && !provider.supports_conversation_reset(world.agents())
-    {
-        return Err(
-            io::Error::other("The selected provider has no conversation-reset signal").into(),
-        );
-    }
     let mut team = super::super::seat(world, provider, &mut lead, &mut recipient).await?;
     if world.agents() == AgentMode::Real {
         recipient

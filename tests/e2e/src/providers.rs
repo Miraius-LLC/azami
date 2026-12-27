@@ -140,7 +140,7 @@ impl Provider {
         self.held_launch.is_some()
     }
 
-    pub(crate) fn defers_receipts(&self) -> bool {
+    pub fn defers_receipts(&self) -> bool {
         self.receipt_gate.is_some()
     }
 

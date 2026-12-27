@@ -484,7 +484,12 @@ pub async fn pending_receipt(
     let team = SeatedTeam::create(world, &mut windows, "restart-receipt").await?;
     let [lead, reviewer, _] = &mut windows;
     let summary = "Deliver this Task once through a service restart.";
-    let mut held = world.rpc_relay()?.arm(RECEIPT, Boundary::BeforeWriter)?;
+    const TASK_COMMAND: &str = "assign-ab038fa5000000000000000000000001";
+    let reference = "ab038fa5";
+    let mut held =
+        world
+            .rpc_relay()?
+            .arm_matching(RECEIPT, Boundary::BeforeWriter, Some(reference))?;
     let reply = lead
         .invoke(
             &[
@@ -495,25 +500,15 @@ pub async fn pending_receipt(
                 &team.id,
                 "--summary",
                 summary,
+                "--command-id",
+                TASK_COMMAND,
             ],
             None,
         )
         .await?;
     let task = task_id(&reply)?;
     let delivery = task.replacen("task:", "delivery:", 1);
-    let request = held.arrived(world.deadline.at()).await?;
-    let short = task.strip_prefix("task:assign-").and_then(|id| id.get(..8));
-    if !request
-        .windows(delivery.len())
-        .any(|field| field == delivery.as_bytes())
-        && !short.is_some_and(|id| {
-            request
-                .windows(id.len())
-                .any(|field| field == id.as_bytes())
-        })
-    {
-        return Err(io::Error::other(format!("held Receipt does not refer to {delivery}")).into());
-    }
+    held.arrived(world.deadline.at()).await?;
     let boundary = Signal::begin("original input Receipt held before the Server");
     boundary.seen(&delivery);
     // Make the first attempt unavailable before the replacement can acknowledge it.
@@ -572,7 +567,10 @@ pub async fn pending_receipt(
     let [lead, reviewer, verifier] = &mut windows;
     if replace_server {
         let history = lead
-            .invoke(&["task", "read", &task, "--team", &team.id], None)
+            .invoke(
+                &["task", "read", &task, "--team", &team.id, "--history"],
+                None,
+            )
             .await?;
         let reports = history["result"]["reports"]
             .as_array()
