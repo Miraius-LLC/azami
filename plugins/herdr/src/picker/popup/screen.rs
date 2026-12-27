@@ -103,10 +103,13 @@ pub(super) fn draw(
     let render_review = |height, width| review(popup, copy, height, width);
     let current = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
+    let coordinator = popup.coordinator();
+    let is_coordinator =
+        |pane: &super::Pane| coordinator.is_some() && pane.vacancy() == coordinator;
     let planned_role = |pane: &super::Pane| {
         if let Some(team) = current {
             team.mark(pane)
-        } else if pane.source && pane.vacancy().is_some() {
+        } else if is_coordinator(pane) {
             Some("herdr-picker-mark-coordinator")
         } else {
             popup
@@ -119,7 +122,7 @@ pub(super) fn draw(
         let file = popup.draft.formation.as_ref()?;
         if current.is_some() {
             None
-        } else if pane.source && pane.vacancy().is_some() {
+        } else if is_coordinator(pane) {
             Some(file.coordinator.as_str())
         } else {
             file.roles
@@ -223,7 +226,7 @@ pub(super) fn draw(
             show_message: popup.closure.is_none(),
             render: &render_review,
         },
-        enrolled: popup.enrolled.is_some(),
+        enrolled: popup.pane_data.node.is_some(),
         loading: popup.loading(),
         can_close: current.is_some_and(|team| team.is_coordinator),
         button: popup.button,
@@ -473,7 +476,7 @@ fn review(
                     0,
                 )
             },
-            enrolled: popup.enrolled.is_some(),
+            enrolled: popup.pane_data.node.is_some(),
         }
     } else {
         return None;

@@ -4193,3 +4193,119 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
         "another-replacement"
     );
 }
+
+#[tokio::test]
+async fn node_picker_view_lists_only_its_node_and_keeps_occupied_panes_unselectable() {
+    use azami_protocol::azami::v1::{ReadPickerViewRequest, ReadPickerViewResponse};
+
+    Fixture::sqlite(async |fixture| {
+        fixture
+            .seed_at_session("occupied", "owner", "seated-session")
+            .await;
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &fixture.transport.storage,
+            "other-node",
+            &fixture.origin,
+            &digest("other-worker"),
+        )
+        .await
+        .unwrap();
+        let connections = &fixture.transport.connections;
+        connections.connect(
+            "other-node",
+            "other-generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let pane = |pane_id: &str, session: &str| ObservedPane {
+            pane_id: pane_id.into(),
+            window_id: Some(format!("{pane_id}-window")),
+            session: ObservedSession {
+                session_id: session.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        for (node, generation, panes) in [
+            (
+                "node",
+                "generation",
+                vec![
+                    pane("vacant", "free-session"),
+                    pane("occupied", "seated-session"),
+                ],
+            ),
+            (
+                "other-node",
+                "other-generation",
+                vec![pane("remote", "remote-session")],
+            ),
+        ] {
+            connections
+                .report_observations(
+                    node,
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence: 1,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let request = |bearer, run_id| {
+            fixture.rpc("FormationService/ReadPickerView", bearer).body(
+                encode_proto(&ReadPickerViewRequest {
+                    enrolled_current_panes: true,
+                    run_id,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+        };
+        let response = request("directory-worker", None)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let response: ReadPickerViewResponse = decode_proto(&response).unwrap();
+        assert_eq!(response.panes.len(), 2);
+        assert!(response.panes.iter().all(|pane| pane.node_id == "node"));
+        assert!(
+            response
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == "vacant" && pane.binding_revision.is_some())
+        );
+        assert!(
+            response
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == "occupied" && pane.binding_revision.is_none())
+        );
+        for (bearer, run_id) in [
+            ("unknown-worker", None),
+            ("directory-worker", Some("occupied".into())),
+        ] {
+            assert!(
+                !request(bearer, run_id)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+                    .is_success()
+            );
+        }
+    })
+    .await;
+}

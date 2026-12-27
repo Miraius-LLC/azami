@@ -404,7 +404,14 @@ pub(crate) async fn create_from_shell(
             .ok_or_else(|| {
                 io::Error::other("formation notice missing for the selected coordinator")
             })?;
-        coordinator.member.conversation_shows_once(notice).await
+        coordinator.member.conversation_shows_once(notice).await?;
+
+        keys(&host, &picker, &["q"]).await?;
+        let picker = open_picker(&world, &host, &shell).await?;
+        visible(&host, &picker, "--match", "Picker").await?;
+        keys(&host, &picker, &["left", "left"]).await?;
+        visible(&host, &picker, "--match", "Active Teams").await?;
+        visible(&host, &picker, "--match", "created-from-shell").await
     }
     .await;
     result

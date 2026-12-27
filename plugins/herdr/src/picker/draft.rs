@@ -15,6 +15,7 @@ pub struct Draft<F> {
     pub name: String,
     pub formation: Option<F>,
     pub placements: Vec<(Binding, usize)>,
+    pub coordinator: Option<Binding>,
     pub focus: usize,
 }
 
@@ -79,6 +80,7 @@ impl<F> Default for Draft<F> {
             name: String::new(),
             formation: None,
             placements: Vec::new(),
+            coordinator: None,
             focus: 0,
         }
     }
