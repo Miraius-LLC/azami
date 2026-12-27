@@ -10115,34 +10115,24 @@ mod worker_connection {
         }
 
         if matches!(addition, Addition::New | Addition::Vacant) {
-            // Formation notices reserve their offers in the background. Read
-            // them before taking the replay baseline, so the full Ledger can
-            // still be compared without allowing unrelated writes to race it.
-            let mut remaining = std::collections::BTreeSet::from([
-                "work-a-pane",
-                "work-b-pane",
-                "work-c-pane",
-                "work-d-pane",
-            ]);
-            while !remaining.is_empty() {
-                // The Worker receives one Message offer per recovery scan.
-                let notice = timeout(Duration::from_secs(2), offers.receive())
-                    .await
-                    .expect("the next formation notice offer should be reserved before replay")
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(
-                    notice.purpose.as_known(),
-                    Some(azami_client::DeliveryPurpose::TeamMessage)
-                );
-                assert!(
-                    notice
-                        .delivery_id
-                        .starts_with("delivery:message:formation-notice:"),
-                    "{notice:?}"
-                );
-                assert!(remaining.remove(notice.pane_id.as_str()), "{notice:?}");
-            }
+            let events = source_history().await;
+            let recipients: Vec<_> = events
+                .iter()
+                .filter_map(|row| match &row.entry.event.transition {
+                    azami_formation::RunTransition::RegisterMessageNotice {
+                        member,
+                        delivery,
+                        ..
+                    } if delivery.0.starts_with("delivery:message:formation-notice:") => {
+                        Some(member)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                recipients.is_empty(),
+                "Direct CLI add queued notices for {recipients:?}"
+            );
         }
         for field in [
             "open_tasks",
@@ -11189,23 +11179,11 @@ mod worker_connection {
         *assign_input.last_mut().unwrap() = "assign-input-fixture";
         let assigned = invoke("lead-pane", &assign_input, None).await.unwrap();
         assert!(assigned.status.success(), "{assigned:?}");
-        let is_formation_notice = |offer: &azami_client::Delivery| {
-            offer.purpose.as_known() == Some(azami_client::DeliveryPurpose::TeamMessage)
-                && offer
-                    .delivery_id
-                    .starts_with("delivery:message:formation-notice:")
-        };
-        let offer = timeout(Duration::from_secs(2), async {
-            loop {
-                let offer = offers.receive().await.unwrap().unwrap();
-                // Reconnecting can offer an outstanding seating Message alongside the Task.
-                if !is_formation_notice(&offer) {
-                    break offer;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        let offer = timeout(Duration::from_secs(2), offers.receive())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         let delivery = offer.delivery_id.as_str();
         assert_eq!(delivery, "delivery:assign-input-fixture");
 
@@ -11546,9 +11524,7 @@ mod worker_connection {
             loop {
                 let offer = offers.receive().await.unwrap().unwrap();
                 // The earlier cancellation notice is independent of this Task's offer.
-                if !is_formation_notice(&offer)
-                    && offer.delivery_id != "delivery:cancel:cancel-input-fixture"
-                {
+                if offer.delivery_id != "delivery:cancel:cancel-input-fixture" {
                     break offer;
                 }
             }
