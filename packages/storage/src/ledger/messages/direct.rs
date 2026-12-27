@@ -2629,7 +2629,8 @@ fn waiting_statement(postgres: bool) -> String {
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
                         CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
                              THEN d.outcome_ms END AS agent_unavailable_ms,
-                        CASE WHEN d.kind = 'non_delivery' AND original.kind = 'report'
+                        CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms
+                             WHEN d.kind = 'non_delivery' AND original.kind = 'report'
                                  THEN e.occurred_at + (2 * {retention_ms})
                              WHEN d.kind = 'non_delivery' AND original.kind = 'message'
                                  THEN m.expires_ms + {retention_ms}
@@ -2637,12 +2638,13 @@ fn waiting_statement(postgres: bool) -> String {
                              ELSE m.expires_ms END AS expires_ms
                  FROM (
                      SELECT team_id, member_id, node_id, pane_id, window_id, session_id,
-                            placement_event_id, NULL AS pinned_delivery
+                            placement_event_id, NULL AS pinned_delivery, NULL AS notice_deadline_ms
                      FROM azami_delivery_seats WHERE node_id = $1
                      UNION ALL
                      SELECT n.team_id, n.member_id, n.node_id,
                             {target} ->> 'pane_id', {target} ->> 'window_id',
-                            {target} ->> 'session_id', {target} ->> 'placement_event_id', n.delivery_id
+                            {target} ->> 'session_id', {target} ->> 'placement_event_id',
+                            n.delivery_id, n.deadline_ms
                      FROM azami_messages m JOIN azami_message_notices n USING (command_id)
                      WHERE m.source_team = '' AND m.source_member = ''
                        AND m.accepted_ms > $3 - {notice_deadline_ms}
