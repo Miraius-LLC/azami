@@ -1720,15 +1720,15 @@ impl Member {
         self.check_input(|input| usize::from(input.contains(body)))
     }
 
-    /// Observe the initial substitute conversation without sending it a CLI command.
+    /// Check that the agent has received no input without sending a CLI command.
     pub fn verify_unprompted(&self) -> Result<()> {
-        let signal = Signal::begin("substitute conversation before first input");
-        if conversation_inputs(&self.substitute()?.transcript)?.is_empty() {
+        let signal = Signal::begin("conversation before first input");
+        if self.inputs()?.is_empty() {
             signal.seen("no complete input in the conversation");
             Ok(())
         } else {
             signal.missing();
-            Err(io::Error::other("the substitute conversation already contains input").into())
+            Err(io::Error::other("the conversation already contains input").into())
         }
     }
 

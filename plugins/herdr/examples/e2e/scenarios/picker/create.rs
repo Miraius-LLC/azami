@@ -130,18 +130,88 @@ async fn exercise(
         "Picker reviewing the three seats:\n{}",
         screen(host, &picker).await?
     );
+    let confirmed_at = tokio::time::Instant::now();
     keys(host, &picker, &["enter"]).await?;
     visible(host, &picker, "--match", "チームを作成しました").await?;
+    println!(
+        "Picker after confirmation:\n{}",
+        screen(host, &picker).await?
+    );
     keys(host, &picker, &["q"]).await?;
     let (team, coordinator_id, role) = identity(&mut lead.member).await?;
     assert_eq!(role, "lead");
-    let mut seats = vec![Seat::new(&coordinator_id, &role, &mut lead.member)];
+    let roster = lead.member.invoke(&["team", "show", &team], None).await?;
+    let rows = roster["result"]["contexts"][0]["result"]["member_overview"]["members"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("Team status omitted its roster"))?;
+    assert_eq!(rows.len(), 3, "{roster}");
+    assert!(
+        rows.iter()
+            .any(|row| row["member_id"] == coordinator_id && row["seat"]["pane_id"] == lead.pane),
+        "{roster}"
+    );
     let mut identities = Vec::new();
-    for (_, _, member) in &mut members {
-        let (member_team, id, member_role) = identity(member).await?;
-        assert_eq!(member_team, team);
-        identities.push((id, member_role));
+    for (label, pane, member) in &members {
+        let row = rows
+            .iter()
+            .find(|row| row["seat"]["pane_id"] == *pane)
+            .ok_or_else(|| io::Error::other(format!("{label} was not seated: {roster}")))?;
+        assert_eq!(
+            row["observation"]["availability"], "unavailable",
+            "{roster}"
+        );
+        member.verify_unprompted()?;
+        let host_view = host.invoke(&["pane", "get", pane]).await?;
+        assert!(
+            host_view["result"]["pane"]["agent_session"]["value"].is_null(),
+            "{label} started a conversation during confirmation"
+        );
+        let field = |key| {
+            row[key]
+                .as_str()
+                .ok_or_else(|| io::Error::other("roster omitted Member identity"))
+        };
+        identities.push((field("member_id")?, field("role_id")?));
     }
+    println!(
+        "Three window seats recorded in {:.3}s; zero input in both working windows",
+        confirmed_at.elapsed().as_secs_f64()
+    );
+
+    for (_, pane, member) in &mut members {
+        match world.agents() {
+            AgentMode::Substitute => assert_eq!(
+                member.provider_event("first-input").await?["accepted"],
+                true
+            ),
+            AgentMode::Real => host.submit_prompt(pane, "Reply ready.").await?,
+        }
+    }
+    tokio::time::timeout_at(world.deadline, async {
+        loop {
+            let view = lead.member.invoke(&["team", "show", &team], None).await?;
+            let current =
+                view["result"]["contexts"][0]["result"]["member_overview"]["members"].as_array();
+            if identities
+                .iter()
+                .zip(&members)
+                .all(|((id, _), (_, pane, _))| {
+                    current.into_iter().flatten().any(|row| {
+                        row["member_id"] == *id
+                            && row["seat"]["pane_id"] == *pane
+                            && row["observation"]["availability"] == "available"
+                            && row["observation"]["continuity"] == "current"
+                    })
+                })
+            {
+                return Result::Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+
+    let mut seats = vec![Seat::new(&coordinator_id, &role, &mut lead.member)];
     for ((_, _, member), (id, role)) in members.iter_mut().zip(&identities) {
         seats.push(Seat::new(id, role, member));
     }
