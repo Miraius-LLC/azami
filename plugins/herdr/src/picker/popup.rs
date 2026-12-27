@@ -1590,6 +1590,84 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_conversation_clears_the_reviewed_removal() {
+        let mut original = picker_pane("terminal", "original");
+        original.window_id = None;
+        let observed = seat_rows(
+            &[&original],
+            picker_pane("terminal", "original"),
+            Some("original"),
+            true,
+        );
+        let current = seat_rows(
+            &[&original],
+            picker_pane("terminal", "replacement"),
+            Some("replacement"),
+            true,
+        );
+        let mut team = team_with_seat(&original);
+        assert_eq!(team.toggle(&observed[0], None), None);
+        assert!(team.reconcile(&current));
+        assert!(team.draft.removals.is_empty());
+        assert_eq!(
+            team.mark(current.last().unwrap()),
+            Some("herdr-picker-seat-changed")
+        );
+    }
+
+    #[test]
+    fn a_removal_marked_on_an_unobserved_seat_survives_refresh() {
+        let mut original = picker_pane("terminal", "original");
+        original.window_id = None;
+        let rows = seat_rows(
+            &[&original],
+            picker_pane("terminal", "replacement"),
+            Some("replacement"),
+            true,
+        );
+        let seat = rows.last().unwrap();
+        let mut team = team_with_seat(&original);
+        assert_eq!(team.toggle(seat, None), None);
+        assert!(!team.reconcile(&rows));
+        assert_eq!(team.mark(seat), Some("herdr-picker-mark-remove"));
+    }
+
+    #[test]
+    fn a_replacement_conversation_clears_the_reviewed_exchange() {
+        let mut original = picker_pane("terminal", "original");
+        original.window_id = None;
+        let observed = seat_rows(
+            &[&original],
+            picker_pane("terminal", "original"),
+            Some("original"),
+            true,
+        );
+        let mut coordinator = picker_pane("lead-terminal", "lead");
+        coordinator.id = "lead-pane".into();
+        coordinator.binding.as_mut().unwrap().pane = coordinator.id.clone();
+        let mut team = team_with_seat(&original);
+        let mut lead = seated_member("lead", &coordinator);
+        lead.is_coordinator = true;
+        team.value.status.members.as_mut().unwrap().push(lead);
+        assert_eq!(team.toggle(&observed[0], Some(&coordinator)), None);
+        assert_eq!(team.toggle(&observed[0], Some(&coordinator)), None);
+        assert!(team.draft.exchange.is_some());
+
+        assert!(!team.reconcile(&[coordinator.clone(), observed[0].clone()]));
+        let mut current = seat_rows(
+            &[&original],
+            picker_pane("terminal", "replacement"),
+            Some("replacement"),
+            true,
+        );
+        current.push(coordinator);
+        assert!(team.reconcile(&current));
+        assert!(team.draft.exchange.is_none());
+        assert_eq!(team.mark(&current[1]), Some("herdr-picker-seat-changed"));
+        assert_eq!(team.mark(&current[2]), None);
+    }
+
+    #[test]
     fn an_unprompted_codex_is_distinct_from_the_attached_seat() {
         assert_reused_pane_does_not_replace_seat(None, "original-conversation", None);
     }
