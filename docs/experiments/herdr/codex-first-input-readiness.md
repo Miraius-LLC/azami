@@ -72,6 +72,33 @@ The full sample journals and fixture originals contain local paths and
 are available from the maintainers using these checksums. The isolated
 host and agent processes were stopped after sampling.
 
+Five serial product trials used clean
+`63dbd35221b0c7d39ca1a71c4e3376662b1f244a`, SQLite and the official
+detection rules. The Worker and both stock Codex panes shared the
+fixture's Codex store. Each pane's transcript was restricted to the
+conversation ID reported by its own window. The model endpoints
+answered locally. Each sample ran the `picker/create` scene in the
+Herdr `e2e` example with `AZAMI_E2E_COLD_WINDOW_DELIVERY=1` and
+`AZAMI_E2E_COLD_WINDOW_SECOND=1`.
+
+| Input | Exactly one input | Minimum (s) | Median (s) | Maximum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| First Task | 5/5 | 0.515 | 0.523 | 0.538 |
+| First Message after a draft | 5/5 | 0.482 | 0.517 | 0.543 |
+| Second Message through the existing queue | 5/5 | 8.309 | 8.336 | 8.509 |
+
+The clock starts before the sender's CLI command and stops when the
+fixture can identify the receiving conversation and read the full
+body. The first Task and Message also produced a confirmed start
+Receipt in each trial. For five samples, the nearest-rank p95 and p99
+equal the reported maximum. This series did not measure ordinary A/A
+variation or attribute a speedup. In an earlier trial using isolated
+per-window Codex stores, the first bodies arrived, but the Worker
+could not find the receiving thread to enqueue the second Message.
+The five shared-store trials had no `thread_missing` result.
+The combined log SHA-256 is
+`ea1ea4dd0487771651cbcdcd3261221dda1c97bd320712caa92f90c0418a6e3a`.
+
 ## Decision
 
 Use one affirmative visible-idle result just before asking for the first
