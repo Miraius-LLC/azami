@@ -483,6 +483,17 @@ impl Session {
         result
     }
 
+    pub(super) fn disable_agent_resume_on_restore(&self) -> io::Result<()> {
+        let config = self.root.join("config/herdr");
+        fs::create_dir_all(&config)?;
+        // Restore shells so the headless scene can explicitly resume its substitute agents.
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(config.join("config.toml"))?
+            .write_all(b"\n[session]\nresume_agents_on_restore = false\n")
+    }
+
     pub(super) async fn restart(self) -> io::Result<Self> {
         let executable = self.executable.clone();
         let root = self.root.clone();

@@ -123,6 +123,9 @@ AZAMI_E2E_DROP_INPUT='reviewer:Read your assigned Task after planned maintenance
 Expect a nonzero exit at the held-input deadline. The Message can reach the
 gate, but that acknowledgement does not satisfy the missing Task.
 
+The Herdr restart scene does not cover native agent auto-resume, which Herdr
+enables by default.
+
 ## Do not add needless guards
 
 A check costs time on every run and has to be maintained. This applies to

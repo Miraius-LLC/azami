@@ -19,9 +19,6 @@ pub(super) async fn run(
     providers: &[&Provider],
 ) -> Result<()> {
     let server = restart(binary, peer, herdr, providers, false).await;
-    if let Err(error) = &server {
-        eprintln!("Server restart: {error}");
-    }
     if AgentMode::selected()? == AgentMode::Real {
         println!(
             "SKIP Herdr restart: restoring a conversation in a restarted host needs a substitute session"
@@ -29,7 +26,12 @@ pub(super) async fn run(
         return server;
     }
     let host = restart(binary, peer, herdr, providers, true).await;
-    server.and(host)
+    match (server, host) {
+        (Err(server), Err(host)) => {
+            Err(io::Error::other(format!("Server restart: {server}; Herdr restart: {host}")).into())
+        }
+        (server, host) => server.and(host),
+    }
 }
 
 async fn restart(
@@ -46,6 +48,9 @@ async fn restart(
                 AgentMode::Real => World::start_real(binary, peer).await?,
             };
             let mut host = Session::start(herdr, &world).await?;
+            if restart_host {
+                host.disable_agent_resume_on_restore()?;
+            }
             host.enable_worker(&world)?;
             world.start_worker().await?;
             let mut main = TeamPanes::start(&world, &host, "main", first, second).await?;
