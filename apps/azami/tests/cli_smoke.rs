@@ -7852,12 +7852,15 @@ mod worker_connection {
         }
         let snapshot_replies = Arc::new(Mutex::new(VecDeque::<SnapshotReply>::new()));
         let fixture_replies = Arc::clone(&snapshot_replies);
+        let snapshot_unavailable = Arc::new(AtomicBool::new(false));
+        let fixture_unavailable = Arc::clone(&snapshot_unavailable);
         let replacement_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fixture_replacement = Arc::clone(&replacement_active);
         let herdr = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let snapshot_replies = Arc::clone(&fixture_replies);
+                let snapshot_unavailable = Arc::clone(&fixture_unavailable);
                 let replacement_active = Arc::clone(&fixture_replacement);
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
@@ -7886,7 +7889,9 @@ mod worker_connection {
                             let _ = stream.read_line(&mut request).await;
                             return;
                         }
-                        if matches!(reply, Some(SnapshotReply::Unavailable)) {
+                        if snapshot_unavailable.load(Ordering::SeqCst)
+                            || matches!(reply, Some(SnapshotReply::Unavailable))
+                        {
                             return;
                         }
                         if matches!(reply, Some(SnapshotReply::Replaced)) {
@@ -10855,13 +10860,14 @@ mod worker_connection {
         let progress_body = "Review underway";
         if addition == Addition::Vacant {
             let command = "azami task write 'task:assign-fixture' --team='run:member-cli' -k progress -c 'progress-fixture'";
-            for (observations, exit, code, reason, stage) in [
+            for (observations, exit, code, reason, stage, observation_stage) in [
                 (
-                    vec![SnapshotReply::Unavailable],
+                    vec![],
                     8,
                     "client_unavailable",
                     "member_observation_unavailable",
                     "verification stopped at observation",
+                    Some("local_observation"),
                 ),
                 (
                     // The shared preparation reads the initial observation and
@@ -10871,12 +10877,16 @@ mod worker_connection {
                     "client_deadline_exceeded",
                     "member_verification_timed_out",
                     "Verifying the Member seat timed out",
+                    None,
                 ),
             ] {
                 snapshot_replies.lock().unwrap().extend(observations);
+                let started = std::time::Instant::now();
+                snapshot_unavailable.store(observation_stage.is_some(), Ordering::SeqCst);
                 let failed = invoke("review-pane", &progress_args, Some(progress_body))
                     .await
                     .unwrap();
+                snapshot_unavailable.store(false, Ordering::SeqCst);
                 assert_eq!(failed.status.code(), Some(exit), "{failed:?}");
                 assert!(failed.stdout.is_empty(), "{failed:?}");
                 let stderr = String::from_utf8(failed.stderr).unwrap();
@@ -10887,6 +10897,13 @@ mod worker_connection {
                 assert_eq!(diagnostic["retry_safe"], true);
                 assert_eq!(diagnostic["next_commands"], serde_json::json!([command]));
                 assert_eq!(diagnostic["diagnostic"]["reason"], reason);
+                if let Some(observation_stage) = observation_stage {
+                    assert_eq!(
+                        diagnostic["diagnostic"]["observation_stage"],
+                        observation_stage
+                    );
+                    assert!(started.elapsed() >= Duration::from_millis(1200), "{stderr}");
+                }
                 let message = diagnostic["message"].as_str().unwrap();
                 assert!(message.contains(stage), "{message}");
                 assert!(
@@ -10901,11 +10918,33 @@ mod worker_connection {
                         .any(|row| { row.entry.command_id.as_deref() == Some("progress-fixture") })
                 );
             }
+            snapshot_replies
+                .lock()
+                .unwrap()
+                .push_back(SnapshotReply::Unavailable);
         }
         let progress = invoke("review-pane", &progress_args, Some(progress_body))
             .await
             .unwrap();
         assert!(progress.status.success(), "{progress:?}");
+        if addition == Addition::Vacant {
+            assert!(snapshot_replies.lock().unwrap().is_empty());
+            assert_eq!(
+                source_history()
+                    .await
+                    .iter()
+                    .filter(|row| {
+                        row.entry.command_id.as_deref() == Some("progress-fixture")
+                            && matches!(
+                                row.entry.event.transition,
+                                azami_formation::RunTransition::RecordReport { .. }
+                            )
+                    })
+                    .count(),
+                1,
+                "a transient observation failure must record the Report exactly once",
+            );
+        }
 
         let resume_result_wait = if addition == Addition::Vacant {
             let args = [

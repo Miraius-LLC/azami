@@ -1253,9 +1253,8 @@ mod tests {
 
     #[tokio::test]
     async fn preparation_recovers_unavailability_without_retrying_denied_authority() {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
         let worker = |deadline| {
             Client::new(
                 &origin,
@@ -1264,13 +1263,6 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(matches!(
-            worker(150)
-                .prepare_formation_entry(PrepareFormationEntryRequest::default())
-                .await,
-            Err(ClientError::DeadlineExceeded)
-        ));
-
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let router = Router::new().route(
             "/azami.v1.WorkerService/PrepareFormationEntry",
@@ -1278,7 +1270,9 @@ mod tests {
                 let calls = Arc::clone(&calls);
                 move || async move {
                     let (status, reply) = match calls.fetch_add(1, Ordering::Relaxed) {
-                        0 => (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":"unavailable"}"#),
+                        // Accept the request and leave the RPC unanswered on every OS.
+                        0 => std::future::pending().await,
+                        1 => (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":"unavailable"}"#),
                         _ => (StatusCode::FORBIDDEN, r#"{"code":"permission_denied"}"#),
                     };
                     (
@@ -1289,15 +1283,21 @@ mod tests {
                 }
             }),
         );
-        let listener = socket.listen(16).unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert!(matches!(
+            worker(500)
+                .prepare_formation_entry(PrepareFormationEntryRequest::default())
+                .await,
+            Err(ClientError::DeadlineExceeded)
+        ));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(matches!(
             worker(2_000)
                 .prepare_formation_entry(PrepareFormationEntryRequest::default())
                 .await,
             Err(ClientError::RunRejected(_))
         ));
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
         server.abort();
     }
 
