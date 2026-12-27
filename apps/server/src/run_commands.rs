@@ -36,7 +36,7 @@ use crate::{
     WorkerConnections,
     config::TokenHashes,
     formation_reads::wire_deferral_reason,
-    workers::{SeatingBindingRejection, TaskOfferDispatch},
+    workers::{SeatingBindingRejection, TaskOfferDispatch, caller_seating_proof},
 };
 
 /// Data the product assembly uses to render a Formation notice.
@@ -758,16 +758,18 @@ async fn read_picker_view(
                     && pane.freshness == ObservationFreshness::Current
             })
             .ok_or_else(observation_unavailable)?;
-        let continuity_read = request.enrolled_current_panes && current.binding_revision.is_none();
-        match current.pane.session.as_option() {
-            Some(session)
-                if session.session_id == source.session_id
-                    && (current.binding_revision.is_some() || continuity_read) => {}
-            None if current.seating_issue.is_set() || current.binding_revision.is_some() => {
-                return Err(observation_unavailable());
-            }
-            _ => return Err(worker_create_denied()),
-        }
+        let session = current
+            .pane
+            .session
+            .as_option()
+            .map(|entry| entry.session_id.as_str());
+        let seatable = current.binding_revision.is_some();
+        let continuity_read = match caller_seating_proof(&source.session_id, session, seatable) {
+            Ok(Some(true)) => false,
+            Ok(Some(false)) if request.enrolled_current_panes => true,
+            Ok(_) => return Err(observation_unavailable()),
+            Err(_) => return Err(worker_create_denied()),
+        };
         if continuity_read {
             return read_node_picker_panes(lifecycle, &identity.node_id, (origin, &digest), panes)
                 .await;

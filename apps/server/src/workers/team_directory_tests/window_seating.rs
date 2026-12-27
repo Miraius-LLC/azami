@@ -5190,7 +5190,7 @@ async fn first_pane_list_distinguishes_pending_publication_from_a_different_sess
 }
 
 #[tokio::test]
-async fn enrolled_pane_list_accepts_continuity_without_making_the_caller_selectable() {
+async fn enrolled_create_reports_pending_proof_for_the_listed_caller() {
     use azami_protocol::azami::v1::{
         ReadPickerViewRequest, ReadPickerViewResponse, WorkerCreateSource,
     };
@@ -5218,9 +5218,10 @@ async fn enrolled_pane_list_accepts_continuity_without_making_the_caller_selecta
                 .unwrap()
         };
         let expect_denial = async |response: reqwest::Response, status, reason| {
-            assert_eq!(response.status(), status);
+            let actual = response.status();
             let error: serde_json::Value =
                 serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(actual, status, "{error}");
             assert_eq!(error["message"], reason);
         };
         expect_denial(
@@ -5244,13 +5245,6 @@ async fn enrolled_pane_list_accepts_continuity_without_making_the_caller_selecta
             "Worker credential rejected",
         )
         .await;
-        expect_denial(
-            read("directory-worker", "a", false).await,
-            StatusCode::FORBIDDEN,
-            "run_actor_required",
-        )
-        .await;
-
         let response = read("directory-worker", "a", true).await;
         let status = response.status();
         let body = response.bytes().await.unwrap();
@@ -5269,6 +5263,48 @@ async fn enrolled_pane_list_accepts_continuity_without_making_the_caller_selecta
         assert_eq!(pane.pane.session.session_id, "a");
         assert!(pane.binding_revision.is_none());
         assert!(pane.seating_issue.is_set());
+
+        // Use the same source claimed by team create, withhold the next
+        // binding report until its creation view has answered.
+        let waiting = read("directory-worker", "a", false).await;
+        fixture.observe(3, "a").await;
+        let recovered = read("directory-worker", "a", false)
+            .await
+            .error_for_status()
+            .unwrap();
+        let recovered: ReadPickerViewResponse =
+            decode_proto(&recovered.bytes().await.unwrap()).unwrap();
+        assert!(recovered.panes.iter().any(|pane| {
+            pane.pane.pane_id == "a"
+                && pane.pane.session.session_id == "a"
+                && pane.binding_revision.is_some()
+        }));
+        expect_denial(
+            read("directory-worker", "other-session", false).await,
+            StatusCode::FORBIDDEN,
+            "run_actor_required",
+        )
+        .await;
+        assert!(
+            fixture
+                .transport
+                .storage
+                .revoke_worker_registration("node")
+                .await
+                .unwrap()
+        );
+        expect_denial(
+            read("directory-worker", "a", false).await,
+            StatusCode::UNAUTHORIZED,
+            "Worker credential rejected",
+        )
+        .await;
+        expect_denial(
+            waiting,
+            StatusCode::SERVICE_UNAVAILABLE,
+            azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+        )
+        .await;
     })
     .await;
 }
