@@ -48,6 +48,7 @@ pub(crate) enum TargetSelectionError {
 pub(crate) fn target_by_label(
     view: &ReadPickerViewResponse,
     label: &str,
+    allow_window_only: bool,
 ) -> Result<PaneTarget, TargetSelectionError> {
     let mut matches = view.panes.iter().filter(|observation| {
         observation
@@ -58,6 +59,24 @@ pub(crate) fn target_by_label(
     let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
     if matches.next().is_some() {
         return Err(TargetSelectionError::Invalid);
+    }
+    if allow_window_only
+        && observation.freshness == ObservationFreshness::Current
+        && let Some(mut target) = observed_target(observation)
+        && target.session_id.is_none()
+        && let Some(window) = observation
+            .pane
+            .window_id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+        && let Some(revision) = observation
+            .binding_revision
+            .as_ref()
+            .filter(|id| !id.is_empty())
+    {
+        target.window_id = Some(window.clone());
+        target.binding_revision = Some(revision.clone());
+        return Ok(target);
     }
     verified_target(observation)
 }
@@ -150,10 +169,10 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            target_by_label(&view, "Review"),
+            target_by_label(&view, "Review", false),
             Err(TargetSelectionError::Invalid)
         ));
-        let target = target_by_label(&view, "violet").expect("a unique exact target ID");
+        let target = target_by_label(&view, "violet", false).expect("a unique exact target ID");
         assert_eq!(
             (target.node_id.as_str(), target.pane_id.as_str()),
             ("first", "violet")
@@ -161,13 +180,13 @@ mod tests {
 
         view.panes.push(observed("second", "violet", "Other"));
         assert!(matches!(
-            target_by_label(&view, "violet"),
+            target_by_label(&view, "violet", false),
             Err(TargetSelectionError::Invalid)
         ));
         view.panes.pop();
         view.panes.push(observed("second", "jade", "violet"));
         assert!(matches!(
-            target_by_label(&view, "violet"),
+            target_by_label(&view, "violet", false),
             Err(TargetSelectionError::Invalid)
         ));
     }
@@ -194,7 +213,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert_eq!(target_by_label(&view, "indigo").unwrap().pane_id, "indigo");
+        assert_eq!(
+            target_by_label(&view, "indigo", false).unwrap().pane_id,
+            "indigo"
+        );
     }
 
     #[test]
@@ -282,9 +304,18 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            target_by_label(&view, "Editor"),
+            target_by_label(&view, "Editor", false),
             Err(TargetSelectionError::Invalid)
         ));
+
+        let explicit = target_by_label(&view, "Editor", true).unwrap();
+        assert_eq!(explicit.window_id.as_deref(), Some("fresh-window"));
+        assert_eq!(
+            explicit.binding_revision.as_deref(),
+            Some("binding-revision")
+        );
+        assert!(explicit.session_id.is_none());
+        assert!(unseated_targets(&view).next().is_none());
 
         let mut stale_pending = pending.clone();
         stale_pending.freshness = ObservationFreshness::Stale.into();
@@ -319,7 +350,7 @@ mod tests {
                 panes,
                 ..Default::default()
             };
-            let outcome = match target_by_label(&view, "Editor") {
+            let outcome = match target_by_label(&view, "Editor", false) {
                 Err(TargetSelectionError::Invalid) => "invalid",
                 Err(TargetSelectionError::IdentityPending) => "pending",
                 Err(TargetSelectionError::Stale) => "stale",
@@ -332,7 +363,7 @@ mod tests {
             panes: vec![current],
             ..Default::default()
         };
-        let target = target_by_label(&view, "Editor").unwrap();
+        let target = target_by_label(&view, "Editor", false).unwrap();
         assert_eq!(target.node_id, "node");
         assert_eq!(target.pane_id, "pane");
         assert_eq!(target.session_id.as_deref(), Some("session"));

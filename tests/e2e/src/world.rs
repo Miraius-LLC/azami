@@ -1193,6 +1193,17 @@ impl Member {
         self.provider
     }
 
+    /// Restrict a hosted Codex transcript to its window in a shared profile.
+    pub fn use_codex_session(&mut self, session: &str) -> Result<()> {
+        let MemberWindow::ExternalReal(window, _) = &mut self.window else {
+            return Err(
+                io::Error::other("shared Codex transcripts require a hosted real window").into(),
+            );
+        };
+        window.use_codex_session(uuid::Uuid::parse_str(session)?);
+        Ok(())
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
@@ -1720,15 +1731,15 @@ impl Member {
         self.check_input(|input| usize::from(input.contains(body)))
     }
 
-    /// Observe the initial substitute conversation without sending it a CLI command.
+    /// Check that the agent has received no input without sending a CLI command.
     pub fn verify_unprompted(&self) -> Result<()> {
-        let signal = Signal::begin("substitute conversation before first input");
-        if conversation_inputs(&self.substitute()?.transcript)?.is_empty() {
+        let signal = Signal::begin("conversation before first input");
+        if self.inputs()?.is_empty() {
             signal.seen("no complete input in the conversation");
             Ok(())
         } else {
             signal.missing();
-            Err(io::Error::other("the substitute conversation already contains input").into())
+            Err(io::Error::other("the conversation already contains input").into())
         }
     }
 

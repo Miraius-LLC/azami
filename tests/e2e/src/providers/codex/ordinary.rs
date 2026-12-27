@@ -293,7 +293,17 @@ pub(super) async fn prepare_host(
     direct: bool,
     setup: &crate::providers::HostProfileSetup<'_>,
 ) -> Result<crate::real::HostConversation> {
-    let profile = directory.join("profile");
+    prepare_host_with_profile(world, directory, direct, setup, directory.join("profile"), false).await
+}
+
+pub(crate) async fn prepare_host_with_profile(
+    world: &World,
+    directory: &Path,
+    direct: bool,
+    setup: &crate::providers::HostProfileSetup<'_>,
+    profile: std::path::PathBuf,
+    shared: bool,
+) -> Result<crate::real::HostConversation> {
     let model = LocalModel::start(codex::router).await?;
     let policy = sandbox(
         directory,
@@ -336,17 +346,23 @@ pub(super) async fn prepare_host(
             .args(["--lang", "en", "agent", "create", "codex"]);
         command
     };
-    codex::configure(&mut command, &profile, directory, model.address)?;
-    // Herdr types into the composer. Keep that text separate from the Enter
-    // which submits it in the disposable agent profile.
-    use std::io::Write as _;
-    writeln!(
-        fs::OpenOptions::new()
-            .append(true)
-            .open(profile.join("config.toml"))?,
-        "\n[tui]\ndisable_paste_burst = true"
-    )?;
-    install_hooks(world, directory, &profile, &policy, &command, Some(setup)).await?;
+    let project = if shared { world.root().canonicalize()? } else { directory.to_path_buf() };
+    if !shared || !profile.join("config.toml").exists() {
+        codex::configure(&mut command, &profile, &project, model.address)?;
+        use std::io::Write as _;
+        // Keep Herdr’s typed text separate from the Enter that submits it.
+        writeln!(
+            fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
+            "\n[tui]\ndisable_paste_burst = true"
+        )?;
+        install_hooks(world, &project, &profile, &policy, &command, Some(setup)).await?;
+    } else {
+        codex::configure_launch(&mut command, &profile, &project);
+    }
+    if shared {
+        // Each test terminal still sends its fixture tool prompts to its own model.
+        command.args(["-c", &format!("model_providers.fixture.base_url=\"http://{}/v1\"", model.address)]);
+    }
     Ok(crate::real::HostConversation {
         command,
         profile,

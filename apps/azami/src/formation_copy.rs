@@ -75,19 +75,6 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
                 .collect::<Vec<_>>();
             coordinator(tag, team, lead, &seats, addition)
         }
-        FormationNoticeCopy::Member {
-            team,
-            role,
-            coordinator,
-        } => {
-            let catalog = catalog(tag)?;
-            formation::render_member(
-                |key, fields| render(catalog, key, fields),
-                team,
-                role,
-                coordinator,
-            )
-        }
         FormationNoticeCopy::RoleChanged(team, role, coordinator) => {
             let guide = if coordinator { "coordinator" } else { "member" };
             let render_role = |role| {
@@ -428,83 +415,5 @@ mod tests {
             "{shorter}"
         );
         assert!(shorter.contains("no longer pending"), "{shorter}");
-    }
-
-    #[test]
-    fn welcome_is_one_shell_plain_line_with_english_fallback() {
-        let copy = || FormationNoticeCopy::Member {
-            team: "example",
-            role: "re\nview$\"",
-            coordinator: "lead'\u{2028}",
-        };
-        let japanese = for_server("ja-JP", copy()).unwrap();
-        let english = for_server("unsupported", copy()).unwrap();
-        assert_eq!(
-            japanese,
-            "azami: チーム「example」に入りました。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。"
-        );
-        assert_eq!(
-            english,
-            "azami: You joined Team example. Wait for work from the coordinator. No reply needed."
-        );
-        for body in [japanese, english] {
-            assert!(!body.contains(['\n', '\r', '\u{2028}', '$', '\'', '"']));
-        }
-        let valid_role = ["選択 review_linux.v2"; 4].join(" ");
-        let partial = for_server(
-            "en",
-            FormationNoticeCopy::Member {
-                team: "invalid;name",
-                role: &valid_role,
-                coordinator: "Lead\u{00a0}v2",
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            partial,
-            format!(
-                "azami: You joined a team. Your role is {valid_role}. Wait for work from the coordinator. No reply needed."
-            ),
-        );
-        let blank = for_server(
-            "en",
-            FormationNoticeCopy::Member {
-                team: "example",
-                role: "   ",
-                coordinator: "Lead.v2",
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            blank,
-            "azami: You joined Team example. Your coordinator is Lead.v2. Wait for work from the coordinator. No reply needed."
-        );
-    }
-
-    #[test]
-    fn welcome_keeps_safe_labels_for_either_delivery_route() {
-        let expected = [
-            (
-                "en",
-                "azami: You joined Team example. Your role is 確認 review_linux. Your coordinator is Lead.v2. Wait for work from the coordinator. No reply needed.",
-            ),
-            (
-                "ja",
-                "azami: チーム「example」に入りました。あなたは 確認 review_linux です。司令塔は Lead.v2 です。仕事は司令塔から届きます。返事は要りません。届くまで待ってください。",
-            ),
-        ];
-        for (language, body) in expected {
-            let actual = for_server(
-                language,
-                FormationNoticeCopy::Member {
-                    team: "example",
-                    role: "確認 review_linux",
-                    coordinator: "Lead.v2",
-                },
-            )
-            .unwrap();
-            assert_eq!(actual, body);
-            assert!(formation::is_terminal_member_notice(&actual));
-        }
     }
 }

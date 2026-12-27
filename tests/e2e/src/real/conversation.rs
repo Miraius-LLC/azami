@@ -34,6 +34,7 @@ pub struct RealConversation<'a> {
     deadline: Instant,
     turn_finished: Option<TurnFinished>,
     last_prompt: Option<String>,
+    rollout_suffix: Option<String>,
     session_identity: Option<SessionIdentity>,
 }
 
@@ -55,6 +56,7 @@ impl<'a> RealConversation<'a> {
             deadline,
             turn_finished: None,
             last_prompt: None,
+            rollout_suffix: None,
             session_identity: None,
         }
     }
@@ -65,7 +67,21 @@ impl<'a> RealConversation<'a> {
     }
 
     pub fn inputs(&self) -> io::Result<Vec<ConversationInput>> {
-        (self.inputs)(&self.profile)
+        let mut inputs = (self.inputs)(&self.profile)?;
+        if let Some(suffix) = &self.rollout_suffix {
+            inputs.retain(|input| {
+                input
+                    .conversation
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(suffix))
+            });
+        }
+        Ok(inputs)
+    }
+
+    pub(crate) fn use_codex_session(&mut self, session: uuid::Uuid) {
+        self.rollout_suffix = Some(format!("-{session}.jsonl"));
     }
 
     fn input_count(&self, matches: impl Fn(&str) -> usize) -> Result<bool> {

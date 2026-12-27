@@ -70,6 +70,33 @@ async fn postgres_window_seating_uses_the_current_session_after_new() {
 }
 
 #[tokio::test]
+async fn sqlite_window_seating_before_confirmation() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(fixture.url(), Arrival::SessionBeforeConfirmation).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_window_seating_after_confirmation() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(fixture.url(), Arrival::SessionAfterConfirmation).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_window_seating_rejects_a_reused_pane() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(fixture.url(), Arrival::ReusedPane).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -2975,12 +3002,13 @@ enum Arrival {
     HeartbeatRetry,
     ReplacedBeforeCommit,
     SeatAfterObservation,
+    SessionBeforeConfirmation,
+    SessionAfterConfirmation,
+    ReusedPane,
 }
 
 async fn exercise(url: &str, arrival: Arrival) {
     use crate::observations::PaneView;
-    use sha2::Digest as _;
-
     const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'late'\n";
     Fixture::with_database(url)
         .await
@@ -3120,7 +3148,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 target: target.into(),
                 ..Default::default()
             };
-            let create = async |command: &str, name: &str| {
+            let create_reviewed = async |command: &str, name: &str, reader: SeatTarget| {
                 fixture
                     .rpc("FormationService/StartRun", "directory-operator")
                     .body(
@@ -3130,7 +3158,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                             formation_toml: FORMATION.into(),
                             initial_seats: vec![
                                 seat("lead", target("lead")),
-                                seat("reader", target("reader")),
+                                seat("reader", reader),
                             ],
                             ..Default::default()
                         })
@@ -3140,19 +3168,76 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .await
                     .unwrap()
             };
-            let rejected = create("window-first-team", "window-first").await;
-            assert!(rejected.status().is_client_error());
-            assert!(
-                rejected
-                    .text()
+            let create = |command, name| create_reviewed(command, name, target("reader"));
+            if matches!(
+                arrival,
+                Arrival::SessionBeforeConfirmation
+                    | Arrival::SessionAfterConfirmation
+                    | Arrival::ReusedPane
+            ) {
+                let reviewed = target("reader");
+                let publish_conversation = |sequence, window: &str| {
+                    let mut panes = fresh();
+                    panes[1] = pane("reader", window, Some("new-session"));
+                    observe(sequence, snapshot(panes))
+                };
+                if arrival == Arrival::SessionBeforeConfirmation {
+                    publish_conversation(2, "w-reader").await;
+                }
+                create_reviewed("window-first-team", "window-first", reviewed)
                     .await
-                    .unwrap()
-                    .contains("target_session_ineligible")
-            );
+                    .error_for_status()
+                    .unwrap();
+                let run = RunId(azami_protocol::start_run_id("window-first-team"));
+                let store = &fixture.transport.storage;
+                if arrival != Arrival::SessionBeforeConfirmation {
+                    let before = store.direct_seats_for_team(&run).await.unwrap();
+                    assert_eq!(before["reader-member"].2.as_deref(), Some("w-reader"));
+                }
+                if arrival == Arrival::ReusedPane {
+                    observe(
+                        2,
+                        snapshot(vec![lead.clone(), reviewer.clone(), tester.clone()]),
+                    )
+                    .await;
+                    publish_conversation(3, "replacement-window").await;
+                } else if arrival == Arrival::SessionAfterConfirmation {
+                    publish_conversation(2, "w-reader").await;
+                }
+                heartbeat().await;
+                let rows = store.read_run_events(&run).await.unwrap();
+                let events: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
+                let attached = events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            &event.transition, RunTransition::MemberSessionAttached { member, .. }
+                                if member.0 == "reader-member"
+                        )
+                    })
+                    .count();
+                let projected = Run::replay(&events).unwrap();
+                let chosen = projected
+                    .seat_binding(&MemberId("reader-member".into()))
+                    .unwrap();
+                if arrival == Arrival::ReusedPane {
+                    assert_eq!(attached, 0);
+                    assert!(chosen.awaiting_session());
+                    assert_eq!(chosen.window_id.as_deref(), Some("w-reader"));
+                } else {
+                    assert_eq!(attached, 1);
+                    assert_eq!(chosen.session_id, "new-session");
+                }
+                return;
+            }
             let run = RunId(azami_protocol::start_run_id("window-first-team"));
             let store = &fixture.transport.storage;
-            assert!(store.read_run_events(&run).await.unwrap().is_empty());
-            // An existing pending placement must still attach and resume delivery.
+            let confirmed = create("window-first-team", "window-first").await;
+            assert!(
+                confirmed.status().is_success(),
+                "{}",
+                confirmed.text().await.unwrap()
+            );
             let legacy_seat = |role: &str, session: &str| SeatingChange::Add {
                 role: RoleId(role.into()),
                 member: MemberId(format!("{role}-member")),
@@ -3164,40 +3249,6 @@ async fn exercise(url: &str, arrival: Arrival) {
                 },
             };
             let lifecycle = &fixture.transport.lifecycle;
-            lifecycle
-                .start_named_with_seating(
-                    &SeatingCommand {
-                        run: &run,
-                        command_id: "window-first-team",
-                        occurred_at: 1,
-                        actor: &SeatingActor::Operator {
-                            operator_id: "operator".into(),
-                        },
-                    },
-                    InitialSeating {
-                        start: RunStart {
-                            definition: FormationDefinition::from_toml(FORMATION).unwrap(),
-                            definition_digest: hex::encode(sha2::Sha256::digest(
-                                FORMATION.as_bytes(),
-                            )),
-                            azami_version: env!("CARGO_PKG_VERSION").into(),
-                            policy_version: "1".into(),
-                            enrolled_create: None,
-                        },
-                        operator_id: "operator".into(),
-                        communication_tag: None,
-                        source_run: None,
-                        seats: vec![
-                            legacy_seat("lead", "lead-session"),
-                            legacy_seat("reader", ""),
-                        ],
-                    },
-                    azami_formation::TeamName::parse("window-first").unwrap(),
-                    None,
-                    |_| true,
-                )
-                .await
-                .unwrap();
             let replay = create("window-first-team", "window-first").await;
             assert!(
                 replay.status().is_success(),
@@ -3308,15 +3359,6 @@ async fn exercise(url: &str, arrival: Arrival) {
                 apply(command, change, seat(role, target).into()).await
             };
             let prior_tester = target("tester");
-            let rejected = add("new-reviewer-window", "reviewer", target("reviewer")).await;
-            assert!(rejected.status().is_client_error());
-            assert!(
-                rejected
-                    .text()
-                    .await
-                    .unwrap()
-                    .contains("target_session_ineligible")
-            );
             let seed_reviewer = async |command, member: MemberId| {
                 let mut change = legacy_seat("reviewer", "");
                 if let SeatingChange::Add { member: placed, .. } = &mut change {

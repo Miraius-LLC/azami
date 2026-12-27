@@ -420,7 +420,7 @@ fn review(
             Some(if addition.changes.exchange.is_some() {
                 label("herdr-picker-role-and-add-notice-summary")
             } else {
-                (copy.count)("herdr-picker-notice-summary", addition.rows.len(), 0)
+                label("herdr-picker-coordinator-notice-summary")
             })
         } else {
             addition
@@ -466,15 +466,7 @@ fn review(
         Modal::Create {
             name: &intent.name,
             rows,
-            notice: if intent.seats.len() == 1 {
-                (copy.label)("herdr-picker-coordinator-notice-summary")
-            } else {
-                (copy.count)(
-                    "herdr-picker-notice-summary",
-                    intent.seats.len().saturating_sub(1),
-                    0,
-                )
-            },
+            notice: (copy.label)("herdr-picker-coordinator-notice-summary"),
             enrolled: popup.pane_data.node.is_some(),
         }
     } else {

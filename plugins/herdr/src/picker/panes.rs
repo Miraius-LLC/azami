@@ -15,7 +15,25 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub fn pending_window(&self) -> Option<&str> {
+        self.local
+            .as_ref()
+            .filter(|_| self.session.is_empty())
+            .map(|window| window.window.as_str())
+    }
+
+    pub(super) fn matches_selection(&self, current: &Self) -> bool {
+        self == current
+            || (self.pending_window().is_some()
+                && self.node == current.node
+                && self.pane == current.pane
+                && self.local == current.local)
+    }
+
     pub(super) fn disagrees_with(&self, observed: &Self) -> bool {
+        if self.pending_window().is_some() {
+            return !self.matches_selection(observed);
+        }
         self.session != observed.session
             || (!self.revision.is_empty()
                 && !observed.revision.is_empty()
@@ -134,7 +152,12 @@ pub fn place_windows(
                     .adopted
                     .as_ref()
                     .is_some_and(|(id, _)| id == &pane.id)
-                    || (pane.state == PaneState::Pending && pane.id == window.id))
+                    || (pane.id == window.id
+                        && pane
+                            .binding
+                            .as_ref()
+                            .and_then(Binding::pending_window)
+                            .is_some()))
         });
         let is_source = window
             .adopted
@@ -153,11 +176,7 @@ pub fn place_windows(
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
                 label: String::new(),
-                state: if window.agent.is_some() && !window.has_conversation {
-                    PaneState::Pending
-                } else {
-                    PaneState::Unavailable
-                },
+                state: PaneState::Unavailable,
                 binding: None,
                 activity: Activity::Unknown,
                 agent: None,
@@ -166,15 +185,24 @@ pub fn place_windows(
                 source: false,
             }
         };
+        if pane.binding.as_ref().is_some_and(|binding| {
+            binding.session.is_empty()
+                && (!matches!(window.agent, Some(PickerAgent::Codex))
+                    || binding.pending_window() != window.window_id.as_deref())
+        }) {
+            pane.binding = None;
+            pane.state = PaneState::Unavailable;
+        }
         if no_agent && pane.binding.is_none() && pane.agent.is_none() {
             pane.state = PaneState::NoAgent;
         }
         if pane.binding.as_ref().is_some_and(|binding| {
-            window
-                .adopted
-                .as_ref()
-                .and_then(|(_, session)| session.as_deref())
-                != Some(&binding.session)
+            !binding.session.is_empty()
+                && window
+                    .adopted
+                    .as_ref()
+                    .and_then(|(_, session)| session.as_deref())
+                    != Some(&binding.session)
         }) {
             pane.binding = None;
             pane.state = PaneState::SessionChanged;
@@ -211,6 +239,15 @@ pub fn place_windows(
         for mut pane in observed {
             if pane.node != node {
                 pane.place = Place::Remote;
+                if pane
+                    .binding
+                    .as_ref()
+                    .and_then(Binding::pending_window)
+                    .is_some()
+                {
+                    pane.binding = None;
+                    pane.state = PaneState::Unavailable;
+                }
                 result.push(pane);
             }
         }
@@ -288,7 +325,6 @@ mod tests {
                 activity: Activity::Unknown,
                 agent: None,
                 agent_reported: false,
-                has_conversation: false,
                 window_id: None,
                 repo_unverified: false,
             }],
@@ -329,7 +365,6 @@ mod initial_window_tests {
                 activity: Activity::Unknown,
                 agent,
                 agent_reported: agent.is_some(),
-                has_conversation: false,
                 window_id: Some(id.into()),
                 repo_unverified: false,
             }
@@ -340,8 +375,17 @@ mod initial_window_tests {
                 node: "node".into(),
                 id: id.into(),
                 label: id.into(),
-                state: PaneState::Pending,
-                binding: None,
+                state: PaneState::Ready,
+                binding: Some(Binding {
+                    node: "node".into(),
+                    pane: id.into(),
+                    session: String::new(),
+                    revision: "revision".into(),
+                    local: Some(LocalWindow {
+                        source: id.into(),
+                        window: id.into(),
+                    }),
+                }),
                 activity: Activity::Unknown,
                 agent: None,
                 group: None,
@@ -351,7 +395,11 @@ mod initial_window_tests {
             .collect();
         let panes = place_windows(windows.into(), observed, Some("node"), Some("shell"));
         assert!(panes[0].state == PaneState::NoAgent);
-        assert!(panes[1].state == PaneState::Pending);
-        assert!(panes.iter().all(|pane| pane.vacancy().is_none()));
+        assert!(panes[0].vacancy().is_none());
+        assert!(panes[1].state == PaneState::Ready);
+        assert_eq!(
+            panes[1].vacancy().and_then(Binding::pending_window),
+            Some("codex")
+        );
     }
 }

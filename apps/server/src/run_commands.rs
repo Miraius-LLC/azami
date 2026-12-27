@@ -20,9 +20,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
+    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
+    WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
@@ -47,11 +47,6 @@ pub enum FormationNoticeCopy<'a> {
         coordinator: &'a str,
         seats: &'a [FormationNoticeSeat<'a>],
         addition: bool,
-    },
-    Member {
-        team: &'a str,
-        role: &'a str,
-        coordinator: &'a str,
     },
     RoleChanged(&'a str, &'a str, bool),
     Closure {
@@ -173,7 +168,6 @@ async fn start_run(
         renderer,
         request.formation_notice_language.as_deref(),
         false,
-        true,
     );
     let notified = notice.is_some();
     let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
@@ -346,15 +340,18 @@ async fn start_run(
             &request.command_id,
             &plan,
             1,
-            renderer,
-            None,
         )
         .await;
-        if notified && let Some(transport) = transport {
-            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
-                transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
-            }))
-            .await;
+        let projection = &outcome.projection;
+        if notified
+            && let Some(transport) = transport
+            && let Some(binding) = projection
+                .occupant(&projection.start_facts().definition.coordinator)
+                .and_then(|member| projection.seat_binding(member))
+        {
+            transport
+                .push_direct_node(&binding.node_id, Some(&binding.pane_id))
+                .await;
         }
     }
     let mut response = start_response(&outcome.projection)?;
@@ -374,17 +371,13 @@ async fn finish_seating(
     command: &str,
     plan: &ConfirmedSeatingChanges,
     mut event_index: usize,
-    renderer: Option<FormationNoticeRenderer>,
-    actor_language: Option<&str>,
 ) {
     let run = &outcome.projection;
-    let coordinator = &run.start_facts().definition.coordinator;
     let mut targets = plan.targets.iter();
     let mut windows = Vec::new();
     for change in &plan.changes {
         let placement_index = event_index;
         event_index += 1;
-        // The seating batch puts a transfer's handover events after its placement.
         if let SeatingChange::Transfer { tasks, .. } = change {
             event_index += tasks.len();
         }
@@ -394,55 +387,18 @@ async fn finish_seating(
         let Some((target, revision)) = targets.next() else {
             break;
         };
-        let Some(sequence) = outcome.sequences.get(placement_index) else {
-            continue;
-        };
-        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
-        else {
-            continue;
-        };
-        let placement = azami_storage::seating_event_id(command, placement_index);
-        if !binding.awaiting_session() {
-            if binding == target
-                && let Some(window) = workers.observed_seat_window(binding, revision)
-            {
-                windows.push((member.clone(), placement, window));
-            }
-            continue;
+        if let Some(binding) = run
+            .seat_binding(member)
+            .filter(|binding| *binding == target)
+            && !binding.awaiting_session()
+            && let Some(window) = workers.observed_seat_window(binding, revision)
+        {
+            windows.push((
+                member.clone(),
+                azami_storage::seating_event_id(command, placement_index),
+                window,
+            ));
         }
-        let team = run.name().map_or("", |name| name.as_str());
-        let language = run.communication_tag().or(actor_language).unwrap_or("en");
-        let body = renderer.and_then(|render| {
-            render(
-                language,
-                FormationNoticeCopy::Member {
-                    team,
-                    role: &role.0,
-                    coordinator: &coordinator.0,
-                },
-            )
-        });
-        workers.send_seating_notice(
-            &binding.node_id,
-            *sequence,
-            Delivery {
-                action: DeliveryAction::SeatingNotice.into(),
-                delivery_id: placement,
-                run_id: run.id().0.clone(),
-                member_id: member.0.clone(),
-                pane_id: binding.pane_id.clone(),
-                window_id: binding.window_id.clone(),
-                seating_notice: SeatingNotice {
-                    team_name: team.to_owned(),
-                    role_name: role.0.clone(),
-                    coordinator_name: coordinator.0.clone(),
-                    body,
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            },
-        );
     }
     if let Some(transport) = transport {
         transport.remember_seating_windows(run.id(), &windows).await;
@@ -548,7 +504,8 @@ pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPa
             label: observation.pane.label.clone(),
             freshness: observation.freshness,
             eligible: observation.freshness == ObservationFreshness::Current
-                && observation.binding_revision.is_some(),
+                && observation.binding_revision.is_some()
+                && !observation.seating_issue.is_set(),
             seating_issue: observation.seating_issue,
             ..Default::default()
         })
@@ -1551,7 +1508,8 @@ pub(crate) async fn apply_seating_with_authority(
         command_id: &request.command_id,
         occurred_at: now()?,
     };
-    let notice = if !plan.changes.is_empty()
+    let notice = if request.formation_notice_language.is_some()
+        && !plan.changes.is_empty()
         && plan
             .changes
             .iter()
@@ -1560,12 +1518,8 @@ pub(crate) async fn apply_seating_with_authority(
         requested_formation_notice(
             workers,
             renderer,
-            request
-                .formation_notice_language
-                .as_deref()
-                .or(request.member_notice_language.as_deref()),
+            request.formation_notice_language.as_deref(),
             true,
-            request.formation_notice_language.is_some(),
         )
     } else if plan
         .changes
@@ -1637,11 +1591,6 @@ pub(crate) async fn apply_seating_with_authority(
             &request.command_id,
             &plan,
             1 + usize::from(role_add.is_some()),
-            renderer,
-            request
-                .formation_notice_language
-                .as_deref()
-                .or(request.member_notice_language.as_deref()),
         )
         .await;
     }
@@ -1712,7 +1661,6 @@ fn requested_formation_notice(
     renderer: Option<FormationNoticeRenderer>,
     language: Option<&str>,
     addition: bool,
-    include_coordinator: bool,
 ) -> Option<Arc<azami_storage::FormationNotice>> {
     let (renderer, actor_language) = (renderer?, language?.to_owned());
     let observed = workers.picker_observations();
@@ -1723,64 +1671,54 @@ fn requested_formation_notice(
             return notices;
         };
         let language = run.communication_tag().unwrap_or(&actor_language);
-        let rows =
-            run.effective_roles()
-                .filter_map(|role| {
-                    let member = run.occupant(&role.id)?;
-                    if addition
-                        && !entries.iter().any(|entry| {
-                            matches!(
-                                &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
-                                    SeatingChange::Add { member: added, role: added_role, .. }
-                                ) if added == member && added_role == &role.id
-                            )
-                        })
-                    {
-                        return None;
-                    }
-                    let binding = run.seat_binding(member);
-                    let pane = binding.and_then(|binding| {
-                        observed.iter().find_map(|entry| {
-                            let pane = entry.pane.as_option()?;
-                            (entry.node_id == binding.node_id
-                                && pane.pane_id == binding.pane_id
-                                && entry.freshness == ObservationFreshness::Current
-                                && pane.session.as_option().is_some_and(|session| {
-                                    session.session_id == binding.session_id
-                                }))
-                            .then_some(pane)
-                        })
-                    });
-                    let session = pane.and_then(|pane| pane.session.as_option());
-                    let activity = match binding {
-                        Some(binding) if !binding.session_id.is_empty() => {
-                            session.and_then(|session| session.activity.as_deref())
-                        }
-                        _ => Some("waiting_for_conversation"),
-                    };
-                    if member != coordinator_member
-                        && binding.is_some_and(|binding| !binding.session_id.is_empty())
-                        && let Some(welcome) = renderer(
-                            language,
-                            FormationNoticeCopy::Member {
-                                team: team.as_str(),
-                                role: &role.id.0,
-                                coordinator: &coordinator.0,
-                            },
+        let rows = run
+            .effective_roles()
+            .filter_map(|role| {
+                let member = run.occupant(&role.id)?;
+                if addition
+                    && !entries.iter().any(|entry| {
+                        matches!(
+                            &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
+                                SeatingChange::Add { member: added, role: added_role, .. }
+                            ) if added == member && added_role == &role.id
                         )
-                    {
-                        notices.insert(member.clone(), welcome);
-                    }
-                    Some(FormationNoticeSeat {
-                        member: &member.0,
-                        role: &role.id.0,
-                        window: pane.and_then(|pane| pane.label.as_deref()),
-                        activity,
                     })
+                {
+                    return None;
+                }
+                let binding = run.seat_binding(member);
+                let pane = binding.and_then(|binding| {
+                    observed.iter().find_map(|entry| {
+                        let pane = entry.pane.as_option()?;
+                        (entry.node_id == binding.node_id
+                            && pane.pane_id == binding.pane_id
+                            && entry.freshness == ObservationFreshness::Current
+                            && if binding.awaiting_session() {
+                                pane.window_id == binding.window_id
+                            } else {
+                                pane.session
+                                    .as_option()
+                                    .is_some_and(|session| session.session_id == binding.session_id)
+                            })
+                        .then_some(pane)
+                    })
+                });
+                let session = pane.and_then(|pane| pane.session.as_option());
+                let activity = match binding {
+                    Some(binding) if !binding.session_id.is_empty() => {
+                        session.and_then(|session| session.activity.as_deref())
+                    }
+                    _ => Some("waiting_for_conversation"),
+                };
+                Some(FormationNoticeSeat {
+                    member: &member.0,
+                    role: &role.id.0,
+                    window: pane.and_then(|pane| pane.label.as_deref()),
+                    activity,
                 })
-                .collect::<Vec<_>>();
-        if include_coordinator
-            && !rows.is_empty()
+            })
+            .collect::<Vec<_>>();
+        if !rows.is_empty()
             && let Some(overview) = renderer(
                 language,
                 FormationNoticeCopy::Coordinator {

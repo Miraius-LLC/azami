@@ -464,7 +464,7 @@ impl<B: Backend> Popup<B> {
             .is_some_and(|changes| matches!(changes.has_changed(), Ok(true)));
         // A Herdr event can precede the Worker's adoption. Keep checking for the
         // later observation, at a lower rate when all we know is that a row is unresolved.
-        let delay = if host_changed || unresolved.any(|pane| pane.state == PaneState::Pending) {
+        let delay = if host_changed || unresolved.any(|pane| pane.agent.is_some()) {
             Duration::from_millis(350)
         } else {
             Duration::from_millis(1500)
@@ -499,9 +499,6 @@ impl<B: Backend> Popup<B> {
                     && self.addition_result.is_none()
                     && message.is_none()
                 {
-                    if self.message == Some("herdr-picker-first-message-help") {
-                        self.message = None;
-                    }
                     for update in updates {
                         self.apply_panes(update);
                     }
@@ -946,13 +943,17 @@ impl<B: Backend> Popup<B> {
             .iter()
             .find(|pane| pane.source)
             .and_then(Pane::vacancy)
+            .filter(|binding| !binding.session.is_empty())
     }
 
     fn select_coordinator(&mut self) {
         if self.loading() {
             self.message = Some("herdr-picker-role-reading");
         } else if let Some(pane) = self.panes.get(self.draft.focus) {
-            if let Some(binding) = pane.vacancy().filter(|binding| binding.local.is_some()) {
+            if let Some(binding) = pane
+                .vacancy()
+                .filter(|binding| binding.local.is_some() && !binding.session.is_empty())
+            {
                 self.draft
                     .placements
                     .retain(|(target, _)| target != binding);
@@ -1261,7 +1262,11 @@ impl<B: Backend> Popup<B> {
                             team.toggle(pane, self.panes.iter().find(|pane| pane.source));
                     } else if pane.vacancy().is_some() && pane.vacancy() == self.coordinator() {
                         self.message = Some("herdr-picker-create-choose-coordinator");
-                    } else if self.coordinator().is_none() && pane.vacancy().is_some() {
+                    } else if self.coordinator().is_none()
+                        && pane
+                            .vacancy()
+                            .is_some_and(|binding| !binding.session.is_empty())
+                    {
                         self.select_coordinator();
                     } else if pane
                         .vacancy()
@@ -1706,10 +1711,10 @@ mod tests {
     async fn pending_window_read_does_not_swallow_role_keys() {
         let (_release, held) = tokio::sync::oneshot::channel::<()>();
         let mut read = Some(Updates::start(|updates| async move {
-            updates.send(PaneState::Pending).unwrap();
+            updates.send(PaneState::Unavailable).unwrap();
             let _ = held.await;
         }));
-        assert!(read.as_mut().unwrap().next().await == PaneState::Pending);
+        assert!(read.as_mut().unwrap().next().await == PaneState::Unavailable);
         let controls = || Controls {
             tab: Tab::Picker,
             panel: Panel::Windows,

@@ -15,6 +15,23 @@ The Server SHALL allow authorized Team creation and Member addition to select a 
 - **WHEN** an authorized caller selects a current window without a conversation
 - **THEN** the Team records the seat against that window's identity
 
+#### Scenario: Select a window from the Picker or CLI
+
+- **WHEN** a person selects a Member's window in the Picker, including when adding to an existing Team
+- **THEN** an eligible window without a conversation SHALL use the same list and controls as a window with a conversation
+- **AND** `member add` and `team create --seat` SHALL accept a unique, explicitly named Member window without a conversation
+- **AND** the coordinator SHALL use a verified conversation
+- **AND** automatic CLI selection SHALL still require a verified conversation
+
+### Requirement: Keep working windows free of seating input
+
+Creating a Team SHALL notify only its coordinator. Adding a Member SHALL send no seating input to the selected working window.
+
+#### Scenario: Seat a Member's window
+
+- **WHEN** Team creation or Member addition commits a seat
+- **THEN** no seating notice enters the Member's window
+
 ### Requirement: Attach the first verified conversation once
 
 The Server SHALL attach the currently verified conversation of the selected window and placement when the pending seat is committed to a conversation. It SHALL keep work and its body recorded, report the waiting reason in text and JSON, and withhold input authorization and Receipts until attachment. If a write fails temporarily, a subsequent Worker heartbeat SHALL retry while the window and its conversation are verifiable and the seat is still pending.

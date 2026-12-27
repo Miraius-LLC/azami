@@ -95,17 +95,26 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
                     .and_then(|address| address.strip_prefix("unix://")).ok_or_else(invalid)?;
                 let stream = UnixStream::connect(path).await?;
                 let (mut socket, _) = client_async("ws://localhost", stream).await.map_err(io::Error::other)?;
-                for request in [
-                    json!({"id":1,"method":"initialize"}),
-                    json!({"id":2,"method":"thread/start"}),
-                ] {
-                    socket.send(Message::Text(request.to_string().into())).await.map_err(io::Error::other)?;
-                    let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
-                    let reply: Value = serde_json::from_str(reply.to_text().map_err(io::Error::other)?)?;
-                    if reply["id"] != request["id"] || reply.get("result").is_none() {
+                let defer_thread = env::var_os(DEFER_THREAD).is_some();
+                peer_request(&mut socket, json!({"id":1,"method":"initialize"})).await?;
+                if !defer_thread {
+                    peer_request(&mut socket, json!({"id":2,"method":"thread/start"})).await?;
+                }
+                let thread = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
+                return crate::peer::cli_control_with(configure_child_process, async |event| {
+                    if !defer_thread || event != "first-input" {
                         return Err(invalid());
                     }
-                }
+                    peer_request(&mut socket, json!({"id":2,"method":"thread/start"})).await?;
+                    peer_request(&mut socket, json!({
+                        "id":3, "method":"turn/start",
+                        "params":{
+                            "threadId":thread, "clientUserMessageId":"picker-first-input",
+                            "input":[{"type":"text","text":"Begin the first conversation."}]
+                        }
+                    })).await?;
+                    Ok(json!({"accepted":true}))
+                }).await;
             }
             crate::peer::cli_control_with(configure_child_process, async |_| Err(invalid())).await
         })),
@@ -117,6 +126,24 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
     }
 }
 
+async fn peer_request(
+    socket: &mut tokio_tungstenite::WebSocketStream<UnixStream>,
+    request: Value,
+) -> io::Result<()> {
+    socket.send(Message::Text(request.to_string().into())).await.map_err(io::Error::other)?;
+    loop {
+        let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
+        let reply: Value = serde_json::from_str(reply.to_text().map_err(io::Error::other)?)?;
+        if reply["method"] == "thread/started" {
+            continue;
+        }
+        if reply["id"] == request["id"] && reply.get("result").is_some() {
+            return Ok(());
+        }
+        return Err(io::Error::other(format!("Codex fixture request {} received {reply}", request["method"])));
+    }
+}
+
 fn configure_child_process(command: &mut Command) {
     // Codex starts tools and hooks in their own process groups.
     command.process_group(0);
@@ -124,10 +151,12 @@ fn configure_child_process(command: &mut Command) {
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
 const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
+const DEFER_THREAD: &str = "AZAMI_E2E_CODEX_DEFER_THREAD";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum HostedCodexStart {
     New,
+    FirstInput,
     #[default]
     Resume,
 }
@@ -136,6 +165,7 @@ impl HostedCodexStart {
     pub(super) fn environment(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::New => &[(FRESH, "1")],
+            Self::FirstInput => &[(FRESH, "1"), (DEFER_THREAD, "1")],
             Self::Resume => &[],
         }
     }
@@ -323,6 +353,12 @@ async fn respond(
             "thread/start" => {
                 inventory.loaded.send_if_modified(|loaded| !std::mem::replace(loaded, true));
                 json!({"thread":{"id":session}})
+            }
+            "turn/start" if env::var_os(DEFER_THREAD).is_some() => {
+                let thread = params["threadId"].as_str().ok_or_else(invalid)?;
+                run_first_input_hook(&first_input, thread).await?;
+                add_turn(&turns, &params).await?;
+                json!({})
             }
             "thread/loaded/list" => json!({"data":threads}),
             "thread/read" => {

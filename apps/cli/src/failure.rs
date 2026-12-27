@@ -787,6 +787,11 @@ impl Failure {
                     error: EnrollmentFailure::WorkerOriginSwitch { .. },
                     ..
                 } => vec!["azami node delete", next_command],
+                Self::RunWrite {
+                    error: ClientError::OutcomeUnknown,
+                    subcommand: "start",
+                    ..
+                } => vec![next_command, "azami team list"],
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
                 Self::SeatingWindowOccupied {
                     move_command,
@@ -876,7 +881,6 @@ impl Failure {
                 Self::ServerMigrationFailed {
                     recovery_action, ..
                 } => Some(recovery_action),
-                Self::SeatingIdentityPending { .. } => Some("interact_with_agent"),
                 Self::RunWrite { error, .. }
                     if error.next_action() == RecoveryAction::InteractWithAgent =>
                 {
@@ -1136,6 +1140,15 @@ impl Failure {
             Self::TeamNameAmbiguous { candidates } => Some((
                 "cli-error-team-name-ambiguous-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::RunWrite {
+                error: ClientError::OutcomeUnknown,
+                subcommand: "member-add" | "start",
+                command_id: Some(id),
+                ..
+            } => Some((
+                "cli-error-seat-write-outcome-unknown",
+                vec![("command", MessageValue::Text(id))],
             )),
             Self::RunWrite {
                 error:

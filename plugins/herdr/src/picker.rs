@@ -348,7 +348,6 @@ pub struct PickerWindow {
     pub activity: Activity,
     pub agent: Option<PickerAgent>,
     pub agent_reported: bool,
-    pub has_conversation: bool,
     pub window_id: Option<String>,
     pub repo_unverified: bool,
 }
@@ -506,7 +505,6 @@ impl Snapshot {
                     _ => None,
                 },
                 agent_reported: pane.agent.is_some() || pane.agent_session.is_some(),
-                has_conversation: pane.agent_session.is_some(),
                 window_id: pane.window_id.clone(),
                 repo_unverified,
             });

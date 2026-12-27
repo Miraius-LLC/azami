@@ -69,6 +69,13 @@ impl Session {
         for name in ["config", "data", "state", "cache", "runtime"] {
             fs::create_dir(root.join(name))?;
         }
+        if let Some(source) = env::var_os("AZAMI_E2E_HERDR_DETECTION_SOURCE") {
+            let destination = root.join("state/herdr/agent-detection/remote");
+            fs::create_dir_all(&destination)?;
+            for name in ["claude.toml", "codex.toml"] {
+                fs::copy(Path::new(&source).join(name), destination.join(name))?;
+            }
+        }
         write_codex_first_input_hook(&root, &executable)?;
         Self::start_server(executable, root, fixture, deadline).await
     }
@@ -850,13 +857,32 @@ impl Session {
         pane: &str,
         direct: bool,
     ) -> Result<Member> {
+        self.start_real_member_using(world, provider, name, pane, direct, false)
+            .await
+    }
+
+    pub(super) async fn start_real_member_using(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        direct: bool,
+        shared_codex: bool,
+    ) -> Result<Member> {
         let directory = world.root().canonicalize()?.join(name);
         fs::create_dir(&directory)?;
         let setup: &HostProfileSetup<'_> =
             &|profile| Box::pin(self.install_agent_integration(provider.terminal_agent(), profile));
-        let launch = provider
-            .prepare_host(world, &directory, direct, setup)
-            .await?;
+        let launch = if shared_codex {
+            provider
+                .prepare_shared_codex_host(world, &directory, setup)
+                .await?
+        } else {
+            provider
+                .prepare_host(world, &directory, direct, setup)
+                .await?
+        };
         self.launch(pane, launch.command).await?;
         let screen = timeout_at(self.deadline, async {
             loop {
