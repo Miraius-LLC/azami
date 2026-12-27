@@ -423,6 +423,117 @@ async fn target_lookup_survives_a_full_seat_request_channel() {
     .unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_blocked_lookup_does_not_hold_up_reconnect_or_stop() {
+    let fixture = Fixture::new();
+    let (_installs, mut installs) = mpsc::channel(1);
+    let (_hints, mut hints) = mpsc::channel(1);
+    let (seats, mut seats_in) = mpsc::channel(1);
+    let (lookups, mut targets) = TargetLookups::new();
+    let (initial, _unread_child) = fixture.child();
+    let writer = initial.link.writer.as_ref().unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(writer.as_ref(), 4096).unwrap();
+    writer.writable().await.unwrap();
+    loop {
+        match writer.try_write(&[0]) {
+            Ok(1) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            other => panic!("could not fill the child link: {other:?}"),
+        }
+    }
+    let mut child = Some(initial);
+    let activation = fixture.activation();
+    let (peer, _caller) = UnixStream::pair().unwrap();
+    lookups.enqueue(
+        "old-generation".into(),
+        target_resolution::Request {
+            sources: vec!["pane".into()],
+        },
+        peer,
+    );
+    // Make the lookup the only queued request on the first host poll.
+    let lookup = targets.recv().await.unwrap();
+    lookups.requests.send(lookup).unwrap();
+    let host = serve_host(
+        &mut installs,
+        &mut seats_in,
+        &mut targets,
+        &mut hints,
+        &mut child,
+        &activation,
+    );
+    tokio::pin!(host);
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(host.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+
+    let proof = serde_json::from_value(serde_json::json!({
+        "command": "test-reconnect", "generation": "stale-generation",
+        "team": null, "member": "lead", "lookup": true, "pane": "pane",
+        "binding": "binding", "native_session": "test-session",
+        "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
+    }))
+    .unwrap();
+    let (reply, mut result) = oneshot::channel();
+    assert!(
+        seats
+            .try_send(LocalSeatRequest::Reconnect(proof, reply))
+            .is_ok()
+    );
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(host.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    let reconnect_ready = matches!(result.try_recv(), Ok(ReconnectReply::WorkerUnavailable));
+    fixture.stop.send_replace(true);
+    let stop_ready = matches!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(host.as_mut().poll(cx))).await,
+        std::task::Poll::Ready(Ok(()))
+    );
+    assert_eq!(
+        (reconnect_ready, stop_ready),
+        (true, true),
+        "the host must reject a stale reconnect and accept stop while the child is still blocked"
+    );
+}
+
+#[tokio::test]
+async fn control_finishes_a_partially_written_lookup_before_sending_its_frame() {
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    let mut link = Link::<FromChild>::new(stream);
+    let (size, bytes) = encode_frame(&ToChild::ResolveTargets {
+        attempt: 1,
+        generation: "old-generation".into(),
+        request: target_resolution::Request {
+            sources: vec!["pane".into()],
+        },
+    })
+    .unwrap();
+    link.writer
+        .as_mut()
+        .unwrap()
+        .write_all(&size[..2])
+        .await
+        .unwrap();
+    let mut frame = io::Cursor::new([size.as_slice(), bytes.as_slice()].concat());
+    frame.set_position(2);
+    link.lookup = Some((Instant::now() + target_resolution::BUDGET, frame));
+
+    link.send(&ToChild::Stop).await.unwrap();
+
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::ResolveTargets { attempt: 1, request, .. } if request.sources == ["pane"]
+    ));
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::Stop
+    ));
+}
+
 #[tokio::test]
 async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
     let fixture = Fixture::new();
