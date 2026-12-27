@@ -71,7 +71,14 @@ Picker SHALL list eligible windows on the enrolled Node even when the opening wi
 - **THEN** Picker updates that row and makes it selectable without a refresh key
 - **AND** a window that still has no agent remains unavailable, and unchanged Role choices and the focused window are preserved
 
+#### Scenario: A conversation starts in the opening shell
+
+- **WHEN** the opening shell gains a verified conversation while the Teams tab is open
+- **THEN** Picker reloads the first page for the conversation without a refresh key or reopening
+- **AND** when the read scope changes in either direction, Picker discards the previous Team rows, continuation cursor, and outstanding page request
+
 #### Scenario: A window is remote or cannot be verified
+
 
 
 - **WHEN** a window belongs to a different Node or lacks a verified seating binding

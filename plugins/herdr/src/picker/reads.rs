@@ -169,7 +169,37 @@ pub async fn next_ready<Pane, Page>(
 
 #[cfg(test)]
 mod tests {
-    use super::finish_pane_read;
+    use super::{Directory, Pending, finish_pane_read};
+
+    #[test]
+    fn discarding_the_team_directory_cancels_its_in_flight_page() {
+        let mut directory = Directory {
+            rows: vec!["old team"],
+            focus: 0,
+            next: "old cursor".into(),
+            detail: Some("old detail"),
+            loaded: true,
+        };
+        let (reply, response) = tokio::sync::oneshot::channel::<String>();
+        let mut loading: Option<Pending<String>> =
+            Some(Box::pin(async move { response.await.unwrap() }));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            loading
+                .as_mut()
+                .unwrap()
+                .as_mut()
+                .poll(&mut context)
+                .is_pending()
+        );
+        directory.discard(&mut loading);
+        assert!(directory.rows.is_empty());
+        assert!(directory.next.is_empty());
+        assert!(directory.detail.is_none());
+        assert!(!directory.loaded);
+        assert!(loading.is_none());
+        assert!(reply.send("old page".into()).is_err());
+    }
 
     #[tokio::test]
     async fn preserves_a_source_observation_failure_when_the_team_read_times_out() {
