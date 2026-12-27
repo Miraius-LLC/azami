@@ -411,14 +411,15 @@ if [ -n "${FIXTURE_DEFAULT-}" ]; then
   case "$1" in
     app-server) [ "$#" -eq 3 ] && [ "$2" = --listen ] || exit 2 ;;
     --remote)
-      [ "$#" -eq 4 ] && [ "$3" = -c ] &&
-        [ "$4" = notice.hide_rate_limit_model_nudge=true ] || exit 2 ;;
+    [ "$#" -eq 6 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&
+  [ "$5" = -c ] && [ "$6" = "shell_environment_policy.set.XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"" ] || exit 2 ;;
     *) exit 2 ;;
   esac
 fi
 if [ -n "${FIXTURE_SELECTED_RESUME-}" ] && [ "$1" = --remote ]; then
-  [ "$#" -eq 8 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&
-    [ "$5" = resume ] && [ "$7" = -c ] && [ "$8" = notice.hide_rate_limit_model_nudge=false ] || exit 2
+  [ "${#}" -eq 10 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&
+  [ "$5" = -c ] && [ "$6" = "shell_environment_policy.set.XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"" ] &&
+  [ "$7" = resume ] && [ "$9" = -c ] && [ "${10}" = notice.hide_rate_limit_model_nudge=false ] || exit 2
 fi
 export FIXTURE_MODE="$1"
 if [ "$1" = --remote ]; then

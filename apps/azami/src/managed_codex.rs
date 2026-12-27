@@ -384,6 +384,16 @@ async fn guard(
             Command::new("codex")
                 .args(["--remote", &address])
                 .args(["-c", azami_agent_runtime::CODEX_TUI_CONFIG_OVERRIDE])
+                .args(
+                    ["HERDR_PANE_ID", "XDG_RUNTIME_DIR"]
+                        .into_iter()
+                        .filter_map(|key| {
+                            std::env::var(key)
+                                .ok()
+                                .map(|value| caller_environment_override(key, value))
+                        })
+                        .flatten(),
+                )
                 .args(arguments)
                 .stdin(tty)
                 .kill_on_drop(true)
@@ -444,6 +454,16 @@ async fn guard(
         let _ = kill_process_group(getpgrp(), Signal::KILL);
     }
     result
+}
+
+fn caller_environment_override(key: &str, value: String) -> [String; 2] {
+    [
+        "-c".into(),
+        format!(
+            "shell_environment_policy.set.{key}={}",
+            toml::Value::String(value)
+        ),
+    ]
 }
 
 fn app_server_exit(
@@ -566,6 +586,18 @@ fn remove_listener(directory: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caller_environment_override_round_trips_window_value() {
+        let value = r#"/tmp/window "quoted"\socket"#;
+        let [flag, assignment] = caller_environment_override("XDG_RUNTIME_DIR", value.into());
+        assert_eq!(flag, "-c");
+        let table = assignment.parse::<toml::Table>().unwrap();
+        assert_eq!(
+            table["shell_environment_policy"]["set"]["XDG_RUNTIME_DIR"].as_str(),
+            Some(value)
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
