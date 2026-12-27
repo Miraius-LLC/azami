@@ -32,13 +32,16 @@ target and a display label as observations.
 #### Scenario: An adapter discovers an existing native terminal
 
 - **WHEN** native and adapter observations identify the same foreground process generation and conversation
-- **THEN** the Worker preserves the target and window ID it first adopted and publishes the adapter label
+- **THEN** the Worker preserves the target and window ID it first adopted and publishes the matching adapter label and reported activity
+- **AND** an activity-only update preserves the binding revision
+- **AND** if the matching adapter observation is lost, the independently observed native target retains its identity and its activity is unknown
 - **AND** the CLI, picker, and observed-target list refer to the same target regardless of which source the Worker observed first
 
 #### Scenario: Observations disagree about the foreground conversation
 
 - **WHEN** the native and adapter evidence identify different conversations
 - **THEN** the Worker returns no correspondence for that adapter target
+- **AND** the adopted native target does not carry activity from the other conversation
 - **AND** the picker admits no binding from that correspondence
 
 #### Scenario: A picker cannot verify its source window

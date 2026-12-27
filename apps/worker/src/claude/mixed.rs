@@ -685,6 +685,11 @@ impl Windows {
                     choices.hidden.insert(other.observation.target.clone());
                     if fresh_alias.is_some() {
                         local.observation.label.clone_from(&other.observation.label);
+                        if let (Some(local_session), Some(adapter_session)) =
+                            (&mut local.observation.session, &other.observation.session)
+                        {
+                            local_session.activity.clone_from(&adapter_session.activity);
+                        }
                         resolved.insert(
                             other.observation.target.clone(),
                             resolution(&other.observation, &local.observation),

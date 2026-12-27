@@ -1013,7 +1013,9 @@ terminal-independent.
 The Worker compares native and adapter observations by foreground process
 start identity and conversation. It keeps the first adopted target and
 window ID independent of seats. An exactly matching adapter contributes
-its display label and a current correspondence to the adopted target.
+its display label, reported activity and a current correspondence to
+an adopted native target. The activity becomes unknown when that match
+is lost. Activity alone does not change the binding revision.
 
 The adopted address and its terminal leader survive observation gaps.
 Missing or conflicting evidence withdraws the usable session until
