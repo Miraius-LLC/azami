@@ -229,6 +229,7 @@ runs that comparison locally and in CI.
 
 When adding a dependency, check both its license and advisories against
 the repository policy using the tools installed by mise.
+Run this check before freezing an integration candidate.
 
 ```sh
 mise exec -- cargo deny --locked --config .config/deny.toml check licenses advisories

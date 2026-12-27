@@ -1,9 +1,13 @@
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+
 [advisories]
 unmaintained = "all"
 ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "The Linux Secret Service provider requires zbus 5. RustSec reports an informational unmaintained advisory with no patched version.", expiry = "2027-01-18" },
-    { id = "RUSTSEC-2026-0371", reason = "The Linux Secret Service provider requires zbus 5. RustSec reports an informational unmaintained advisory with no patched version.", expiry = "2027-01-18" },
-    { id = "RUSTSEC-2026-0372", reason = "The Linux Secret Service provider requires zbus 5. RustSec reports an informational unmaintained advisory with no patched version.", expiry = "2027-01-18" },
+    { id = "RUSTSEC-2026-0370", reason = "Only the unused zbus 5 dependency branch in the lockfile uses this version. Shipped Linux builds use zbus 6.9.0.", expiry = "2027-01-18" },
+    { id = "RUSTSEC-2026-0371", reason = "Only the unused zbus 5 dependency branch in the lockfile uses this version. Shipped Linux builds use zbus 6.9.0.", expiry = "2027-01-18" },
+    { id = "RUSTSEC-2026-0372", reason = "Only the unused zbus 5 dependency branch in the lockfile uses this version. Shipped Linux builds use zbus 6.9.0.", expiry = "2027-01-18" },
+    { id = "RUSTSEC-2026-0724", reason = "Shipped Linux builds use zbus 6.9.0. The macOS keyring dependency adds zbus 5.19.0 to the lockfile, but no shipped target builds it.", expiry = "2027-01-18" },
 ]
 
 [licenses]
@@ -25,19 +29,6 @@ allow = ["ISC"]
 [[licenses.exceptions]]
 name = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
-
-# The crate's manifest covers the Rust bindings. The vendored C library
-# also appears in the Linux binary and is distributed under AFL-2.1.
-[[licenses.exceptions]]
-name = "libdbus-sys"
-version = "=0.2.7"
-allow = ["AFL-2.1"]
-
-[[licenses.clarify]]
-name = "libdbus-sys"
-version = "=0.2.7"
-expression = "(Apache-2.0 OR MIT) AND AFL-2.1"
-license-files = [{ path = "vendor/dbus/COPYING", hash = 0x9794b080 }]
 
 # The Windows named-pipe transport's interprocess dependency uses these
 # permissively licensed crates for documentation and pipe I/O.
