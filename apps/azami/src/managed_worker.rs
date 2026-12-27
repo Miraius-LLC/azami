@@ -37,7 +37,7 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     process::{Child, Command},
-    sync::{mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::{Instant, timeout},
 };
 
@@ -815,8 +815,8 @@ pub(crate) struct HostPlan {
 enum LocalReply {
     Reconnect(oneshot::Sender<ReconnectReply>),
     Targets {
-        peer: UnixStream,
-        deadline: tokio::time::Instant,
+        reply: oneshot::Sender<Option<Vec<target_resolution::Target>>>,
+        _slot: OwnedSemaphorePermit,
     },
 }
 
@@ -824,7 +824,7 @@ impl LocalReply {
     fn pending(&self) -> bool {
         match self {
             Self::Reconnect(reply) => !reply.is_closed(),
-            Self::Targets { deadline, .. } => tokio::time::Instant::now() < *deadline,
+            Self::Targets { .. } => true,
         }
     }
 }
@@ -938,13 +938,12 @@ fn host_child_link(
             generation,
             targets,
         } => {
-            if let Some(LocalReply::Targets { peer, .. }) = incoming_reconnects
+            if let Some(LocalReply::Targets { reply, .. }) = incoming_reconnects
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&(generation, attempt))
-                && let Some(targets) = targets
             {
-                tokio::spawn(target_resolution::reply(peer, targets));
+                let _ = reply.send(targets);
             }
             None
         }
@@ -1116,6 +1115,15 @@ impl DeliveryChild {
         }
         self.admission.record(AdmissionState::Open);
         Ok(())
+    }
+
+    fn owns_generation(&self, generation: &str) -> bool {
+        self.opened
+            && self.committing.is_none()
+            && self
+                .identity
+                .as_ref()
+                .is_some_and(|identity| identity.generation == generation)
     }
 
     fn detach(&mut self, receipts: &ReceiptHost) {
@@ -1621,16 +1629,59 @@ struct SessionStartHint {
 enum LocalSeatRequest {
     Continuation(VerifiedContinuationUse),
     Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
-    ResolveTargets(String, target_resolution::Request, tokio::net::UnixStream),
 }
 
-fn queue_target_lookup(
-    uses: &mpsc::Sender<LocalSeatRequest>,
+struct TargetLookup {
     generation: String,
     request: target_resolution::Request,
-    peer: UnixStream,
-) {
-    let _ = uses.try_send(LocalSeatRequest::ResolveTargets(generation, request, peer));
+    reply: oneshot::Sender<Option<Vec<target_resolution::Target>>>,
+    slot: OwnedSemaphorePermit,
+}
+
+#[derive(Clone)]
+struct TargetLookups {
+    requests: mpsc::UnboundedSender<TargetLookup>,
+    slots: Arc<Semaphore>,
+}
+
+impl TargetLookups {
+    fn new() -> (Self, mpsc::UnboundedReceiver<TargetLookup>) {
+        let (requests, received) = mpsc::unbounded_channel();
+        (
+            Self {
+                requests,
+                slots: Arc::new(Semaphore::new(8)),
+            },
+            received,
+        )
+    }
+
+    fn enqueue(&self, generation: String, request: target_resolution::Request, peer: UnixStream) {
+        let deadline = Instant::now() + target_resolution::BUDGET;
+        let Self { requests, slots } = self.clone();
+        tokio::spawn(async move {
+            let outcome = tokio::time::timeout_at(deadline, async move {
+                // The permit follows the request through the child reply.
+                let slot = slots.acquire_owned().await.ok()?;
+                let (reply, result) = oneshot::channel();
+                requests
+                    .send(TargetLookup {
+                        generation,
+                        request,
+                        reply,
+                        slot,
+                    })
+                    .ok()?;
+                result.await.ok().flatten()
+            })
+            .await;
+            match outcome {
+                Ok(Some(targets)) => target_resolution::reply(peer, targets).await,
+                Err(_) => target_resolution::reply_expired(peer).await,
+                Ok(None) => {}
+            }
+        });
+    }
 }
 
 pub(crate) async fn run_host(
@@ -1657,6 +1708,7 @@ pub(crate) async fn run_host(
         )
     };
     let (uses, mut continuation_uses) = mpsc::channel::<LocalSeatRequest>(8);
+    let (lookups, mut target_lookups) = TargetLookups::new();
     let (hints, mut session_starts) = mpsc::channel(8);
     let observation_task = provider.clone().map(|provider| {
         tokio::spawn(async move {
@@ -1755,7 +1807,7 @@ pub(crate) async fn run_host(
                                 });
                             }
                             (LocalHookReport::ResolveTargets(request), _) => {
-                                queue_target_lookup(&uses, child.generation, request, peer);
+                                lookups.enqueue(child.generation, request, peer);
                             }
                             (LocalHookReport::Reconnect(_), None) => {
                                 tokio::spawn(reconnect_reply(peer, ReconnectReply::Unsupported));
@@ -1789,6 +1841,7 @@ pub(crate) async fn run_host(
         let host = supervise_host(
             &mut requests,
             &mut continuation_uses,
+            &mut target_lookups,
             &mut session_starts,
             &activation,
         );
@@ -1812,7 +1865,6 @@ pub(crate) async fn run_host(
             LocalSeatRequest::Reconnect(_, reply) => {
                 let _ = reply.send(ReconnectReply::WorkerUnavailable);
             }
-            LocalSeatRequest::ResolveTargets(_, _, _) => {}
         }
     }
     receipt_task.abort();
@@ -1869,6 +1921,7 @@ async fn serve_control(
 async fn supervise_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
+    target_lookups: &mut mpsc::UnboundedReceiver<TargetLookup>,
     session_starts: &mut mpsc::Receiver<SessionStartHint>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
@@ -1886,6 +1939,7 @@ async fn supervise_host(
     let outcome = serve_host(
         requests,
         continuation_uses,
+        target_lookups,
         session_starts,
         &mut child,
         activation,
@@ -1901,6 +1955,7 @@ async fn supervise_host(
 async fn serve_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
+    target_lookups: &mut mpsc::UnboundedReceiver<TargetLookup>,
     session_starts: &mut mpsc::Receiver<SessionStartHint>,
     child: &mut Option<DeliveryChild>,
     activation: &Activation<'_>,
@@ -1978,11 +2033,9 @@ async fn serve_host(
                 let generation = match &request {
                     LocalSeatRequest::Continuation(evidence) => &evidence.generation,
                     LocalSeatRequest::Reconnect(evidence, _) => &evidence.generation,
-                    LocalSeatRequest::ResolveTargets(generation, _, _) => generation,
                 };
                 let current = child.as_mut().filter(|current| {
-                    current.opened && current.committing.is_none()
-                        && current.identity.as_ref().is_some_and(|identity| &identity.generation == generation)
+                    current.owns_generation(generation)
                 });
                 match (request, current) {
                     (LocalSeatRequest::Continuation(evidence), Some(current)) =>
@@ -2003,29 +2056,10 @@ async fn serve_host(
                             current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
                         }
                     }
-                    (LocalSeatRequest::ResolveTargets(generation, request, peer), Some(current)) => {
-                        reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
-                        let attempt = reconnect_attempt;
-                        let key = (generation.clone(), attempt);
-                        {
-                            let mut replies = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            replies.retain(|_, waiting| waiting.pending());
-                            if replies.len() >= 8 {
-                                continue;
-                            }
-                            replies.insert(key.clone(), LocalReply::Targets {
-                                peer,
-                                deadline: tokio::time::Instant::now() + target_resolution::BUDGET,
-                            });
-                        }
-                        if current.link.send(&ToChild::ResolveTargets { attempt, generation, request }).await.is_err() {
-                            current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
-                        }
-                    }
                     (LocalSeatRequest::Reconnect(_, reply), None) => {
                         let _ = reply.send(ReconnectReply::WorkerUnavailable);
                     }
-                    _ => {}
+                    (LocalSeatRequest::Continuation(_), None) => {}
                 }
             }
             _ = tick.tick() => {
@@ -2040,11 +2074,24 @@ async fn serve_host(
                 }
             }
             Some(SessionStartHint { generation, frame }) = session_starts.recv() => {
-                if let Some(current) = child.as_mut().filter(|current| {
-                    current.opened && current.committing.is_none()
-                        && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
-                }) && current.link.try_send_hint(&frame).is_err() {
+                if let Some(current) = child.as_mut().filter(|current| current.owns_generation(&generation))
+                    && current.link.try_send_hint(&frame).is_err()
+                {
                     current.disconnect(activation.receipts);
+                }
+            }
+            Some(TargetLookup { generation, request, reply, slot }) = target_lookups.recv() => {
+                if !reply.is_closed()
+                    && let Some(current) = child.as_mut().filter(|current| current.owns_generation(&generation))
+                {
+                    reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
+                    let attempt = reconnect_attempt;
+                    let key = (generation.clone(), attempt);
+                    current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key.clone(), LocalReply::Targets { reply, _slot: slot });
+                    if current.link.send(&ToChild::ResolveTargets { attempt, generation, request }).await.is_err() {
+                        current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+                    }
                 }
             }
         }

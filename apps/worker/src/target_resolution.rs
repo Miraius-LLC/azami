@@ -58,13 +58,23 @@ pub async fn call(path: &Path, request: &Request) -> io::Result<Vec<Target>> {
         if response.len() as u64 > MAX_RESPONSE {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        serde_json::from_slice(&response).map_err(io::Error::other)
+        serde_json::from_slice::<Option<Vec<Target>>>(&response)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::ErrorKind::TimedOut.into())
     })
     .await?
 }
 
-pub async fn reply(mut peer: UnixStream, targets: Vec<Target>) {
+pub async fn reply(peer: UnixStream, targets: Vec<Target>) {
     if let Ok(bytes) = serde_json::to_vec(&targets) {
-        let _ = timeout(BUDGET, peer.write_all(&bytes)).await;
+        write_reply(peer, &bytes).await;
     }
+}
+
+pub async fn reply_expired(peer: UnixStream) {
+    write_reply(peer, b"null").await;
+}
+
+async fn write_reply(mut peer: UnixStream, bytes: &[u8]) {
+    let _ = timeout(BUDGET, peer.write_all(bytes)).await;
 }

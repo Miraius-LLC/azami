@@ -106,8 +106,9 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
         .ok()
         .unwrap();
     let activation = fixture.activation();
+    let mut targets = TargetLookups::new().1;
     tokio::select! {
-        result = serve_host(&mut requests, &mut seat, &mut hints, &mut child, &activation) => {
+        result = serve_host(&mut requests, &mut seat, &mut targets, &mut hints, &mut child, &activation) => {
             panic!("host exited before forwarding its observation hint: {result:?}");
         }
         () = async {
@@ -154,7 +155,8 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
     let listener = Listener::bind(&path).unwrap();
     let (_installs, mut installs) = mpsc::channel(1);
     let (_hints, mut hints) = mpsc::channel(1);
-    let (calls, mut incoming) = mpsc::channel(1);
+    let (calls, mut incoming) = mpsc::channel(2);
+    let (lookups, mut targets) = TargetLookups::new();
     let (accepted, mut intake_events) = mpsc::unbounded_channel();
     let (initial, mut peer) = fixture.child();
     let mut child = Some(initial);
@@ -167,16 +169,7 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
             let LocalHookReport::ResolveTargets(request) = report else {
                 panic!("expected a target lookup");
             };
-            assert!(
-                calls
-                    .try_send(LocalSeatRequest::ResolveTargets(
-                        current.generation,
-                        request,
-                        peer,
-                    ))
-                    .is_ok(),
-                "the intake channel must not be full"
-            );
+            lookups.enqueue(current.generation, request, peer);
             accepted.send(()).unwrap();
         },
     );
@@ -238,7 +231,53 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
                 .unwrap()
         });
         intake_events.recv().await.unwrap();
-        drop(calls.reserve().await.unwrap());
+        assert_eq!(lookups.slots.available_permits(), 0);
+        let evidence = serde_json::from_value(serde_json::json!({
+            "generation": "old-generation", "order": 1, "prompt": "test-prompt",
+            "expires": { "secs": 1, "nanos": 0 }, "prompt_expires_at_ms": 1000,
+            "source_process": [1, 1], "source_transcript": [1, 2, 3, 4],
+            "target_transcript": [5, 6, 7, 8], "source_pane": "source-pane",
+            "source_binding": "source-binding", "target_pane": "fixture-pane",
+            "target_binding": "target-binding", "target_session": "fixture-session",
+            "target_pid": 1, "target_process": 1,
+        }))
+        .unwrap();
+        assert!(
+            calls
+                .try_send(LocalSeatRequest::Continuation(evidence))
+                .is_ok()
+        );
+        let (send_result, result) = oneshot::channel();
+        let proof = serde_json::from_value(serde_json::json!({
+            "command": "test-reconnect", "generation": "old-generation",
+            "team": null, "member": "lead", "lookup": true, "pane": "fixture-pane",
+            "binding": "target-binding", "native_session": "fixture-session",
+            "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
+        }))
+        .unwrap();
+        assert!(
+            calls
+                .try_send(LocalSeatRequest::Reconnect(proof, send_result))
+                .is_ok()
+        );
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Continuation(_)
+        ));
+        let ToChild::Reconnect { attempt, evidence } = recv(&mut peer).await.unwrap() else {
+            panic!("reconnect must reach the child before any lookup reply is released");
+        };
+        send(
+            &mut peer,
+            &FromChild::Reconnected {
+                generation: evidence.generation,
+                attempt,
+                reply: ReconnectReply::NoPlacement,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result.await.unwrap(), ReconnectReply::NoPlacement));
         for (_, response) in &pending {
             send(&mut peer, response).await.unwrap();
         }
@@ -271,7 +310,7 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
             result = intake => panic!("lookup intake exited: {result:?}"),
             (result, ()) = async {
                 tokio::join!(
-                    serve_host(&mut installs, &mut incoming, &mut hints, &mut child, &activation),
+                    serve_host(&mut installs, &mut incoming, &mut targets, &mut hints, &mut child, &activation),
                     caller,
                 )
             } => result.unwrap(),
@@ -279,6 +318,27 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
     })
     .await
     .expect("the held lookups must settle after their replies are released");
+}
+
+#[tokio::test(start_paused = true)]
+async fn target_lookup_reports_a_deadline_expiry_instead_of_an_empty_observation() {
+    let (lookups, mut targets) = TargetLookups::new();
+    let _all_slots = lookups.slots.clone().try_acquire_many_owned(8).unwrap();
+    let (request, mut caller) = UnixStream::pair().unwrap();
+    lookups.enqueue(
+        "old-generation".into(),
+        target_resolution::Request {
+            sources: vec!["fixture-pane".into()],
+        },
+        request,
+    );
+    let mut result = Vec::new();
+    caller.read_to_end(&mut result).await.unwrap();
+    assert_eq!(result, b"null");
+    assert!(
+        targets.try_recv().is_err(),
+        "expired lookup cannot reach the child"
+    );
 }
 
 #[tokio::test]
@@ -305,8 +365,8 @@ async fn target_lookup_survives_a_full_seat_request_channel() {
     }
     assert_eq!(uses.capacity(), 0);
     let (mut caller, request) = UnixStream::pair().unwrap();
-    queue_target_lookup(
-        &uses,
+    let (lookups, mut targets) = TargetLookups::new();
+    lookups.enqueue(
         "old-generation".into(),
         target_resolution::Request {
             sources: vec!["fixture-pane".into()],
@@ -346,8 +406,17 @@ async fn target_lookup_survives_a_full_seat_request_channel() {
     };
     timeout(Duration::from_secs(4), async {
         let (result, ()) = tokio::join!(
-            serve_host(&mut installs, &mut incoming, &mut hints, &mut child, &activation),
-            async { tokio::select! { () = caller => {}, ((), ()) = async { tokio::join!(responder, std::future::pending::<()>()) } => {} } },
+            serve_host(
+                &mut installs,
+                &mut incoming,
+                &mut targets,
+                &mut hints,
+                &mut child,
+                &activation
+            ),
+            async {
+                tokio::join!(caller, responder);
+            },
         );
         result.unwrap();
     })
@@ -444,10 +513,12 @@ async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
 
             fixture.stop.send_replace(true);
         };
+        let mut targets = TargetLookups::new().1;
         let (host, ()) = tokio::join!(
             serve_host(
                 &mut requests,
                 &mut seat,
+                &mut targets,
                 &mut hints,
                 &mut child,
                 &activation
@@ -540,9 +611,11 @@ async fn an_incomplete_hint_closes_only_the_child_link() {
             &fixture.status,
             &fixture.intake_fault,
         );
+        let mut targets = TargetLookups::new().1;
         let host = serve_host(
             &mut requests,
             &mut seat,
+            &mut targets,
             &mut hints,
             &mut child,
             &activation,
@@ -601,9 +674,11 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
     );
     let (_use_sender, mut uses) = mpsc::channel(1);
     let (_hints, mut hints) = mpsc::channel(1);
+    let mut targets = TargetLookups::new().1;
     let supervise = serve_host(
         &mut requests,
         &mut uses,
+        &mut targets,
         &mut hints,
         &mut child,
         &activation,
@@ -1637,9 +1712,11 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     let (calls, mut incoming) = mpsc::channel(1);
     let activation = fixture.activation();
     let (hints_tx, mut hints) = mpsc::channel(1);
+    let mut targets = TargetLookups::new().1;
     let supervise = serve_host(
         &mut installs,
         &mut incoming,
+        &mut targets,
         &mut hints,
         &mut child,
         &activation,
