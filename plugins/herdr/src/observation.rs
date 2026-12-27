@@ -514,19 +514,16 @@ async fn qualify_observed_dedicated_codex(
     let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
     let mut readiness = None;
     let mut watched_process = None;
-    let mut awaiting_reply = None;
     let mut verified = None;
     if Instant::now() < deadline {
         verified = tokio::time::timeout_at(deadline, async {
             let endpoint = discover().await.ok()??;
             let process = (endpoint.process_id, endpoint.process_generation);
-            awaiting_reply = Some(process);
             let watch = observations
                 .as_mut()
                 .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
             watched_process = Some(process);
             let id = probe(&endpoint, watch.then_some(&mut readiness)).await;
-            awaiting_reply = None;
             let id = id?;
             (read.require_current(&pane.target, window).await.is_ok()
                 && discover().await.ok()?.as_ref() == Some(&endpoint))
@@ -544,7 +541,6 @@ async fn qualify_observed_dedicated_codex(
             window,
             reported.as_ref().map(|session| &session.id),
             verified,
-            awaiting_reply,
             continuity_only,
         );
         if id.is_some() {
@@ -573,7 +569,6 @@ fn update_dedicated_session(
     window: &str,
     reported: Option<&SessionId>,
     verified: Option<(SocketProcess, SessionId)>,
-    awaiting_reply: Option<SocketProcess>,
     continuity_only: &mut BTreeSet<String>,
 ) -> Option<SessionId> {
     if let Some((process, id)) = verified {
@@ -588,10 +583,9 @@ fn update_dedicated_session(
         return None;
     };
     let proof = old.get();
-    // A stalled App Server can preserve continuity but cannot authorize delivery.
-    if let Some((pid, generation)) = awaiting_reply
-        && proof.window == window
-        && proof.process == (pid, generation)
+    // The same live App Server preserves continuity without authorizing delivery.
+    let (pid, generation) = proof.process;
+    if proof.window == window
         && reported.is_none_or(|id| id == &proof.id)
         && worker_effective_uid()
             .zip(process_info(pid))
@@ -2824,6 +2818,63 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn dedicated_discovery_gap_preserves_only_conversation_continuity() {
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let process = (pid, generation);
+        let previous = session_binding("herdr:codex", "codex", "previous");
+        let replacement = session_binding("herdr:codex", "codex", "replacement");
+        let mut ended = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let ended_pid = ended.id();
+        let (ended_generation, _) =
+            process_stamp(ended_pid, worker_effective_uid().unwrap()).unwrap();
+        ended.kill().unwrap();
+        ended.wait().unwrap();
+
+        for (known_process, window, reported, keep) in [
+            (process, "window", None, true),
+            (process, "window", Some(&previous), true),
+            ((ended_pid, ended_generation), "window", None, false),
+            (
+                (pid, generation.checked_add(1).unwrap()),
+                "window",
+                None,
+                false,
+            ),
+            (process, "other-window", None, false),
+            (process, "window", Some(&replacement), false),
+        ] {
+            let mut sessions = BTreeMap::new();
+            let mut continuity = BTreeSet::new();
+            update_dedicated_session(
+                sessions.entry("pane".into()),
+                "window",
+                None,
+                Some((known_process, previous.clone())),
+                &mut continuity,
+            );
+            assert!(!continuity.contains("pane"));
+
+            // A failed discovery reaches this boundary without a verified endpoint
+            // or a pending App Server reply.
+            let observed = update_dedicated_session(
+                sessions.entry("pane".into()),
+                window,
+                reported,
+                None,
+                &mut continuity,
+            );
+            assert_eq!(observed.as_ref(), keep.then_some(&previous));
+            assert_eq!(sessions.contains_key("pane"), keep);
+            assert_eq!(continuity.contains("pane"), keep);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_probe_deadline_keeps_the_verified_conversation() {
         let pid = std::process::id();
@@ -2871,8 +2922,7 @@ mod tests {
                         sessions.entry(target.into()),
                         "window",
                         None,
-                        Some((process, previous.clone())),
-                        None,
+                        Some((observed_process, previous.clone())),
                         &mut continuity,
                     ),
                     Some(previous.clone())
@@ -2884,7 +2934,6 @@ mod tests {
                 window,
                 Some(reported),
                 None,
-                Some(observed_process),
                 &mut continuity,
             );
             assert_eq!(observed.as_ref(), kept.then_some(&previous));
@@ -2898,7 +2947,6 @@ mod tests {
                 "window",
                 Some(&previous),
                 Some((process, replacement.clone())),
-                None,
                 &mut continuity,
             ),
             Some(replacement)
@@ -2907,8 +2955,7 @@ mod tests {
         assert_eq!(
             update_dedicated_session(
                 sessions.entry(target.into()),
-                "window",
-                None,
+                "other-window",
                 None,
                 None,
                 &mut continuity,
