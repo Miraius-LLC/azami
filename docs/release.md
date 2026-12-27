@@ -155,7 +155,7 @@ Inspect both final archives for the project `LICENSE` and the generated
 
 Download the `.tar.xz` archive for your platform and its matching
 `.sha256` file into the same directory. Verify the archive with
-`sha256sum -c <archive>.sha256` on Linux or
+`head -n 1 <archive>.sha256 | sha256sum -c` on Linux or
 `head -n 1 <archive>.sha256 | shasum -a 256 -c` on macOS, replacing `<archive>` with
 the full archive filename.
 

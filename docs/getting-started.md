@@ -32,9 +32,11 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
    Enter the request code and review the origin, the self-reported machine
    name, and the effects. Type `y` only for a registration you started on
    the intended machine.
-3. The registration command configures the Worker to start at login. Run
-   `azami setup` to install local agent integrations. Check the Worker service with `azami node show`, then
-   [start a Team](#create-a-team-and-finish-a-task). Check the
+3. The registration command configures the Worker to start at login. On Linux,
+   see [resume a partial registration](worker-service-linux.md#resume-a-partial-registration)
+   if registration succeeds and service setup reports an error. Run
+   `azami setup` to install local agent integrations. Check the Worker service
+   with `azami node show`, then [start a Team](#create-a-team-and-finish-a-task). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
@@ -268,7 +270,12 @@ To uninstall, exit the agent sessions and stop any foreground Worker with Ctrl+C
 2. `azami hooks uninstall` to remove Azami’s receipt hooks. On Windows this only removes any old Azami hooks.
 3. `azami skills uninstall` to remove the installed role guides.
 
-The Node stays active on the Server. To revoke it, run `azami server node list --config server.toml` on the Server host to find its ID, then `azami server node delete NODE --config server.toml`. Remove the executable through its original installation channel. For a local trial, stop the Server when finished. The Ledger stays in `azami-preview/`.
+The Node stays active on the Server. To revoke it, run
+`azami server node list --config server.toml` on the Server host to find its ID,
+then `azami server node delete NODE --config server.toml`. Remove the executable
+through its original installation channel. For a manual archive, remove the
+extracted directory and its entry on `PATH`. For a local trial, stop the Server
+when finished. The Ledger stays in `azami-preview/`.
 
 ## Install Azami
 
@@ -280,6 +287,12 @@ versioned guide or build a compatible development revision.
 [Getting started with v0.0.2](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md)
 covers the prior release. For an existing deployment, follow the
 [v0.0.3 upgrade guide](operations/upgrade-v0-0-3.md).
+
+For a manual installation, follow the
+[release archive verification steps](release.md#release-assets). Keep the
+extracted directory at a stable path if the Worker starts at login.
+On Linux, see [manual archive replacement](worker-service-linux.md#replace-a-manual-installation)
+before updating it.
 
 ### Build from source
 

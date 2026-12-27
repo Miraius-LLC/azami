@@ -375,7 +375,7 @@ cli-error-service-worker-path-empty = The invoking PATH contains no usable absol
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
 cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami node delete with the old executable, then azami node add SERVER with the new one. Do not edit the owned files to bypass this check.
-cli-error-service-directory-writable = Other users can write to { $path }. Use chmod go-w on this directory before retrying.
+cli-error-service-directory-writable = Other users can write to { $path }. Use chmod go-w on this directory. If this happened during registration, run the same azami node add command again after fixing the permissions.
 cli-error-service-directory-not-private = The Worker state directory { $path } needs owner-only access. Set this directory to mode 0700 before retrying.
 cli-error-service-configuration-ancestor-unsafe = Azami cannot trust the configuration directory ancestor { $path }. If the Worker unit is already registered, ask the administrator to check the existing path. If no unit is registered, set XDG_CONFIG_HOME to a trusted absolute directory you own.
 
@@ -414,7 +414,7 @@ cli-service-status = Worker status
 
 cli-service-login = Starts after login. Does not respawn after a crash.
 
-cli-service-absent = No login service is installed. Enrollment and logs are retained.
+cli-service-absent = No login service is installed.
 
 cli-service-unknown = unknown
 
@@ -530,7 +530,7 @@ cli-skills-busy = Another skills operation owns the lock at { $path }.
 cli-skills-io = Could not complete the operation at { $path }; earlier destinations may have completed. Inspect skills show and retry skills install.
 cli-skills-choose-role = Choose coordinator for coordination or member for bounded recipient work.
 cli-skills-scope = Inspected standard personal folders and the current workspace, not future workspaces.
-cli-skills-next = Update: azami skills install. Use a fresh session and explicitly invoke the role skill; uninstall does not clear loaded conversation context.
+cli-skills-next = To install or update role guides, run azami skills install. Use a fresh session and explicitly invoke the role skill. Removing a skill leaves instructions already loaded in a conversation.
 cli-skills-target = Install target
 cli-skills-state-current = current
 cli-skills-state-outdated = outdated
@@ -1305,7 +1305,7 @@ cli-service-adapter-applied = The running Worker confirmed its adapter settings.
 cli-service-adapter-start-pending = The Worker started without a terminal adapter. To apply the pending settings, run azami worker restart, then azami node show.
 cli-error-service-adapter-restart-required = The Worker service adapter settings require an update. Apply them with azami worker restart, then check azami node show.
 cli-error-service-adapter-start-failed = The Worker did not start with the updated adapter settings. The previous definition is retained for recovery. Retry with azami worker restart.
-cli-error-service-adapter-approval-unsafe = The adapter approval configuration at { $path } must belong to you and be writable only by you. Check the configuration file and its parent directory before retrying.
+cli-error-service-adapter-approval-unsafe = Check the directory containing { $path } and the file if it exists. Both must belong to you and be writable only by you. If this happened during registration, run the same azami node add command again after fixing the permissions.
 cli-message-prepare-timed-out-unsent = The Message was not sent. No Command ID was received.
 
 cli-member-observation-stage =

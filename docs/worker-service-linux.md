@@ -1,19 +1,34 @@
 # Start a Worker with the Linux user manager
 
-For first-time setup with an existing HTTPS Server, run `herdr` in its own
-terminal and leave it open. Follow [approval-code registration](getting-started.md#register-with-a-live-approval-code)
-and select the Worker service in `azami setup`. If the Worker is already running
+For first-time setup with an existing HTTPS Server, follow
+[approval-code registration](getting-started.md#register-with-a-live-approval-code).
+Registration configures the Worker service. If you use Herdr, run `herdr` in
+its own terminal and leave it open. If the Worker is already running
 in the foreground, [move it to the service](#move-a-foreground-worker-to-the-service).
 
 This guide covers manual installation and maintenance of
 `azami-worker.service` in the systemd user manager. It shares the macOS
 service's enrollment, provider selection,
-ownership, graceful-stop, and running-build contracts. Tests with mock
-managers on macOS passed. Acceptance on a live Linux session is pending.
+ownership, graceful-stop, and running-build contracts.
 
 For a coordinated CLI, Worker, and Server update from an earlier
 development build, follow the [upgrade procedure](operations/upgrade-v0-0-3.md).
 Finish unresolved writes with the original CLI before replacing it.
+
+## Resume a partial registration
+
+Use a logged-in shell with access to its systemd user manager. A shell with
+`umask 022` prevents group-writable directories from being created during
+setup or enrollment. If the service reports an existing directory that
+other users can write to, confirm it belongs to you and remove group and
+other write access on that directory only. If it reports an unsafe adapter
+configuration, check the named file if it exists and the parent directory.
+
+When `azami node add SERVER` reports that registration is ready and then
+reports a service error, the Node credential is already saved. After fixing
+the service issue, run the same `azami node add SERVER` command to finish
+installing the service. The existing registration is reused. Check the
+result with `azami node show`.
 
 ## Move a foreground Worker to the service
 
@@ -92,6 +107,19 @@ loop or invocation of `systemctl restart` that could bypass the CLI checks.
 The managed host keeps its receipt listener open until its delivery child
 exits, including when a service stop request times out.
 A manually running Worker is not stopped or duplicated.
+
+### Replace a manual installation
+
+Verify and extract the new archive in a staging directory using the
+[release asset instructions](release.md#release-assets). Complete the
+[coordinated replacement](operations/upgrade-v0-0-3.md#replace-a-development-build)
+when changing builds. Stop the Worker with `azami worker stop`. Use
+`azami --json node show` to confirm `"state": "stopped"` and `"pid": null`.
+Keep a rollback copy, then place the new archive contents at the same
+absolute path so the login service and agent integrations can find them.
+Keep the bundled `popup/` directory alongside the binary. Run `azami --version`,
+`azami worker restart`, and `azami node show` to verify the selected executable
+and running Worker.
 
 To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
 
@@ -184,10 +212,11 @@ Worker before restarting the service or ending the login session.
 
 ## Live Linux verification
 
-Mock tests passed. Maintainers can follow the
+Install, approval-code registration, login startup, same-build replacement,
+and removal were verified in an Ubuntu 22.04 x86-64 VM using a local release
+archive and a real systemd user session. Maintainers can follow the
 [disposable Linux VM procedure](reviews/worker-autostart-linux.md#maintainer-verification-in-a-disposable-linux-vm)
-to test service startup, restart, and recovery. Live systemd user-session
-verification is still pending.
+to test service startup, restart, and recovery.
 
 ## Saved PATH and Codex delivery
 

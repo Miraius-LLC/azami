@@ -375,7 +375,7 @@ cli-error-service-worker-path-empty = この端末の PATH には利用できる
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
 cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。旧起動コマンドで登録した場合は、旧版で azami node delete、新版で azami node add SERVER を実行してください。この確認を避けるために登録ファイルを編集しないでください。
-cli-error-service-directory-writable = 他のユーザーが { $path } に書き込めます。このディレクトリに chmod go-w を使い、グループとその他の書き込み権限を外してから再実行してください。
+cli-error-service-directory-writable = 他のユーザーが { $path } に書き込めます。このディレクトリに chmod go-w を使い、グループとその他の書き込み権限を外してください。登録中にこのエラーが出た場合は、修正後に同じ azami node add コマンドで再開してください。
 cli-error-service-directory-not-private = Worker の状態ディレクトリ { $path } には所有者専用の権限が必要です。このディレクトリを 0700 に変更してから再実行してください。
 cli-error-service-configuration-ancestor-unsafe = 設定ディレクトリの上位にある { $path } を信頼できません。Worker のユニットが登録済みなら、既存のパスを管理者に確認してもらってください。ユニットが未登録なら、自分が所有する信頼できるディレクトリを絶対パスで XDG_CONFIG_HOME に指定してください。
 
@@ -414,7 +414,7 @@ cli-service-status = Worker の状態
 
 cli-service-login = ログイン後に起動します。異常終了後の自動再起動はしません。
 
-cli-service-absent = ログイン用サービスは未登録です。登録情報とログは残しています。
+cli-service-absent = ログイン用サービスは未登録です。
 
 cli-service-unknown = 不明
 
@@ -530,7 +530,7 @@ cli-skills-busy = 別の skills 操作が実行中です: { $path }。
 cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills show で確認し、skills install を再実行してください。
 cli-skills-choose-role = コーディネーター（チームの調整役）は coordinator、メンバーは member を選んでください。
 cli-skills-scope = 標準の個人フォルダーと現在の workspace を確認しました。将来の workspace は対象外です。
-cli-skills-next = 更新: azami skills install。会話の本文を切り替えるには新しい session で役割を明示して呼び出してください。
+cli-skills-next = 役割ガイドを入れるか更新するには azami skills install を実行してください。新しい会話で役割のスキルを明示して呼び出してください。スキルを削除しても、会話に読み込み済みの指示は残ります。
 cli-skills-target = インストール先
 cli-skills-state-current = 最新
 cli-skills-state-outdated = 更新あり
@@ -1305,7 +1305,7 @@ cli-service-adapter-applied = 稼働中の Worker がアダプター設定を確
 cli-service-adapter-start-pending = Worker は端末アダプターなしで起動しました。保留中の設定を適用するには、azami worker restart の後に azami node show を実行してください。
 cli-error-service-adapter-restart-required = Worker サービスのアダプター設定を更新する必要があります。azami worker restart の後に azami node show を実行してください。
 cli-error-service-adapter-start-failed = 更新したアダプター設定で Worker を起動できませんでした。復旧用に以前の定義を保持しています。azami worker restart で再試行してください。
-cli-error-service-adapter-approval-unsafe = { $path } のアダプター設定は、自分が所有し、自分だけが書き込める必要があります。設定ファイルとその親ディレクトリを確認してから再試行してください。
+cli-error-service-adapter-approval-unsafe = { $path } の親ディレクトリと、ファイルが存在する場合はそのファイルを確認してください。どちらも自分が所有し、自分だけが書き込める必要があります。登録中にこのエラーが出た場合は、修正後に同じ azami node add コマンドで再開してください。
 cli-message-prepare-timed-out-unsent = Message は未送信です。Command ID は取得できませんでした。
 
 cli-member-observation-stage =
