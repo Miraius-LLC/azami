@@ -2121,7 +2121,7 @@ pub(super) async fn exercise_pending_conversation(
     tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
     popup.press(b"\x1b[B");
     let frame = tokio::task::block_in_place(|| {
-        popup.frame("Send the first message to make this window selectable.")
+        popup.frame("Send the first message in this window to make it selectable.")
     });
     assert!(frame.contains("verify desk"), "{frame}");
     popup.press(b"ndemo\r \t\r");

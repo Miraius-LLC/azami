@@ -4651,7 +4651,7 @@ mod worker_connection {
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
                                 {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","terminal_id":"fixture-lead-terminal","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
-                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent_session":if localized_pending {
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":"working","terminal_id":"fixture-verify-terminal","agent":localized_pending.then_some("codex"),"agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id",
