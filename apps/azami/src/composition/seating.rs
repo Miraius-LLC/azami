@@ -259,6 +259,8 @@ impl Backend for PopupBackend {
                 .map(|row| TeamRow {
                     team_id: row.team_id,
                     team_name: row.team_name,
+                    coordinator_node_id: row.coordinator_node_id,
+                    coordinator_node_name: row.coordinator_node_name,
                 })
                 .collect(),
             response.next_page_token,

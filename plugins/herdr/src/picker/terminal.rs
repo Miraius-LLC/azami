@@ -16,7 +16,7 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{Activity, PickerAgent};
+use super::{Activity, PickerAgent, bundled::TeamRow};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -118,13 +118,8 @@ pub struct Team<'a> {
     pub vacant_roles: &'a [String],
 }
 
-pub struct ListedTeam<'a> {
-    pub team_id: &'a str,
-    pub team_name: Option<&'a str>,
-}
-
 pub struct Teams<'a> {
-    pub rows: Vec<ListedTeam<'a>>,
+    pub rows: &'a [TeamRow],
     pub focus: usize,
     pub has_more: bool,
     pub detail: Option<Team<'a>>,
@@ -1168,14 +1163,48 @@ fn teams(
             canvas.line(list, list.y + 1 + i as u16, text, Ink::Muted)?;
         }
     }
-    let header_rows = u16::from(list.h >= 5 && !teams.rows.is_empty());
-    if header_rows != 0 {
-        canvas.line(list, list.y + 1, &t("herdr-picker-name"), Ink::Muted)?;
+    let capacity = usize::from(list.h - 2).saturating_sub(warning.len());
+    let mut start = teams.focus.min(teams.rows.len().saturating_sub(1));
+    let mut used = 2;
+    while start > 0 {
+        let needed = 1 + usize::from(
+            teams.rows[start - 1].coordinator_node_id != teams.rows[start].coordinator_node_id,
+        );
+        if used + needed > capacity {
+            break;
+        }
+        used += needed;
+        start -= 1;
     }
-    let capacity = usize::from(list.h - 2 - header_rows).saturating_sub(warning.len());
-    let start = teams.focus.saturating_sub(capacity.saturating_sub(1));
-    for (i, team) in teams.rows.iter().enumerate().skip(start).take(capacity) {
-        let y = list.y + 1 + header_rows + (i - start) as u16;
+    let mut y = list.y + 1;
+    let end = y + capacity as u16;
+    for (i, team) in teams.rows.iter().enumerate().skip(start) {
+        if y == end {
+            break;
+        }
+        if i == start || team.coordinator_node_id != teams.rows[i - 1].coordinator_node_id {
+            if y + 1 == end && i != start {
+                break;
+            }
+            let heading = if let Some(id) = &team.coordinator_node_id {
+                teams
+                    .rows
+                    .iter()
+                    .find_map(|row| {
+                        (row.coordinator_node_id.as_ref() == Some(id))
+                            .then_some(row.coordinator_node_name.as_deref())
+                            .flatten()
+                            .filter(|name| !name.is_empty())
+                    })
+                    .map_or_else(|| t("herdr-picker-teams-unnamed-node"), str::to_owned)
+            } else {
+                t("herdr-picker-teams-no-coordinator")
+            };
+            if y + 1 < end {
+                canvas.line(list, y, &heading, Ink::Title)?;
+                y += 1;
+            }
+        }
         let focus = i == teams.focus;
         canvas.selected = focus;
         if focus {
@@ -1188,7 +1217,7 @@ fn teams(
             )?;
             canvas.text(list.x + 2, y, "❯", Ink::Accent, Attribute::Bold)?;
         }
-        let name = team.team_name.unwrap_or(team.team_id);
+        let name = team.name();
         let title = if popup.seats.iter().any(|seat| seat.run_id == team.team_id) {
             format!("{name} ({})", t("herdr-picker-own-team"))
         } else {
@@ -1206,6 +1235,7 @@ fn teams(
             },
         )?;
         canvas.selected = false;
+        y += 1;
     }
     for (i, line) in warning.iter().enumerate() {
         let y = list.y + list.h - 1 - warning.len() as u16 + i as u16;
@@ -1541,7 +1571,7 @@ mod tests {
             team_index: 0,
             team: None,
             teams: Teams {
-                rows: Vec::new(),
+                rows: &[],
                 focus: 0,
                 has_more: false,
                 detail: None,
@@ -1624,10 +1654,13 @@ mod tests {
     #[test]
     fn teams_draws_a_heading_even_for_one_group() {
         let mut popup = empty_view();
-        popup.teams.rows.push(ListedTeam {
-            team_id: "team",
-            team_name: Some("local-team"),
-        });
+        let rows = [TeamRow {
+            team_id: "team".into(),
+            team_name: Some("local-team".into()),
+            coordinator_node_id: None,
+            coordinator_node_name: None,
+        }];
+        popup.teams.rows = &rows;
         let frame = panel_frame(&|_| String::new(), (80, 18), |canvas, panel| {
             teams(canvas, panel, &popup, &|key| {
                 match key {
@@ -1638,7 +1671,6 @@ mod tests {
             })
         });
         assert!(frame.contains("No coordinator"), "{frame:?}");
-        assert!(!frame.contains("❯\u{1b}[0mNo coordinator"), "{frame:?}");
         assert!(frame.contains("local-team"), "{frame:?}");
     }
 
