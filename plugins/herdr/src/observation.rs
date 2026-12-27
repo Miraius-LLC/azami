@@ -513,19 +513,16 @@ async fn qualify_observed_dedicated_codex(
     let discover = || dedicated_codex_socket(read.socket, &pane.target, window);
     let mut readiness = None;
     let mut watched_process = None;
-    let mut awaiting_reply = None;
     let mut verified = None;
     if Instant::now() < deadline {
         verified = tokio::time::timeout_at(deadline, async {
             let endpoint = discover().await.ok()??;
             let process = (endpoint.process_id, endpoint.process_generation);
-            awaiting_reply = Some(process);
             let watch = observations
                 .as_mut()
                 .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
             watched_process = Some(process);
             let id = probe(&endpoint, watch.then_some(&mut readiness)).await;
-            awaiting_reply = None;
             let id = id?;
             (read.require_current(&pane.target, window).await.is_ok()
                 && discover().await.ok()?.as_ref() == Some(&endpoint))
@@ -543,7 +540,6 @@ async fn qualify_observed_dedicated_codex(
             window,
             reported.as_ref().map(|session| &session.id),
             verified,
-            awaiting_reply,
             continuity_only,
         );
         if id.is_some() {
@@ -572,7 +568,6 @@ fn update_dedicated_session(
     window: &str,
     reported: Option<&SessionId>,
     verified: Option<(SocketProcess, SessionId)>,
-    awaiting_reply: Option<SocketProcess>,
     continuity_only: &mut BTreeSet<String>,
 ) -> Option<SessionId> {
     if let Some((process, id)) = verified {
@@ -587,10 +582,9 @@ fn update_dedicated_session(
         return None;
     };
     let proof = old.get();
-    // A stalled App Server can preserve continuity but cannot authorize delivery.
-    if let Some((pid, generation)) = awaiting_reply
-        && proof.window == window
-        && proof.process == (pid, generation)
+    // The same live App Server preserves continuity without authorizing delivery.
+    let (pid, generation) = proof.process;
+    if proof.window == window
         && reported.is_none_or(|id| id == &proof.id)
         && worker_effective_uid()
             .zip(process_info(pid))
@@ -2764,7 +2758,6 @@ mod tests {
                 "window",
                 None,
                 Some((known_process, previous.clone())),
-                None,
                 &mut continuity,
             );
             assert!(!continuity.contains("pane"));
@@ -2775,7 +2768,6 @@ mod tests {
                 sessions.entry("pane".into()),
                 window,
                 reported,
-                None,
                 None,
                 &mut continuity,
             );
@@ -2833,8 +2825,7 @@ mod tests {
                         sessions.entry(target.into()),
                         "window",
                         None,
-                        Some((process, previous.clone())),
-                        None,
+                        Some((observed_process, previous.clone())),
                         &mut continuity,
                     ),
                     Some(previous.clone())
@@ -2846,7 +2837,6 @@ mod tests {
                 window,
                 Some(reported),
                 None,
-                Some(observed_process),
                 &mut continuity,
             );
             assert_eq!(observed.as_ref(), kept.then_some(&previous));
@@ -2860,7 +2850,6 @@ mod tests {
                 "window",
                 Some(&previous),
                 Some((process, replacement.clone())),
-                None,
                 &mut continuity,
             ),
             Some(replacement)
@@ -2869,8 +2858,7 @@ mod tests {
         assert_eq!(
             update_dedicated_session(
                 sessions.entry(target.into()),
-                "window",
-                None,
+                "other-window",
                 None,
                 None,
                 &mut continuity,
