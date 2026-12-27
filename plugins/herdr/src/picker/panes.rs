@@ -53,7 +53,7 @@ pub struct LocalWindow {
     pub window: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Pane {
     pub node: String,
     pub id: String,
@@ -78,6 +78,17 @@ pub(super) enum WindowMatch {
 }
 
 impl Pane {
+    /// Classify a server row using its binding evidence and freshness.
+    pub fn classify_observation(&mut self, stale: bool) {
+        self.state = if self.vacancy().is_some() {
+            PaneState::Ready
+        } else if stale {
+            PaneState::Stale
+        } else {
+            PaneState::Unavailable
+        };
+    }
+
     pub(super) fn matches_window(
         &self,
         node: &str,
@@ -193,13 +204,9 @@ impl PaneData {
                 window_id: seat.window_id.map(str::to_owned),
                 session: seat.session.to_owned(),
                 label,
-                state: PaneState::Unavailable,
-                binding: None,
                 activity,
-                agent: None,
-                group: None,
                 place,
-                source: false,
+                ..Pane::default()
             });
         }
         panes
@@ -243,17 +250,7 @@ pub fn place_windows(
             Pane {
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
-                unobserved_member: None,
-                window_id: None,
-                session: String::new(),
-                label: String::new(),
-                state: PaneState::Unavailable,
-                binding: None,
-                activity: Activity::Unknown,
-                agent: None,
-                group: None,
-                place: Place::Nearby,
-                source: false,
+                ..Pane::default()
             }
         };
         if pane.binding.as_ref().is_some_and(|binding| {

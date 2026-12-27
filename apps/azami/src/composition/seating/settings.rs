@@ -142,20 +142,11 @@ fn agent_settings() -> Vec<AgentSettings> {
                 ),
                 None => IntegrationState::Unavailable,
             };
-            let repair = |state| {
-                matches!(
-                    state,
-                    IntegrationState::NeedsUpdate | IntegrationState::Missing
-                )
-            };
             Some(AgentSettings {
                 name: definition.display_name,
+                agent: agent.name(),
                 hooks,
                 skills,
-                repair_hooks: repair(hooks)
-                    .then(|| format!("azami hooks install --agent {}", agent.name())),
-                repair_skills: repair(skills)
-                    .then(|| format!("azami skills install --agent {}", agent.name())),
             })
         })
         .collect()

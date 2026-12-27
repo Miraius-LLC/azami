@@ -17,7 +17,7 @@ use super::{
     bundled::*,
     controls::{Action, Button, Controls, Edit, Editing, Panel, Place},
     panes::{self, Binding, Pane, PaneData},
-    reads::{self, Directory, Pending, Updates},
+    reads::{self, Directory, Pending, READ_TIMEOUT, Updates},
     terminal::{self, PaneState, Tab},
 };
 use crate::{HerdrWorkerHost, observation::subscribe_lifecycle};
@@ -25,8 +25,6 @@ use crate::{HerdrWorkerHost, observation::subscribe_lifecycle};
 fn pane_keys_blocked<T>(read: &Option<Updates<T>>, refresh: bool) -> bool {
     read.is_some() && !refresh
 }
-
-const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
 
 type Draft = super::draft::Draft<Formation>;
 

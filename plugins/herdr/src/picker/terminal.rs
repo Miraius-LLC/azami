@@ -42,11 +42,12 @@ impl Tab {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum PaneState {
     Ready,
     NoAgent,
     Stale,
+    #[default]
     Unavailable,
     SessionChanged,
     RepoUnverified,
@@ -177,7 +178,6 @@ impl View<'_> {
 pub struct Display<'a> {
     pub label: &'a dyn Fn(&str) -> String,
     pub count: &'a dyn Fn(&str, usize, usize) -> String,
-    pub more: &'a dyn Fn(usize) -> String,
     pub language: &'static str,
     pub colors: u16,
     pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,
@@ -1432,13 +1432,14 @@ fn settings(
                         t("herdr-picker-hook"),
                         t("herdr-picker-skill"),
                     ));
-                    repairs.extend(
-                        agent
-                            .repair_hooks
-                            .iter()
-                            .chain(agent.repair_skills.iter())
-                            .cloned(),
-                    );
+                    for (step, state) in [("hooks", agent.hooks), ("skills", agent.skills)] {
+                        if matches!(
+                            state,
+                            IntegrationState::Missing | IntegrationState::NeedsUpdate
+                        ) {
+                            repairs.push(format!("azami {step} install --agent {}", agent.agent));
+                        }
+                    }
                 }
                 statuses.extend(repairs);
                 statuses
@@ -1640,14 +1641,12 @@ mod tests {
     }
 
     fn panel_frame(
-        more: &dyn Fn(usize) -> String,
         size: (u16, u16),
         draw_panel: impl FnOnce(&mut Canvas<'_, Vec<u8>>, Panel) -> io::Result<()>,
     ) -> String {
         let display = Display {
             label: &str::to_owned,
             count: &|_, count, _| count.to_string(),
-            more,
             language: "",
             colors: 0,
             logo: &|_, _| Vec::new(),
@@ -1680,7 +1679,7 @@ mod tests {
     fn settings_identifies_worker_and_configuration_guidance() {
         let view = empty_view();
         for width in [140, 100, 80] {
-            let frame = panel_frame(&|_| String::new(), (width, 26), |canvas, panel| {
+            let frame = panel_frame((width, 26), |canvas, panel| {
                 settings(canvas, panel, &view, &str::to_owned)
             });
             assert!(
@@ -1698,7 +1697,7 @@ mod tests {
         let render = |details: &SettingsDetails, width| {
             let mut view = empty_view();
             view.settings = Some(details);
-            panel_frame(&|_| String::new(), (width, 30), |canvas, panel| {
+            panel_frame((width, 30), |canvas, panel| {
                 settings(canvas, panel, &view, &str::to_owned)
             })
         };
@@ -1762,7 +1761,7 @@ mod tests {
         let render = |details: &SettingsDetails| {
             let mut view = empty_view();
             view.settings = Some(details);
-            panel_frame(&|_| String::new(), (100, 30), |canvas, panel| {
+            panel_frame((100, 30), |canvas, panel| {
                 settings(canvas, panel, &view, &str::to_owned)
             })
         };
@@ -1796,7 +1795,7 @@ mod tests {
             seat_only: true,
         }];
         popup.teams.rows = &rows;
-        let frame = panel_frame(&|_| String::new(), (100, 26), |canvas, panel| {
+        let frame = panel_frame((100, 26), |canvas, panel| {
             teams(canvas, panel, &popup, &str::to_owned)
         });
         assert!(
@@ -1816,7 +1815,7 @@ mod tests {
         };
         let mut view = empty_view();
         view.settings = Some(&details);
-        let frame = panel_frame(&|_| String::new(), (100, 30), |canvas, panel| {
+        let frame = panel_frame((100, 30), |canvas, panel| {
             settings(canvas, panel, &view, &str::to_owned)
         });
         assert!(
@@ -1841,7 +1840,7 @@ mod tests {
             ..TeamRow::default()
         }];
         popup.teams.rows = &rows;
-        let frame = panel_frame(&|_| String::new(), (80, 18), |canvas, panel| {
+        let frame = panel_frame((80, 18), |canvas, panel| {
             teams(canvas, panel, &popup, &|key| {
                 match key {
                     "herdr-picker-teams-no-coordinator" => "No coordinator",
@@ -1863,7 +1862,7 @@ mod tests {
             pane("Same window name", None),
             pane("Same window name", None),
         ];
-        let list = panel_frame(&|count| count.to_string(), (40, 12), |canvas, area| {
+        let list = panel_frame((40, 12), |canvas, area| {
             picker(canvas, area, &popup, &str::to_owned)
         });
         let modal = Modal::Add {
@@ -1913,7 +1912,7 @@ mod tests {
         ];
         popup.draft.focus = 3;
         let frame = |popup: &View<'_>, height| {
-            panel_frame(&|_| String::new(), (76, height), |canvas, panel| {
+            panel_frame((76, height), |canvas, panel| {
                 picker(canvas, panel, popup, &str::to_owned)
             })
         };
@@ -1996,7 +1995,7 @@ mod tests {
                 .to_owned()
         };
         for (width, show_seats) in [(100, true), (80, false)] {
-            let frame = panel_frame(&|_| String::new(), (width - 4, 18), |canvas, area| {
+            let frame = panel_frame((width - 4, 18), |canvas, area| {
                 picker(canvas, area, &popup, &copy)
             });
             assert!(frame.contains("★ Coordinator"), "{frame:?}");
@@ -2036,7 +2035,7 @@ mod tests {
         });
         for (loading, expected) in [(true, "Loading"), (false, "Ready")] {
             popup.loading = loading;
-            let frame = panel_frame(&|_| String::new(), (100, 18), |canvas, panel| {
+            let frame = panel_frame((100, 18), |canvas, panel| {
                 picker(canvas, panel, &popup, &|key| {
                     match key {
                         "herdr-picker-roles-loading" => "Loading",

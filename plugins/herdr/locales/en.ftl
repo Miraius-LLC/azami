@@ -139,11 +139,6 @@ herdr-picker-state = Status
 herdr-picker-window-count = { $n } windows
 herdr-picker-window-position = { $shown } of { $n } windows
 herdr-picker-seat-count = { $n } seats
-herdr-picker-seats-more =
-    { $n ->
-        [one] 1 more seat
-       *[other] { $n } more seats
-    }
 herdr-picker-count = { $n } teams
 herdr-picker-active-teams = Active Teams
 herdr-picker-self = you

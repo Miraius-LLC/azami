@@ -21,6 +21,16 @@ pub fn catalog_source(language: &str) -> &'static str {
     }
 }
 
+/// Localized label for the popup's selected display language.
+#[doc(hidden)]
+pub fn language_label(language: &str) -> &'static str {
+    if language == "ja" {
+        "herdr-picker-language-ja"
+    } else {
+        "herdr-picker-language-en"
+    }
+}
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
@@ -47,6 +57,10 @@ const CONFIG_LIMIT: u64 = 256 * 1024;
 
 /// The private executable entry used by the Herdr popup manifest.
 pub const POPUP_ENTRY: &str = "herdr-picker-popup";
+
+/// Artwork selected for the popup's terminal layout.
+#[doc(hidden)]
+pub const LOGO_ARTWORK: &str = include_str!("../../../assets/brand/terminal-horizontal-picker.txt");
 
 /// Read the configured keys for opening this plugin's picker.
 pub fn open_shortcuts() -> Option<Vec<String>> {
@@ -334,6 +348,18 @@ impl Activity {
 pub enum PickerAgent {
     Claude,
     Codex,
+}
+
+impl PickerAgent {
+    /// Display the verified agent runtime reported by Azami.
+    #[must_use]
+    pub fn from_runtime_id(id: &str) -> Option<Self> {
+        match id {
+            "claude-code" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
 }
 
 /// Display metadata only. Seating still requires a binding from the Server.
