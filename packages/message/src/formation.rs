@@ -86,50 +86,11 @@ pub fn render(
     Some(body)
 }
 
-/// Render the one-line welcome for either a new or an existing conversation.
-/// Omit a label and its clause when the label cannot be used as terminal text.
-#[must_use]
-pub fn render_member(
-    text: impl Fn(&str, &[(&str, &str)]) -> Option<String>,
-    team: &str,
-    role: &str,
-    coordinator: &str,
-) -> Option<String> {
-    let mut message = match terminal_label(team) {
-        Some(team) => text("formation-notice-member-joined-team", &[("team", team)])?,
-        None => text("formation-notice-member-joined", &[])?,
-    };
-    let separator = text("formation-notice-member-separator", &[])?;
-    if let Some(role) = terminal_label(role) {
-        message.push_str(&separator);
-        message.push_str(&text("formation-notice-member-role", &[("role", role)])?);
-    }
-    if let Some(coordinator) = terminal_label(coordinator) {
-        message.push_str(&separator);
-        message.push_str(&text(
-            "formation-notice-member-coordinator",
-            &[("coordinator", coordinator)],
-        )?);
-    }
-    message.push_str(&separator);
-    message.push_str(&text("formation-notice-member-wait", &[])?);
-    let message = format!("azami: {message}");
-    is_terminal_member_notice(&message).then_some(message)
-}
-
 /// Recognize a complete single-line notice suitable for agent input.
 #[must_use]
 pub fn is_terminal_member_notice(body: &str) -> bool {
     body.strip_prefix("azami: ")
         .is_some_and(|line| !line.trim().is_empty() && !line.chars().any(shell_special))
-}
-
-fn terminal_label(value: &str) -> Option<&str> {
-    (!value.trim().is_empty()
-        && value.chars().all(|character| {
-            !shell_special(character) && (!character.is_whitespace() || character == ' ')
-        }))
-    .then_some(value)
 }
 
 fn shell_special(character: char) -> bool {

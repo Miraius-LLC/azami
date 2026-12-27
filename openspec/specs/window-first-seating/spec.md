@@ -19,7 +19,8 @@ The Server SHALL allow authorized Team creation and Member addition to select a 
 
 - **WHEN** a person selects a Member's window in the Picker, including when adding to an existing Team
 - **THEN** an eligible window without a conversation SHALL use the same list and controls as a window with a conversation
-- **AND** `member add` SHALL also accept a unique, explicitly named window without a conversation
+- **AND** `member add` and `team create --seat` SHALL accept a unique, explicitly named Member window without a conversation
+- **AND** the coordinator SHALL use a verified conversation
 - **AND** automatic CLI selection SHALL still require a verified conversation
 
 ### Requirement: Keep working windows free of seating input

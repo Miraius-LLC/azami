@@ -346,21 +346,23 @@ pub(crate) async fn prepare_host_with_profile(
             .args(["--lang", "en", "agent", "create", "codex"]);
         command
     };
-    codex::configure(&mut command, &profile, directory, model.address)?;
+    let project = if shared { world.root().canonicalize()? } else { directory.to_path_buf() };
+    if !shared || !profile.join("config.toml").exists() {
+        codex::configure(&mut command, &profile, &project, model.address)?;
+        use std::io::Write as _;
+        // Keep Herdr’s typed text separate from the Enter that submits it.
+        writeln!(
+            fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
+            "\n[tui]\ndisable_paste_burst = true"
+        )?;
+        install_hooks(world, &project, &profile, &policy, &command, Some(setup)).await?;
+    } else {
+        codex::configure_launch(&mut command, &profile, &project);
+    }
     if shared {
         // Each test terminal still sends its fixture tool prompts to its own model.
         command.args(["-c", &format!("model_providers.fixture.base_url=\"http://{}/v1\"", model.address)]);
     }
-    // Herdr types into the composer. Keep that text separate from the Enter
-    // which submits it in the disposable agent profile.
-    use std::io::Write as _;
-    writeln!(
-        fs::OpenOptions::new()
-            .append(true)
-            .open(profile.join("config.toml"))?,
-        "\n[tui]\ndisable_paste_burst = true"
-    )?;
-    install_hooks(world, directory, &profile, &policy, &command, Some(setup)).await?;
     Ok(crate::real::HostConversation {
         command,
         profile,

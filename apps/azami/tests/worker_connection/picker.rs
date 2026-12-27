@@ -1147,7 +1147,7 @@ pub(super) async fn exercise(
             "{review}"
         );
         assert!(
-            review.contains("The coordinator and 2 new Members will receive a notice."),
+            review.contains("The coordinator will receive a notice."),
             "{review}"
         );
         change_addition_window(true, false).await;
@@ -1309,15 +1309,95 @@ pub(super) async fn exercise(
         );
         let status = coordinator_status(fixture, team).await;
         assert_eq!(status.seated_roles, 6);
-        verify_notice_capacity(
-            fixture,
-            socket,
-            worker,
+        let sequence = next_observation();
+        let publish = |sequence, lifetime: &str| {
+            let pane = ObservedPane {
+                pane_id: "reused-pane".into(),
+                label: Some("reused desk".into()),
+                window_id: Some(lifetime.into()),
+                ..Default::default()
+            };
+            worker.report_observations(
+                sequence,
+                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![
+                        ObservedPane {
+                            pane_id: "lead-pane".into(),
+                            session: ObservedSession {
+                                session_id: r#"["fixture","codex","lead-session"]"#.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        },
+                        pane,
+                    ],
+                    ..Default::default()
+                })),
+            )
+        };
+        publish(sequence, "first-window").await.unwrap();
+        let args = [
+            "--json",
+            "member",
+            "add",
+            "--team",
             team,
-            &mut deliveries,
-            next_observation(),
-        )
-        .await;
+            "--command-id",
+            "lost-window-add",
+            "--new-role",
+            "replacement@reused desk",
+        ];
+        let hold = proxy
+            .unwrap()
+            .hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+        let (lost, ()) = tokio::join!(from_coordinator(&args), async {
+            tokio::time::timeout(Duration::from_secs(5), hold.arrived)
+                .await
+                .unwrap()
+                .unwrap();
+            drop(hold.forward);
+        });
+        let lost = lost.unwrap();
+        let diagnostic: serde_json::Value = serde_json::from_slice(&lost.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
+        publish(sequence + 1, "replacement-window").await.unwrap();
+        let advice = diagnostic["next_commands"].as_array().unwrap();
+        let follow =
+            if diagnostic["retry_same_command"]
+                .as_str()
+                .is_some_and(|command| command.starts_with("azami member add "))
+            {
+                from_coordinator(&args).await.unwrap()
+            } else {
+                assert!(
+                    advice.iter().any(|command| command
+                        .as_str()
+                        .is_some_and(|command| command.starts_with("azami team show ")
+                            && command.contains(team))),
+                    "{diagnostic}"
+                );
+                from_coordinator(&["--json", "team", "show", team])
+                    .await
+                    .unwrap()
+            };
+        assert!(follow.status.success(), "{follow:?}");
+        let after = coordinator_status(fixture, team).await;
+        assert_eq!(
+            after.seated_roles, status.seated_roles,
+            "following {diagnostic} seated the replacement window"
+        );
+        assert_eq!(
+            after.ledger_sequence, status.ledger_sequence,
+            "{diagnostic}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), deliveries.receive())
+                .await
+                .is_err()
+        );
+
+        verify_notice_capacity(fixture, socket, worker, team, &mut deliveries, sequence + 2).await;
     }
     println!("review {language}: {reviewed}\ncreated {language}: {success}");
 }

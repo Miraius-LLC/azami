@@ -69,6 +69,13 @@ impl Session {
         for name in ["config", "data", "state", "cache", "runtime"] {
             fs::create_dir(root.join(name))?;
         }
+        if let Some(source) = env::var_os("AZAMI_E2E_HERDR_DETECTION_SOURCE") {
+            let destination = root.join("state/herdr/agent-detection/remote");
+            fs::create_dir_all(&destination)?;
+            for name in ["claude.toml", "codex.toml"] {
+                fs::copy(Path::new(&source).join(name), destination.join(name))?;
+            }
+        }
         write_codex_first_input_hook(&root, &executable)?;
         Self::start_server(executable, root, fixture, deadline).await
     }

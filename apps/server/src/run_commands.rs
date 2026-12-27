@@ -1671,49 +1671,53 @@ fn requested_formation_notice(
             return notices;
         };
         let language = run.communication_tag().unwrap_or(&actor_language);
-        let rows =
-            run.effective_roles()
-                .filter_map(|role| {
-                    let member = run.occupant(&role.id)?;
-                    if addition
-                        && !entries.iter().any(|entry| {
-                            matches!(
-                                &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
-                                    SeatingChange::Add { member: added, role: added_role, .. }
-                                ) if added == member && added_role == &role.id
-                            )
-                        })
-                    {
-                        return None;
-                    }
-                    let binding = run.seat_binding(member);
-                    let pane = binding.and_then(|binding| {
-                        observed.iter().find_map(|entry| {
-                            let pane = entry.pane.as_option()?;
-                            (entry.node_id == binding.node_id
-                                && pane.pane_id == binding.pane_id
-                                && entry.freshness == ObservationFreshness::Current
-                                && pane.session.as_option().is_some_and(|session| {
-                                    session.session_id == binding.session_id
-                                }))
-                            .then_some(pane)
-                        })
-                    });
-                    let session = pane.and_then(|pane| pane.session.as_option());
-                    let activity = match binding {
-                        Some(binding) if !binding.session_id.is_empty() => {
-                            session.and_then(|session| session.activity.as_deref())
-                        }
-                        _ => Some("waiting_for_conversation"),
-                    };
-                    Some(FormationNoticeSeat {
-                        member: &member.0,
-                        role: &role.id.0,
-                        window: pane.and_then(|pane| pane.label.as_deref()),
-                        activity,
+        let rows = run
+            .effective_roles()
+            .filter_map(|role| {
+                let member = run.occupant(&role.id)?;
+                if addition
+                    && !entries.iter().any(|entry| {
+                        matches!(
+                            &entry.event.transition, azami_formation::RunTransition::ChangeSeat(
+                                SeatingChange::Add { member: added, role: added_role, .. }
+                            ) if added == member && added_role == &role.id
+                        )
                     })
+                {
+                    return None;
+                }
+                let binding = run.seat_binding(member);
+                let pane = binding.and_then(|binding| {
+                    observed.iter().find_map(|entry| {
+                        let pane = entry.pane.as_option()?;
+                        (entry.node_id == binding.node_id
+                            && pane.pane_id == binding.pane_id
+                            && entry.freshness == ObservationFreshness::Current
+                            && if binding.awaiting_session() {
+                                pane.window_id == binding.window_id
+                            } else {
+                                pane.session
+                                    .as_option()
+                                    .is_some_and(|session| session.session_id == binding.session_id)
+                            })
+                        .then_some(pane)
+                    })
+                });
+                let session = pane.and_then(|pane| pane.session.as_option());
+                let activity = match binding {
+                    Some(binding) if !binding.session_id.is_empty() => {
+                        session.and_then(|session| session.activity.as_deref())
+                    }
+                    _ => Some("waiting_for_conversation"),
+                };
+                Some(FormationNoticeSeat {
+                    member: &member.0,
+                    role: &role.id.0,
+                    window: pane.and_then(|pane| pane.label.as_deref()),
+                    activity,
                 })
-                .collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
         if !rows.is_empty()
             && let Some(overview) = renderer(
                 language,
