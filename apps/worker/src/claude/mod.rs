@@ -600,7 +600,7 @@ impl WorkerHost for ClaudeHost {
             let Some(route) = candidate else {
                 return Some(false);
             };
-            Some(crate::native_input::codex_only_loaded(&route.socket, session).await)
+            Some(crate::native_input::codex_only_loaded(&route.socket, session, false).await)
         })
     }
 
@@ -615,7 +615,7 @@ impl WorkerHost for ClaudeHost {
                 if current != *identity || current.agent_label != "codex" || window_id != native.0 {
                     return Err(NativeRouteRejection::ForegroundMismatch);
                 }
-                if !crate::native_input::codex_only_loaded(&socket, &current.id).await {
+                if !crate::native_input::codex_only_loaded(&socket, &current.id, true).await {
                     return Err(NativeRouteRejection::CodexThreadMissing);
                 }
                 return Ok(Some(socket));

@@ -3264,10 +3264,14 @@ pub mod native_input {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) async fn codex_only_loaded(socket: &NativeSocket, thread: &str) -> bool {
+    pub(crate) async fn codex_only_loaded(
+        socket: &NativeSocket,
+        thread: &str,
+        verified_root: bool,
+    ) -> bool {
         until(
             Instant::now() + Duration::from_millis(150),
-            codex_loaded_conversation(socket, Some(thread), None),
+            codex_loaded_conversation(socket, verified_root.then_some(thread), None),
         )
         .await
         .flatten()
@@ -3335,53 +3339,66 @@ pub mod native_input {
                 .await
                 .ok()
         };
-        connection
-            .send(r#"{"id":20,"method":"thread/loaded/list","params":{"limit":4}}"#)
-            .await?;
-        let response = reply(connection, 20).await?;
-        let result = response.get("result")?;
-        if !result
-            .get("nextCursor")
-            .is_none_or(serde_json::Value::is_null)
-        {
-            return None;
-        }
-        let ids = result.get("data")?.as_array()?;
-        if ids.is_empty() {
-            if let Some((empty, _)) = signals {
-                *empty = true;
-            }
-            return None;
-        }
         let mut conversation = None;
-        for (offset, id) in ids.iter().enumerate() {
-            let id = id.as_str().filter(|id| codex_thread_id(id))?;
-            if expected != Some(id) {
-                let request_id = 21 + offset as u64;
-                connection
-                    .send(
-                        &serde_json::json!({
-                            "id":request_id, "method":"thread/read",
-                            "params":{"threadId":id,"includeTurns":false}
-                        })
-                        .to_string(),
-                    )
-                    .await?;
-                let reply = reply(connection, request_id).await?;
-                let thread = &reply["result"]["thread"];
-                if thread["id"].as_str() != Some(id) {
+        let mut cursor = None;
+        let mut seen_cursors = std::collections::BTreeSet::new();
+        let mut request_id = 19;
+        loop {
+            request_id += 1;
+            connection
+                .send(
+                    &serde_json::json!({
+                        "id":request_id, "method":"thread/loaded/list", "params":{"cursor":cursor}
+                    })
+                    .to_string(),
+                )
+                .await?;
+            let response = reply(connection, request_id).await?;
+            let result = response.get("result")?;
+            for id in result.get("data")?.as_array()? {
+                let id = id.as_str().filter(|id| codex_thread_id(id))?;
+                // Only callers that already verified a root can skip its read.
+                if expected != Some(id) {
+                    request_id += 1;
+                    connection
+                        .send(
+                            &serde_json::json!({
+                                "id":request_id, "method":"thread/read",
+                                "params":{"threadId":id,"includeTurns":false}
+                            })
+                            .to_string(),
+                        )
+                        .await?;
+                    let reply = reply(connection, request_id).await?;
+                    let thread = &reply["result"]["thread"];
+                    if thread["id"].as_str() != Some(id) {
+                        return None;
+                    }
+                    if thread["threadSource"] == "thread_title"
+                        || !thread["parentThreadId"].is_null()
+                        || thread["source"].get("subAgent").is_some()
+                    {
+                        continue;
+                    }
+                }
+                if conversation.replace(id.to_owned()).is_some() {
                     return None;
                 }
-                // A title-generation helper is not a selectable conversation.
-                if thread["threadSource"] == "thread_title" {
-                    continue;
-                }
             }
-            if conversation.replace(id).is_some() {
-                return None;
+            match &result["nextCursor"] {
+                serde_json::Value::Null => break,
+                serde_json::Value::String(next) if seen_cursors.insert(next.clone()) => {
+                    cursor = Some(next.clone());
+                }
+                _ => return None,
             }
         }
-        conversation.map(str::to_owned)
+        if conversation.is_none()
+            && let Some((empty, _)) = signals
+        {
+            *empty = true;
+        }
+        conversation
     }
 
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
