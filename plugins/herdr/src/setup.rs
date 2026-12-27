@@ -172,18 +172,20 @@ impl Registration for HerdrRegistration {
             if action.enables() && installed.is_some() && !enabled && !explicit {
                 return Ok(Applied::Disabled);
             }
-            let owned = installed
-                .is_none_or(|plugin| plugin.belongs_to(&self.manifest, self.installed.as_deref()));
+            let external = installed
+                .filter(|plugin| !plugin.belongs_to(&self.manifest, self.installed.as_deref()));
             let manifest = self.installed.as_deref().unwrap_or(&self.manifest);
             let matches = self.installed.is_none()
                 && installed.is_some_and(|plugin| plugin.manifest_path == self.manifest);
             let operation = match action {
-                Action::Enable if !owned || matches => (!enabled).then_some("enable"),
+                Action::Enable if external.is_some() || matches => (!enabled).then_some("enable"),
                 Action::Enable => Some("link"),
-                Action::Remove if owned && installed.is_some() => Some("unlink"),
+                Action::Remove if external.is_none() && installed.is_some() => Some("unlink"),
                 Action::Remove => None,
             };
-            if owned && let Some(cached) = &self.installed {
+            if external.is_none()
+                && let Some(cached) = &self.installed
+            {
                 update_bundle(&self.manifest, cached, action)?;
             }
             if let Some(operation) = operation {
@@ -197,10 +199,10 @@ impl Registration for HerdrRegistration {
                     process.arg("azami");
                     format!("herdr plugin {operation} azami")
                 };
-                let path = owned.then_some(&self.manifest).unwrap_or(&self.executable);
+                let path = external.map_or(&self.manifest, |_| &self.executable);
                 herdr_action(&mut process, path, &next).await?;
             }
-            Ok(if owned {
+            Ok(if external.is_none() {
                 Applied::Managed
             } else {
                 Applied::Preserved {
