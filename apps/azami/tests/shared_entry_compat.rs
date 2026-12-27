@@ -11439,14 +11439,18 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         assert_eq!(
             delivery["result"]["delivery_stage"],
             if drop_from_queue {
-                "unknown"
+                "waiting"
             } else if provider == "codex" {
                 "started"
             } else {
                 "handed_off"
             }
         );
-        assert!(delivery["result"]["notice_reason"].is_null());
+        if drop_from_queue {
+            assert_eq!(delivery["result"]["notice_reason"], "codex_queued");
+        } else {
+            assert!(delivery["result"]["notice_reason"].is_null());
+        }
         if provider == "codex" {
             let sent = successful_member(&fixture, current, PANE, &list, None).await;
             let row = &sent["messages"][0];
@@ -11454,14 +11458,28 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             assert_eq!(
                 row["delivery_stage"],
                 if drop_from_queue {
-                    "unknown"
+                    "waiting"
                 } else {
                     "started"
                 }
             );
-            assert_ne!(row["reason"], "codex_queued");
             if drop_from_queue {
-                await_fixture_native_input(&capture, &notice_id).await;
+                assert_eq!(row["reason"], "codex_queued");
+                let storage = azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    azami_storage::test_fixtures::fixture_direct_message_notice_count(
+                        &storage,
+                        &delivery_id,
+                    )
+                    .await
+                    .unwrap(),
+                    0,
+                    "an accepted queue entry has no expiry notice before its deadline"
+                );
+            } else {
+                assert_ne!(row["reason"], "codex_queued");
             }
             let inputs: Vec<serde_json::Value> = std::fs::read_to_string(&capture)
                 .unwrap()
@@ -11480,7 +11498,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                     .iter()
                     .filter(|input| input["params"]["clientUserMessageId"] == notice_id)
                     .count(),
-                usize::from(drop_from_queue)
+                0
             );
         }
         if provider == "claude" {
@@ -11565,6 +11583,9 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
         &log,
         &root.join("native-delivery-windows"),
         &root.join("home/track-reviewer-queue"),
+        &root.join("home/hide-reviewer-queue"),
+        &root.join("home/lose-native-reply"),
+        &root.join("home/drop-native-reply"),
     ] {
         std::fs::write(file, b"").unwrap();
     }
@@ -11590,7 +11611,6 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
     let original_sender = sent["result"]["source_member_id"].as_str().unwrap();
     let capture = root.join("home/native-input");
     await_fixture_native_input(&capture, body).await;
-    await_fixture_native_input(&root.join("home/reconciled-native-queue"), &delivery).await;
 
     let operator = Client::new(
         &fixture.origin,
@@ -11616,7 +11636,6 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
     )
     .await
     .unwrap();
-    let mut notices = sender.subscribe_deliveries().await.unwrap();
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -11654,9 +11673,9 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
         .await
         .unwrap();
 
-    // End the period in which the shared queue can show that it has the input.
-    // Keep the sender's offer unconsumed on the second Node.
-    std::fs::remove_file(root.join("home/reviewer-queue")).unwrap();
+    // The queue reply and queue listing were both unavailable, so the original
+    // attempt remains eligible for read-only history recovery after restart.
+    let mut notices = sender.subscribe_deliveries().await.unwrap();
     let receive_notice = async |stream: &mut azami_client::DeliverySubscription| {
         timeout(Duration::from_secs(10), async {
             loop {
@@ -12140,7 +12159,7 @@ case "$*" in
         IFS= read -r queue
         ;;
       *'"method":"thread/queue/list"'*)
-        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/reviewer-queue" ] && IFS= read -r queued < "$HOME/reviewer-queue"; then
+        if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ ! -f "$HOME/hide-reviewer-queue" ] && [ -f "$HOME/reviewer-queue" ] && IFS= read -r queued < "$HOME/reviewer-queue"; then
           printf '%s\n' "$queued" >> "$HOME/reconciled-native-queue"
           printf '{"id":3,"result":{"data":[{"clientUserMessageId":"%s","input":[]}]}}\n' "$queued"
           exit 0
