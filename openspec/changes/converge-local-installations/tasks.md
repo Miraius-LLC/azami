@@ -10,6 +10,8 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 - [x] 1.4 Verify explicit `skills install` retains its revision, ownership and edit rules, and repeating Worker or hook installation leaves skills untouched. Document the separate install operations and Homebrew ownership.
 - [x] 1.5 Verify and document the stage 1 release scope, including unchanged service process state on repeat install. Run strict OpenSpec validation and the workspace check.
 
+The [service tests](../../../apps/azami/src/worker_service/path_tests.rs), [hook tests](../../../apps/cli/src/hook_settings.rs), and [skill tests](../../../apps/cli/src/skills/tests.rs) cover repeat installation. The isolated macOS HTTPS/SQLite rehearsal also kept the Node, both hook configurations, and all four skill entry points across a development-build update and removed the local integration. It used a service fixture.
+
 ## 2. Stage 2: Activation and recovery
 
 - [ ] 2.1 Introduce the managed host/child boundary under the existing registration. Retain the legacy socket, metadata and receipt protocol. Verify fresh installation, deliberate bootstrap, host and child identity, and refusal of unsupported host or target versions on macOS and Linux.
@@ -19,10 +21,7 @@ The two stages have separate release criteria. Tasks are tracked separately for 
 
 ## 3. Separate acceptance suites
 
-- [ ] 3.1 Run steady-state acceptance with matching exact server/Worker/CLI artifacts on supported platforms and both providers under ADR 0012. Execute delivered commands unchanged, run the actual hooks used by each supported transition, and verify reports, Task state, and Delivery outcomes. Test clean refusal for unsupported peers. Require all eight combinations when a future release promises full previous-stable/candidate interoperability.
-- [ ] 3.2 Test activation with a deterministic interval without a delivery child while the receipt listener remains live. Run candidate hooks and stable paths changed by package replacement for the supported transition. Run the actual retained v0.0.2 executable only when the transition explicitly supports it. Assert validated durable acknowledgement before startup, eventual receipt delivery, one ledger Receipt and one provider input as separate counts after a lost response, and refusal before stopping when continuity is unproven. Compare absent-socket behavior separately.
-- [ ] 3.3 Verify the stage 2 release evidence covers admission pause, interrupted recovery, intentional stops, and receipt continuity together. Run strict OpenSpec and workspace checks after implementation. Record each failed or unavailable test.
-- [ ] 3.4 Require both acceptance suites for automatic-update eligibility. Verify a failed command, blocked hook transition, or missing required coverage makes the affected pair ineligible.
+- [ ] 3.1 Run steady-state acceptance with matching exact server/Worker/CLI artifacts on supported platforms and both providers under ADR 0012. Execute delivered commands unchanged, run the actual hooks used by each supported transition, and verify reports, Task state, and Delivery outcomes. Test clean refusal for unsupported peers.
 
 ### Implementation progress
 
@@ -54,4 +53,13 @@ within the same host. A lost host or an ambiguous exit requires inspection.
 ## Consolidated acceptance
 
 - [ ] Qualify current install, repair and replacement around endpoints and hooks, including preserving unowned service definitions, refusal of unsupported marker formats, saved Receipt continuity and rejected incompatible child replacement, and actionable configuration and rollback guidance.
-- [ ] Exercise repeat hook installation, route and ownership conflicts, and error recovery with isolated homes. Preserve independently edited provider settings and verify that a conflict is detected before either provider file is changed.
+- [x] Verify repeat hook installation and preservation of independently edited settings in isolation. See the [hook installer tests](../../../apps/cli/src/hook_settings.rs) and the macOS rehearsal above.
+- [ ] Qualify route and ownership conflict recovery on installed builds. Verify refusal before changing either provider file when the conflict is known during preflight. An edit or lock conflict during application preserves the affected file and reports any provider already updated.
+
+## After v0.0.3: Automatic update eligibility
+
+These checks are separate from the [v0.0.3 in-work replacement gate](../../../docs/roadmap/v0-0-3.md#completion-criteria).
+
+- [ ] 3.2 Test activation with a deterministic interval without a delivery child while the receipt listener remains live. Run candidate hooks and stable paths changed by package replacement for the supported transition. Run the actual retained v0.0.2 executable only when the transition explicitly supports it. Assert validated durable acknowledgement before startup, eventual receipt delivery, one ledger Receipt and one provider input as separate counts after a lost response, and refusal before stopping when continuity is unproven. Compare absent-socket behavior separately.
+- [ ] 3.3 Verify the stage 2 release evidence covers admission pause, interrupted recovery, intentional stops, and receipt continuity together. Run strict OpenSpec and workspace checks after implementation. Record each failed or unavailable test.
+- [ ] 3.4 Require both acceptance suites for automatic-update eligibility. Verify a failed command, blocked hook transition, or missing required coverage makes the affected pair ineligible. Require all eight combinations when a future release promises full previous-stable/candidate interoperability.
