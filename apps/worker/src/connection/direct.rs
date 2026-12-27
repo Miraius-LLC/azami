@@ -2181,7 +2181,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_reports_a_definite_refusal_only_after_the_local_retry_stops() {
+    async fn agent_unavailable_returns_the_message_without_a_local_retry() {
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
             .copied()
@@ -2207,23 +2207,7 @@ mod tests {
         };
         offer.message.get_or_insert_default().message_id = "message:fixture".into();
         assert!(matches!(
-            submit(
-                &worker,
-                None,
-                offer.clone(),
-                false,
-                DirectTracking::default()
-            )
-            .await
-            .unwrap(),
-            AttemptOutcome::Retry
-        ));
-        assert!(
-            !server.is_finished(),
-            "no outcome is reported before the retry"
-        );
-        assert!(matches!(
-            submit(&worker, None, offer, true, DirectTracking::default())
+            submit(&worker, None, offer, false, DirectTracking::default())
                 .await
                 .unwrap(),
             AttemptOutcome::Complete

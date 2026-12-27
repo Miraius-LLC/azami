@@ -6548,6 +6548,11 @@ async fn verify_committed_seating_cleanup(url: &str) {
             &SeatingCommand { run: &team, command_id: "cleanup-remove-recipient", occurred_at: 4, actor: &actor },
             &returned.projection.seating_revision(&removed), &removed, |_| true,
         ).await.unwrap();
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &pending_at_restart).await.unwrap(),
+            (2, true, Some("retired".into())),
+            "member delete retires a Message that never had an offer",
+        );
         let id = old.strip_prefix("delivery:").unwrap();
         let command = id.strip_prefix("message:").unwrap();
         let stage = async || {
@@ -6581,6 +6586,18 @@ async fn verify_committed_seating_cleanup(url: &str) {
         assert!(matches!(recorded.notice, MessageNotice::Direct { stage: "not_delivered", .. }));
         assert!(claim(&old, &replacement).await.is_none(), "the retired Message cannot be offered again");
 
+        fixture.seed("run:cleanup-sender", "operator").await;
+        let other_team = RunId("run:cleanup-sender".into());
+        let other_sender = SeatBinding { pane_id: other_team.0.clone(), session_id: other_team.0.clone(), ..sender_binding.clone() };
+        let other_scope = MessageScope {
+            team: &other_team,
+            binding: &other_sender,
+            ..scope
+        };
+        let body = b"A Message waiting for the Team that is about to close";
+        let pending = storage.prepare_message(other_scope, MessageRoute::TeamCoordinator(team.clone()), Sha256::digest(body).into()).await.unwrap();
+        let closed = storage.submit_direct_message(other_scope, &pending.command_id, body, || Ok(()), &|_| false).await.unwrap();
+        let closed_delivery = format!("delivery:{}", closed.receipt.id);
         let held = gate.lock().await;
         crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
@@ -6593,6 +6610,11 @@ async fn verify_committed_seating_cleanup(url: &str) {
             None,
             Some(transport),
         ).await.unwrap();
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &closed_delivery).await.unwrap(),
+            (2, true, Some("retired".into())),
+            "team close retires a Message that never had an offer",
+        );
         assert!(claim(&pending_at_restart, &replacement).await.is_none());
         drop(stream);
         transport.connections.connect(
