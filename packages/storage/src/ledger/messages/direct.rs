@@ -2355,7 +2355,7 @@ async fn record_moved_message_outcomes(
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
     let now = database_time_ms(tx).await?;
     let moved = query!(tx, |conn| {
-        sqlx::query_scalar::<_, String>(
+        sqlx::query_scalar::<_, Option<String>>(
             "UPDATE azami_direct_deliveries AS d
              SET outcome_ms = COALESCE(d.outcome_ms, $2),
                  offer_route = CASE WHEN (d.input_unknown = 2 OR d.offer_route IS NULL) AND NOT EXISTS (
@@ -2370,7 +2370,8 @@ async fn record_moved_message_outcomes(
                    AND d.input_unknown = 0 AND d.started_ms IS NULL
                    AND NOT EXISTS (SELECT 1 FROM azami_delivery_seats s
                        WHERE s.team_id = d.team_id AND s.member_id = d.member_id)
-                   AND NOT EXISTS (SELECT 1 FROM azami_delivery_references r WHERE r.delivery_id = d.delivery_id)
+                   AND NOT EXISTS (SELECT 1 FROM azami_delivery_references r
+                       WHERE r.delivery_id = d.delivery_id AND r.direct_reference IS NOT NULL)
                    AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                        WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')
                    AND NOT EXISTS (SELECT 1 FROM azami_ledger_events e
@@ -2381,7 +2382,7 @@ async fn record_moved_message_outcomes(
                AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
                    AND m.expires_ms > $2 AND m.command_id NOT LIKE $9 AND (d.offer_route IS NULL OR (
                        m.source_member IS NOT NULL AND m.source_operator IS NULL
-                       AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))))
+                       AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1 OR d.input_unknown = 2))))
                AND ($8 OR d.offer_route IS NULL OR NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
                    WHERE n.delivery_id = $4 || d.delivery_id)
                    OR (d.input_unknown = 2 AND NOT EXISTS (
@@ -2393,7 +2394,9 @@ async fn record_moved_message_outcomes(
                         AND r.direct_window = COALESCE(s.window_id, $6) AND r.delivery_id = d.delivery_id
                    WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                )
-             RETURNING delivery_id",
+             RETURNING CASE WHEN CAST($5 AS TEXT) IS NULL AND EXISTS (
+                 SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence AND m.source_team = $1
+             ) THEN NULL ELSE delivery_id END",
         )
         .bind(&team.0)
         .bind(now)
@@ -2407,7 +2410,7 @@ async fn record_moved_message_outcomes(
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
     let mut senders = Vec::new();
-    for delivery in moved {
+    for delivery in moved.into_iter().flatten() {
         if let Some(sender) = register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
             .await
             .map_err(|_| LedgerError::Write)?
