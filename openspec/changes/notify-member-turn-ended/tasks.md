@@ -20,7 +20,7 @@
   otherwise lost evidence at body removal. Verify identity reuse on
   duplicate observations and recovery after COMMIT before wake,
   the send cutoff, Team-end behavior and retention with Team history.
-- [ ] 1.5 Drive the existing Role retarget operation under the input
+- [x] 1.5 Drive the existing Role retarget operation under the input
   fence with proven non-submission, waiting without proof, admitted
   input and an unresolved attempt. Verify only proven non-submission
   moves, with the old outcome and reference preserved for unresolved
@@ -54,19 +54,17 @@ path rejects an offer with a different window, reports an admitted
 notice as unconfirmed until a Receipt exists, and shows it as handed
 off after its body expires.
 
-- **1.4 remaining:** The fixture creates the missing-placement fact
-  through the writer, but seeds the no-coordinator fact to verify that
-  its recorded reason survives a later placement. It does not exercise
-  incident recording with no coordinator. Add an explicit assertion
-  that the addressed cases leave zero supplemental rows. Body sweep
-  already preserves the authoritative Message and Delivery evidence.
-  An outcome with no surviving evidence would need its own test if
-  cleanup ever removes those records.
-- **1.5 remaining:** Rotate the coordinator while an offer is still
-  waiting and neither a non-submission proof nor an input outcome has
-  arrived, then verify that the original recipient and reference stay
-  pinned. The fixture already covers proven non-submission, accepted
-  input before turn start, and an explicitly unknown input outcome.
+- **1.4 remaining:** The shared fixture also asserts that addressed
+  notices have no supplemental rows. The writer records missing
+  placement, and a seeded no-coordinator fact keeps its recorded
+  reason after placement. Current seating commands require a
+  coordinator. The new assertion passed on SQLite and still needs a
+  PostgreSQL run.
+- **1.5 verified on SQLite:** A direct offer that has no response keeps
+  its original recipient and reference across coordinator rotation
+  and Ledger reopen. The replacement coordinator cannot claim it.
+  The same fixture covers proven non-submission, accepted input before
+  turn start, and explicitly unknown input.
 
 ## 2. Unanswered published Task recovery check
 
