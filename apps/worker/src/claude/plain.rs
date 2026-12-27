@@ -42,6 +42,7 @@ pub(super) struct PlainClaude {
     home: Option<PathBuf>,
     pub(super) codex_root: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
+    pending_routes: Arc<Mutex<HashMap<TargetId, Route>>>,
     history: Arc<Mutex<HashMap<(&'static str, String), WindowFollow>>>,
     changed: Arc<Notify>,
 }
@@ -398,10 +399,13 @@ impl PlainClaude {
                 .into_values()
                 .filter(|id| !seen.insert(id.clone())),
         );
-        self.current
-            .lock()
-            .expect("Claude routes")
-            .clone_from(&verified);
+        let mut current = self.current.lock().expect("Claude routes");
+        self.pending_routes.lock().unwrap().extend(
+            current
+                .drain()
+                .filter(|(target, route)| route.claude.is_some() && !verified.contains_key(target)),
+        );
+        current.clone_from(&verified);
         Ok((verified, duplicates))
     }
 
@@ -458,9 +462,11 @@ impl PlainClaude {
                 &duplicates,
                 &mut panes,
             );
+            self.retain_pending(&mut panes).await?;
             #[cfg(target_os = "linux")]
             let hangups = routes
                 .iter()
+                .chain(&*self.pending_routes.lock().unwrap())
                 .filter_map(|(target, route)| {
                     terminal_hangup(route).map(|watch| (target.clone(), watch))
                 })
@@ -474,7 +480,6 @@ impl PlainClaude {
                     #[cfg(target_os = "linux")]
                     hangups,
                     routes,
-                    pending_routes: HashMap::new(),
                     panes,
                     owned,
                     changed: self.owned.get().cloned(),
@@ -482,6 +487,38 @@ impl PlainClaude {
                 }),
             })
         })
+    }
+
+    async fn retain_pending(
+        &self,
+        panes: &mut HashMap<TargetId, PaneObservation>,
+    ) -> Result<(), HostUnavailable> {
+        let saved = self.pending_routes.lock().unwrap().clone();
+        let missing: Vec<_> = saved
+            .into_iter()
+            .filter(|(target, _)| !panes.contains_key(target))
+            .collect();
+        let mut hints = HashMap::new();
+        if !missing.is_empty() {
+            let pending = tokio::task::spawn_blocking(move || {
+                let uid = worker_effective_uid();
+                missing
+                    .into_iter()
+                    .filter_map(|(target, route)| {
+                        let pane = route.pending_pane(uid?)?;
+                        Some((target, route, pane))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .map_err(|_| HostUnavailable)?;
+            for (target, route, pane) in pending {
+                panes.insert(target.clone(), pane);
+                hints.insert(target, route);
+            }
+        }
+        *self.pending_routes.lock().unwrap() = hints;
+        Ok(())
     }
 
     pub(super) fn window_evidence(
@@ -672,7 +709,6 @@ struct Updates {
     #[cfg(target_os = "linux")]
     hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
-    pending_routes: HashMap<TargetId, Route>,
     panes: HashMap<TargetId, PaneObservation>,
     owned: HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
     changed: Option<
@@ -728,8 +764,7 @@ impl ObservationUpdates for Updates {
                 {
                     self.hangups.retain(|target, watch| {
                         if watch.closed() {
-                            self.routes.remove(target);
-                            self.pending_routes.remove(target);
+                            self.host.pending_routes.lock().unwrap().remove(target);
                             self.pending
                                 .push_back(ObservationChange::NativeWindowClosed(target.clone()));
                             false
@@ -754,32 +789,10 @@ impl ObservationUpdates for Updates {
                     &duplicates,
                     &mut current,
                 );
-                let missing: Vec<_> = self
-                    .routes
-                    .drain()
-                    .chain(self.pending_routes.drain())
-                    .filter(|(target, route)| {
-                        route.claude.is_some() && !current.contains_key(target)
-                    })
-                    .collect();
-                if !missing.is_empty() {
-                    let pending = tokio::task::spawn_blocking(move || {
-                        let uid = worker_effective_uid();
-                        missing
-                            .into_iter()
-                            .filter_map(|(target, route)| {
-                                let pane = route.pending_pane(uid?)?;
-                                Some((target, route, pane))
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                self.host
+                    .retain_pending(&mut current)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
-                    for (target, route, pane) in pending {
-                        current.insert(target.clone(), pane);
-                        self.pending_routes.insert(target, route);
-                    }
-                }
                 let previous = std::mem::replace(&mut self.panes, current);
                 self.pending.extend(
                     previous
@@ -953,6 +966,23 @@ mod tests {
         ));
         assert!(host.socket(&other).await.is_ok());
 
+        drop(subscription);
+        let mut subscription = host.observe().await.unwrap();
+        assert!(
+            subscription.initial.panes.iter().any(|pane| {
+                pane.target == original.target
+                    && pane.window_id == original.window_id
+                    && pane.session.is_none()
+            }),
+            "the first snapshot after resubscribing removed the live pending terminal"
+        );
+        assert!(
+            subscription
+                .updates
+                .qualified_foreground_process(&original.target)
+                .is_none()
+        );
+
         let next = async |updates: &mut Box<dyn ObservationUpdates>| {
             tokio::time::timeout(Duration::from_secs(5), updates.next())
                 .await
@@ -991,14 +1021,15 @@ mod tests {
                     && pane.session.as_ref().is_some_and(|seen| seen.id.0.ends_with(changed))
         ));
 
-        // Process termination must also withdraw a window that was already pending.
+        // The registration can also disappear before the old subscription notices.
         std::fs::rename(&record, &hidden).unwrap();
-        host.changed.notify_one();
-        assert!(matches!(
-            next(&mut subscription.updates).await,
-            ObservationChange::PaneUpdated(pane)
-                if pane.target == original.target && pane.session.is_none()
-        ));
+        drop(subscription);
+        let mut subscription = host.observe().await.unwrap();
+        assert!(subscription.initial.panes.iter().any(|pane| {
+            pane.target == original.target
+                && pane.window_id == original.window_id
+                && pane.session.is_none()
+        }));
         drop(terminal);
         host.changed.notify_one();
         assert!(matches!(

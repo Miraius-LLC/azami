@@ -39,9 +39,11 @@ impl TerminalWindow {
         let leader = rustix::process::getsid(Some(process)).ok()?;
         let leader = u32::try_from(leader.as_raw_nonzero().get()).ok()?;
         let leader_start = process_stamp(leader, uid)?.0;
+        let confirmed = terminal_groups(pid, uid)?;
         if terminal_groups(leader, uid)?.0 != device
             || process_stamp(pid, uid)?.0 != stamp
-            || terminal_groups(pid, uid)? != (device, group, foreground)
+            || confirmed.0 != device
+            || (require_foreground && confirmed != (device, group, foreground))
         {
             return None;
         }
