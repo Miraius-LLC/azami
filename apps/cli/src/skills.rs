@@ -95,10 +95,7 @@ const BUNDLES: [Bundle; 2] = [
     },
 ];
 fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex::encode(Sha256::digest(bytes))
 }
 impl Bundle {
     /// Prepare a contribution using the registered plugin identifier as its owner.

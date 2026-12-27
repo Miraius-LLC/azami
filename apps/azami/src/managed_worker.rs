@@ -669,21 +669,13 @@ fn fingerprint_reader(mut input: impl io::Read) -> io::Result<String> {
             Err(error) => return Err(error),
         }
     }
-    Ok(digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex::encode(digest.finalize()))
 }
 
 fn nonce() -> io::Result<String> {
     let mut bytes = [0_u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    use std::fmt::Write as _;
-    Ok(bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    }))
+    Ok(hex::encode(bytes))
 }
 
 fn same_user(stream: &UnixStream) -> bool {

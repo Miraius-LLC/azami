@@ -3399,12 +3399,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             .unwrap();
         assert!(appended.success(), "{appended}");
     }
-    let hash = |path: &Path| {
-        Sha256::digest(fs::read(path).unwrap())
-            .iter()
-            .map(|n| format!("{n:02x}"))
-            .collect::<String>()
-    };
+    let hash = |path: &Path| hex::encode(Sha256::digest(fs::read(path).unwrap()));
     let previous = hash(&executable);
     let selected = hash(&candidate);
     assert_ne!(previous, selected);
