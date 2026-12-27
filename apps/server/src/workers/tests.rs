@@ -4038,11 +4038,18 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(messages.malformed.is_empty());
         assert_eq!(messages.ready.len(), 1);
         assert_eq!(messages.ready[0].recipient.member, sender);
-        assert!(
-            messages.ready[0]
-                .body
-                .contains("delivery could not be confirmed")
-        );
+        let body = &messages.ready[0].body;
+        for phrase in [
+            "delivery could not be confirmed",
+            "busy agent",
+            "reading is confirmed",
+            "No need to resend",
+            "エージェントが作業中なら",
+            "読み始めたと確認できれば",
+            "再送は不要",
+        ] {
+            assert!(body.contains(phrase), "{body}");
+        }
 
         receipt(&automatic, "receipt-late", [9; 32]).await;
         sweep.sweep(&restarted, due).await;

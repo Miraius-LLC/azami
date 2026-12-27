@@ -624,7 +624,7 @@ cli-task-list-reported-input-unconfirmed = Task { $task }{ $attempt }: Report re
 cli-team-task-delivery-stopped = Task { $task }: Automatic delivery stopped.
 cli-team-awaiting-handoff = Task { $task }: Awaiting handoff
 cli-task-input-awaiting-confirmation = Task { $task }: Awaiting input confirmation
-cli-task-input-outcome-unknown = Task { $task }: Input outcome unknown. Do not resend.
+cli-task-input-outcome-unknown = Task { $task }: Input unconfirmed. A busy agent may start reading later. This status updates when reading is confirmed. No need to resend.
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
 
 worker-task-cancellation = Canceled Task { $task }{ $scope }

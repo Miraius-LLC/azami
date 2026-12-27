@@ -4137,9 +4137,9 @@ mod tests {
             (
                 Language::English,
                 "Awaiting input confirmation",
-                "Input outcome unknown",
+                "Input unconfirmed",
             ),
-            (Language::Japanese, "入力の確認待ち", "入力結果が不明"),
+            (Language::Japanese, "入力の確認待ち", "入力は未確認です。"),
         ] {
             for (state, reason, expected, absent) in [
                 (
@@ -4163,6 +4163,20 @@ mod tests {
                 let text = String::from_utf8(output).unwrap();
                 assert!(text.contains(expected), "{text}");
                 assert!(!text.contains(absent), "{text}");
+                if state == "uncertain" {
+                    for phrase in match language {
+                        Language::English => {
+                            ["busy agent", "reading is confirmed", "No need to resend"]
+                        }
+                        Language::Japanese => [
+                            "エージェントが作業中なら",
+                            "読み始めたと確認できれば",
+                            "再送は不要",
+                        ],
+                    } {
+                        assert!(text.contains(phrase), "{text}");
+                    }
+                }
             }
         }
     }
@@ -4192,12 +4206,12 @@ mod tests {
                 (
                     Language::English,
                     "Report recorded (automatic input unconfirmed). Do not resend or enter the Task again.",
-                    "input outcome unknown",
+                    "Input unconfirmed.",
                 ),
                 (
                     Language::Japanese,
                     "Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。",
-                    "入力結果が不明",
+                    "入力は未確認です。",
                 ),
             ] {
                 let mut text = Vec::new();
@@ -5416,9 +5430,9 @@ mod team_status_rendering {
             (
                 Language::English,
                 "Awaiting input confirmation",
-                "Input outcome unknown",
+                "Input unconfirmed",
             ),
-            (Language::Japanese, "入力の確認待ち", "入力結果が不明"),
+            (Language::Japanese, "入力の確認待ち", "入力は未確認です。"),
         ] {
             let mut output = Vec::new();
             render_status(response.clone(), &context, &mut output, false, language).unwrap();

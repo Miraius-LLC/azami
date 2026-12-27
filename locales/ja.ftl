@@ -624,7 +624,7 @@ cli-task-list-reported-input-unconfirmed = Task { $task }{ $attempt }: Report �
 cli-team-task-delivery-stopped = Task { $task }: 自動配送を停止しました。
 cli-team-awaiting-handoff = Task { $task }: 引き渡しの証拠を待っています
 cli-task-input-awaiting-confirmation = Task { $task }: 入力の確認待ち
-cli-task-input-outcome-unknown = Task { $task }: 入力結果が不明です。再送しないでください。
+cli-task-input-outcome-unknown = Task { $task }: 入力は未確認です。エージェントが作業中なら、あとで読み始めることがあります。読み始めたと確認できれば表示が変わります。再送は不要です。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
 worker-task-cancellation = 取り消した Task { $task }{ $scope }

@@ -475,7 +475,7 @@ pub(in crate::ledger) async fn register_expired_task_input(
     settlement_sequence: i64,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
     let body = format!(
-        "Task {task}: delivery could not be confirmed. Check azami task list for the latest status.\nTask {task} の配送を確認できませんでした。最新の状態は azami task list で確認してください。",
+        "Task {task}: delivery could not be confirmed. A busy agent may start reading later. The status updates when reading is confirmed. Check azami task list. No need to resend.\nTask {task} の入力は未確認です。エージェントが作業中なら、あとで読み始めることがあります。読み始めたと確認できれば表示が変わります。azami task list で確認できます。再送は不要です。",
         task = task.0,
     );
     let sender = query!(tx, |conn| {
