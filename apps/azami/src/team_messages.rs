@@ -2,7 +2,7 @@
 
 #[cfg(any(test, unix, windows))]
 use azami_cli::team_messages::MessageFailure;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 use azami_cli::team_messages::render;
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
 use azami_cli::team_messages::{MessageCommand, message_failure};
