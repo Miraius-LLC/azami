@@ -1347,17 +1347,11 @@ impl WorkerConnections {
         &'a self,
         targets: &[(SeatBinding, String)],
         source: Option<azami_storage::MemberWriteAdmission<'a>>,
-        enrolled_node: Option<&str>,
     ) -> Option<SeatingCommitCheck<'a>> {
         if targets.is_empty() && source.is_none() {
             return None;
         }
         let targets = targets.to_vec();
-        let local_node = source
-            .as_ref()
-            .map(|actor| actor.query.binding.node_id.as_str())
-            .or(enrolled_node)
-            .map(str::to_owned);
         Some(Box::pin(async move {
             #[cfg(test)]
             self.wait_at_seating_point(SeatingCommitPoint::BeforeCheck)
@@ -1377,12 +1371,8 @@ impl WorkerConnections {
             for node in nodes {
                 guards.push(self.authorization_gate(node).lock_owned().await);
             }
-            self.validate_seating_bindings(
-                &targets,
-                |node| local_node.as_deref() == Some(node),
-                |_, _| {},
-            )
-            .map_err(|_| LedgerError::TargetSessionIneligible)?;
+            self.check_seating_bindings(&targets)
+                .map_err(|_| LedgerError::TargetSessionIneligible)?;
             if let Some(source) = source {
                 (source.confirm_live)()?;
             }
@@ -1552,10 +1542,6 @@ impl WorkerConnections {
         }
     }
 
-    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_seating(None)
-    }
-
     pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
         self.with_active_projection(node, |_, projection| {
             let PaneView::Current(current) = projection.pane(pane) else {
@@ -1579,10 +1565,7 @@ impl WorkerConnections {
         .flatten()
     }
 
-    pub(crate) fn picker_observations_for_seating(
-        &self,
-        local_node: Option<&str>,
-    ) -> Vec<PickerPaneObservation> {
+    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
@@ -1594,8 +1577,7 @@ impl WorkerConnections {
                 ObservationFreshness::Stale
             };
             let mut window_counts = HashMap::new();
-            let local = current && local_node == Some(node_id.as_str());
-            if local {
+            if current {
                 for id in node
                     .projection
                     .panes()
@@ -1628,8 +1610,7 @@ impl WorkerConnections {
                         ..Default::default()
                     });
                 }
-                let window_only = local
-                    && observation.window_seatable
+                let window_only = observation.window_seatable
                     && observation.session.is_none()
                     && observation
                         .window_id
@@ -1673,7 +1654,7 @@ impl WorkerConnections {
         &self,
         targets: &[(SeatBinding, String)],
     ) -> Result<(), SeatingBindingRejection> {
-        self.validate_seating_bindings(targets, |_| true, |_, _| {})
+        self.validate_seating_bindings(targets, |_, _| {})
     }
 
     pub(crate) fn check_seating_windows(
@@ -1681,27 +1662,22 @@ impl WorkerConnections {
         targets: &[(SeatBinding, String)],
     ) -> Result<Vec<Option<azami_storage::ObservedSeatingWindow>>, SeatingBindingRejection> {
         let mut windows = Vec::with_capacity(targets.len());
-        self.validate_seating_bindings(
-            targets,
-            |_| true,
-            |projection, binding| {
-                let id = match projection.pane(&binding.pane_id) {
-                    PaneView::Current(pane) => pane.observation.window_id.clone(),
-                    _ => None,
-                };
-                windows.push(id.map(|id| azami_storage::ObservedSeatingWindow {
-                    unique: unique_seating_window(projection, &binding.pane_id).is_some(),
-                    id,
-                }));
-            },
-        )?;
+        self.validate_seating_bindings(targets, |projection, binding| {
+            let id = match projection.pane(&binding.pane_id) {
+                PaneView::Current(pane) => pane.observation.window_id.clone(),
+                _ => None,
+            };
+            windows.push(id.map(|id| azami_storage::ObservedSeatingWindow {
+                unique: unique_seating_window(projection, &binding.pane_id).is_some(),
+                id,
+            }));
+        })?;
         Ok(windows)
     }
 
     fn validate_seating_bindings(
         &self,
         targets: &[(SeatBinding, String)],
-        window_node_allowed: impl Fn(&str) -> bool,
         mut observe: impl FnMut(&ObservationProjection, &SeatBinding),
     ) -> Result<(), SeatingBindingRejection> {
         let nodes = self.nodes();
@@ -1718,8 +1694,7 @@ impl WorkerConnections {
                     return Err(SeatingBindingRejection::ObservationStale);
                 }
                 PaneView::Current(pane) if binding.awaiting_session() => {
-                    if !window_node_allowed(&binding.node_id)
-                        || !pane.observation.window_seatable
+                    if !pane.observation.window_seatable
                         || unique_seating_window(&node.projection, &binding.pane_id)
                             != binding.window_id
                     {
@@ -2963,7 +2938,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cold_seating_requires_a_local_current_agent_window() {
+    async fn cold_seating_requires_a_current_agent_window_even_across_nodes() {
         let connections = WorkerConnections::new(Duration::from_secs(30));
         connections.connect("node", "generation", WorkerResources::default(), vec![]);
         let pane = |id: &str, window_seatable| {
@@ -2993,14 +2968,12 @@ mod tests {
                 )
         };
         assert_eq!(report(1, panes.clone()), ReportOutcome::Accepted);
-        let inventory = crate::run_commands::member_pane_inventory(&connections, "node");
+        let inventory = crate::run_commands::member_pane_inventory(&connections);
         assert!(inventory.panes[0].eligible);
         assert!(!inventory.panes[0].seating_issue.is_set());
         assert!(!inventory.panes[1].eligible);
-        let remote = crate::run_commands::member_pane_inventory(&connections, "another-node");
-        assert!(remote.panes.iter().all(|pane| !pane.eligible));
 
-        let view = connections.picker_observations_for_seating(Some("node"));
+        let view = connections.picker_observations();
         let revision = view[0].binding_revision.clone().unwrap();
         assert!(view[1].binding_revision.is_none());
         let target = |id: &str| {
@@ -3015,19 +2988,39 @@ mod tests {
             )
         };
         let cold = [target("cold")];
+        connections.connect(
+            "another-node",
+            "another-generation",
+            WorkerResources::default(),
+            vec![],
+        );
+        let caller = SeatBinding {
+            node_id: "another-node".into(),
+            pane_id: "coordinator".into(),
+            session_id: "coordinator-session".into(),
+            window_id: None,
+        };
+        let admission = azami_storage::MemberWriteAdmission {
+            query: azami_storage::MemberEntryQuery {
+                binding: &caller,
+                team: None,
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            credential: ("fixture", &[0; 32]),
+            consume: &|_| Ok(()),
+            confirm_live: &|| Ok(()),
+            commit_gate: None,
+            record_outcome: &|_| {},
+        };
         assert!(
             connections
-                .seating_commit(&cold, None, Some("node"))
+                .seating_commit(&cold, Some(admission))
                 .unwrap()
                 .await
                 .is_ok()
-        );
-        assert!(
-            connections
-                .seating_commit(&cold, None, Some("another-node"))
-                .unwrap()
-                .await
-                .is_err()
         );
         assert!(
             connections

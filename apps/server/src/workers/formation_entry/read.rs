@@ -221,10 +221,7 @@ impl WorkerTransport {
             WireCommand::ListPanes(_) if route == Route::PaneList => {
                 pending.check_payload(Intent::PaneList)?;
                 self.consume_prepared_read(&pending, token).await?;
-                let panes = crate::run_commands::member_pane_inventory(
-                    &self.connections,
-                    &pending.binding.node_id,
-                );
+                let panes = crate::run_commands::member_pane_inventory(&self.connections);
                 live().map_err(prepared_observation_error)?;
                 WireResult::Panes(Box::new(panes))
             }

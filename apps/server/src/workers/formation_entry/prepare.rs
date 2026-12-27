@@ -436,9 +436,7 @@ impl WorkerTransport {
                 };
                 Some(azami_protocol::azami::v1::ReadPickerViewResponse {
                     seating: Some(seating).into(),
-                    panes: self
-                        .connections
-                        .picker_observations_for_seating(Some(&binding.node_id)),
+                    panes: self.connections.picker_observations(),
                     ..Default::default()
                 })
             } else {

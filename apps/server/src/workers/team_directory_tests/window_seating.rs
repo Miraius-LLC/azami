@@ -3135,7 +3135,7 @@ async fn exercise(url: &str, arrival: Arrival) {
 
             let target = |id: &str| {
                 let found = connections
-                    .picker_observations_for_seating(Some("node"))
+                    .picker_observations()
                     .into_iter()
                     .find(|entry| entry.pane.pane_id == id)
                     .unwrap();
