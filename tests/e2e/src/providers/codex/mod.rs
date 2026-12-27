@@ -541,7 +541,7 @@ pub(super) async fn start(
             serde_json::from_slice(&std::fs::read(window.join("provider-socket"))?)?;
         if !environment.iter().any(|(key, _)| *key == STARTUP_THREADS) {
         let registration = marker.1.with_file_name("launch.json");
-        tokio::time::timeout_at(world.deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(8)), async {
+        tokio::time::timeout_at(world.deadline.at().min(tokio::time::Instant::now() + std::time::Duration::from_secs(8)), async {
             loop {
                 match std::fs::read(&registration) {
                     Ok(record) if serde_json::from_slice::<Value>(&record)

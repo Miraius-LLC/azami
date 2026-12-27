@@ -88,7 +88,10 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
     let notice = Signal::begin("Cancellation notice received before changing seats");
     first.member.await_input_line(cancellation).await?;
     tokio::time::timeout_at(
-        world.deadline.min(Instant::now() + Duration::from_secs(8)),
+        world
+            .deadline
+            .at()
+            .min(Instant::now() + Duration::from_secs(8)),
         async {
             loop {
                 let roster = lead.member.invoke(&["team", "show", &team], None).await?;
@@ -258,7 +261,7 @@ async fn exercise_cli(world: &World, host: &Session, windows: &mut TeamPanes) ->
         }
     }
     host.invoke(&["pane", "close", &lead.pane]).await?;
-    wait_for_departure(&mut first.member, world.deadline, &lead.pane).await?;
+    wait_for_departure(&mut first.member, world.deadline.at(), &lead.pane).await?;
     let target = first
         .member
         .await_adapter_seating_target(&next.pane)

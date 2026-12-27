@@ -68,7 +68,8 @@ async fn resume(
                     old.pane.clone()
                 } else {
                     host.invoke(&["pane", "close", &old.pane]).await?;
-                    wait_for_departure(&mut main.lead.member, world.deadline, &old.pane).await?;
+                    wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
+                        .await?;
                     host.workspace_pane(world.root()).await?
                 };
 
@@ -113,7 +114,7 @@ async fn resume(
 }
 
 pub(crate) async fn await_shell(host: &Session, pane: &str, world: &World) -> Result<()> {
-    timeout_at(world.deadline, async {
+    timeout_at(world.deadline.at(), async {
         loop {
             let process = host
                 .invoke(&["pane", "process-info", "--pane", pane])

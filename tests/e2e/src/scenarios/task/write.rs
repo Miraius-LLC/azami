@@ -87,7 +87,7 @@ pub async fn while_coordinator_closed(
 
     terminal.request_agent_exit()?;
     lead.await_terminal_exit().await?;
-    wait_for_departure(&mut reviewer, world.deadline, &old_target).await?;
+    wait_for_departure(&mut reviewer, world.deadline.at(), &old_target).await?;
     println!(
         "COORDINATOR CLOSED {old_target} {session} {:?}",
         terminal.tty()?
@@ -270,7 +270,7 @@ async fn reopen_member(
     println!("MEMBER BEFORE {shown}");
     terminal.request_agent_exit()?;
     reviewer.await_terminal_exit().await?;
-    wait_for_departure(&mut lead, world.deadline, &old_target).await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
     println!("MEMBER CLOSED {old_target} {session} {:?}", terminal.tty()?);
     let message = send(&mut lead, &team.id, &team.reviewer, BODY).await?;
     println!("MEMBER MESSAGE RECORDED {message}");

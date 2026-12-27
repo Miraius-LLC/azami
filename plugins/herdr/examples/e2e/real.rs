@@ -3,6 +3,7 @@
 use azami_e2e::{
     Member, Result, World,
     providers::{HostProfileSetup, Provider},
+    world::SceneDeadline,
 };
 use azami_plugin::unix_process::{process_info, worker_effective_uid};
 use rustix::process::{Pid, Signal, kill_process};
@@ -52,7 +53,7 @@ pub(super) struct Session {
     executable: PathBuf,
     server: Child,
     socket: PathBuf,
-    deadline: Instant,
+    deadline: SceneDeadline,
 }
 
 impl Session {
@@ -61,7 +62,7 @@ impl Session {
         Self::start_in(
             executable,
             world.root_lease(),
-            world.deadline,
+            world.deadline.clone(),
             detection.as_deref().map(Path::new),
         )
         .await
@@ -86,7 +87,7 @@ impl Session {
         Self::start_in(
             executable,
             world.root_lease(),
-            world.deadline,
+            world.deadline.clone(),
             Some(&detection),
         )
         .await
@@ -95,7 +96,7 @@ impl Session {
     async fn start_in(
         executable: &Path,
         fixture: Arc<tempfile::TempDir>,
-        deadline: Instant,
+        deadline: SceneDeadline,
         detection: Option<&Path>,
     ) -> io::Result<Self> {
         let executable = executable.canonicalize()?;
@@ -162,7 +163,7 @@ impl Session {
         executable: PathBuf,
         root: PathBuf,
         fixture: Arc<tempfile::TempDir>,
-        deadline: Instant,
+        deadline: SceneDeadline,
     ) -> io::Result<Self> {
         let log = fs::File::options()
             .create(true)
@@ -369,7 +370,7 @@ impl Session {
         write_shell_word(&mut launch, script.as_os_str())?;
         let launch = String::from_utf8(launch)?;
         let output = timeout_at(
-            self.deadline,
+            self.deadline.at(),
             command_at(&self.root, &self.executable)
                 .args(["pane", "run", pane, &launch])
                 .output(),
@@ -486,14 +487,14 @@ impl Session {
         let executable = self.executable.clone();
         let root = self.root.clone();
         let fixture = self.fixture.clone();
-        let deadline = self.deadline;
+        let deadline = self.deadline.clone();
         self.stop().await?;
         Self::start_server(executable, root, fixture, deadline).await
     }
 
     pub(super) async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
         timeout_at(
-            self.deadline,
+            self.deadline.at(),
             command_at(&self.root, &self.executable).args(args).output(),
         )
         .await?
@@ -523,7 +524,7 @@ impl Session {
                     return Ok(socket);
                 }
             }
-            timeout_at(self.deadline, sleep(Duration::from_millis(20))).await?;
+            timeout_at(self.deadline.at(), sleep(Duration::from_millis(20))).await?;
         }
     }
 }
@@ -662,7 +663,8 @@ mod tests {
             let root = Arc::new(tempfile::Builder::new().prefix("aze-").tempdir_in("/tmp")?);
             let path = root.path().to_owned();
             let deadline = Instant::now() + Duration::from_secs(8);
-            let mut session = Session::start_in(&executable, root.clone(), deadline, None).await?;
+            let mut session =
+                Session::start_in(&executable, root.clone(), deadline.into(), None).await?;
             let pane = session.workspace_pane(&path).await?;
             let ready = path.join("ready");
             let detached = path.join("detached");
@@ -700,9 +702,9 @@ mod tests {
             let shutdown = match ending {
                 "success" => session.stop().await,
                 "timeout" => {
-                    session.deadline = Instant::now();
+                    session.deadline = Instant::now().into();
                     assert!(
-                        timeout_at(session.deadline, std::future::pending::<()>())
+                        timeout_at(session.deadline.at(), std::future::pending::<()>())
                             .await
                             .is_err()
                     );
@@ -760,7 +762,7 @@ mod tests {
         };
         let root = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
-        let session = Session::start_in(&executable, root.clone(), deadline, None)
+        let session = Session::start_in(&executable, root.clone(), deadline.into(), None)
             .await
             .unwrap();
         assert!(
@@ -807,7 +809,7 @@ mod tests {
         };
         let directory = Arc::new(tempfile::tempdir_in("/tmp").unwrap());
         let deadline = Instant::now() + Duration::from_secs(15);
-        let session = Session::start_in(&executable, directory.clone(), deadline, None)
+        let session = Session::start_in(&executable, directory.clone(), deadline.into(), None)
             .await
             .unwrap();
         let pane = session.workspace_pane(directory.path()).await.unwrap();
@@ -826,7 +828,7 @@ mod tests {
             executable.canonicalize().unwrap(),
             root,
             directory,
-            deadline,
+            deadline.into(),
         )
         .await
         .unwrap();
@@ -872,7 +874,7 @@ mod tests {
 impl Session {
     async fn install_agent_integration(&self, agent: &str, profile: PathBuf) -> Result<()> {
         let output = timeout_at(
-            self.deadline,
+            self.deadline.at(),
             command_at(&self.root, &self.executable)
                 .env("CLAUDE_CONFIG_DIR", &profile)
                 .env("CODEX_HOME", &profile)
@@ -926,9 +928,11 @@ impl Session {
         };
         self.launch(pane, launch.command).await?;
         let readiness_deadline = if direct && env::var_os("AZAMI_E2E_COLD_WINDOW_MODAL").is_some() {
-            self.deadline.min(Instant::now() + Duration::from_secs(8))
-        } else {
             self.deadline
+                .at()
+                .min(Instant::now() + Duration::from_secs(8))
+        } else {
+            self.deadline.at()
         };
         let screen = timeout_at(readiness_deadline, async {
             loop {
@@ -972,7 +976,8 @@ impl Session {
             self.socket.clone(),
             pane.to_owned(),
         );
-        let deadline = self.deadline;
+        let deadline = self.deadline.clone();
+        let prompt_deadline = deadline.clone();
         let conversation = azami_e2e::real::RealConversation::new(
             launch.profile,
             launch.inputs,
@@ -985,8 +990,9 @@ impl Session {
                     socket.clone(),
                     pane.clone(),
                 );
+                let deadline = prompt_deadline.clone();
                 Box::pin(async move {
-                    send_prompt(&root, &executable, &socket, &pane, &text, deadline).await
+                    send_prompt(&root, &executable, &socket, &pane, &text, &deadline).await
                 })
             }),
             deadline,
@@ -1003,7 +1009,7 @@ impl Session {
             &self.socket,
             pane,
             text,
-            self.deadline,
+            &self.deadline,
         )
         .await
     }
@@ -1015,24 +1021,25 @@ async fn send_prompt(
     socket: &Path,
     pane: &str,
     text: &str,
-    deadline: Instant,
+    deadline: &SceneDeadline,
 ) -> Result<()> {
-    let output = timeout_at(deadline, async {
-        await_agent_detection(root, executable, socket, pane).await?;
-        command_at(root, executable)
-            .args(["agent", "prompt", pane, text])
-            .output()
-            .await
-    })
-    .await??;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "Herdr agent prompt failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ))
-        .into());
-    }
-    Ok(())
+    deadline
+        .official_fixture_prompt(async {
+            await_agent_detection(root, executable, socket, pane).await?;
+            let output = command_at(root, executable)
+                .args(["agent", "prompt", pane, text])
+                .output()
+                .await?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "Herdr agent prompt failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ))
+                .into());
+            }
+            Ok(())
+        })
+        .await
 }
 
 async fn await_agent_detection(
@@ -1079,7 +1086,7 @@ async fn await_agent_detection(
         loop {
             let frame = next_frame(events.next_line().await?)?;
             let data = &frame["data"];
-            if frame["event"] == "events_lost"
+            if frame["error"]["code"] == "events_lost"
                 || data["pane_id"] == pane
                 || data["pane"]["pane_id"] == pane
             {

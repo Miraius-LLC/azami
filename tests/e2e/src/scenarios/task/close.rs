@@ -38,7 +38,7 @@ pub async fn run(
             })?;
         println!("Task close was reserved for {seconds}s after the Result");
         // The public refusal gives the time to repeat this exact command.
-        timeout_at(world.deadline, sleep(Duration::from_secs(seconds))).await?;
+        timeout_at(world.deadline.at(), sleep(Duration::from_secs(seconds))).await?;
         lead.invoke(&args, None).await?
     };
     team.check(lead, reviewer).await?;

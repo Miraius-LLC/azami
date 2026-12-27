@@ -27,7 +27,7 @@ pub(crate) async fn run(
         ..
     } = Fixture::start(binary, peer, sender, receiver).await?;
     b.close_terminal().await?;
-    wait_for_departure(&mut a, world.deadline, &pane).await?;
+    wait_for_departure(&mut a, world.deadline.at(), &pane).await?;
     let pending_before_move = waiting(&mut a, &team, &original, &pending).await;
 
     let mut next = sender.start(&world, "next").await?;
@@ -221,7 +221,7 @@ async fn check_replacement(
 
     if matches!(incident, Incident::SendWhileAbsent) {
         old.end_conversation().await?;
-        wait_for_departure(&mut lead, world.deadline, &old_target).await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
     }
     // Park the endpoint without ending the conversation so pending input is
     // distinct from the Task already started by the original agent.
@@ -254,12 +254,12 @@ async fn check_replacement(
     }
     if keep_original {
         old.end_conversation().await?;
-        wait_for_departure(&mut lead, world.deadline, &old_target).await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
     }
     let waiting_task = create::issue(&mut lead, &recipient, WAITING).await?;
     if matches!(incident, Incident::ExitWithPending) {
         old.end_conversation().await?;
-        wait_for_departure(&mut lead, world.deadline, &old_target).await?;
+        wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
     }
     let view = team_status(&mut lead, id).await?;
     let original_seat = member_rows(&view).find(|row| row["member_id"] == *member);
@@ -462,7 +462,7 @@ pub(crate) async fn resume_elsewhere(
         .to_owned();
     let old_target = own_pane(&mut old, &team.id, &team.reviewer_id).await?;
     old.close_terminal().await?;
-    wait_for_departure(&mut lead, world.deadline, &old_target).await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &old_target).await?;
 
     let message = send(&mut lead, &team.id, &team.reviewer_id, MESSAGE).await?;
     let was_waiting = waiting(&mut lead, &team.id, &team.reviewer_id, &message).await;
