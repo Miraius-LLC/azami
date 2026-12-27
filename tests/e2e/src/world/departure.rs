@@ -220,17 +220,46 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
 
 /// Wait for the old target to leave the public window inventory.
 pub async fn wait_for_departure(sender: &mut Member, deadline: Instant, id: &str) -> Result<()> {
+    wait_for_inventory_change(sender, deadline, id, |_| false, "window").await
+}
+
+/// Wait for the old conversation to leave, including when its empty window stays open.
+pub(crate) async fn wait_for_conversation_departure(
+    sender: &mut Member,
+    deadline: Instant,
+    id: &str,
+) -> Result<()> {
+    wait_for_inventory_change(
+        sender,
+        deadline,
+        id,
+        |row| row["seating"]["status"] == "identity_pending",
+        "conversation",
+    )
+    .await
+}
+
+async fn wait_for_inventory_change(
+    sender: &mut Member,
+    deadline: Instant,
+    id: &str,
+    departed: impl Fn(&Value) -> bool,
+    subject: &str,
+) -> Result<()> {
     timeout_at(deadline, async {
         loop {
             let view = sender.invoke(&["pane", "list"], None).await?;
-            if target_rows(&view)?.iter().all(|row| row["target_id"] != id) {
+            if target_rows(&view)?
+                .iter()
+                .all(|row| row["target_id"] != id || departed(row))
+            {
                 return Ok(());
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .map_err(|_| io::Error::other(format!("departed target {id} remained in the inventory")))?
+    .map_err(|_| io::Error::other(format!("departed {subject} {id} remained in the inventory")))?
 }
 
 pub(crate) async fn send(
