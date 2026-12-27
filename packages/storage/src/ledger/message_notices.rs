@@ -1233,7 +1233,7 @@ impl Storage {
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'
                                   AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries d
                                       JOIN azami_messages m ON m.sequence = d.message_sequence
-                                      WHERE m.command_id = n.command_id AND d.offer_route = 'direct')
+                                      WHERE m.command_id = n.command_id AND d.offer_route IN ('direct', 'retired'))
                         UNION ALL SELECT 1 FROM azami_continuation_notices
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending')"
                 )

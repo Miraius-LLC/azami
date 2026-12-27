@@ -25,6 +25,7 @@ struct DirectOffer {
     retransmission: bool,
     outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
+    retried_unavailable: bool,
     codex_waiting: bool,
     owned_message: bool,
     expiry: Option<DirectOfferExpiry>,
@@ -340,12 +341,15 @@ impl WorkerConnections {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
         {
-            for offer in direct.offered.values_mut() {
-                if matches!(
-                    offer.outcome,
-                    Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
-                ) && !offer.codex_waiting
+            for (delivery, offer) in &mut direct.offered {
+                if !offer.codex_waiting
                     && offer.pane == pane
+                    && (matches!(
+                        offer.outcome,
+                        Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
+                    ) || (offer.outcome.is_none()
+                        && !offer.retransmission
+                        && delivery.starts_with("delivery:message:")))
                 {
                     offer.retry_ready = true;
                 }
@@ -424,6 +428,12 @@ impl WorkerConnections {
                         || current.superseded_windows.contains(window)
                 });
                 current.reference = Some(reference);
+                if current.placement != placement
+                    || current.window_id != window_id
+                    || current.session != session
+                {
+                    current.retried_unavailable = false;
+                }
                 current.placement = placement;
                 if current.window_id != window_id
                     && let Some(previous) = current.window_id.take()
@@ -559,7 +569,7 @@ impl WorkerConnections {
         generation: &str,
         delivery: &str,
         window: &str,
-        reference: Option<&str>,
+        (reference, final_refusal): (Option<&str>, bool),
     ) -> Result<Option<(String, bool, bool)>, ConnectError> {
         let mut nodes = self.nodes();
         let offer = current(&mut nodes, node, generation)?
@@ -574,7 +584,11 @@ impl WorkerConnections {
             let matches = reference.map_or(!offer.window_reused, |reference| {
                 offer.reference.as_deref() == Some(reference)
             });
-            return Ok((!offer.withdrawn && matches).then(|| {
+            let late_refusal = final_refusal
+                && reference.is_some()
+                && !offer.retransmission
+                && offer.outcome.is_none();
+            return Ok((matches && (!offer.withdrawn || late_refusal)).then(|| {
                 (
                     offer.placement.clone(),
                     azami_formation::PlainClaudeSession::parse(&offer.session).is_some(),
@@ -611,7 +625,12 @@ impl WorkerConnections {
         generation: &str,
         delivery: &str,
         window: &str,
-        (outcome, observed_session, codex_waiting): (DirectOfferOutcome, Option<&str>, bool),
+        (outcome, observed_session, codex_waiting, agent_unavailable): (
+            DirectOfferOutcome,
+            Option<&str>,
+            bool,
+            bool,
+        ),
     ) -> bool {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
@@ -622,7 +641,14 @@ impl WorkerConnections {
             let resume_following = offer.codex_waiting && !codex_waiting;
             offer.outcome = Some(outcome);
             offer.codex_waiting = codex_waiting;
-            if observed_session.is_some_and(|observed| observed != offer.session) {
+            // A transient input probe can fail without changing the published view.
+            let retry_unavailable = agent_unavailable && !offer.retried_unavailable;
+            offer.retried_unavailable |= retry_unavailable;
+            if retry_unavailable
+                || observed_session.is_some_and(|observed| {
+                    observed != offer.session || (agent_unavailable && offer.retry_ready)
+                })
+            {
                 offer.retry_ready = !codex_waiting;
                 return true;
             }
@@ -866,7 +892,7 @@ impl DirectSubscription {
     fn can_send(&self, delivery: &str, pane: &str, window: Option<&str>, placement: &str) -> bool {
         self.offered.get(delivery).is_none_or(|prior| {
             (prior.withdrawn
-                || prior.retry_ready
+                || (prior.retry_ready && prior.outcome.is_some())
                 || prior.pane != pane
                 || prior.placement != placement
                 || prior.window_id.as_deref() != window)

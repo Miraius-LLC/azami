@@ -83,7 +83,7 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error("Could not submit the delivery to the recipient's window.")]
     WindowUnavailable,
-    #[error("The Worker could not identify the agent in the recipient's window.")]
+    #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
     AgentUnavailable,
     #[cfg(unix)]
     #[error("The agent could not accept input through its native route.")]
@@ -360,7 +360,13 @@ async fn report_attempt(
         }
         outcome => (route, outcome),
     };
-    let disposition = disposition(&outcome);
+    let rechecking = message && (offer.retransmission || tracking.retransmission);
+    let disposition =
+        if message && !rechecking && matches!(outcome, Err(DirectFailure::AgentUnavailable)) {
+            AttemptOutcome::Complete
+        } else {
+            disposition(&outcome)
+        };
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -445,7 +451,6 @@ async fn report_attempt(
     {
         return Ok(disposition);
     }
-    let rechecking = message && (offer.retransmission || tracking.retransmission);
     #[cfg(unix)]
     let codex_held = message
         && !rechecking
@@ -2186,7 +2191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_reports_a_definite_refusal_only_after_the_local_retry_stops() {
+    async fn agent_unavailable_returns_the_message_without_a_local_retry() {
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
             .copied()
@@ -2212,23 +2217,7 @@ mod tests {
         };
         offer.message.get_or_insert_default().message_id = "message:fixture".into();
         assert!(matches!(
-            submit(
-                &worker,
-                None,
-                offer.clone(),
-                false,
-                DirectTracking::default()
-            )
-            .await
-            .unwrap(),
-            AttemptOutcome::Retry
-        ));
-        assert!(
-            !server.is_finished(),
-            "no outcome is reported before the retry"
-        );
-        assert!(matches!(
-            submit(&worker, None, offer, true, DirectTracking::default())
+            submit(&worker, None, offer, false, DirectTracking::default())
                 .await
                 .unwrap(),
             AttemptOutcome::Complete

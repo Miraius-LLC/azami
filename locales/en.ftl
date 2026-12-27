@@ -942,6 +942,7 @@ cli-message-delivery-codex-awaiting-pickup = Waiting for the conversation to sta
 cli-message-delivery-codex-queued-reason = Codex reads queued messages in order after its current work
 cli-message-delivery-started = Started reading
 cli-message-delivery-unknown = Unknown
+cli-message-delivery-not-delivered = Not delivered
 cli-message-sent-unsupported = This Server does not support listing sent Messages yet.
 cli-message-sent-unconfirmed = Unconfirmed in this list
 cli-message-sent-none = No matching sent Messages.

@@ -1509,12 +1509,15 @@ impl DirectDeliveryService for WorkerTransport {
                 "direct_delivery_offer_unavailable",
             ));
         }
+        let final_refusal = refused
+            && !matches!(outcome, DirectMessageOutcome::NotHandedOff(reason)
+            if reason == azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT);
         let placement = self.connections.direct_offer_placement(
             &node,
             generation,
             delivery,
             window,
-            request.direct_offer_reference.as_deref(),
+            (request.direct_offer_reference.as_deref(), final_refusal),
         );
         let (placement, plain_claude, input_offer) = match placement {
             Ok(Some(offer)) => offer,
@@ -1560,6 +1563,12 @@ impl DirectDeliveryService for WorkerTransport {
         } else {
             outcome
         };
+        let agent_unavailable = matches!(
+            outcome,
+            DirectMessageOutcome::BeforeInput(Some(
+                azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+            ))
+        );
         let outcome = self
             .storage
             .record_direct_message_outcome(
@@ -1623,7 +1632,12 @@ impl DirectDeliveryService for WorkerTransport {
                 generation,
                 delivery,
                 window,
-                (offer_outcome, observed.as_deref(), codex_waiting),
+                (
+                    offer_outcome,
+                    observed.as_deref(),
+                    codex_waiting,
+                    agent_unavailable,
+                ),
             ) {
                 self.direct_dispatcher().retry_node(&node, generation, None);
             }

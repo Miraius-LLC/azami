@@ -705,7 +705,9 @@ recipient. Use `message read` with a Message ID to inspect an individual Message
 The retired announcement Command ID returns `message_not_found` from
 `message write -c`.
 Each row shows when the delivery last changed and whether it is waiting,
-awaiting confirmation, handed off to the window, started, or unknown.
+awaiting confirmation, handed off to the window, started, not delivered, or unknown.
+A Message for a retired seat shows `not_delivered` once the Worker confirms
+that it never entered the recipient's conversation.
 While the Worker checks the original offer, the list and lookup show
 `awaiting_confirmation`. If the Worker disconnects and its connection lease
 lapses, the next maintenance sweep can mark the outcome unknown and notify

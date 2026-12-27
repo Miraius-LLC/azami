@@ -242,6 +242,7 @@ fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str>
         "handed_off" => "cli-message-delivery-handed-off",
         "started" => "cli-message-delivery-started",
         "unknown" => "cli-message-delivery-unknown",
+        "not_delivered" => "cli-message-delivery-not-delivered",
         _ => return None,
     })
 }
@@ -260,7 +261,9 @@ pub(super) fn render_message_notice(
     let stage = render(language, label, &[]);
     if matches!(
         label,
-        "cli-message-delivery-awaiting-confirmation" | "cli-message-delivery-worker-offline"
+        "cli-message-delivery-awaiting-confirmation"
+            | "cli-message-delivery-worker-offline"
+            | "cli-message-delivery-not-delivered"
     ) {
         return stage;
     }

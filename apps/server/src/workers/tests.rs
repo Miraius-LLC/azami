@@ -110,8 +110,15 @@ async fn direct_offer_expiry_uses_db_remaining_time_and_a_full_attempt() {
         // The database epoch can differ from the Server's wall clock.
         Some(registry::DirectOfferExpiry::new(1_010, 1_000, sampled_at)),
     );
-    let placement =
-        || connections.direct_offer_placement("node", "generation", delivery_id, "window", None);
+    let placement = || {
+        connections.direct_offer_placement(
+            "node",
+            "generation",
+            delivery_id,
+            "window",
+            (None, false),
+        )
+    };
     let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
     let cutoff = sampled_at + Duration::from_millis(10) + connections.lease_timeout + budget;
     connections.codex_waits("node", "generation", cutoff);
@@ -157,7 +164,7 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
         let offer = subscription.next().await.unwrap().unwrap();
         assert_eq!(
             connections
-                .direct_offer_placement("node", "generation", delivery, window, None)
+                .direct_offer_placement("node", "generation", delivery, window, (None, false))
                 .unwrap()
                 .as_ref()
                 .map(|(placement, ..)| placement.as_str()),
@@ -171,7 +178,7 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
                     "generation",
                     delivery,
                     window,
-                    offer.direct_offer_reference.as_deref(),
+                    (offer.direct_offer_reference.as_deref(), false),
                 )
                 .unwrap()
                 .as_ref()
@@ -185,7 +192,13 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
         for reference in [None, window_a_reference.as_deref()] {
             assert_eq!(
                 connections
-                    .direct_offer_placement("node", "generation", delivery, "window-a", reference)
+                    .direct_offer_placement(
+                        "node",
+                        "generation",
+                        delivery,
+                        "window-a",
+                        (reference, false)
+                    )
                     .unwrap(),
                 None,
             );

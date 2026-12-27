@@ -105,6 +105,31 @@ recovery rules.
 - **WHEN** the seat is rebound to another conversation in the same window and an outcome for the earlier offer arrives
 - **THEN** the earlier outcome does not settle the replacement offer
 
+#### Scenario: A late refusal confirms a Message never entered a retired seat
+
+- **WHEN** the recipient's seat is removed or moved to a different conversation while input is unconfirmed
+- **AND** the current Worker reports a definitive refusal for the exact original input offer
+- **THEN** the sender sees that the Message was not delivered and the same Message is never offered to the replacement conversation
+- **AND** any existing failure notice keeps the same identity
+
+#### Scenario: A Member is removed after the Worker has already confirmed no input
+
+- **WHEN** the recipient's seat is removed after a Worker has confirmed the Message never reached input
+- **THEN** the sender sees that the Message was not delivered
+
+#### Scenario: The Worker cannot observe an agent before any input
+
+- **WHEN** the Worker cannot identify the agent on a fresh Message offer and has made no input
+- **THEN** it ends the offer and reports the refusal to the Server
+- **AND** a later observation allows the Server to offer the Message once to the current eligible seat
+- **AND** a removed seat receives no further offer
+
+#### Scenario: An unoffered Message loses its seat
+
+- **WHEN** Member removal or Team closure removes the recipient's seat before any offer
+- **THEN** the seating transaction records that the Message was not delivered
+- **AND** a temporary absence with the seat still present leaves the Message waiting
+
 #### Scenario: An existing seat has no window identity
 
 - **WHEN** a window reports the conversation recorded on the seat
