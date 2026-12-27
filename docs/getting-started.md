@@ -206,8 +206,8 @@ and use `azami task list` and `azami task write` from the seated conversation.
 For a Codex window you open yourself and seat as a Member, consider setting
 `hide_rate_limit_model_nudge = true` under `[notice]` in `~/.codex/config.toml`
 to avoid a model-switch prompt near a usage limit that can cover the input box
-and wait for your response. This optional setting is unnecessary for windows
-opened with `azami agent create codex`, and Azami leaves your file unchanged.
+and wait for your response. On macOS and Linux, `azami agent create codex`
+supplies this default, honors explicit `-c` overrides, and leaves your file unchanged.
 
 On macOS and Linux, when you start a fresh conversation with `/new` in a
 seated Codex window, the seat stays with the previous conversation.
