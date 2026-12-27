@@ -3009,8 +3009,6 @@ enum Arrival {
 
 async fn exercise(url: &str, arrival: Arrival) {
     use crate::observations::PaneView;
-    use sha2::Digest as _;
-
     const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'late'\n";
     Fixture::with_database(url)
         .await
@@ -3232,19 +3230,14 @@ async fn exercise(url: &str, arrival: Arrival) {
                 }
                 return;
             }
-            let rejected = create("window-first-team", "window-first").await;
-            assert!(rejected.status().is_client_error());
-            assert!(
-                rejected
-                    .text()
-                    .await
-                    .unwrap()
-                    .contains("target_session_ineligible")
-            );
             let run = RunId(azami_protocol::start_run_id("window-first-team"));
             let store = &fixture.transport.storage;
-            assert!(store.read_run_events(&run).await.unwrap().is_empty());
-            // An existing pending placement must still attach and resume delivery.
+            let confirmed = create("window-first-team", "window-first").await;
+            assert!(
+                confirmed.status().is_success(),
+                "{}",
+                confirmed.text().await.unwrap()
+            );
             let legacy_seat = |role: &str, session: &str| SeatingChange::Add {
                 role: RoleId(role.into()),
                 member: MemberId(format!("{role}-member")),
@@ -3256,40 +3249,6 @@ async fn exercise(url: &str, arrival: Arrival) {
                 },
             };
             let lifecycle = &fixture.transport.lifecycle;
-            lifecycle
-                .start_named_with_seating(
-                    &SeatingCommand {
-                        run: &run,
-                        command_id: "window-first-team",
-                        occurred_at: 1,
-                        actor: &SeatingActor::Operator {
-                            operator_id: "operator".into(),
-                        },
-                    },
-                    InitialSeating {
-                        start: RunStart {
-                            definition: FormationDefinition::from_toml(FORMATION).unwrap(),
-                            definition_digest: hex::encode(sha2::Sha256::digest(
-                                FORMATION.as_bytes(),
-                            )),
-                            azami_version: env!("CARGO_PKG_VERSION").into(),
-                            policy_version: "1".into(),
-                            enrolled_create: None,
-                        },
-                        operator_id: "operator".into(),
-                        communication_tag: None,
-                        source_run: None,
-                        seats: vec![
-                            legacy_seat("lead", "lead-session"),
-                            legacy_seat("reader", ""),
-                        ],
-                    },
-                    azami_formation::TeamName::parse("window-first").unwrap(),
-                    None,
-                    |_| true,
-                )
-                .await
-                .unwrap();
             let replay = create("window-first-team", "window-first").await;
             assert!(
                 replay.status().is_success(),
@@ -3400,15 +3359,6 @@ async fn exercise(url: &str, arrival: Arrival) {
                 apply(command, change, seat(role, target).into()).await
             };
             let prior_tester = target("tester");
-            let rejected = add("new-reviewer-window", "reviewer", target("reviewer")).await;
-            assert!(rejected.status().is_client_error());
-            assert!(
-                rejected
-                    .text()
-                    .await
-                    .unwrap()
-                    .contains("target_session_ineligible")
-            );
             let seed_reviewer = async |command, member: MemberId| {
                 let mut change = legacy_seat("reviewer", "");
                 if let SeatingChange::Add { member: placed, .. } = &mut change {

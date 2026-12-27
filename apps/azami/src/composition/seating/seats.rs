@@ -181,6 +181,7 @@ impl Team {
             let target = SeatTarget {
                 node_id: binding.node.clone(),
                 pane_id: binding.pane.clone(),
+                window_id: binding.pending_window().map(str::to_owned),
                 session_id: binding.session.clone(),
                 binding_revision: binding.revision.clone(),
                 ..Default::default()

@@ -14,7 +14,7 @@ use std::{
 use azami_cli::{Failure, Language};
 use azami_client::{
     Client, ListActiveTeamsRequest, ObservationFreshness, ReadPickerViewResponse,
-    ReadRunStatusResponse, SeatingIssueReason,
+    ReadRunStatusResponse,
 };
 use azami_formation::{FormationDefinition, TeamName};
 use azami_i18n::MessageValue;
@@ -22,7 +22,7 @@ use azami_plugin_herdr::picker::{
     self, Activity, PickerAgent,
     bundled::*,
     controls::Place,
-    panes::{Binding, Pane},
+    panes::{Binding, LocalWindow, Pane},
     reads,
     terminal::{MemberActivity, PaneState},
 };
@@ -133,6 +133,7 @@ async fn verify_reviewed_windows<'a>(
 ) -> Result<(), &'static str> {
     let local = bindings
         .into_iter()
+        .filter(|binding| !binding.session.is_empty())
         .filter_map(|binding| binding.local.as_ref().map(|window| (binding, window)))
         .collect::<Vec<_>>();
     if local.is_empty() {
@@ -675,21 +676,28 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
         .into_iter()
         .filter_map(|entry| {
             let pane = entry.pane.as_option()?;
-            let binding = match pane.session.as_option() {
-                Some(session)
-                    if entry.freshness == ObservationFreshness::Current
-                        && !session.session_id.is_empty() =>
-                {
-                    Some(Binding {
-                        node: entry.node_id.clone(),
-                        pane: pane.pane_id.clone(),
-                        session: session.session_id.clone(),
-                        revision: entry.binding_revision.unwrap_or_default(),
-                        local: None,
+            let current = entry.freshness == ObservationFreshness::Current;
+            let session = pane
+                .session
+                .as_option()
+                .map(|session| session.session_id.clone())
+                .unwrap_or_default();
+            let revision = entry.binding_revision.unwrap_or_default();
+            let local = (session.is_empty() && !revision.is_empty())
+                .then(|| {
+                    pane.window_id.clone().map(|window| LocalWindow {
+                        source: pane.pane_id.clone(),
+                        window,
                     })
-                }
-                _ => None,
-            };
+                })
+                .flatten();
+            let binding = (current && (!session.is_empty() || local.is_some())).then(|| Binding {
+                node: entry.node_id.clone(),
+                pane: pane.pane_id.clone(),
+                session,
+                revision,
+                local,
+            });
             let state = if binding
                 .as_ref()
                 .is_some_and(|binding| !binding.revision.is_empty())
@@ -697,13 +705,6 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 PaneState::Ready
             } else if entry.freshness == ObservationFreshness::Stale {
                 PaneState::Stale
-            } else if entry.freshness == ObservationFreshness::Current
-                && (entry
-                    .seating_issue
-                    .as_option()
-                    .is_some_and(|issue| issue.reason == SeatingIssueReason::IdentityPending))
-            {
-                PaneState::Pending
             } else {
                 PaneState::Unavailable
             };

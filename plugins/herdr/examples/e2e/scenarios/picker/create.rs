@@ -106,6 +106,13 @@ async fn exercise(
     visible(host, &picker, "--regex", r"ready-lead[^\n]*→ 司令塔").await?;
     for (label, _, _) in &members {
         select_candidate(host, &picker, label).await?;
+        visible(
+            host,
+            &picker,
+            "--regex",
+            &format!(r"❯[^\n]*{label}[^\n]*未選択"),
+        )
+        .await?;
         keys(host, &picker, &["space"]).await?;
         visible(
             host,

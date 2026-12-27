@@ -1637,8 +1637,12 @@ impl WorkerConnections {
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current && observation.can_seat_or_deliver())
-                        .then(|| pane.revision.opaque_token()),
+                    binding_revision: (current
+                        && (observation.can_seat_or_deliver()
+                            || (observation.session.is_none()
+                                && unique_seating_window(&node.projection, &observation.pane_id)
+                                    .is_some())))
+                    .then(|| pane.revision.opaque_token()),
                     seating_issue: (current && !observation.can_seat_or_deliver())
                         .then(identity_pending_issue)
                         .into(),
@@ -1696,7 +1700,11 @@ impl WorkerConnections {
                     return Err(SeatingBindingRejection::ObservationStale);
                 }
                 PaneView::Current(_) if binding.awaiting_session() => {
-                    return Err(SeatingBindingRejection::IdentityPending);
+                    if unique_seating_window(&node.projection, &binding.pane_id)
+                        != binding.window_id
+                    {
+                        return Err(SeatingBindingRejection::SelectionChanged);
+                    }
                 }
                 PaneView::Current(pane) if pane.observation.owned_launch.is_some() => {
                     if !pane.observation.owned_codex().is_some_and(|launch| {

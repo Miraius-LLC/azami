@@ -174,9 +174,20 @@ pub(super) async fn confirm(client: Client, intent: Intent) -> Result<Outcome, C
         .iter()
         .find(|seat| seat.role == intent.formation.coordinator)
         .ok_or(ClientError::InvalidConfiguration)?;
+    let pending_windows = intent
+        .seats
+        .iter()
+        .map(|seat| seat.binding.pending_window())
+        .collect::<Vec<_>>();
     let source = enrolled_create_source(
         (&coordinator.binding.pane, &coordinator.binding.session),
-        &(&intent.name, &intent.formation_toml, &intent.seats, true),
+        &(
+            &intent.name,
+            &intent.formation_toml,
+            &intent.seats,
+            pending_windows,
+            true,
+        ),
     )
     .map_err(|_| ClientError::InvalidConfiguration)?;
     let command = enrolled_create_id();
@@ -187,6 +198,7 @@ pub(super) async fn confirm(client: Client, intent: Intent) -> Result<Outcome, C
             role_id: seat.role,
             member_id: seat.member,
             target: SeatTarget {
+                window_id: seat.binding.pending_window().map(str::to_owned),
                 node_id: seat.binding.node,
                 pane_id: seat.binding.pane,
                 session_id: seat.binding.session,

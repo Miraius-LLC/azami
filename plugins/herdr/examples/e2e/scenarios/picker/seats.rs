@@ -215,18 +215,7 @@ async fn exercise_cli(world: &World, host: &Session, windows: &mut TeamPanes) ->
     create(host, &picker, &first.label, NAME).await?;
     let (team, lead_id, lead_role) = identity(&mut lead.member).await?;
     let (_, member_id, member_role) = identity(&mut first.member).await?;
-    let welcome = first
-        .member
-        .invoke(&["message", "read", "--history", "--team", &team], None)
-        .await?;
-    let body = welcome["result"]["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row["body"].as_str())
-        .find(|body| body.contains("You joined Team"))
-        .ok_or_else(|| io::Error::other("The original Member welcome was not registered"))?;
-    first.member.conversation_shows_once(body).await?;
+    first.member.verify_unprompted()?;
     lead.member
         .invoke(
             &[

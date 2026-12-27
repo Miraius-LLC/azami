@@ -136,6 +136,7 @@ impl WorkerConnections {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn send_seating_notice(&self, node_id: &str, sequence: i64, offer: Delivery) {
         let mut nodes = self.nodes();
         let Some(node) = nodes.get_mut(node_id) else {

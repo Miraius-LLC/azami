@@ -20,9 +20,9 @@ use azami_protocol::azami::v1::{
     FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
     ListMemberPanesResponse, MemberPane, Message, ObservationFreshness, PickerSeat, PickerSeating,
     ReadPickerViewRequest, ReadPickerViewResponse, RenameTeamRequest, RenameTeamResponse,
-    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, SeatingNotice,
-    StartRunRequest, StartRunResponse, SubmitReportRequest, SubmitReportResponse,
-    TaskCreateDeliveryStatus, WorkerCreateSource, seating_change::Action,
+    ReportKind as WireReportKind, SeatTarget, SeatingChange as WireSeatingChange, StartRunRequest,
+    StartRunResponse, SubmitReportRequest, SubmitReportResponse, TaskCreateDeliveryStatus,
+    WorkerCreateSource, seating_change::Action,
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
@@ -346,15 +346,18 @@ async fn start_run(
             &request.command_id,
             &plan,
             1,
-            renderer,
-            None,
         )
         .await;
-        if notified && let Some(transport) = transport {
-            futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
-                transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
-            }))
-            .await;
+        let projection = &outcome.projection;
+        if notified
+            && let Some(transport) = transport
+            && let Some(binding) = projection
+                .occupant(&projection.start_facts().definition.coordinator)
+                .and_then(|member| projection.seat_binding(member))
+        {
+            transport
+                .push_direct_node(&binding.node_id, Some(&binding.pane_id))
+                .await;
         }
     }
     let mut response = start_response(&outcome.projection)?;
@@ -374,17 +377,13 @@ async fn finish_seating(
     command: &str,
     plan: &ConfirmedSeatingChanges,
     mut event_index: usize,
-    renderer: Option<FormationNoticeRenderer>,
-    actor_language: Option<&str>,
 ) {
     let run = &outcome.projection;
-    let coordinator = &run.start_facts().definition.coordinator;
     let mut targets = plan.targets.iter();
     let mut windows = Vec::new();
     for change in &plan.changes {
         let placement_index = event_index;
         event_index += 1;
-        // The seating batch puts a transfer's handover events after its placement.
         if let SeatingChange::Transfer { tasks, .. } = change {
             event_index += tasks.len();
         }
@@ -394,55 +393,18 @@ async fn finish_seating(
         let Some((target, revision)) = targets.next() else {
             break;
         };
-        let Some(sequence) = outcome.sequences.get(placement_index) else {
-            continue;
-        };
-        let (Some(binding), Some(role)) = (run.seat_binding(member), run.member_role(member))
-        else {
-            continue;
-        };
-        let placement = azami_storage::seating_event_id(command, placement_index);
-        if !binding.awaiting_session() {
-            if binding == target
-                && let Some(window) = workers.observed_seat_window(binding, revision)
-            {
-                windows.push((member.clone(), placement, window));
-            }
-            continue;
+        if let Some(binding) = run
+            .seat_binding(member)
+            .filter(|binding| *binding == target)
+            && !binding.awaiting_session()
+            && let Some(window) = workers.observed_seat_window(binding, revision)
+        {
+            windows.push((
+                member.clone(),
+                azami_storage::seating_event_id(command, placement_index),
+                window,
+            ));
         }
-        let team = run.name().map_or("", |name| name.as_str());
-        let language = run.communication_tag().or(actor_language).unwrap_or("en");
-        let body = renderer.and_then(|render| {
-            render(
-                language,
-                FormationNoticeCopy::Member {
-                    team,
-                    role: &role.0,
-                    coordinator: &coordinator.0,
-                },
-            )
-        });
-        workers.send_seating_notice(
-            &binding.node_id,
-            *sequence,
-            Delivery {
-                action: DeliveryAction::SeatingNotice.into(),
-                delivery_id: placement,
-                run_id: run.id().0.clone(),
-                member_id: member.0.clone(),
-                pane_id: binding.pane_id.clone(),
-                window_id: binding.window_id.clone(),
-                seating_notice: SeatingNotice {
-                    team_name: team.to_owned(),
-                    role_name: role.0.clone(),
-                    coordinator_name: coordinator.0.clone(),
-                    body,
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            },
-        );
     }
     if let Some(transport) = transport {
         transport.remember_seating_windows(run.id(), &windows).await;
@@ -548,7 +510,8 @@ pub(crate) fn member_pane_inventory(workers: &WorkerConnections) -> ListMemberPa
             label: observation.pane.label.clone(),
             freshness: observation.freshness,
             eligible: observation.freshness == ObservationFreshness::Current
-                && observation.binding_revision.is_some(),
+                && observation.binding_revision.is_some()
+                && !observation.seating_issue.is_set(),
             seating_issue: observation.seating_issue,
             ..Default::default()
         })
@@ -1637,11 +1600,6 @@ pub(crate) async fn apply_seating_with_authority(
             &request.command_id,
             &plan,
             1 + usize::from(role_add.is_some()),
-            renderer,
-            request
-                .formation_notice_language
-                .as_deref()
-                .or(request.member_notice_language.as_deref()),
         )
         .await;
     }
@@ -1758,7 +1716,8 @@ fn requested_formation_notice(
                         }
                         _ => Some("waiting_for_conversation"),
                     };
-                    if member != coordinator_member
+                    if addition
+                        && member != coordinator_member
                         && binding.is_some_and(|binding| !binding.session_id.is_empty())
                         && let Some(welcome) = renderer(
                             language,

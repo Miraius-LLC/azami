@@ -2,14 +2,20 @@
 
 ### Requirement: Seat a window before its first conversation
 
-Team creation and Member addition SHALL require a currently verified
-conversation for each new seat. The Server SHALL withhold a selectable
-binding for a window that is waiting for its first conversation and
-SHALL reject attempts to create a pending placement for it.
+A coordinator SHALL have a verified conversation. A Member may be
+placed at a current, unique window before its conversation is known.
+A window-only choice SHALL retain its reviewed window identity at
+confirmation, including when a conversation begins during confirmation.
 
 #### Scenario: Select a newly opened window
 
-- **WHEN** a window is known but its conversation has not been verified
-- **THEN** the inventory shows that it is waiting for a conversation
-- **AND** no placement or welcome notice is recorded for an attempt to seat it
-- **AND** a fresh selection can seat the window after its first conversation is verified
+- **WHEN** the user confirms a Member window before its first conversation
+- **THEN** the Team records the selected window as that Member's seat
+- **AND** Team creation sends its notice only to the coordinator
+- **AND** the Picker uses the same role controls and observed activity for the window
+
+#### Scenario: A conversation starts during confirmation
+
+- **WHEN** a window-only choice gains a conversation before the seating write commits
+- **THEN** the same verified window may still be seated and the existing attachment path binds its conversation
+- **AND** a different window at the same address cannot take the selected seat

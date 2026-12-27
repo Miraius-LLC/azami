@@ -137,16 +137,20 @@ async fn peer_request(
     request: Value,
 ) -> io::Result<()> {
     socket.send(Message::Text(request.to_string().into())).await.map_err(io::Error::other)?;
-    let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
-    let reply: Value = serde_json::from_str(reply.to_text().map_err(io::Error::other)?)?;
-    if reply["id"] != request["id"] || reply.get("result").is_none() {
-        return Err(invalid());
+    loop {
+        let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
+        let reply: Value = serde_json::from_str(reply.to_text().map_err(io::Error::other)?)?;
+        if reply["method"] == "thread/started" {
+            continue;
+        }
+        if reply["id"] == request["id"] && reply.get("result").is_some() {
+            return Ok(());
+        }
+        return Err(io::Error::other(format!("Codex fixture request {} received {reply}", request["method"])));
     }
-    Ok(())
 }
 
-fn configure_child_process
-(command: &mut Command) {
+fn configure_child_process(command: &mut Command) {
     // Codex starts tools and hooks in their own process groups.
     command.process_group(0);
 }
