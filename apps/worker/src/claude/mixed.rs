@@ -701,13 +701,29 @@ impl Windows {
                         {
                             local_session.activity.clone_from(&adapter_session.activity);
                             if let Some(ended) = local_session.ended_predecessor.as_deref_mut()
-                                && adapter_session.ended_predecessor.as_deref() == Some(&*ended)
                                 && azami_formation::PlainClaudeSession::parse(&local_session.id.0)
                                     .is_some_and(|native| {
                                         Some(native.conversation) == other.conversation.as_deref()
                                     })
                             {
-                                ended.destination_alias = Some(adapter_session.id.0.clone());
+                                let adapter_source = adapter_session.ended_predecessor.as_deref();
+                                // A fresh adapter subscription has no predecessor history.
+                                let reopened_source = adapter_source.is_none()
+                                    && adapter_session.window_rebind_verified
+                                    && ended.pane_id == other.observation.target.0
+                                    && ended.session_id == adapter_session.id.0
+                                    && other
+                                        .observation
+                                        .window_id
+                                        .as_ref()
+                                        .is_some_and(|window| window != &ended.window_id)
+                                    && !plugin.values().any(|pane| {
+                                        pane.observation.window_id.as_ref()
+                                            == Some(&ended.window_id)
+                                    });
+                                if adapter_source == Some(&*ended) || reopened_source {
+                                    ended.destination_alias = Some(adapter_session.id.0.clone());
+                                }
                             }
                         }
                         resolved.insert(
@@ -985,6 +1001,8 @@ mod tests {
 
     fn recovery_predecessor(
         native_first: bool,
+        reopened_adapter: bool,
+        adjust_adapter: impl FnOnce(&mut Panes),
     ) -> (Box<azami_plugin::worker::EndedWindow>, String) {
         use azami_formation::PlainClaudeSession;
         use azami_plugin::worker::{EndedWindow, TargetKind};
@@ -1050,9 +1068,9 @@ mod tests {
         assert!(original.contains_key(&old_adapter_id));
         windows.forget_closed_terminal(&old_native_id);
         let (new_native_id, mut new_native) = native_pane("tty:new", OTHER_SYNTHETIC_PID);
+        let adapter_id = if reopened_adapter { "pane-a" } else { "pane-b" };
         let (new_adapter_id, mut new_adapter) =
-            adapter_pane("pane-b", "window-b", OTHER_SYNTHETIC_PID);
-        // Both inputs have already proved that the old process has ended.
+            adapter_pane(adapter_id, "window-b", OTHER_SYNTHETIC_PID);
         let native_predecessor = plain
             .test_source(new_native.process.unwrap(), None)
             .unwrap();
@@ -1062,14 +1080,18 @@ mod tests {
             .as_mut()
             .unwrap()
             .ended_predecessor = Some(Box::new(native_predecessor));
-        new_adapter
-            .observation
-            .session
-            .as_mut()
-            .unwrap()
-            .ended_predecessor = Some(Box::new(ended(&old_adapter)));
+        // A fresh adapter subscription has no predecessor history.
+        if !reopened_adapter {
+            new_adapter
+                .observation
+                .session
+                .as_mut()
+                .unwrap()
+                .ended_predecessor = Some(Box::new(ended(&old_adapter)));
+        }
         let native = Panes::from([(new_native_id.clone(), new_native)]);
-        let adapter = Panes::from([(new_adapter_id.clone(), new_adapter)]);
+        let mut adapter = Panes::from([(new_adapter_id.clone(), new_adapter)]);
+        adjust_adapter(&mut adapter);
         let first_adapter_view = if native_first {
             Panes::new()
         } else {
@@ -1101,7 +1123,7 @@ mod tests {
                 .is_none()
         );
         let combined = windows.merge(&native, &adapter, Some(pins), evidence(OTHER_SYNTHETIC_PID));
-        assert_eq!(combined.len(), 1);
+        assert_eq!(combined.len(), adapter.len());
         let current = &combined[&first_id].observation;
         let prior = current
             .session
@@ -1115,7 +1137,7 @@ mod tests {
 
     #[test]
     fn native_first_keeps_the_published_predecessor_of_a_resumed_terminal() {
-        let (ended, published) = recovery_predecessor(true);
+        let (ended, published) = recovery_predecessor(true, false, |_| {});
         assert_eq!(published, "tty:new");
         assert_eq!(
             ended.destination_alias.as_deref(),
@@ -1129,13 +1151,46 @@ mod tests {
 
     #[test]
     fn adapter_first_keeps_the_published_predecessor_of_a_resumed_terminal() {
-        let (ended, published) = recovery_predecessor(false);
+        let (ended, published) = recovery_predecessor(false, false, |_| {});
         assert_eq!(published, "pane-b");
         assert_eq!(ended.destination_alias, None);
         assert_eq!(
             (ended.pane_id.as_str(), ended.window_id.as_str()),
             ("pane-a", "window-a")
         );
+    }
+
+    #[test]
+    fn native_first_keeps_seat_continuity_when_the_adapter_reopens_at_the_same_address() {
+        let (ended, published) = recovery_predecessor(true, true, |_| {});
+        assert_eq!(published, "tty:new");
+        assert_eq!(
+            (ended.pane_id.as_str(), ended.window_id.as_str()),
+            ("pane-a", "window-a")
+        );
+        assert_eq!(
+            ended.destination_alias.as_deref(),
+            Some("adapter-conversation")
+        );
+
+        let (ended, _) = recovery_predecessor(true, true, |adapter| {
+            let restored = adapter.values_mut().next().unwrap();
+            restored
+                .observation
+                .session
+                .as_mut()
+                .unwrap()
+                .window_rebind_verified = false;
+        });
+        assert_eq!(ended.destination_alias, None);
+
+        let (ended, _) = recovery_predecessor(true, true, |adapter| {
+            let (id, mut old) = pane("renumbered", "window-a", SYNTHETIC_PID);
+            old.process = None;
+            old.observation.session = None;
+            adapter.insert(id, old);
+        });
+        assert_eq!(ended.destination_alias, None);
     }
 
     #[test]
