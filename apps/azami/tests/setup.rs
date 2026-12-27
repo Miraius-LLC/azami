@@ -235,11 +235,10 @@ fn install_herdr_fixture(package: &Path) -> (PathBuf, PathBuf) {
     }
     let manifest = package.join("share/azami/herdr/herdr-plugin.toml");
     fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-    fs::write(
-        &manifest,
-        include_bytes!("../../../plugins/herdr/popup/herdr-plugin.toml"),
-    )
-    .unwrap();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/herdr/popup");
+    for name in ["herdr-plugin.toml", "open.sh", "open-claude.sh"] {
+        fs::copy(assets.join(name), manifest.with_file_name(name)).unwrap();
+    }
     (executable, manifest.canonicalize().unwrap())
 }
 
@@ -2024,7 +2023,7 @@ fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state(
     let installed =
         |version: &str| install_herdr_fixture(&root_path.join("Cellar/azami").join(version));
     let (_, old_manifest) = installed("0.0.3");
-    let (_, current_manifest) = installed("0.0.4");
+    installed("0.0.4");
     let opt = root_path.join("opt");
     fs::create_dir(&opt).unwrap();
     std::os::unix::fs::symlink(root_path.join("Cellar/azami/0.0.4"), opt.join("azami")).unwrap();
@@ -2061,7 +2060,7 @@ case "$1:$2" in
         printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":%s}]}}\n' "$manifest" "$enabled"
         ;;
     plugin:link)
-        [ -f "$3" ] || exit 1
+        [ -f "$3" ] && [ "$3" = "$HOME/.local/share/azami/herdr/herdr-plugin.toml" ] || exit 1
         printf '%s\n' "$3" > "$HOME/manifest"
         printf '%s\n' "$4" >> "$HOME/operations"
         ;;
@@ -2086,6 +2085,7 @@ esac
         );
         assert!(!home.join("operations").exists());
         if enabled {
+            let cached = home.join(".local/share/azami/herdr/herdr-plugin.toml");
             let repair = || {
                 setup_env(Command::new(&current), &fixture, &[])
                     .args(["plugin", "install", "herdr", "--json"])
@@ -2098,11 +2098,11 @@ esac
                 fs::read_to_string(home.join("manifest"))
                     .unwrap()
                     .trim_end(),
-                current_manifest.to_str().unwrap()
+                cached.to_str().unwrap()
             );
             assert_eq!(
                 fs::read_to_string(home.join("operations")).unwrap(),
-                format!("{flag}\n")
+                format!("{flag}\n").repeat(2)
             );
         }
     }

@@ -268,11 +268,14 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
                         "worker_reconnect_attempt" => {
                             assert!(record["attempt"].as_u64().unwrap().is_power_of_two());
                             assert!(record["backoff_ms"].is_u64());
-                            assert_eq!(record.as_object().unwrap().len(), 5);
+                            assert!(record["prior_reason"].is_string());
+                            assert_eq!(record.as_object().unwrap().len(), 6);
                         }
                         "worker_reconnected" => {
                             assert!(record["disconnected_ms"].is_u64());
-                            assert_eq!(record.as_object().unwrap().len(), 4);
+                            assert!(record["prior_reason"].is_string());
+                            assert_eq!(record["stages_ms"].as_array().unwrap().len(), 4);
+                            assert_eq!(record.as_object().unwrap().len(), 6);
                         }
                         other => panic!("unexpected fixture diagnostic {other}"),
                     }
