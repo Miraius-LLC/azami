@@ -118,7 +118,7 @@ impl WorkerTransport {
         .map_err(|error| read_error(ReadRunError::Load(LoadRunError::from(error))))?;
         self.confirm_recoverable_observation(pending)
             .map_err(prepared_observation_error)?;
-        team_directory_response(directory, request, limit)
+        team_directory_response(&self.lifecycle, directory, request, limit).await
     }
 
     pub(super) async fn execute_prepared_read(
