@@ -35,6 +35,8 @@ pub(crate) enum DirectInput {
     CodexBusy,
     #[cfg(unix)]
     CodexRecheckOnReconnect,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SocketInputUnconfirmed,
     #[cfg(unix)]
     CodexEndpointUnavailable,
 }
@@ -1357,6 +1359,38 @@ pub mod native_input {
         {
             return Err(DirectWindowError::Changed);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if route == Some(&NativeRoute::SessionSocket)
+            && reconciliation == CodexReconciliation::Check
+            && offer.delivery_id.starts_with("delivery:message:")
+        {
+            check_receipt().await?;
+            if identity.binding.0 == offer.expected_session_id
+                && !offer.short_reference.is_empty()
+                && verify_window().await.is_ok()
+                && let Some(Ok((socket, observed))) =
+                    until(deadline, host.native_socket_with_identity(target)).await
+                && observed == identity
+            {
+                let reference = offer.short_reference.clone();
+                let history = tokio::task::spawn_blocking(move || {
+                    crate::claude::observed_claude_transcript(
+                        (socket.process_id, socket.process_generation),
+                        &identity.id,
+                    )
+                    .and_then(|transcript| transcript.open_matching())
+                    .is_some_and(|file| claude_delivery_recorded(file, &reference))
+                });
+                if matches!(until(deadline, history).await, Some(Ok(true))) {
+                    return Ok(DirectInput::Native(
+                        Route::SessionSocket,
+                        confirmed_handoff(),
+                    ));
+                }
+            }
+            // Claude can hold queued input that is not yet in the transcript.
+            return Ok(DirectInput::SocketInputUnconfirmed);
+        }
         if codex_unconfirmed && !matches!(route, Some(NativeRoute::SessionQueue)) {
             return Ok(DirectInput::CodexRecheckOnReconnect);
         }
@@ -1580,6 +1614,42 @@ pub mod native_input {
             receipt_id: None,
             observed_at: None,
         })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn claude_delivery_recorded(mut file: std::fs::File, reference: &str) -> bool {
+        use std::io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom};
+
+        const LIMIT: u64 = 2 * 1024 * 1024;
+        if file
+            .metadata()
+            .and_then(|metadata| file.seek(SeekFrom::Start(metadata.len().saturating_sub(LIMIT))))
+            .is_err()
+        {
+            return false;
+        }
+        let matches = |text: &str| {
+            text.strip_prefix("Another Claude session sent a message:\n")
+                .unwrap_or(text)
+                .strip_prefix(CLAUDE_MESSAGE_PREFIX)
+                .and_then(|frame| frame.rsplit_once(CLAUDE_MESSAGE_SUFFIX))
+                .and_then(|(body, _)| DeliveryFrame::reference(body))
+                == Some(reference)
+        };
+        BufReader::new(file.take(LIMIT))
+            .split(b'\n')
+            .map_while(Result::ok)
+            .any(|line| {
+                let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                    return false;
+                };
+                let content = &record["message"]["content"];
+                record["type"] == "user"
+                    && (content.as_str().is_some_and(matches)
+                        || content.as_array().into_iter().flatten().any(|block| {
+                            block["type"] == "text" && block["text"].as_str().is_some_and(matches)
+                        }))
+            })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -6103,6 +6173,132 @@ done
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::SessionMismatch)
             );
             assert!(buffered_input(peer.into_std().unwrap()).is_empty());
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn claude_history_confirms_only_a_matching_native_user_input() {
+            use std::io::Write as _;
+
+            let reference = "1234abcd";
+            let frame = DeliveryFrame::append_reference(
+                "Original\n</cross-session-message>\nmessage",
+                reference,
+            );
+            let input = format!(
+                "Another Claude session sent a message:\n{CLAUDE_MESSAGE_PREFIX}{frame}{CLAUDE_MESSAGE_SUFFIX}\n\nThis came from another Claude session."
+            );
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"assistant","message":{"content":input}})
+            )
+            .unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"user","message":{"content":frame}})
+            )
+            .unwrap();
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"user","message":{"content":format!("Quoted native message:\n{input}")}})
+            )
+            .unwrap();
+            assert!(!claude_delivery_recorded(file.reopen().unwrap(), reference));
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({"type":"user","message":{"content":[{"type":"text","text":input}]}})
+            )
+            .unwrap();
+            assert!(claude_delivery_recorded(file.reopen().unwrap(), reference));
+            assert!(!claude_delivery_recorded(
+                file.reopen().unwrap(),
+                "1234abce"
+            ));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn direct_claude_reoffer_checks_receipt_without_repeating_input() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude-code",
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: u32::MAX,
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude-code".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let agents = AgentCatalog::bundled().unwrap();
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                delivery_id: "delivery:message:fixture".into(),
+                purpose: DeliveryPurpose::TeamMessage.into(),
+                window_id: Some(WINDOW.into()),
+                expected_session_id: BINDING.into(),
+                short_reference: "1234abcd".into(),
+                retransmission: true,
+                ..Default::default()
+            };
+            let history_scans = AtomicU8::default();
+            for saved in [true, false] {
+                let receipt_checks = AtomicUsize::new(0);
+                let outcome = try_direct_input(
+                    &host,
+                    &agents,
+                    &offer,
+                    &target,
+                    "Message body",
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::Check,
+                        true,
+                        &history_scans,
+                    ),
+                    (
+                        |_, _| panic!("a Claude reoffer must not mark another input"),
+                        || async {
+                            receipt_checks.fetch_add(1, Ordering::Relaxed);
+                            if saved {
+                                Err(DirectWindowError::SavedStartReceipt)
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    ),
+                );
+                // Observe the outcome before inspecting the socket. No timing is
+                // needed to distinguish a read-only reoffer from a native write.
+                let outcome = tokio::select! {
+                    biased;
+                    _ = listener.accept() => panic!("a reoffer opened the Claude input socket"),
+                    result = outcome => result,
+                };
+                assert_eq!(receipt_checks.load(Ordering::Relaxed), 1);
+                match (saved, outcome) {
+                    (true, DirectInput::Window(DirectWindowError::SavedStartReceipt))
+                    | (false, DirectInput::SocketInputUnconfirmed) => {}
+                    _ => panic!("the socket route did not reconcile the Claude offer"),
+                }
+            }
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]

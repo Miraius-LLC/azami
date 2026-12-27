@@ -24,6 +24,7 @@ use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePr
 
 pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
+    observed_claude_transcript,
 };
 
 /// The terminal adapter's stored binding format for Claude conversations.
