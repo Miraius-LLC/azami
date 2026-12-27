@@ -1232,6 +1232,25 @@ mod tests {
         assert_eq!(Instant::now(), deadline);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn preparation_deadline_preserves_server_unavailability() {
+        let worker = Client::new(
+            "http://127.0.0.1:1",
+            500,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let bearer = HeaderValue::from_static("Bearer fixture");
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let result = worker
+            .retry_preparation::<()>(&bearer, deadline, async |_| {
+                Err(ConnectError::unavailable("server is unavailable"))
+            })
+            .await;
+        assert!(matches!(result, Err(ClientError::Unavailable)));
+        assert_eq!(Instant::now(), deadline);
+    }
+
     #[tokio::test]
     async fn preparation_recovers_unavailability_without_retrying_denied_authority() {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
@@ -1249,7 +1268,7 @@ mod tests {
             worker(150)
                 .prepare_formation_entry(PrepareFormationEntryRequest::default())
                 .await,
-            Err(ClientError::Unavailable)
+            Err(ClientError::DeadlineExceeded)
         ));
 
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
