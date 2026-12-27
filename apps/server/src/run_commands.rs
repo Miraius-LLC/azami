@@ -561,14 +561,28 @@ async fn read_node_picker_view(
         }));
     }
 
-    let mut panes = workers.picker_observations();
+    read_node_picker_panes(
+        lifecycle,
+        &node,
+        (origin, &digest),
+        workers.picker_observations(),
+    )
+    .await
+}
+
+async fn read_node_picker_panes(
+    lifecycle: &RunLifecycle,
+    node: &str,
+    credential: (&str, &[u8; 32]),
+    mut panes: Vec<azami_protocol::azami::v1::PickerPaneObservation>,
+) -> ServiceResult<ReadPickerViewResponse> {
     panes.retain(|pane| pane.node_id == node && pane.freshness == ObservationFreshness::Current);
     let candidates: Vec<_> = panes
         .iter()
         .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
         .collect();
     let vacant = lifecycle
-        .enrolled_vacancies(&node, (origin, &digest), &candidates, None)
+        .enrolled_vacancies(node, credential, &candidates, None)
         .await
         .map_err(ledger_error)?;
     for pane in &mut panes {
@@ -744,14 +758,19 @@ async fn read_picker_view(
                     && pane.freshness == ObservationFreshness::Current
             })
             .ok_or_else(observation_unavailable)?;
+        let continuity_read = request.enrolled_current_panes && current.binding_revision.is_none();
         match current.pane.session.as_option() {
             Some(session)
                 if session.session_id == source.session_id
-                    && current.binding_revision.is_some() => {}
+                    && (current.binding_revision.is_some() || continuity_read) => {}
             None if current.seating_issue.is_set() || current.binding_revision.is_some() => {
                 return Err(observation_unavailable());
             }
             _ => return Err(worker_create_denied()),
+        }
+        if continuity_read {
+            return read_node_picker_panes(lifecycle, &identity.node_id, (origin, &digest), panes)
+                .await;
         }
         // Keep pending observations in the same vacancy check so the CLI
         // can explain why a selected pane cannot be seated.
@@ -769,13 +788,10 @@ async fn read_picker_view(
             session_id: source.session_id.clone(),
             window_id: None,
         };
+        let read_binding = || workers.enrolled_directory_binding(&binding);
         let observed = request
             .enrolled_current_panes
-            .then(|| {
-                workers
-                    .enrolled_directory_binding(&binding)
-                    .ok_or_else(observation_unavailable)
-            })
+            .then(|| read_binding().ok_or_else(observation_unavailable))
             .transpose()?;
         let candidates: Vec<_> = panes
             .iter()
@@ -799,7 +815,7 @@ async fn read_picker_view(
             vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone()))
         };
         if request.enrolled_current_panes {
-            if workers.enrolled_directory_binding(&binding) != observed {
+            if read_binding() != observed {
                 return Err(observation_unavailable());
             }
             for pane in &mut panes {

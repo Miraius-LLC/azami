@@ -4917,3 +4917,87 @@ async fn node_picker_view_lists_only_its_node_and_keeps_occupied_panes_unselecta
     })
     .await;
 }
+
+#[tokio::test]
+async fn enrolled_pane_list_accepts_continuity_without_making_the_caller_selectable() {
+    use azami_protocol::azami::v1::{
+        ReadPickerViewRequest, ReadPickerViewResponse, WorkerCreateSource,
+    };
+
+    Fixture::sqlite(async |fixture| {
+        let read = async |bearer: &str, session: &str, list| {
+            fixture
+                .rpc("FormationService/ReadPickerView", bearer)
+                .body(
+                    encode_proto(&ReadPickerViewRequest {
+                        worker_create: WorkerCreateSource {
+                            pane_id: "a".into(),
+                            session_id: session.into(),
+                            intent_digest: vec![1; 32],
+                            ..Default::default()
+                        }
+                        .into(),
+                        enrolled_current_panes: list,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        let expect_denial = async |response: reqwest::Response, status, reason| {
+            assert_eq!(response.status(), status);
+            let error: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(error["message"], reason);
+        };
+        expect_denial(
+            read("directory-worker", "a", true).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+        )
+        .await;
+
+        fixture.observe(1, "a").await;
+        fixture.observe_with_continuity(2, "a", true).await;
+        expect_denial(
+            read("directory-worker", "other-session", true).await,
+            StatusCode::FORBIDDEN,
+            "run_actor_required",
+        )
+        .await;
+        expect_denial(
+            read("unknown-worker", "a", true).await,
+            StatusCode::UNAUTHORIZED,
+            "Worker credential rejected",
+        )
+        .await;
+        expect_denial(
+            read("directory-worker", "a", false).await,
+            StatusCode::FORBIDDEN,
+            "run_actor_required",
+        )
+        .await;
+
+        let response = read("directory-worker", "a", true).await;
+        let status = response.status();
+        let body = response.bytes().await.unwrap();
+        assert!(
+            status.is_success(),
+            "{status}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let view: ReadPickerViewResponse = decode_proto(&body).unwrap();
+        assert!(view.enrolled_current_panes);
+        let [pane] = view.panes.as_slice() else {
+            panic!("expected the retained caller pane");
+        };
+        assert_eq!(pane.node_id, "node");
+        assert_eq!(pane.pane.pane_id, "a");
+        assert_eq!(pane.pane.session.session_id, "a");
+        assert!(pane.binding_revision.is_none());
+        assert!(pane.seating_issue.is_set());
+    })
+    .await;
+}
