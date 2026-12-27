@@ -569,48 +569,28 @@ async fn exercise(
             .await?;
         lead.member.await_target_labels(&["empty-shell"]).await?;
         let selection = format!("shell@{shell}");
-        let added = lead
+        let team_show = ["team", "show", &team];
+        let before = lead.member.invoke(&team_show, None).await?;
+        let refused = lead
             .member
-            .invoke(
+            .invoke_failure(
                 &["member", "add", "--team", &team, "--new-role", &selection],
                 None,
             )
             .await?;
-        let assignee = added["result"]["added"][0]["member_id"]
-            .as_str()
-            .ok_or_else(|| io::Error::other(format!("no shell seat: {added}")))?;
-        let task = lead
-            .member
-            .invoke(
-                &[
-                    "task",
-                    "create",
-                    assignee,
-                    "--team",
-                    &team,
-                    "--summary",
-                    "Wait for the shell to start a conversation",
-                ],
-                None,
-            )
-            .await?;
-        let report = lead
-            .member
-            .invoke(&["task", "list", "--team", &team], None)
-            .await?;
-        let row = report["result"]["contexts"][0]["result"]["entries"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| row["task_id"] == task["result"]["task_id"])
-            .ok_or_else(|| {
-                io::Error::other(format!(
-                    "assigned Task missing from sender's list: {report}"
-                ))
-            })?;
-        assert_eq!(row["delivery_recovery"][0]["state"], "waiting", "{row}");
-        assert_eq!(row["delivery_receipts"], serde_json::json!([]), "{row}");
-        println!("The shell seat's Task is waiting in the sender's list: {row}");
+        assert_eq!(refused["code"], "seat_identity_pending", "{refused}");
+        let after = lead.member.invoke(&team_show, None).await?;
+        let roster = |view: &serde_json::Value| {
+            view["result"]["contexts"][0]["result"]["member_overview"]["members"]
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| ["member_id", "role_id", "seat"].map(|key| row[key].clone()))
+                        .collect::<Vec<_>>()
+                })
+                .ok_or_else(|| io::Error::other("Team status omitted its roster"))
+        };
+        assert_eq!(roster(&before)?, roster(&after)?);
     }
     println!("CHECK picker_pending_origin PASS");
     Ok(())

@@ -63,15 +63,20 @@ async fn replace(
         .await_target_labels(&[&replacement.label])
         .await?;
 
+    let source = windows.members[0].pane.clone();
     let checked = replace_live_agent(
         &world,
         windows.into_members(),
         team,
         replacement.member,
-        replacement.label,
+        pane.clone(),
         pane,
-    )
-    .await;
+    );
+    let checked = tokio::try_join!(checked, async {
+        crate::member_show::await_shell(&host, &source, &world).await?;
+        host.invoke(&["pane", "close", &source]).await?;
+        Ok(())
+    });
     let stopped = host.stop().await;
     let finished = world.finish().await;
     checked?;
