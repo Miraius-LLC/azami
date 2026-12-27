@@ -260,7 +260,9 @@ azami task read TASK_ID
 azami task close TASK_ID
 ```
 
-To uninstall, exit the agent sessions and stop any foreground Worker with Ctrl+C. In the same account, run these commands in order:
+## Uninstall Azami
+
+Exit the agent sessions and stop any foreground Worker with Ctrl+C. In the same account, run these commands in order:
 
 1. `azami node delete` to remove the login service and local registration.
 2. `azami hooks uninstall` to remove Azami’s receipt hooks. On Windows this only removes any old Azami hooks.
@@ -268,10 +270,15 @@ To uninstall, exit the agent sessions and stop any foreground Worker with Ctrl+C
 
 The Node stays active on the Server. To revoke it, run
 `azami server node list --config server.toml` on the Server host to find its ID,
-then `azami server node delete NODE --config server.toml`. Remove the executable
-through its original installation channel. For a manual archive, remove the
-extracted directory and its entry on `PATH`. For a local trial, stop the Server
-when finished. The Ledger stays in `azami-preview/`.
+then `azami server node delete NODE --config server.toml`.
+
+If you installed Azami with mise, use
+`mise unuse --global github:Miraius-LLC/azami` to remove the global request
+and prune unused versions. Running `mise uninstall` alone leaves the request
+in place, so mise can still report Azami as missing. For other package managers,
+remove Azami through its original installation channel. For a manual archive,
+remove the extracted directory and its entry on `PATH`. For a local trial, stop
+the Server when finished. The Ledger stays in `azami-preview/`.
 
 ## Install Azami
 

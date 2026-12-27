@@ -811,6 +811,7 @@ cli-error-worker-enrollment-busy = Another local enrollment or recovery is in pr
 cli-option-replace = Explicitly replace an existing local Worker enrollment.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-node-deleted = Removed the local Node credential and Worker login service. To register again, choose a Server and use azami node add.
+    If you are uninstalling a mise installation, run azami hooks uninstall and azami skills uninstall first, then run mise unuse --global github:Miraius-LLC/azami to remove the global request and prune unused versions.
 cli-service-server-node-revoked = Revoked the Node credential.
 cli-service-server-node-coordinator = Coordinator
 cli-service-server-node-recovery-pending = Revoked, recovery pending

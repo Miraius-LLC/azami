@@ -29,6 +29,9 @@ for terminal workspaces and the Formation picker.
 2. [Check your Worker and seat from the CLI](docs/getting-started.md#start-with-the-cli).
 3. [Create a Team and finish a Task](docs/getting-started.md#create-a-team-and-finish-a-task). With Herdr, you can also [seat Codex Members from the Picker](plugins/herdr/README.md) before their conversations start.
 
+To remove Azami, follow the [uninstall steps](docs/getting-started.md#uninstall-azami)
+before removing the executable.
+
 ## One Formation across many machines
 
 Enroll a Worker on each machine to seat agents in one Team. The Server

@@ -811,6 +811,7 @@ cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
 cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。再登録するには、サーバーを選んで azami node add を実行してください。
+    mise で入れた Azami を撤去するには、先に azami hooks uninstall と azami skills uninstall を実行し、その後 mise unuse --global github:Miraius-LLC/azami でグローバル設定の指定と未使用の版を削除してください。
 cli-service-server-node-revoked = Node の資格を失効させました。
 cli-service-server-node-coordinator = 司令塔
 cli-service-server-node-recovery-pending = 失効済み・復旧待ち
