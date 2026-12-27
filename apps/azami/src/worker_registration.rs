@@ -3,7 +3,7 @@
 use std::{fs::File, path::Path};
 
 #[cfg(not(windows))]
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::{
     io::{self, Write as _},
@@ -113,7 +113,8 @@ pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
 #[cfg(not(windows))]
 pub(crate) fn lock_enrollment(origin_path: &Path) -> Result<File, Failure> {
     let directory = origin_path.parent().ok_or(Failure::WorkerCredentialStore)?;
-    fs::create_dir_all(directory).map_err(|_| Failure::WorkerCredentialStore)?;
+    azami_config::create_private_directories(directory)
+        .map_err(|_| Failure::WorkerCredentialStore)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
