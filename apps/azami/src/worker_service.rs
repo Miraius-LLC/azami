@@ -2477,22 +2477,35 @@ impl Status {
     }
 
     pub(super) fn configured_display_name(&self) -> Result<Option<String>, Error> {
-        let deployment = self
-            .plan
-            .as_ref()
-            .and_then(|plan| plan.config.as_deref())
+        let (config, xdg) = display_name_context(self.plan.as_ref());
+        let deployment = config
+            .as_deref()
             .map(load_worker_deployment)
             .transpose()
             .map_err(|_| Error::ConfigurationInvalid)?;
-        let xdg = match &self.plan {
-            Some(plan) => plan.environment.get("XDG_CONFIG_HOME").map(PathBuf::from),
-            None => std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        };
         let paths = service_paths().map_err(|_| Error::ConfigurationInvalid)?;
         azami_config::worker_display_name(deployment.as_ref(), xdg.as_deref(), Some(&paths.home))
             .map(|name| name.filter(|name| !name.is_empty()))
             .map_err(|_| Error::ConfigurationInvalid)
     }
+}
+
+fn display_name_context(plan: Option<&Plan>) -> (Option<PathBuf>, Option<PathBuf>) {
+    match plan {
+        Some(plan) => (
+            plan.config.clone(),
+            plan.environment.get("XDG_CONFIG_HOME").map(PathBuf::from),
+        ),
+        None => (None, std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)),
+    }
+}
+
+pub(super) fn setup_name_context() -> Result<(Option<PathBuf>, Option<PathBuf>, bool), Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
+    let (saved, _) = owned(&paths, &manager).map_err(Failure::Service)?;
+    let (config, xdg) = display_name_context(saved.as_ref().map(|saved| &saved.plan));
+    Ok((config, xdg, saved.is_some()))
 }
 
 #[cfg(feature = "bundled-herdr")]
