@@ -567,12 +567,17 @@ async fn reconcile_window_session(
         None => "codex",
     };
     let claude = match agent {
-        "claude-code" => Some(
-            &claude
+        "claude-code" => {
+            let evidence = claude
                 .filter(|evidence| !evidence.continuity_only)
-                .ok_or(Unavailable)?
-                .owner,
-        ),
+                .ok_or(Unavailable)?;
+            // The selected pane already has a live Claude proof under the
+            // same lifecycle subscription. Background rebinds need their check.
+            if !read.recheck {
+                return Ok(());
+            }
+            Some(&evidence.owner)
+        }
         "codex" => None,
         _ => return Err(Unavailable),
     };
