@@ -6107,6 +6107,92 @@ done
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
+        async fn direct_claude_reoffer_checks_receipt_without_repeating_input() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude-code",
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: u32::MAX,
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude-code".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let agents = AgentCatalog::bundled().unwrap();
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                delivery_id: "delivery:message:fixture".into(),
+                purpose: DeliveryPurpose::TeamMessage.into(),
+                window_id: Some(WINDOW.into()),
+                expected_session_id: BINDING.into(),
+                short_reference: "1234abcd".into(),
+                retransmission: true,
+                ..Default::default()
+            };
+            let history_scans = AtomicU8::default();
+            for saved in [true, false] {
+                let receipt_checks = AtomicUsize::new(0);
+                let outcome = try_direct_input(
+                    &host,
+                    &agents,
+                    &offer,
+                    &target,
+                    "Message body",
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::Check,
+                        true,
+                        &history_scans,
+                    ),
+                    (
+                        |_, _| panic!("a Claude reoffer must not mark another input"),
+                        || async {
+                            receipt_checks.fetch_add(1, Ordering::Relaxed);
+                            if saved {
+                                Err(DirectWindowError::SavedStartReceipt)
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    ),
+                );
+                // Observe the outcome before inspecting the socket. No timing is
+                // needed to distinguish a read-only reoffer from a native write.
+                let outcome = tokio::select! {
+                    biased;
+                    _ = listener.accept() => panic!("a reoffer opened the Claude input socket"),
+                    result = outcome => result,
+                };
+                assert_eq!(receipt_checks.load(Ordering::Relaxed), 1);
+                match (saved, outcome) {
+                    (true, DirectInput::Window(DirectWindowError::SavedStartReceipt))
+                    | (
+                        false,
+                        DirectInput::Native(
+                            azami_client::DirectDeliveryRoute::SessionSocket,
+                            SubmissionOutcome::Uncertain,
+                        ),
+                    ) => {}
+                    _ => panic!("the socket route did not reconcile the Claude offer"),
+                }
+            }
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
         async fn direct_claude_submits_the_whole_body_without_a_terminal_adapter() {
             use tokio::net::UnixListener;
 
