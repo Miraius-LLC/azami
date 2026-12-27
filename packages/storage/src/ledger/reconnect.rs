@@ -119,55 +119,29 @@ impl Storage {
             let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            let old = run
-                .seat_binding(member)
-                .ok_or(LedgerError::SeatBindingChanged)?;
+            let old = rebind::current_rebind_source(&run, &rows, member, previous)?.clone();
             if run.is_ended()
-                || member_entry::placement_event_id(&rows, member) != Some(previous.as_str())
                 || old.node_id != request.destination.node_id
                 || old.pane_id != request.destination.pane_id
                 || request.sources.get(&old.session_id) != Some(&SourceState::Ended)
             {
                 return Err(LedgerError::SeatBindingChanged);
             }
-            let entry = NewLedgerEvent {
-                event_id: event_id(request.command),
+            let rebind = MemberRebind {
+                run: team,
+                member,
+                previous_placement: previous,
+                destination: request.destination,
+                binding_revision: request.revision,
+                command_id: request.command,
                 occurred_at: request.occurred_at,
-                source_at: None,
-                actor: LedgerActor::default(),
-                node_id: Some(old.node_id.clone()),
-                command_id: Some(request.command.into()),
-                causation_id: Some(previous.clone()),
-                event: RunEvent {
-                    run: team.clone(),
-                    transition: RunTransition::MemberRebound {
-                        member: member.clone(),
-                        previous_placement: previous.clone(),
-                        coordinator_placement: run
-                            .occupant(&run.start_facts().definition.coordinator)
-                            .and_then(|coordinator| {
-                                member_entry::placement_event_id(&rows, coordinator)
-                            })
-                            .unwrap_or_default()
-                            .into(),
-                        destination: request.destination.clone(),
-                        binding_revision: request.revision.into(),
-                        administrator_recovery: false,
-                    },
-                },
             };
+            let mut entry = rebind::worker_rebind_event(&rebind, &run, &rows);
+            entry.event_id = event_id(request.command);
             append_rebind(
                 &mut tx,
-                &MemberRebind {
-                    run: team,
-                    member,
-                    previous_placement: previous,
-                    destination: request.destination,
-                    binding_revision: request.revision,
-                    command_id: request.command,
-                    occurred_at: request.occurred_at,
-                },
-                entry,
+                &rebind,
+                (&old, entry),
                 &SeatingActor::EnrolledWorker {
                     node_id: request.destination.node_id.clone(),
                 },

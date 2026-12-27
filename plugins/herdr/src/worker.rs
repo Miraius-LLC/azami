@@ -12,8 +12,6 @@ use std::{
     time::Instant,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use azami_plugin::worker::{NativeRouteRejection, NativeSocket};
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
     HandoffEvidence, HostFuture, HostUnavailable, NonSubmissionReason, ObservationSubscription,
@@ -23,6 +21,11 @@ use azami_plugin::{
 use azami_plugin::{
     PaneObservation, TargetId,
     worker::{PaneQualifier, StampedForeground, TerminalHost, TerminalInventory},
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use azami_plugin::{
+    unix_process::ManagedForeground,
+    worker::{NativeRouteRejection, NativeSocket},
 };
 use serde_json::json;
 
@@ -446,7 +449,13 @@ impl WorkerHost for HerdrWorkerHost {
         identity: &'a NativeSessionIdentity,
         window_id: &'a str,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
-        Box::pin(async move { window_codex_socket(&self.socket_path(), identity, window_id).await })
+        Box::pin(async move {
+            Ok(
+                window_codex_socket(&self.socket_path(), identity, window_id)
+                    .await?
+                    .map(|(socket, _)| socket),
+            )
+        })
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -579,7 +588,7 @@ async fn window_codex_socket(
     socket: &Path,
     identity: &NativeSessionIdentity,
     window_id: &str,
-) -> Result<Option<NativeSocket>, NativeRouteRejection> {
+) -> Result<Option<(NativeSocket, (u32, std::num::NonZeroU64))>, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
     let expected = codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
     let processes = crate::observation::foreground_processes(socket, &identity.target).await?;
@@ -675,8 +684,10 @@ async fn window_codex_socket(
             _ => return Err(Rejection::SocketPermissions),
         }
     }
-    let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
-        (client, listener)
+    let (
+        Some((tui, tui_generation, parent)),
+        Some((process_id, process_generation, listener_parent)),
+    ) = (client, listener)
     else {
         return Err(Rejection::ForegroundMismatch);
     };
@@ -687,13 +698,16 @@ async fn window_codex_socket(
     {
         return Err(Rejection::ForegroundMismatch);
     }
-    Ok(Some(NativeSocket {
-        path,
-        process_id,
-        process_generation,
-        #[cfg(target_os = "macos")]
-        identity: identity.clone(),
-    }))
+    Ok(Some((
+        NativeSocket {
+            path,
+            process_id,
+            process_generation,
+            #[cfg(target_os = "macos")]
+            identity: identity.clone(),
+        },
+        (tui, tui_generation),
+    )))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -701,7 +715,7 @@ pub(crate) async fn dedicated_codex_socket(
     terminal_socket: &Path,
     target: &TargetId,
     window_id: &str,
-) -> Result<Option<NativeSocket>, NativeRouteRejection> {
+) -> Result<Option<(NativeSocket, ManagedForeground)>, NativeRouteRejection> {
     use NativeRouteRejection as Rejection;
 
     let Some(directory) = codex_launch_directory(window_id) else {
@@ -718,7 +732,9 @@ pub(crate) async fn dedicated_codex_socket(
         agent_label: "codex".into(),
         id: String::new(),
     };
-    let Some(socket) = window_codex_socket(terminal_socket, &identity, window_id).await? else {
+    let Some((socket, foreground)) =
+        window_codex_socket(terminal_socket, &identity, window_id).await?
+    else {
         return Err(Rejection::ForegroundMismatch);
     };
     let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
@@ -733,7 +749,10 @@ pub(crate) async fn dedicated_codex_socket(
     {
         return Err(Rejection::ForegroundMismatch);
     }
-    Ok(Some(socket))
+    Ok(Some((
+        socket,
+        ManagedForeground::from_launcher(foreground, &guardian_args),
+    )))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -84,7 +84,7 @@ impl DirectOffer {
 
 #[derive(Eq, PartialEq)]
 pub(in crate::workers) struct DirectWindow {
-    pub(in crate::workers) follow: (bool, Option<(String, String)>),
+    pub(in crate::workers) follow: (bool, Option<crate::observations::EndedWindow>),
     pub(in crate::workers) target_kind: azami_protocol::azami::v1::ObservedTargetKind,
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,

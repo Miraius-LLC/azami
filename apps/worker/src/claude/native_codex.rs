@@ -11,6 +11,7 @@ use std::{
 use azami_plugin::{
     SessionId, TargetId,
     claude_process::{parent_process, process_arguments, process_stamp},
+    unix_process::ManagedForeground,
     worker::{NativeSessionIdentity, NativeSocket},
 };
 
@@ -117,7 +118,7 @@ pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()>
 pub(super) struct Route {
     pub identity: NativeSessionIdentity,
     pub socket: NativeSocket,
-    tui: u32,
+    pub foreground: ManagedForeground,
 }
 
 fn read(directory: &Path) -> Option<Route> {
@@ -165,7 +166,10 @@ fn read(directory: &Path) -> Option<Route> {
             #[cfg(target_os = "macos")]
             identity: identity.clone(),
         },
-        tui: launch.tui,
+        foreground: ManagedForeground::from_launcher(
+            (launch.tui, launch.tui_start),
+            &guardian_args,
+        ),
     })
 }
 
@@ -218,7 +222,9 @@ pub(super) fn caller(root: Option<&Path>, mut pid: u32) -> Option<Option<Route>>
                 return Some(
                     root.filter(|root| directory.parent() == Some(*root))
                         .and_then(|_| read(directory))
-                        .filter(|route| route.socket.process_id == pid || route.tui == pid),
+                        .filter(|route| {
+                            route.socket.process_id == pid || route.foreground.process.0 == pid
+                        }),
                 );
             }
         }

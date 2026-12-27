@@ -1,6 +1,6 @@
 //! Preview and commit the exact bindings of a Member recovery.
 
-use azami_formation::{MemberId, PlainClaudeSession, RunId, SeatBinding};
+use azami_formation::{MemberId, RunId, SeatBinding};
 use azami_protocol::azami::v1::{
     MemberRebindResult, PickerSeat, RebindMember, RegisteredRebindDelivery,
 };
@@ -9,7 +9,7 @@ use azami_storage::{LedgerError, MemberRebind, RebindAuthority, RebindDelivery, 
 use connectrpc::ConnectError;
 use sha2::{Digest, Sha256};
 
-use super::WorkerTransport;
+use super::{WorkerTransport, registry::same_window_continuation};
 
 struct Target {
     previous: String,
@@ -31,32 +31,6 @@ impl Target {
 }
 
 impl WorkerTransport {
-    fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
-        let current = PlainClaudeSession::parse(&destination.session_id)?;
-        self.connections
-            .with_active_projection(&destination.node_id, |_, view| {
-                let crate::observations::PaneView::Current(pane) = view.pane(&destination.pane_id)
-                else {
-                    return None;
-                };
-                let session = pane.observation.session.as_ref()?;
-                let (pane_id, session_id) = session.ended_predecessor.as_deref()?;
-                let old = PlainClaudeSession::parse(session_id)?;
-                (session.window_rebind_verified
-                    && pane.observation.target_kind
-                        == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
-                    && pane_id != &destination.pane_id
-                    && old.conversation == current.conversation
-                    && old != current)
-                    .then(|| SeatBinding {
-                        node_id: destination.node_id.clone(),
-                        pane_id: pane_id.clone(),
-                        session_id: session_id.clone(),
-                        window_id: None,
-                    })
-            })?
-    }
-
     pub(super) async fn rebind_observed_window(
         &self,
         node: &str,
@@ -90,7 +64,7 @@ impl WorkerTransport {
         let verified = self
             .connections
             .observed_window_rebind_verified(&destination);
-        let predecessor = self.ended_predecessor(&destination);
+        let predecessor = self.connections.ended_predecessor(&destination);
         #[cfg(test)]
         if predecessor.is_some() {
             self.window_follow_reads
@@ -105,7 +79,7 @@ impl WorkerTransport {
                     revision,
                     predecessor.as_ref().map_or(
                         azami_storage::ObservedRebindSource::Native {
-                            verified,
+                            continues: verified.then_some(same_window_continuation),
                             current_windows: current_windows.as_ref(),
                         },
                         azami_storage::ObservedRebindSource::Ended,
@@ -129,7 +103,7 @@ impl WorkerTransport {
                             .observed_window_rebind_verified(&destination)
                             == verified
                         && predecessor.as_ref().is_none_or(|old| {
-                            self.ended_predecessor(&destination).as_ref() == Some(old)
+                            self.connections.ended_predecessor(&destination).as_ref() == Some(old)
                         })
                         && (!restored_window
                             || self.connections.observed_window_ids(node, generation)

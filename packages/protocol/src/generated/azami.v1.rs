@@ -8821,6 +8821,10 @@ pub struct ContinuationBinding {
     pub pane_id: ::buffa::alloc::string::String,
     /// Field 2: `session_id`
     pub session_id: ::buffa::alloc::string::String,
+    /// Required for a Worker observation of an ended window.
+    ///
+    /// Field 3: `window_id`
+    pub window_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -8829,6 +8833,7 @@ impl ::core::fmt::Debug for ContinuationBinding {
         f.debug_struct("ContinuationBinding")
             .field("pane_id", &self.pane_id)
             .field("session_id", &self.session_id)
+            .field("window_id", &self.window_id)
             .finish()
     }
 }
@@ -8865,6 +8870,9 @@ impl ::buffa::Message for ContinuationBinding {
         if !self.session_id.is_empty() {
             size += 1u64 + ::buffa::types::string_encoded_len(&self.session_id) as u64;
         }
+        if !self.window_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.window_id) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -8880,6 +8888,9 @@ impl ::buffa::Message for ContinuationBinding {
         }
         if !self.session_id.is_empty() {
             ::buffa::types::put_string_field(2u32, &self.session_id, buf);
+        }
+        if !self.window_id.is_empty() {
+            ::buffa::types::put_string_field(3u32, &self.window_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -8908,6 +8919,13 @@ impl ::buffa::Message for ContinuationBinding {
                 )?;
                 ::buffa::types::merge_string(&mut self.session_id, buf)?;
             }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.window_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -8918,6 +8936,7 @@ impl ::buffa::Message for ContinuationBinding {
     fn clear(&mut self) {
         self.pane_id.clear();
         self.session_id.clear();
+        self.window_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -48652,6 +48671,10 @@ pub mod __buffa {
             pub pane_id: &'a str,
             /// Field 2: `session_id`
             pub session_id: &'a str,
+            /// Required for a Worker observation of an ended window.
+            ///
+            /// Field 3: `window_id`
+            pub window_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ContinuationBindingView<'a> {
@@ -48704,6 +48727,13 @@ pub mod __buffa {
                         )?;
                         view.session_id = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.window_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -48735,6 +48765,7 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::ContinuationBinding {
                     pane_id: self.pane_id.to_string(),
                     session_id: self.session_id.to_string(),
+                    window_id: self.window_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -48760,6 +48791,11 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.session_id)
                                 as u64;
                 }
+                if !self.window_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.window_id) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -48776,6 +48812,9 @@ pub mod __buffa {
                 }
                 if !self.session_id.is_empty() {
                     ::buffa::types::put_string_field(2u32, &self.session_id, buf);
+                }
+                if !self.window_id.is_empty() {
+                    ::buffa::types::put_string_field(3u32, &self.window_id, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -48881,6 +48920,13 @@ pub mod __buffa {
             #[must_use]
             pub fn session_id(&self) -> &'_ str {
                 self.0.reborrow().session_id
+            }
+            /// Required for a Worker observation of an ended window.
+            ///
+            /// Field 3: `window_id`
+            #[must_use]
+            pub fn window_id(&self) -> &'_ str {
+                self.0.reborrow().window_id
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ContinuationBindingView<'static>>>

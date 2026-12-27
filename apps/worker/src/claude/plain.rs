@@ -13,9 +13,10 @@ use azami_formation::PlainClaudeSession;
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, SessionObservation, TargetId,
+    unix_process::ManagedForeground,
     worker::{
-        ContinuityLost, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
-        ObservationUpdates,
+        ContinuityLost, EndedWindow, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
+        ObservationUpdates, WindowFollow, follow_window,
     },
 };
 use tokio::sync::Notify;
@@ -41,13 +42,14 @@ pub(super) struct PlainClaude {
     home: Option<PathBuf>,
     pub(super) codex_root: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
-    history: Arc<Mutex<HashMap<String, Follow>>>,
+    history: Arc<Mutex<HashMap<(&'static str, String), WindowFollow>>>,
     changed: Arc<Notify>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Route {
     claude: Option<(TerminalWindow, ProcessConversation)>,
+    managed: Option<ManagedForeground>,
     identity: NativeSessionIdentity,
     config: PathBuf,
     path: PathBuf,
@@ -131,6 +133,7 @@ impl Route {
 fn codex_route(launch: super::native_codex::Route) -> Option<Route> {
     Some(Route {
         claude: None,
+        managed: Some(launch.foreground),
         config: launch.socket.path.parent()?.to_owned(),
         path: launch.socket.path,
         pid: launch.socket.process_id,
@@ -149,6 +152,7 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
 
     Some(Route {
         claude: Some((window, registered.conversation.clone())),
+        managed: None,
         identity: NativeSessionIdentity {
             binding: SessionId(PlainClaudeSession::binding(
                 pid,
@@ -352,20 +356,35 @@ impl PlainClaude {
     ) -> Result<(HashMap<TargetId, Route>, HashSet<String>), HostUnavailable> {
         let candidates = self.routes().await?;
         let mut seen = HashSet::new();
-        let duplicates = candidates
+        let mut duplicates: HashSet<_> = candidates
             .values()
             .filter(|route| route.claude.is_some())
             .filter(|route| !seen.insert(&route.identity.id))
             .map(|route| route.identity.id.clone())
+            .collect();
+        let mut codex_sessions: HashMap<_, _> = candidates
+            .iter()
+            .filter_map(|(target, route)| {
+                Some((target.clone(), route.managed.as_ref()?.resume.clone()?))
+            })
             .collect();
         let mut verified = HashMap::with_capacity(candidates.len());
         for (target, mut route) in candidates {
             if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
                 || route.verify_observation().await
             {
+                if route.managed.is_some() {
+                    codex_sessions.insert(target.clone(), route.identity.id.clone());
+                }
                 verified.insert(target, route);
             }
         }
+        let mut seen = HashSet::new();
+        duplicates.extend(
+            codex_sessions
+                .into_values()
+                .filter(|id| !seen.insert(id.clone())),
+        );
         self.current
             .lock()
             .expect("Claude routes")
@@ -395,7 +414,12 @@ impl PlainClaude {
             let (routes, duplicates) = self.verified_routes(&HashMap::new()).await?;
             let owned = self.owned_panes();
             let mut panes = observed_panes(&routes, &owned);
-            follow(&mut self.history.lock().unwrap(), &duplicates, &mut panes);
+            follow(
+                &mut self.history.lock().unwrap(),
+                &routes,
+                &duplicates,
+                &mut panes,
+            );
             #[cfg(target_os = "linux")]
             let hangups = routes
                 .iter()
@@ -549,54 +573,58 @@ fn observed_panes(
     panes
 }
 
-struct Follow {
-    binding: (String, String),
-    ended: Option<Box<(String, String)>>,
-}
-
 fn follow(
-    history: &mut HashMap<String, Follow>,
+    history: &mut HashMap<(&'static str, String), WindowFollow>,
+    routes: &HashMap<TargetId, Route>,
     duplicates: &HashSet<String>,
     panes: &mut HashMap<TargetId, PaneObservation>,
 ) {
-    use super::qualified::{LaunchState, launch_state};
     let Some(uid) = worker_effective_uid() else {
         return;
     };
     for (target, pane) in panes {
-        let Some(session) = pane
-            .session
-            .as_mut()
-            .filter(|seen| seen.window_rebind_verified)
-        else {
+        let Some(session) = pane.session.as_mut() else {
             continue;
         };
-        let Some(current) = PlainClaudeSession::parse(&session.id.0) else {
+        let managed = routes.get(target).and_then(|route| route.managed.as_ref());
+        let (provider, conversation, process, can_follow) = if let Some(foreground) = managed {
+            (
+                "codex",
+                session.id.0.as_str(),
+                foreground.process,
+                foreground.resume.as_deref() == Some(session.id.0.as_str()),
+            )
+        } else if let Some(current) =
+            PlainClaudeSession::parse(&session.id.0).filter(|_| session.window_rebind_verified)
+        {
+            (
+                "claude",
+                current.conversation,
+                (current.pid.get(), current.start),
+                true,
+            )
+        } else {
             continue;
         };
-        if duplicates.contains(current.conversation) {
+        if duplicates.contains(conversation) {
             continue;
         }
-        if history.len() == 512 && !history.contains_key(current.conversation) {
-            history.clear();
-        }
-        let entry = history
-            .entry(current.conversation.to_owned())
-            .or_insert_with(|| Follow {
-                binding: (target.0.clone(), session.id.0.clone()),
-                ended: None,
-            });
-        if entry.binding.1 != session.id.0 {
-            let old =
-                PlainClaudeSession::parse(&entry.binding.1).expect("stored plain Claude binding");
-            if launch_state((old.pid.get(), old.start), uid) != LaunchState::Ended {
-                continue;
-            }
-            let old_binding =
-                std::mem::replace(&mut entry.binding, (target.0.clone(), session.id.0.clone()));
-            entry.ended = (old_binding.0 != target.0).then(|| Box::new(old_binding));
-        }
-        session.ended_predecessor.clone_from(&entry.ended);
+        let Some(window_id) = &pane.window_id else {
+            continue;
+        };
+        session.ended_predecessor = follow_window(
+            history,
+            (provider, conversation.to_owned()),
+            process,
+            || EndedWindow {
+                pane_id: target.0.clone(),
+                session_id: session.id.0.clone(),
+                window_id: window_id.clone(),
+            },
+            can_follow,
+            uid,
+        );
+        session.window_rebind_verified |= session.ended_predecessor.is_some();
     }
 }
 
@@ -680,6 +708,7 @@ impl ObservationUpdates for Updates {
                 let mut current = observed_panes(&next, &owned);
                 follow(
                     &mut self.host.history.lock().unwrap(),
+                    &next,
                     &duplicates,
                     &mut current,
                 );

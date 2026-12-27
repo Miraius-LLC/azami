@@ -4200,6 +4200,19 @@ async fn rebind_writer_order(storage: &Storage) {
             .unwrap();
         assert!(matches!(
             storage
+                .rebind_member::<()>(
+                    command("stale-rebind", &member.placement.event_id, &changed),
+                    RebindAuthority::Coordinator {
+                        placement: &lead.placement,
+                        admission: Some(admission()),
+                    },
+                    async |_| panic!("a prior placement must be refused before confirmation"),
+                )
+                .await,
+            Err(LedgerError::SeatBindingChanged)
+        ));
+        assert!(matches!(
+            storage
                 .read_member_entry_history(
                     &team,
                     MemberReadScope {
