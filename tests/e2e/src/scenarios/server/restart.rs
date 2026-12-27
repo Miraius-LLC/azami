@@ -469,7 +469,7 @@ pub async fn pending_receipt(
     use crate::{
         providers::has_task_input,
         team::task_delivery_status,
-        world::rpc_fault::{Boundary, RECEIPT},
+        world::rpc_fault::{Boundary, PREPARE, RECEIPT},
     };
 
     let [sender, recipient] = providers else {
@@ -502,27 +502,60 @@ pub async fn pending_receipt(
     let task = task_id(&reply)?;
     let delivery = task.replacen("task:", "delivery:", 1);
     let request = held.arrived(world.deadline.at()).await?;
-    assert!(
-        request
-            .windows(delivery.len())
-            .any(|field| field == delivery.as_bytes()),
-        "the held Receipt belongs to a different input"
-    );
+    let short = task.strip_prefix("task:assign-").and_then(|id| id.get(..8));
+    if !request
+        .windows(delivery.len())
+        .any(|field| field == delivery.as_bytes())
+        && !short.is_some_and(|id| {
+            request
+                .windows(id.len())
+                .any(|field| field == id.as_bytes())
+        })
+    {
+        return Err(io::Error::other(format!("held Receipt does not refer to {delivery}")).into());
+    }
     let boundary = Signal::begin("original input Receipt held before the Server");
     boundary.seen(&delivery);
     // Make the first attempt unavailable before the replacement can acknowledge it.
+    let report_body = "Keep the Result written during the Server outage.";
+    let command_id = "replacement-result";
     if replace_server {
+        let mut prepare = world.rpc_relay()?.arm(PREPARE, Boundary::BeforeWriter)?;
         world.stop_server().await?;
+        held.release(false)?;
+        if let Some(candidate) = candidate {
+            world.replace_staged_binary(candidate)?;
+        }
+        let report = [
+            "task",
+            "write",
+            &task,
+            "--kind",
+            "result",
+            "--team",
+            &team.id,
+            "--command-id",
+            command_id,
+        ];
+        let write = reviewer.invoke(&report, Some(report_body));
+        let restart = async {
+            let request = prepare.arrived(world.deadline.at()).await?;
+            assert!(
+                request
+                    .windows(command_id.len())
+                    .any(|field| field == command_id.as_bytes()),
+                "a different command crossed the Server outage"
+            );
+            prepare.release(false)?;
+            world.start_server().await
+        };
+        tokio::try_join!(write, restart)?;
     } else {
         world.stop_worker_for_restart().await?;
-    }
-    held.release(false)?;
-    if let Some(candidate) = candidate {
-        world.replace_staged_binary(candidate)?;
-    }
-    if replace_server {
-        world.start_server().await?;
-    } else {
+        held.release(false)?;
+        if let Some(candidate) = candidate {
+            world.replace_staged_binary(candidate)?;
+        }
         world.start_worker().await?;
     }
     ready_target(world, lead).await?;
@@ -537,6 +570,25 @@ pub async fn pending_receipt(
     .await?;
     team.check_alive(&mut windows, &[], &[], &[], &[]).await?;
     let [lead, reviewer, verifier] = &mut windows;
+    if replace_server {
+        let history = lead
+            .invoke(&["task", "read", &task, "--team", &team.id], None)
+            .await?;
+        let reports = history["result"]["reports"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("Task read has no Report list"))?;
+        assert_eq!(
+            reports
+                .iter()
+                .filter(|report| {
+                    report["report_id"] == format!("report:{command_id}")
+                        && report["body"] == report_body
+                })
+                .count(),
+            1,
+            "the Report started in the outage must be stored once under its original command"
+        );
+    }
     let row = task_delivery_status(lead, &team.id, &task).await?;
     let receipts = row["delivery_receipts"]
         .as_array()

@@ -23,6 +23,7 @@ use super::Result;
 
 const OUTCOME: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
 pub const RECEIPT: &str = "/azami.v1.WorkerService/RecordDeliveryReceipt";
+pub const PREPARE: &str = "/azami.v1.WorkerService/PrepareFormationEntry";
 pub const PERMIT: &str = "/azami.v1.WorkerService/BeginDeliveryInput";
 
 #[derive(Clone, Copy, Debug)]

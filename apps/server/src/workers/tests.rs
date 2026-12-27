@@ -3609,9 +3609,7 @@ async fn sqlite_automatic_input_expiry_replays_both_event_versions_once() {
         .await
         .unwrap();
     delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry {
-            assignee_report: false,
-        },
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Replay),
         database.url(),
     )
     .await;
@@ -3622,9 +3620,7 @@ async fn sqlite_automatic_input_expiry_replays_both_event_versions_once() {
 async fn postgres_automatic_input_expiry_replays_both_event_versions_once() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry {
-            assignee_report: false,
-        },
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Replay),
         database.url(),
     )
     .await;
@@ -3636,19 +3632,49 @@ async fn a_current_result_ends_the_assignee_task_waiting_display() {
         .await
         .unwrap();
     delivery_worker_rpc(
-        DeliveryWorkerRpcCase::AutomaticExpiry {
-            assignee_report: true,
-        },
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Result),
         database.url(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_closed_task_window_still_gets_one_sender_notice_after_input_expiry() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::ClosedWindow),
+        database.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn task_handoff_survives_expiry_without_becoming_a_start_receipt() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::Handoff),
+        database.url(),
+    )
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpiryProbe {
+    Replay,
+    Result,
+    ClosedWindow,
+    Handoff,
 }
 
 enum DeliveryWorkerRpcCase {
     Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
     ExpiredInput { retry: bool },
-    AutomaticExpiry { assignee_report: bool },
+    AutomaticExpiry(ExpiryProbe),
     NoInput,
     Closure,
 }
@@ -3696,7 +3722,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let automatic_expiry = matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry { .. });
+    let automatic_expiry = matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry(_));
     let mut definition =
         "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n"
             .to_owned();
@@ -3762,7 +3788,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         .await
         .unwrap();
     let task = TaskId("assignment".into());
-    let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry { .. }) {
+    let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry(_)) {
         crate::unix_epoch_milliseconds(std::time::SystemTime::now()).unwrap()
     } else {
         2
@@ -3870,7 +3896,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let reference = "0123abcd";
     let token_digest = if compact { digest(reference) } else { [7; 32] };
     let bind_event_id = prepare_delivery(&delivery, token_digest, compact).await;
-    if let DeliveryWorkerRpcCase::AutomaticExpiry { assignee_report } = case {
+    if let DeliveryWorkerRpcCase::AutomaticExpiry(probe) = case {
         let admit = async |delivery: &DeliveryId, bound: &str| {
             let admission = storage
                 .append_delivery_input_admission(
@@ -3942,6 +3968,22 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     && summary.state == "confirming_input"
                     && summary.reason_code == "awaiting_input_confirmation")
         );
+        if probe == ExpiryProbe::Handoff {
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    &node,
+                    &DeliveryCommand {
+                        command_id: "queue-handoff",
+                        delivery: &automatic,
+                        occurred_at: task_time,
+                    },
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                )
+                .await
+                .unwrap();
+        }
         let receipt_wins = DeliveryId("receipt-wins-expiry".into());
         let receipt_bind = prepare_delivery(&receipt_wins, [11; 32], false).await;
         admit(&receipt_wins, &receipt_bind).await;
@@ -4028,6 +4070,70 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         );
+        if probe == ExpiryProbe::ClosedWindow {
+            use azami_protocol::azami::v1::{
+                ObservedPane, ObservedSession, ObservedTargetKind,
+                report_observations_request::Report,
+            };
+            restarted.connections.connect(
+                &node,
+                "after",
+                WorkerResources::default(),
+                [
+                    WORKER_OBSERVATIONS_CAPABILITY,
+                    azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            );
+            let observe = |sequence, report, native_window_closed| {
+                restarted
+                    .connections
+                    .report_observations(
+                        &node,
+                        ReportObservationsRequest {
+                            connection_generation: "after".into(),
+                            sequence,
+                            report: Some(report),
+                            native_window_closed,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+            };
+            observe(
+                1,
+                Report::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: binding.pane_id.clone(),
+                        window_id: Some(binding.pane_id.clone()),
+                        target_kind: ObservedTargetKind::NativeTerminal.into(),
+                        session: ObservedSession {
+                            session_id: binding.session_id.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+                false,
+            );
+            assert_eq!(
+                restarted
+                    .connections
+                    .direct_window_session(&node, &binding.pane_id)
+                    .as_deref(),
+                Some(binding.session_id.as_str()),
+            );
+            observe(2, Report::PaneRemovedId(binding.pane_id.clone()), true);
+            assert!(
+                restarted
+                    .connections
+                    .direct_window_session(&node, &binding.pane_id)
+                    .is_none()
+            );
+        }
         let first = Instant::now();
         let mut sweep = super::InputExpirySweep::default();
         sweep.sweep(&restarted, first).await;
@@ -4035,7 +4141,10 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .sweep(&restarted, first + Duration::from_millis(6_000))
             .await;
         let still_waiting = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
-        assert!(still_waiting.has_unresolved_delivery_input(&automatic));
+        assert_eq!(
+            still_waiting.has_unresolved_delivery_input(&automatic),
+            probe != ExpiryProbe::Handoff
+        );
 
         let mut competing = super::InputExpirySweep::default();
         competing
@@ -4047,6 +4156,20 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             competing.sweep(&restarted, due)
         );
         let settled = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+        if probe == ExpiryProbe::Handoff {
+            let receipts = settled.delivery_receipts(&automatic);
+            assert_eq!(
+                receipts.len(),
+                1,
+                "expiry must preserve the original handoff"
+            );
+            assert_eq!(
+                receipts[0].stage,
+                azami_formation::DeliveryReceiptStage::Received
+            );
+            assert!(!settled.delivery_is_pending(&automatic));
+            return;
+        }
         assert!(settled.delivery_recovery_summaries().iter().any(|summary| {
             summary.current_delivery_id == automatic.0
                 && summary.state == "uncertain"
@@ -4062,7 +4185,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap();
         assert!(messages.malformed.is_empty());
-        if assignee_report {
+        if probe == ExpiryProbe::Result {
             let assignee = RunPrincipal::Member {
                 placement_event: None,
                 run: run.clone(),
@@ -4125,6 +4248,29 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         }
         assert_eq!(messages.ready.len(), 1);
         assert_eq!(messages.ready[0].recipient.member, sender);
+        if probe == ExpiryProbe::Replay {
+            // Looking up present work does not prove that its original body entered the conversation.
+            let assignee = RunPrincipal::Member {
+                placement_event: None,
+                run: run.clone(),
+                member: member.clone(),
+                role: RoleId("assignee".into()),
+                binding: binding.clone(),
+            };
+            let reports = restarted
+                .lifecycle
+                .read_task_reports(&assignee, &run, &task, 0)
+                .await
+                .unwrap();
+            assert!(reports.entries.is_empty());
+            let reread = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert!(reread.delivery_receipts(&automatic).is_empty());
+            assert!(reread.delivery_recovery_summaries().iter().any(|summary| {
+                summary.current_delivery_id == automatic.0
+                    && summary.attempt_count == 1
+                    && summary.reason_code == "input_outcome_unknown"
+            }));
+        }
         let body = &messages.ready[0].body;
         for phrase in [
             "delivery could not be confirmed",
