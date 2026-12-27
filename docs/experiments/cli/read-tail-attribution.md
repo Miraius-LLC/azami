@@ -18,6 +18,16 @@ status = "Stopped"
 reason = "Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads."
 revisit_when = "Use a fixed coordinator seat, authenticated disposable database readiness, and a verified TLS handshake, as in the completed run."
 anchor = "earlier-fixture-attempts"
+
+[[trials]]
+date = "2026-12-27"
+topic = "cli"
+trial_kind = "latency"
+title = "Remove the writer wait from Task lists"
+status = "Adopted"
+reason = "With the writer held for 250 ms, p95 fell from 267.5 to 20.3 ms for Task list and from 269.1 to 20.3 ms for Task list --all. Both no-lock differences stayed within A/A."
+revisit_when = "Repeat both forms with the same lock, Team and paired counts if held-lock p95 reaches 100 ms or no-lock p95 regresses by 20 ms beyond A/A."
+anchor = "paired-task-list-writer-lock-comparison"
 +++
 
 ## Preregistration
@@ -203,3 +213,110 @@ as well as duration. Use matching remote-like RTT and bursty CPU
 conditions as separate treatments, 30 or more alternating pairs per
 treatment, and the same 20 ms and A/A gates. Attribute the operational
 bursts only when the stage evidence aligns for the same invocation.
+
+## Paired Task list writer-lock comparison
+
+### Preregistration
+
+Compare the clean `1c061419c` and `a94586e89` release products. In one
+isolated run, start two authenticated Worlds with matching synthetic
+Teams, equivalent Task inputs, a surrogate Worker each, and distinct
+databases on one disposable loopback PostgreSQL 19 service. The Worlds
+use the same platform and trust policy. Use a fresh CLI invocation from
+the same role and compare the normalized inbox contents, ignoring
+fixture IDs and timestamps. Verify the presence of a known open Task.
+
+Exercise both `task list --team TEAM` and `task list --all --team TEAM`.
+Before taking A/B samples, collect six A/A pairs per command and
+condition using the before build. Then collect 20 alternating A/B pairs
+per command and condition, serially, reversing the order between
+rounds. With writer contention, wait for PostgreSQL to confirm the
+same Ledger advisory lock used in the first trial and hold it for
+250 ms. The control opens a transaction for the same time without the
+lock. Start the timed CLI after the marker, retain all statuses, and
+record skipped or truncated samples rather than replacing them.
+Warm up each command and build before taking samples. Bound the
+measured session (warm-up, A/A and A/B) to 60 seconds, excluding VM and
+fixture setup and teardown.
+
+Compare nearest-rank p50 and p95 with sample counts. Consider the
+expected improvement reproduced if both held-lock command forms
+improve by at least 20 ms at p95 and more than the corresponding A/A
+spread, while neither no-lock p95 regresses by 20 ms beyond A/A.
+Treat p95 at this sample size as descriptive. Preserve the result even
+if it misses this threshold.
+
+### Conditions
+
+Both products were built with the locked release profile and reported
+`source clean`. The Apple Silicon macOS 27.3 host had 18 logical cores
+(6 performance and 12 efficiency). The isolated arm64 VM had two CPUs and
+3 GiB of memory and ran PostgreSQL 19.0. The shared queue admitted the
+whole isolated run, with other host background activity uncontrolled.
+Each product ran its own Server, Worker, TLS origin and fresh Ledger
+database. Each coordinator listed a Team with the same one open Task and
+one canceled Task. The runner checked the normalized sequence of summary,
+status and entry kind on both sides, and required the canceled Task to
+appear only in `--all`.
+
+Timing started after PostgreSQL returned the transaction-start marker and
+ended at the substitute's CLI response. It includes the fresh CLI process
+and the same surrogate request boundary as the first trial. Creating and
+releasing the lock are outside the timed sample. The held case used the
+writer advisory lock identified in `packages/storage/src/postgres.rs:828`
+and the sham case ran the same 250 ms transaction without it. Products
+alternated first position by round. The CLI commands used an explicit Team,
+as in the earlier writer-lock diagnosis.
+
+The one-minute host load was 11.97 at start and 11.58 at finish. The
+test runner was built in release mode from `58a6b0c4b` with an isolated
+scenario overlay. The tested builds and their SHA-256 digests were:
+
+| Condition | Clean product commit | SHA-256 |
+| --- | --- | --- |
+| Before | `1c061419c1aafa9dfb54bddbf7357947196de364` | `6f78daf3ac2845d6ab8655616a188d14d5cf6e2ef4ce21ad2d1b15c3724c7e71` |
+| After | `a94586e89e74f615127893b3e7016a0d4bfee068` | `3ace5aa3e8871ad44b32142f4719db3145ed367ab072abc56c0f4306dcd291e9` |
+
+### Results
+
+The measured session took 59.592 seconds. All 160 A/B samples, 48 A/A
+samples, and four excluded warm-up samples exited 0. Normalized output
+matched within each pair. The fixture and the VM setup and teardown
+were outside the 59.592 seconds.
+
+| Command | Writer lock | Samples per build | Before p50 / p95 (ms) | After p50 / p95 (ms) | A/A p95 difference (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `task list` | 250 ms held | 20 | 259.930 / 267.514 | 17.341 / 20.294 | 0.826 |
+| `task list` | No lock | 20 | 17.991 / 21.529 | 16.754 / 20.191 | 12.740 |
+| `task list --all` | 250 ms held | 20 | 264.819 / 269.144 | 17.493 / 20.320 | 4.500 |
+| `task list --all` | No lock | 20 | 18.157 / 20.598 | 17.566 / 22.236 | 7.466 |
+
+Held-lock p95 fell by 247.220 ms for `task list` and 248.824 ms for
+`--all`. With no lock, p95 changed by −1.338 ms and +1.638 ms
+respectively. Neither no-lock change exceeded its A/A spread. Nearest-rank
+p99 is the maximum with 20 samples and is available from the raw journal.
+
+[Paired journal](task-list-writer-lock-samples.tsv) preserves the complete
+public timing rows in execution order. The original trace is restricted
+because it contains synthetic fixture identifiers. Maintainers can locate
+it by SHA-256 `5ff794fcb960cd941b0faf2846c16003bb54336701fa82f2e9327d20602ebef9`.
+The retained Rust scenario source has SHA-256
+`a1bb0dff7fbeb656a3cb4e5eb0803a5244e84f4f6190f4ceb6e116e8b07b3ff0`.
+The runner stopped both Worlds, the PostgreSQL container was removed,
+and the dedicated VM returned to its stopped state.
+
+### Decision
+
+Adopted for Task-list seat authorization. The fixed route
+(`apps/server/src/workers/formation_entry.rs:439`) uses the existing
+committed read snapshot. Both forms cleared the held-lock gate with
+equivalent results and no material regression without the lock. The
+size of the reduction reflects the injected lock and workload. This
+trial makes no estimate of the production tail or of other read paths.
+
+### Revisit conditions
+
+Repeat the same Team, CLI forms, lock hold and paired counts if either
+form returns to 100 ms p95 while the writer is held, or if the no-lock
+p95 regresses by 20 ms beyond A/A. Require the same authorization
+outcomes and normalized inbox contents.
