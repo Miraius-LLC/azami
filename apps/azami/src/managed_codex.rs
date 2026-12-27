@@ -98,6 +98,12 @@ fn resume_session(mut arguments: &[OsString]) -> Option<&str> {
                 }
             }
             "--no-alt-screen" | "--strict-config" | "--oss" | "--search" if value.is_none() => rest,
+            "--approve-for-me" | "--cloud" | "--worktree" if value.is_none() => rest,
+            "--dangerously-bypass-approvals-and-sandbox" | "--dangerously-bypass-hook-trust"
+                if value.is_none() =>
+            {
+                rest
+            }
             "resume" if argument == "resume" => {
                 return rest
                     .first()?
@@ -539,6 +545,8 @@ mod tests {
                 Some(id),
             ),
             (vec!["--profile=work", "resume", id], Some(id)),
+            (vec!["--image", "fixture.png", "resume", id], None),
+            (vec!["--approve-for-me", "resume", id], Some(id)),
             (vec!["resume", id], Some(id)),
             (vec!["--profile", "resume", id], None),
             (vec!["--", "resume", id], None),

@@ -466,10 +466,11 @@ async fn verify_window_rebinds(
                 && !old_window_is_clear(
                     read,
                     current,
-                    &foregrounds,
+                    &claude.evidence,
                     &continuity_only,
                     old,
                     deadline,
+                    (codex_thread, foreground_session),
                 )
                 .await
             {
@@ -499,10 +500,11 @@ async fn verify_window_rebinds(
 async fn old_window_is_clear(
     read: WindowRead<'_>,
     panes: &Panes,
-    foregrounds: &HashMap<String, ForegroundProbe>,
+    claude: &BTreeMap<String, ClaudeEvidence>,
     continuity_only: &BTreeSet<String>,
     old: &EndedWindow,
     deadline: Instant,
+    (codex_thread, foreground_session): (Option<CodexThreadProbe>, Option<ForegroundSessionProbe>),
 ) -> bool {
     let Some(pane) = panes.values().find(|pane| {
         pane.window_id.as_ref() == Some(&old.window_id)
@@ -513,26 +515,43 @@ async fn old_window_is_clear(
     if continuity_only.contains(&pane.target.0) || pane.window_id.is_none() {
         return false;
     }
-    if let Some(session) = &pane.session {
-        return session.id.0 != old.session_id
-            && (foregrounds
-                .get(&pane.target.0)
-                .is_some_and(|probe| probe.verified)
-                || session.window_rebind_verified);
-    }
+    let deadline = deadline.min(Instant::now() + Duration::from_millis(150));
+    tokio::time::timeout_at(deadline, async {
+        let mut stream = subscribe_lifecycle(read.socket).await.ok()?;
+        let target = std::slice::from_ref(&pane.target.0);
+        let changed = async {
+            while !stream.selection_event(target).await.ok()?.0 {}
+            Some(())
+        };
+        let confirm = async {
+            if pane.session.is_some() {
+                let mut fresh = pane.clone();
+                if !qualify_observed_dedicated_codex(read, &mut fresh, codex_thread, deadline, None)
+                    .await
+                {
+                    reconcile_window_session(
+                        read,
+                        &mut fresh,
+                        claude.get(&pane.target.0),
+                        deadline,
+                        foreground_session,
+                    )
+                    .await
+                    .ok()?;
+                }
+                return fresh
+                    .session
+                    .filter(|session| session.id.0 != old.session_id)
+                    .map(|_| ());
+            }
 
-    // An unreadable foreground is not an empty pane. Check only the possible source.
-    let Some(directory) = codex_launch_directory(&old.window_id) else {
-        return false;
-    };
-    if !std::fs::symlink_metadata(directory)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return false;
-    }
-    tokio::time::timeout_at(
-        deadline.min(Instant::now() + Duration::from_millis(150)),
-        async {
+            // An unreadable foreground is not an empty pane.
+            let directory = codex_launch_directory(&old.window_id)?;
+            if !std::fs::symlink_metadata(directory)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return None;
+            }
             let mut wire = foreground_request(read.socket, &pane.target).await.ok()?;
             let reply = wire.response("process", "pane_process_info").await.ok()?;
             let info = &reply["process_info"];
@@ -548,8 +567,13 @@ async fn old_window_is_clear(
                     .await
                     .is_ok())
             .then_some(())
-        },
-    )
+        };
+        tokio::select! {
+            biased;
+            _ = changed => None,
+            proof = confirm => proof,
+        }
+    })
     .await
     .is_ok_and(|proof| proof.is_some())
 }
@@ -2251,6 +2275,11 @@ mod tests {
 
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    tokio::task_local! {
+        static SOURCE_PROOF_EVENT: Arc<tokio::sync::Notify>;
+    }
+
     #[test]
     fn only_an_identified_window_agent_supports_window_seating() {
         use azami_plugin::worker::TargetKind;
@@ -3130,6 +3159,23 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_follow_waits_for_a_reopened_source_with_an_unreadable_conversation() {
+        assert_dedicated_follow_keeps_source(false, false).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_follow_rereads_the_source_after_probing_a_destination() {
+        assert_dedicated_follow_keeps_source(true, false).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_follow_discards_source_proof_invalidated_by_a_lifecycle_event() {
+        assert_dedicated_follow_keeps_source(true, true).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn assert_dedicated_follow_keeps_source(source_readable: bool, invalidated: bool) {
         use azami_plugin::worker::{NativeSocket, TargetKind};
         let fixture = tempfile::tempdir_in("/tmp").unwrap();
         let window = |target: &str| {
@@ -3191,42 +3237,104 @@ mod tests {
             ("B".into(), make_pane("B", &new_window)),
         ]);
         let scope = fixture.path().join("herdr.sock");
-        DEDICATED_TEST_DISCOVERY
+        let a = |label| {
+            Some((
+                endpoint(label),
+                Some(ManagedForeground {
+                    process: (pid, generation),
+                    resume: None,
+                }),
+            ))
+        };
+        let mut replies = VecDeque::from([a("A")]);
+        let mut server = None;
+        let event = Arc::new(tokio::sync::Notify::new());
+        if source_readable {
+            let later = if invalidated {
+                "A-changed"
+            } else {
+                "A-resumed"
+            };
+            replies.extend([a("A"), b(), b()]);
+            replies.extend([a(later), a(later)]);
+            let listener = UnixListener::bind(&scope).unwrap();
+            let event = event.clone();
+            server = Some(tokio::spawn(async move {
+                let mut subscription = accept_subscription(&listener).await;
+                if invalidated {
+                    send(
+                        &mut subscription,
+                        json!({"event": "pane_updated", "data": {"pane": {"pane_id": "A"}}}),
+                    )
+                    .await;
+                    event.notify_one();
+                }
+                std::future::pending::<()>().await;
+            }));
+        } else {
+            replies.extend([b(), b()]);
+        }
+        SOURCE_PROOF_EVENT
             .scope(
-                std::cell::RefCell::new(VecDeque::from([Some((endpoint("A"), None)), b(), b()])),
-                verify_window_rebinds(
-                    WindowRead {
-                        socket: &scope,
-                        recheck: false,
-                    },
-                    &mut current,
-                    &mut ClaudeReconciliation::default(),
-                    Instant::now() + Duration::from_secs(2),
-                    Some(|endpoint, _| {
-                        Box::pin(async move {
-                            if endpoint.path == Path::new("A") {
-                                std::future::pending::<()>().await;
+                event,
+                DEDICATED_TEST_DISCOVERY.scope(
+                    std::cell::RefCell::new(replies),
+                    verify_window_rebinds(
+                        WindowRead {
+                            socket: &scope,
+                            recheck: false,
+                        },
+                        &mut current,
+                        &mut ClaudeReconciliation::default(),
+                        Instant::now() + Duration::from_secs(2),
+                        Some(if source_readable {
+                            |endpoint, _| {
+                                Box::pin(async move {
+                                    if endpoint.path == Path::new("A-changed") {
+                                        SOURCE_PROOF_EVENT.with(Arc::clone).notified().await;
+                                    }
+                                    Some(
+                                        match endpoint.path.to_str().unwrap() {
+                                            "A" | "A-changed" => "different",
+                                            _ => "original",
+                                        }
+                                        .into(),
+                                    )
+                                })
                             }
-                            Some("original".into())
-                        })
-                    }),
-                    None,
-                    &mut sessions,
+                        } else {
+                            |endpoint, _| {
+                                Box::pin(async move {
+                                    if endpoint.path == Path::new("A") {
+                                        std::future::pending::<()>().await;
+                                    }
+                                    Some("original".into())
+                                })
+                            }
+                        }),
+                        None,
+                        &mut sessions,
+                    ),
                 ),
             )
             .await;
         for directory in &directories {
             std::fs::remove_dir(directory).unwrap();
         }
-        assert!(
-            current["A"].session.is_none(),
-            "A2's first conversation read timed out"
+        if let Some(server) = server {
+            server.abort();
+        }
+        assert_eq!(
+            current["A"].session.as_ref().map(|session| &session.id),
+            source_readable
+                .then(|| session_binding("herdr:codex", "codex", "different"))
+                .as_ref(),
         );
         let b = current["B"].session.as_ref().unwrap();
         assert_eq!(b.id, conversation);
         assert!(
             b.ended_predecessor.is_none(),
-            "B cannot take the seat while A2 is unreadable"
+            "B cannot take the seat on an unreadable or stale source"
         );
     }
 
