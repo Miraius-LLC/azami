@@ -3210,6 +3210,100 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn claude_follows_only_the_proved_conversation_after_its_old_launch_ends() {
+        let uid = worker_effective_uid().unwrap();
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, uid).unwrap();
+        let original = claude_binding("original");
+        let other = claude_binding("unrelated");
+        let pane = |id: &str, binding: &SessionId, verified| PaneObservation {
+            alternate_target_id: None,
+            kind: azami_plugin::worker::TargetKind::Adapter,
+            target: TargetId(id.into()),
+            window_id: Some(format!("window-{id}")),
+            workspace_id: None,
+            label: None,
+            session: Some(SessionObservation {
+                ended_predecessor: None,
+                window_rebind_verified: verified,
+                id: binding.clone(),
+                agent_label: Some("claude-code".into()),
+                activity: None,
+            }),
+        };
+        for (ended, verified, duplicate, matches, expected) in [
+            (false, true, false, true, false),
+            (true, false, false, true, false),
+            (true, true, true, true, false),
+            (true, true, false, false, false),
+            (true, true, false, true, true),
+        ] {
+            let old_generation = if ended {
+                NonZeroU64::new(generation.get() - 1).unwrap()
+            } else {
+                generation
+            };
+            let mut sessions = DedicatedSessions::default();
+            follow_window(
+                &mut sessions.history,
+                original.0.clone(),
+                (pid, old_generation),
+                || EndedWindow {
+                    pane_id: "A".into(),
+                    session_id: original.0.clone(),
+                    window_id: "window-A".into(),
+                },
+                true,
+                uid,
+            );
+            let binding = if matches { &original } else { &other };
+            let mut panes = Panes::from([("B".into(), pane("B", binding, verified))]);
+            if duplicate {
+                panes.insert("C".into(), pane("C", &original, false));
+            }
+            let mut claude = ClaudeReconciliation {
+                evidence: BTreeMap::from([(
+                    "B".into(),
+                    ClaudeEvidence {
+                        owner: ProcessConversation {
+                            pid,
+                            generation,
+                            session_id: parse_claude_binding(binding).unwrap(),
+                        },
+                        continuity_only: false,
+                    },
+                )]),
+                ..Default::default()
+            };
+            verify_window_rebinds(
+                WindowRead {
+                    socket: Path::new("unused"),
+                    recheck: false,
+                    processes: None,
+                },
+                &mut panes,
+                &mut claude,
+                Instant::now() + Duration::from_secs(1),
+                None,
+                Some(|_, _, _| None),
+                &mut sessions,
+            )
+            .await;
+            let source = panes["B"]
+                .session
+                .as_ref()
+                .unwrap()
+                .ended_predecessor
+                .as_deref();
+            assert_eq!(
+                source.map(|old| old.pane_id.as_str()),
+                expected.then_some("A")
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FollowContrast {
         Immediate,
