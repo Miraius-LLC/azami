@@ -3035,7 +3035,7 @@ async fn postgres_cancellation_notice_and_seating_commit_in_either_order() {
     let mut reader = PgConnection::connect(database.url()).await.unwrap();
     sqlx::query(
         "INSERT INTO azami_ledger_readers (id, expires_at, readable_events)
-         VALUES ('old-reader', 9223372036854775807, $1)",
+         VALUES ('old-reader', 9223372036854775807, $1::jsonb)",
     )
     .bind(r#"[["assignment_canceled",1]]"#)
     .execute(&mut reader)
@@ -3086,7 +3086,7 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
             reason: "Withdraw fixture work".into(),
         },
     );
-    let assignee = if std::ptr::eq(destination, &f.lead_binding) {
+    let assignee = if destination == &f.lead_binding {
         &f.lead
     } else {
         &f.worker

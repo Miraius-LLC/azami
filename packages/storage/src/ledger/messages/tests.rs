@@ -2457,11 +2457,20 @@ async fn contract(storage: Storage) {
     };
     let before = replacement.read_run_events(&lead.team()).await.unwrap();
     let destination_before = replacement.read_run_events(&closing.team()).await.unwrap();
+    // The original command remains unrecorded after the replacement rejects it.
     assert_eq!(
         replacement
             .submit_message(lead.scope(), &pending.command_id, "Before close")
             .await,
         Err(MessageError::DestinationUnavailable)
+    );
+    assert_eq!(
+        replacement
+            .lookup_message(lead.scope(), &pending.command_id)
+            .await
+            .unwrap(),
+        MessageOutcome::NotRecorded,
+        "the closed destination must retire its uncommitted preparation"
     );
     assert_eq!(
         replacement.read_run_events(&lead.team()).await.unwrap(),
