@@ -744,10 +744,11 @@ async fn read_picker_view(
                     && pane.freshness == ObservationFreshness::Current
             })
             .ok_or_else(observation_unavailable)?;
+        let continuity_read = request.enrolled_current_panes && current.binding_revision.is_none();
         match current.pane.session.as_option() {
             Some(session)
                 if session.session_id == source.session_id
-                    && current.binding_revision.is_some() => {}
+                    && (current.binding_revision.is_some() || continuity_read) => {}
             None if current.seating_issue.is_set() || current.binding_revision.is_some() => {
                 return Err(observation_unavailable());
             }
@@ -769,13 +770,16 @@ async fn read_picker_view(
             session_id: source.session_id.clone(),
             window_id: None,
         };
+        let read_binding = || {
+            if continuity_read {
+                workers.enrolled_pane_list_binding(&binding)
+            } else {
+                workers.enrolled_directory_binding(&binding)
+            }
+        };
         let observed = request
             .enrolled_current_panes
-            .then(|| {
-                workers
-                    .enrolled_directory_binding(&binding)
-                    .ok_or_else(observation_unavailable)
-            })
+            .then(|| read_binding().ok_or_else(observation_unavailable))
             .transpose()?;
         let candidates: Vec<_> = panes
             .iter()
@@ -799,7 +803,7 @@ async fn read_picker_view(
             vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone()))
         };
         if request.enrolled_current_panes {
-            if workers.enrolled_directory_binding(&binding) != observed {
+            if read_binding() != observed {
                 return Err(observation_unavailable());
             }
             for pane in &mut panes {

@@ -1836,6 +1836,22 @@ impl WorkerConnections {
         .flatten()
     }
 
+    /// Track the caller's conversation across a pane-list read without issuing a seating revision.
+    pub(crate) fn enrolled_pane_list_binding(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let revision = projection.current_binding_revision(
+                &binding.node_id,
+                &binding.pane_id,
+                &binding.session_id,
+            )?;
+            Some((generation.to_owned(), revision.opaque_token()))
+        })
+        .flatten()
+    }
+
     pub(super) fn check_recovery_target(
         &self,
         old: &SeatBinding,
