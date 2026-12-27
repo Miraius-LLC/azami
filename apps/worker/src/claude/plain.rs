@@ -550,7 +550,7 @@ fn observed_panes(
 
 struct Follow {
     binding: (String, String),
-    ended: Option<(String, String)>,
+    ended: Option<Box<(String, String)>>,
 }
 
 fn follow(
@@ -593,7 +593,7 @@ fn follow(
             }
             let old_binding =
                 std::mem::replace(&mut entry.binding, (target.0.clone(), session.id.0.clone()));
-            entry.ended = (old_binding.0 != target.0).then_some(old_binding);
+            entry.ended = (old_binding.0 != target.0).then(|| Box::new(old_binding));
         }
         session.ended_predecessor.clone_from(&entry.ended);
     }

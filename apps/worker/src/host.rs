@@ -746,7 +746,7 @@ fn observed_pane(
             foreground_launch: launch.and_then(foreground_launch),
             ended_predecessor: session
                 .ended_predecessor
-                .as_ref()
+                .as_deref()
                 .map(|(pane_id, session_id)| azami_client::ContinuationBinding {
                     pane_id: pane_id.clone(),
                     session_id: session_id.clone(),
