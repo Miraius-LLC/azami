@@ -24,7 +24,7 @@ struct DirectOffer {
     retransmission: bool,
     outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
-    retried_unavailable: bool,
+    first_unavailable_at: Option<Instant>,
     codex_waiting: bool,
     owned_message: bool,
     expiry: Option<DirectOfferExpiry>,
@@ -52,6 +52,20 @@ impl DirectOfferExpiry {
 }
 
 impl DirectOffer {
+    fn heartbeat_retry_due(&self, now: Instant) -> bool {
+        let recovery_window = Duration::from_millis(
+            azami_storage::messages::NOTICE_DELIVERY_DEADLINE_MS.unsigned_abs(),
+        );
+        self.outcome == Some(DirectOfferOutcome::AwaitingAvailableAgent)
+            && !self.withdrawn
+            && self
+                .first_unavailable_at
+                .is_some_and(|first| now.saturating_duration_since(first) < recovery_window)
+            && self.expiry.is_some_and(|expiry| {
+                now.saturating_duration_since(expiry.sampled_at) < expiry.remaining
+            })
+    }
+
     fn withdraw(&mut self, delivery: &str, sender: &mpsc::UnboundedSender<Delivery>) {
         if !self.withdrawn && self.outcome != Some(DirectOfferOutcome::HandedOff) {
             let _ = sender.send(Delivery {
@@ -148,7 +162,13 @@ impl WorkerConnections {
         node_id: &str,
     ) -> Option<HashMap<String, DirectWindow>> {
         let nodes = self.nodes();
-        let node = nodes.get(node_id)?;
+        Self::observed_direct_windows(node_id, nodes.get(node_id)?)
+    }
+
+    fn observed_direct_windows(
+        node_id: &str,
+        node: &Node,
+    ) -> Option<HashMap<String, DirectWindow>> {
         let connection = node.connection.as_ref()?;
         if !connection.supports_direct() || !node.projection.is_current() {
             return None;
@@ -427,7 +447,7 @@ impl WorkerConnections {
                     || current.window_id != window_id
                     || current.session != session
                 {
-                    current.retried_unavailable = false;
+                    current.first_unavailable_at = None;
                 }
                 current.placement = placement;
                 if current.window_id != window_id
@@ -625,8 +645,10 @@ impl WorkerConnections {
             let resume_following = offer.codex_waiting && !codex_waiting;
             offer.codex_waiting = codex_waiting;
             // A transient input probe can fail without changing the published view.
-            let retry_unavailable = agent_unavailable && !offer.retried_unavailable;
-            offer.retried_unavailable |= retry_unavailable;
+            let retry_unavailable = agent_unavailable && offer.first_unavailable_at.is_none();
+            if retry_unavailable {
+                offer.first_unavailable_at = Some(Instant::now());
+            }
             offer.outcome = Some(if agent_unavailable && !retry_unavailable {
                 DirectOfferOutcome::AwaitingAvailableAgent
             } else {
@@ -651,23 +673,33 @@ impl WorkerConnections {
         generation: &str,
         now: Instant,
     ) -> bool {
-        let Some(windows) = self.direct_windows(node) else {
+        let mut nodes = self.nodes();
+        if !current(&mut nodes, node, generation).is_ok_and(|connection| {
+            connection.direct.as_ref().is_some_and(|direct| {
+                direct
+                    .offered
+                    .values()
+                    .any(|offer| offer.heartbeat_retry_due(now))
+            })
+        }) {
+            return false;
+        }
+        let Some(windows) = nodes
+            .get(node)
+            .and_then(|entry| Self::observed_direct_windows(node, entry))
+        else {
             return false;
         };
-        let mut nodes = self.nodes();
-        let Some(direct) = current(&mut nodes, node, generation)
-            .ok()
+        let Some(direct) = nodes
+            .get_mut(node)
+            .and_then(|entry| entry.connection.as_mut())
             .and_then(|connection| connection.direct.as_mut())
         else {
             return false;
         };
         let mut ready = false;
         for offer in direct.offered.values_mut() {
-            if offer.outcome == Some(DirectOfferOutcome::AwaitingAvailableAgent)
-                && !offer.withdrawn
-                && offer.expiry.is_some_and(|expiry| {
-                    now.saturating_duration_since(expiry.sampled_at) < expiry.remaining
-                })
+            if offer.heartbeat_retry_due(now)
                 && windows.get(&offer.pane).is_some_and(|observed| {
                     observed.window_id == offer.window_id
                         && observed.session.as_deref() == Some(offer.session.as_str())

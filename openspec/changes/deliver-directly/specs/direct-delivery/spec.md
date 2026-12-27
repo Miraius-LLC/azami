@@ -434,7 +434,8 @@ told once with the reason.
 - **WHEN** a fresh Message or closure notice cannot identify the agent at its destination
 - **THEN** the Worker SHALL report definitive non-submission for the original offer
 - **AND** the Server SHALL wait at least 250 ms before its first retry and revalidate the current seat or frozen closure destination before offering the original delivery
-- **AND** after another such refusal, the existing Worker heartbeat SHALL allow another offer if the delivery has not expired and its destination still matches
+- **AND** after another such refusal, the existing Worker heartbeat SHALL allow another offer only within five minutes of the first refusal, while the delivery remains unexpired and its destination still matches
+- **AND** after that interval, the Message SHALL stay pending and remain eligible for ordinary recovery when its observation or Worker connection changes
 - **AND** an accepted or uncertain input SHALL NOT be submitted again by this recovery
 
 ### Requirement: Show how far each item got
