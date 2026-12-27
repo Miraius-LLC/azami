@@ -2379,7 +2379,7 @@ async fn record_moved_message_outcomes(
                          AND e.causation_id = d.delivery_id)))
                AND (NOT $8 OR (d.input_unknown <> 2 AND d.started_ms IS NULL))
                AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
-                   AND m.expires_ms > $2 AND (d.offer_route IS NULL OR (
+                   AND m.expires_ms > $2 AND m.command_id NOT LIKE $9 AND (d.offer_route IS NULL OR (
                        m.source_member IS NOT NULL AND m.source_operator IS NULL
                        AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))))
                AND ($8 OR d.offer_route IS NULL OR NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
@@ -2403,6 +2403,7 @@ async fn record_moved_message_outcomes(
         .bind(window)
         .bind(CODEX_THREAD_MISSING)
         .bind(only_uncertain)
+        .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
     let mut senders = Vec::new();
