@@ -650,6 +650,34 @@ fn command_at(root: &Path, executable: &Path) -> Command {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn prompt_detection_uses_the_scene_deadline() -> Result<()> {
+        let root = tempfile::Builder::new().prefix("aze-").tempdir_in("/tmp")?;
+        let socket = root.path().join("herdr.sock");
+        let _listener = tokio::net::UnixListener::bind(&socket)?;
+        let expires = Instant::now() + Duration::from_secs(1);
+        let deadline = SceneDeadline::from(expires);
+
+        let error = send_prompt(
+            root.path(),
+            &root.path().join("herdr"),
+            &socket,
+            "fixture-pane",
+            "fixture prompt",
+            &deadline,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            error.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::TimedOut),
+            "{error}"
+        );
+        assert_eq!(deadline.at(), expires);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn private_session_cleans_up_after_scene_error_and_timeout() -> Result<()> {
         use rustix::process::test_kill_process;
@@ -1023,9 +1051,14 @@ async fn send_prompt(
     text: &str,
     deadline: &SceneDeadline,
 ) -> Result<()> {
+    timeout_at(
+        deadline.at(),
+        await_agent_detection(root, executable, socket, pane),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Herdr agent detection timed out"))??;
     deadline
         .official_fixture_prompt(async {
-            await_agent_detection(root, executable, socket, pane).await?;
             let output = command_at(root, executable)
                 .args(["agent", "prompt", pane, text])
                 .output()

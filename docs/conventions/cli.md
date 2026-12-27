@@ -184,13 +184,8 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
-| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami node add SERVER` before starting a new join. |
-| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami node add --help` to keep the existing identity or `azami setup --help` to explicitly replace it. |
-| `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
 | `invalid_configuration` | 78 | No | Use `azami config show` and correct the source named in the diagnostic. |
-| `worker_credential_save_failed` | 78 | No | The server enrolled the reported Node and consumed the pairing input. Repair local credential storage, then have the Operator revoke that Node before issuing fresh input. |
-| `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami node add SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
 
@@ -206,10 +201,8 @@ For `invalid_configuration` and `unknown`, inspect the settings and
 database service before retrying. Diagnostic messages give the relevant
 check and keep connection credentials private.
 
-For `worker_replacement_required`, JSON includes `previous_enrollments`.
-Each entry has an `origin`, a `node_id`, and `team_seat_counts` keyed by
-Team ID. A null Node ID means the previous Node and its seat counts could
-not be verified.
+For registration recovery or replacing a credential with
+`azami node add SERVER --replace`, see [Worker registration and recovery](#worker-registration-and-recovery).
 
 For membership writes, preserve the Team, command ID, ordered entries and verified
 actor when following retry guidance. Do not switch authority or silently resolve
