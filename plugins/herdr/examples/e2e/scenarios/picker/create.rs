@@ -179,6 +179,7 @@ async fn exercise(
         let picker = open_picker_in(world, host, source, "ja").await?;
         if entry == Entry::Create {
             select_candidate(host, &picker, LEAD).await?;
+            visible(host, &picker, "--regex", r"❯[^\n]*ready-lead[^\n]*未選択").await?;
             keys(host, &picker, &["c"]).await?;
             visible(host, &picker, "--regex", r"ready-lead[^\n]*→ 司令塔").await?;
         }
