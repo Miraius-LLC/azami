@@ -1,0 +1,204 @@
+diff --git a/apps/server/src/workers/team_directory_tests.rs b/apps/server/src/workers/team_directory_tests.rs
+index 6de3db111..bebb59b7f 100644
+--- a/apps/server/src/workers/team_directory_tests.rs
++++ b/apps/server/src/workers/team_directory_tests.rs
+@@ -48,7 +48,7 @@ impl Fixture {
+         // Scenarios wait for signals, so one distant limit turns a missing signal into a failure.
+         let scenario = async {
+             tokio::time::timeout(
+-                std::time::Duration::from_secs(120),
++                std::time::Duration::from_secs(360),
+                 Box::pin(check(&mut self)),
+             )
+             .await
+diff --git a/apps/server/src/workers/team_directory_tests/direct_delivery.rs b/apps/server/src/workers/team_directory_tests/direct_delivery.rs
+index 2fda1ba27..ac19073e4 100644
+--- a/apps/server/src/workers/team_directory_tests/direct_delivery.rs
++++ b/apps/server/src/workers/team_directory_tests/direct_delivery.rs
+@@ -7115,3 +7115,146 @@ async fn verify_committed_seating_cleanup(url: &str) {
+         })
+         .await;
+ }
++
++#[tokio::test]
++async fn stage2_heartbeat_load_one_recipient() {
++    measure_stage2_heartbeat_load(1).await;
++}
++
++#[tokio::test]
++async fn stage2_heartbeat_load_ten_recipients() {
++    measure_stage2_heartbeat_load(10).await;
++}
++
++async fn measure_stage2_heartbeat_load(recipient_count: usize) {
++    use azami_formation::message::{DIRECT_AGENT_UNAVAILABLE, MessageRoute};
++    use azami_protocol::azami::v1::WorkerHeartbeatRequest;
++    use azami_storage::messages::MessageScope;
++    use sha2::Digest as _;
++
++    Fixture::sqlite(async |fixture| {
++        let sender = RunId(format!("run:load-{recipient_count}-sender"));
++        let targets = (0..recipient_count)
++            .map(|index| RunId(format!("run:load-{recipient_count}-{index}")))
++            .collect::<Vec<_>>();
++        fixture.seed(&sender.0, "owner").await;
++        for target in &targets {
++            fixture.seed(&target.0, "owner").await;
++        }
++        let transport = &fixture.transport;
++        let storage = &transport.storage;
++        let generation = "load-worker";
++        transport.connections.connect(
++            "node",
++            generation,
++            WorkerResources::default(),
++            vec![
++                WORKER_OBSERVATIONS_CAPABILITY.into(),
++                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
++                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
++            ],
++        );
++        let mut stream = transport.connections.subscribe("node", generation).unwrap();
++        let panes = std::iter::once(&sender)
++            .chain(&targets)
++            .map(|run| ObservedPane {
++                pane_id: run.0.clone(),
++                window_id: Some(format!("window-{}", run.0)),
++                session: ObservedSession {
++                    session_id: run.0.clone(),
++                    ..Default::default()
++                }
++                .into(),
++                ..Default::default()
++            })
++            .collect();
++        fixture
++            .rpc("WorkerService/ReportObservations", "directory-worker")
++            .body(encode_proto(&ReportObservationsRequest {
++                connection_generation: generation.into(),
++                sequence: 1,
++                report: Some(report_observations_request::Report::Snapshot(Box::new(
++                    ObservationSnapshot { panes, ..Default::default() },
++                ))),
++                ..Default::default()
++            }).unwrap())
++            .send().await.unwrap().error_for_status().unwrap();
++        let credential = digest("directory-worker");
++        let scope = MessageScope {
++            team: &sender,
++            member: &MemberId("leader".into()),
++            binding: &SeatBinding {
++                node_id: "node".into(),
++                pane_id: sender.0.clone(),
++                session_id: sender.0.clone(),
++                window_id: None,
++            },
++            credential: (&fixture.origin, &credential),
++            confirm_live: &|_| Ok(()),
++            commit_gate: None,
++        };
++        let mut ids = std::collections::HashSet::new();
++        let body = b"Endpoint remains unavailable during the heartbeat comparison";
++        for target in &targets {
++            let prepared = storage.prepare_message(scope, MessageRoute::TeamCoordinator(target.clone()), Sha256::digest(body).into()).await.unwrap();
++            let recorded = storage.submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false).await.unwrap();
++            ids.insert(format!("delivery:{}", recorded.receipt.id));
++            transport.push_direct_to(&prepared.recipient).await;
++        }
++        let refuse = async |offer: Delivery| {
++            assert!(!offer.retransmission);
++            assert!(ids.contains(&offer.delivery_id));
++            let id = offer.delivery_id.clone();
++            fixture
++                .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
++                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
++                    connection_generation: generation.into(),
++                    delivery_id: offer.delivery_id,
++                    window_id: offer.window_id,
++                    direct_offer_reference: offer.direct_offer_reference,
++                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
++                    reason: DIRECT_AGENT_UNAVAILABLE.into(),
++                    ..Default::default()
++                }).unwrap())
++                .send().await.unwrap().error_for_status().unwrap();
++            id
++        };
++        let mut warm = std::collections::HashMap::new();
++        while warm.len() < recipient_count || warm.values().any(|count| *count < 2) {
++            let id = refuse(next(&mut stream).await).await;
++            *warm.entry(id).or_insert(0) += 1;
++        }
++        let start = tokio::time::Instant::now() + Duration::from_millis(275);
++        let mut timer = tokio::time::interval_at(start, Duration::from_secs(5));
++        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        tokio::time::sleep_until(start).await;
++        for id in &ids {
++            eprintln!("LOAD_BEGIN {recipient_count} {id}");
++        }
++        let mut offers = 0;
++        for round in 0..60 {
++            timer.tick().await;
++            fixture
++                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
++                .body(encode_proto(&WorkerHeartbeatRequest {
++                    connection_generation: generation.into(),
++                    ..Default::default()
++                }).unwrap())
++                .send().await.unwrap().error_for_status().unwrap();
++            let mut round_ids = std::collections::HashSet::new();
++            while round_ids.len() < recipient_count {
++                let id = refuse(next(&mut stream).await).await;
++                assert!(round_ids.insert(id));
++                offers += 1;
++            }
++            if round % 12 == 11 {
++                eprintln!("LOAD_TICK {recipient_count} {} {}", round + 1, start.elapsed().as_millis());
++            }
++        }
++        tokio::time::sleep_until(start + Duration::from_secs(300)).await;
++        let messages = storage.sent_messages(scope, false).await.unwrap().messages;
++        assert_eq!(messages.len(), recipient_count);
++        assert!(messages.iter().all(|item| item.stage == "waiting" && item.reason.as_deref() == Some(DIRECT_AGENT_UNAVAILABLE)));
++        eprintln!("LOAD_END {recipient_count} {offers} {}", start.elapsed().as_millis());
++    }).await;
++}
+diff --git a/packages/storage/src/ledger/messages/direct.rs b/packages/storage/src/ledger/messages/direct.rs
+index cee211374..ecd7f7194 100644
+--- a/packages/storage/src/ledger/messages/direct.rs
++++ b/packages/storage/src/ledger/messages/direct.rs
+@@ -1205,6 +1205,7 @@ impl Storage {
+         } else {
+             None
+         };
++        let experiment_start = std::time::Instant::now();
+         let mut tx = crate::ledger::ledger_write!(self).await?;
+         let mut inserted_task_notice = false;
+         let result = async {
+@@ -1384,6 +1385,9 @@ impl Storage {
+             Err(error) => return finish(tx, Err(error), true).await,
+         };
+         let committed = finish(tx, Ok(()), true).await;
++        if committed.is_ok() && claim.is_some() {
++            eprintln!("LOAD_WRITE claim {delivery} {}", experiment_start.elapsed().as_micros());
++        }
+         #[cfg(feature = "test-fixtures")]
+         let committed = if committed.is_ok()
+             && inserted_task_notice
+@@ -1857,6 +1861,7 @@ impl Storage {
+         if let Some(reason) = failure {
+             validate_message_body(reason.as_bytes())?;
+         }
++        let experiment_start = std::time::Instant::now();
+         let mut tx = crate::ledger::ledger_write!(self).await?;
+         let result = async {
+             crate::workers::require_worker_on_connection(
+@@ -2008,6 +2013,9 @@ impl Storage {
+         }
+         .await;
+         let outcome = finish(tx, result, true).await?;
++        if outcome.0 {
++            eprintln!("LOAD_WRITE refusal {delivery} {}", experiment_start.elapsed().as_micros());
++        }
+         #[cfg(feature = "test-fixtures")]
+         if outcome.0
+             && (self
