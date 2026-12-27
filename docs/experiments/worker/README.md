@@ -48,6 +48,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Latency | Observe Task cancellation in ordinary agent terminals | On hold | All 11 trials observed one cancellation notice and one next Task to the original conversation. Codex reported abandoned while two native dialogs remained unanswered, then recorded a start for the same notice after the response. | [Record](../worker/cancellation-notice-pty.md) |
 | 2026-12-28 | CPU | Profile idle managed Worker CPU after sweep-local PID enumeration | On hold | Removing every measured full PID enumeration would save at most 9.4% of total Worker CPU in the 13-pane run. The profile does not justify a change. | [Record](../worker/idle-worker-cpu-profile.md) |
 | 2026-12-27 | CPU | Measure idle managed Worker process enumeration | On hold | Thirteen idle panes triggered 260 full PID enumerations in 45 seconds, using about 59% of parent and child CPU combined. Zero panes triggered none. | [Record](../worker/idle-managed-worker-process-enumeration.md) |
 | 2026-12-21 | Latency | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
@@ -72,12 +73,6 @@ Experiments for the Worker in `apps/worker`.
 | 2026-12-12 | Diagnosis | Measure the installed Codex Receipt hook deadline margin | On hold | Measure startup through exit under a missing or unresponsive Worker before changing the hook deadline or diagnostic lifecycle. | [Record](../decisions/measure-codex-receipt-hook-deadline-margin.md#trial-record) |
 | 2026-12-12 | Diagnosis | Use the connected Worker deadline for Delivery recovery | On hold | A Worker override can diverge from the recovery estimate. Define how to share the effective budget and bound the wait before changing behavior. | [Record](../decisions/use-worker-deadline-for-delivery-recovery.md#trial-record) |
 
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-28 | Latency | Observe Task cancellation in ordinary agent terminals | In progress | The shipping build needs a state-by-state check of cancellation input and the next Task in the original conversation. | [Record](../worker/cancellation-notice-pty.md) |
-
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
@@ -93,6 +88,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Observe Task cancellation in ordinary agent terminals** — Repeat the same task cancel and one next assignment in a verified native dialog if the notice still reads abandoned after the response, either input is missing or duplicated, or another conversation receives an input. ([Record](../worker/cancellation-notice-pty.md))
 - **Profile idle managed Worker CPU after sweep-local PID enumeration** — Repeat the 45-second, 13-pane profile if a count-only change preserving fresh proof reads can credibly remove at least 10% of whole-Worker CPU. ([Record](../worker/idle-worker-cpu-profile.md))
 - **Measure idle managed Worker process enumeration** — Prototype parent-owned coalescing only if fresh proof and open, close, and replacement timing are preserved. ([Record](../worker/idle-managed-worker-process-enumeration.md))
 - **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))

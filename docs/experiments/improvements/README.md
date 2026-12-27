@@ -181,6 +181,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-28 | cli | Measure Formation write refusals during a caller observation gap | On hold | Persistent Prepare 503s reproduced 10-second refusals without Execute; restoring the same observation let both writes commit. The original incident lacks matching phase evidence. | [Record](../cli/formation-write-refusal-deadline.md) |
+| 2026-12-28 | worker | Observe Task cancellation in ordinary agent terminals | On hold | All 11 trials observed one cancellation notice and one next Task to the original conversation. Codex reported abandoned while two native dialogs remained unanswered, then recorded a start for the same notice after the response. | [Record](../worker/cancellation-notice-pty.md) |
 | 2026-12-28 | worker | Profile idle managed Worker CPU after sweep-local PID enumeration | On hold | Removing every measured full PID enumeration would save at most 9.4% of total Worker CPU in the 13-pane run. The profile does not justify a change. | [Record](../worker/idle-worker-cpu-profile.md) |
 | 2026-12-27 | cli | Attribute intermittent everyday read latency | On hold | A 250 ms writer lock reproduced the Task-list tail. Two CPU workers, verified loopback TLS, and a small-Ledger restart did not reproduce the joint operational tails. | [Record](../cli/read-tail-attribution.md#isolated-contrasts) |
 | 2026-12-27 | cli | Locate live everyday read delays by phase | On hold | Local caller verification dominated 54 of 80 live tails. Connection setup and post-connect response also dominated some calls, and client timing cannot identify a single cause. | [Record](../cli/read-tail-attribution.md#live-read-phase-timing) |
@@ -341,7 +342,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-28 | worker | Observe Task cancellation in ordinary agent terminals | In progress | The shipping build needs a state-by-state check of cancellation input and the next Task in the original conversation. | [Record](../worker/cancellation-notice-pty.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped
@@ -408,6 +408,7 @@ for the source format.
 ## Revisit conditions
 
 - **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
+- **Observe Task cancellation in ordinary agent terminals** — Repeat the same task cancel and one next assignment in a verified native dialog if the notice still reads abandoned after the response, either input is missing or duplicated, or another conversation receives an input. ([Record](../worker/cancellation-notice-pty.md))
 - **Profile idle managed Worker CPU after sweep-local PID enumeration** — Repeat the 45-second, 13-pane profile if a count-only change preserving fresh proof reads can credibly remove at least 10% of whole-Worker CPU. ([Record](../worker/idle-worker-cpu-profile.md))
 - **Attribute intermittent everyday read latency** — At 100 ms p95, capture matching per-request waits and replay rows, then require a 20 ms p95 shift beyond A/A. ([Record](../cli/read-tail-attribution.md#isolated-contrasts))
 - **Qualify the everyday read diagnosis fixture** — Use a fixed coordinator seat, authenticated disposable database readiness, and a verified TLS handshake, as in the completed run. ([Record](../cli/read-tail-attribution.md#earlier-fixture-attempts))
