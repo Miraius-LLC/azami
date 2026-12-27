@@ -756,6 +756,14 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     };
     use sha2::{Digest as _, Sha256};
 
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish(),
+    );
+
     Fixture::sqlite(async |fixture| {
         fixture.observe(1, "a").await;
         fixture.seed("a", "owner").await;
@@ -845,6 +853,16 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
             message.result.unwrap()
         };
 
+        let marker = "C03-private-body-marker";
+        let oversized = marker.repeat(1024);
+        let (proof, id) = prepare_send(&oversized, "").await;
+        let reply = submit(proof, &id, &oversized).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let json = reply.text().await.unwrap();
+        assert!(!json.contains(marker), "Server echoed a rejected body");
+        let rejection: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(rejection["message"], "message_body_too_large");
+
         let text = "A synthetic private question";
         let (proof, id) = prepare_send(text, "").await;
         assert!(matches!(
@@ -891,7 +909,12 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
         // A definitive refusal seals the pending row before the reply, even if the caller loses it.
         let rejected = "Bearer aSyntheticFixtureValue123456";
         let (proof, id) = prepare_send(rejected, "").await;
-        drop(submit(proof, &id, rejected).await);
+        let response = submit(proof, &id, rejected).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let json = response.text().await.unwrap();
+        assert!(!json.contains("aSyntheticFixtureValue123456"));
+        let rejection: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(rejection["message"], "ledger_contains_secret");
         let response = lookup(&id).await;
         assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         let refusal: serde_json::Value =
@@ -944,6 +967,11 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
         }
     })
     .await;
+    let output = std::fs::read_to_string(log.path()).unwrap();
+    assert!(!output.is_empty(), "the Server log capture is empty");
+    for marker in ["C03-private-body-marker", "aSyntheticFixtureValue123456"] {
+        assert!(!output.contains(marker), "Server logged a rejected body");
+    }
 }
 
 #[tokio::test]

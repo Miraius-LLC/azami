@@ -250,6 +250,36 @@ fn message_write_explains_a_command_id_conflicting_with_send_input() {
     use std::io::Seek as _;
 
     let fixture = ServerConfigFixture::new("message-lookup-input");
+    let marker = "C03-private-body-marker";
+    for (body, message) in [
+        (marker.repeat(1024).into_bytes(), "exceeds 16 KiB"),
+        ([marker.as_bytes(), b"\xff"].concat(), "not valid UTF-8"),
+    ] {
+        let path = fixture.0.join("body.txt");
+        std::fs::write(&path, body).unwrap();
+        for flags in [&[][..], &["--json"][..]] {
+            let output = fixture
+                .azami()
+                .args(["--lang", "en"])
+                .args(flags)
+                .args(["message", "write", "coordinator"])
+                .stdin(std::fs::File::open(&path).unwrap())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !stderr.contains(marker),
+                "CLI echoed a rejected Message body"
+            );
+            assert!(stderr.contains(message), "{stderr}");
+            if !flags.is_empty() {
+                let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+                assert_eq!(diagnostic["code"], "invalid_arguments");
+            }
+        }
+    }
     fixture.write("body.txt", "private-body");
     for (mode, expected) in [
         ("en", "The Message was not sent."),
