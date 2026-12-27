@@ -3370,7 +3370,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     )
                     .await
                     .unwrap();
-                observe(3, snapshot(fresh())).await;
+                observe(if confirmed { 3 } else { 2 }, snapshot(fresh())).await;
                 create("reformed-window-team", "reformed-window")
                     .await
                     .error_for_status()
