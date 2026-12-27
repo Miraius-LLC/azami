@@ -7,12 +7,12 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Run `azami team create TEAM` from a verified, unseated window to become `lead`. Team names: 1–63 lowercase ASCII letters or digits, single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with an eligible target from `azami --json pane list`. Name a Herdr Codex window explicitly if its conversation has not started. Windows Codex seating needs Herdr. One eligible conversation: `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
+Run `azami team create TEAM` from a verified, unseated window to become `lead`. Team names: 1–63 lowercase letters or digits, separated by single hyphens. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with an eligible target from `azami --json pane list`. Name a Herdr Codex window explicitly if its conversation has not started. Windows Codex seating needs Herdr. One eligible conversation: `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
 Use your verified coordinator seat. Never seek or share credentials.
 
 Verify your seat with `azami member show` and the Formation. Select the intended conversation or use `--team`.
 
-`/clear` can change the active conversation. Verify your seat after changing conversations. A foreground Claude Code fork opens a new session.
+`/clear` can change the active conversation. Verify your seat after changing conversations.
 
 ## Define bounded work
 
@@ -63,4 +63,4 @@ azami task close TASK
 
 For close or cancel, use the Task name or a unique eight-digit reference. Add `--team` when several seats match. Omit TASK for close when exactly one open Task has a current Result. On retry, keep the original IDs.
 
-See help for seat changes. Match the requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.
+Match the requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.
