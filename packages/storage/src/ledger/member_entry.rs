@@ -182,9 +182,10 @@ impl Storage {
                 && placements.is_empty()
                 && (matches!(access, MemberEntryAccess::ActiveDirectory)
                     || ((query.team.is_some() || query.team_name.is_some())
-                        && read_discovery_seats(transaction.connection(), query.binding)
+                        && enrolled_seats::current_seats_at(transaction, query.binding)
                             .await?
-                            .is_empty()));
+                            .into_iter()
+                            .all(|seat| seat.binding() != *query.binding)));
             let all_authorized = placements.iter().all(|placement| {
                 !unauthorized.contains(&(placement.seat.run.clone(), placement.seat.member.clone()))
             });

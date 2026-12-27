@@ -5794,6 +5794,7 @@ async fn recipient_has_unique_team(
         if current_team == &team.0 && current_member == &member.0))
 }
 
+#[cfg(test)]
 async fn read_discovery_seats(
     connection: LedgerConnection<'_>,
     binding: &SeatBinding,
@@ -5880,6 +5881,7 @@ async fn visit_team_histories(
     Ok(())
 }
 
+#[cfg(test)]
 fn collect_discovery_seats(
     history: &mut Vec<LedgerEvent>,
     binding: &SeatBinding,
