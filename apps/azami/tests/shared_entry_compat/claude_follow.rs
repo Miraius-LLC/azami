@@ -111,7 +111,10 @@ async fn previous_server_ignores_the_destination_alias() {
 }
 
 async fn verify_claude_follow(previous: Option<&Path>) {
-    let mut fixture = Fixture::start(previous.unwrap_or_else(|| Path::new(CURRENT)), false).await;
+    let mut fixture = Fixture::start(Path::new(CURRENT), false).await;
+    if let Some(previous) = previous {
+        fixture.restart(previous).await;
+    }
     let peer_bin = fixture.directory.path().join("peer-bin");
     std::fs::create_dir(&peer_bin).unwrap();
     let executable = peer_bin.join("claude");
