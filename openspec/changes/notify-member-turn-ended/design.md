@@ -128,37 +128,20 @@ establishes that the Server offered the check, even if the Worker never
 received it. An allocation, an in-memory schedule time or a waiting
 row alone establishes no check.
 
-At publication, arm the existing check-response deadline on the Node,
-generation, check ID and Delivery head in the current `recovery_checks`
-entry. Route both subscription expiry and the independent notification
-wake through the same expiry claim under the existing lock. The
-matching response claims the same entry under that lock before any
-database wait. Reuse the existing processing flag and slot ownership.
-Release the lock before any storage operation.
-
-| First eligible claim | Result |
-| --- | --- |
-| Subscription reaches the deadline before the wake | The subscription consumes the expired entry and hands its identity to the existing notice writer. The later wake finds no matching entry to claim. Ordinary check recovery proceeds. |
-| Notification wake reaches the deadline first | The wake consumes the same expired entry and makes the same recovery release and notice candidate. The subscription cannot expire it again and can continue recovery. |
-| Matching response claims before the deadline and waits on storage | The entry stays processing across both expiry attempts. Let the existing response path finish or retire the generation on ambiguous cancellation. A response such as capacity or placement waiting counts as a response. Neither expiry path records a missed check. |
-
-Expiry requires a published, current, still-unclaimed check. A response
-that has not claimed it by the deadline cannot resolve that expired
-check. A stale wake must not remove a replacement check. Before writing
-a notice, recheck the active generation, same Delivery head and open
-Task through the existing write path. Discard the candidate if the
-head, handoff or eligibility supersedes it before the write. Key the
-notice by the original Delivery intent so repeated expiry or a lost
-acknowledgement keeps one Message. Release the existing recovery slot
-and let normal read-only retries proceed regardless of notice delivery.
+At publication, the existing check-response deadline belongs to the current
+Node, generation, check ID and Delivery. The matching response claims the
+entry under the registry lock before waiting on storage. While it owns the
+entry, subscription expiry leaves it in place. Otherwise the subscription
+can consume the expired entry once and let normal read-only recovery proceed.
+A response arriving after the entry is removed cannot claim it or complete a
+replacement check.
 
 A restart may issue a fresh check through ordinary recovery. A forecast
-alone cannot establish a prior publication. The known cases of a
-capacity retry that never publishes a check and input whose outcome
-is unknown are outside this notice. Keep their existing reason and
-next-check or input-outcome display and their established recovery
-paths. No full-queue or per-window scan is needed.
-[Response claim and subscription expiry](../../../apps/server/src/workers/registry/recovery.rs#L88-L255).
+alone establishes no prior publication. An unpolled subscription, a stale
+response and check expiry grant no input authority. Capacity waits and
+unknown input retain their existing display and recovery. Expiry alone
+creates no coordinator notice.
+[Response claim and subscription expiry](../../../apps/server/src/workers/registry/recovery.rs#L88-L269).
 
 ## Stage 3: A verified turn completes without a Report
 

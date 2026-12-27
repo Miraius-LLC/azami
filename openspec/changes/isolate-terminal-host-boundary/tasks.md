@@ -6,7 +6,7 @@
 
 ## 3. Qualify the independent CLI workflow
 
-- [ ] Qualify native CLI caller proof, inventory and enrolled self-seating on supported hosts. Exercise a standalone Team, Message, Task and Result round trip for both roles on matching builds. Refuse a wrong, replaced or expired caller and preserve the request's verified scope through Prepare and execution.
+- [x] Qualify native CLI caller proof, inventory and enrolled self-seating on supported hosts. Exercise a standalone Team, Message, Task and Result round trip for both roles on matching builds. Refuse a wrong, replaced or expired caller and preserve the request's verified scope through Prepare and execution.
 
 ## 4. Move bundled integration behavior behind public contracts
 

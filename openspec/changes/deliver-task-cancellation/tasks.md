@@ -1,6 +1,6 @@
 ## Cancellation and its notice
 
-- [ ] 1. Preregister a disposable experiment for supported Codex and Claude Code versions, platforms, native routes, Receipt settings, and idle, working, question-waiting, and approval-waiting sessions. Update the experiment record and index before timing.
+- [x] 1. Preregister a disposable experiment for supported Codex and Claude Code versions, platforms, native routes, Receipt settings, and idle, working, question-waiting, and approval-waiting sessions. Update the experiment record and index before timing.
 - [x] 2. Submit one framed synthetic cancellation notice to the verified disposable conversation in each state; record submission, visible or consumed text, matching Receipt, need for human input, and continuation of prior work. Use the preregistered observation bound and record timeouts, unmeasurable cases, version and sample counts, and evidence without approving prompts or interrupting tools.
 - [x] 3. Review supported waiting states against the question-wait case. Distinguish queue acceptance, agent attention, and tool cessation; report unsupported states for a decision.
 - [x] 4. Verify cancellation-specific eligibility and ordinary closed-work rejection, including false causation, wrong generation, wrong recipient or conversation, absent destination, and an ended Team; document the purpose and end behavior.

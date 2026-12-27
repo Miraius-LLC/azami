@@ -2,8 +2,6 @@
 
 ## 1. Explain renewal failure and exit
 
-- [ ] 1.4 Build a disposable Azami image using the repository Dockerfile and run its exec-form entry point with an isolated database. Trigger the same fatal renewal path in a directly supervised Azami child and in the container. Compare the child's wait status with `docker wait` and the container's `die` event `exitCode` for the recorded container ID and time window. Verify exit 1 and the matching typed diagnostic. Record the image identity and all three observations.
-
 ## 2. Report readiness and Worker recovery
 
 - [ ] 2.1 Carry allowlisted readiness reasons through the existing loopback probe. Verify expiry versus draining, probe timeout and error, listener loss, replacement readiness, and old or unknown headers without changing the current readiness deadline or exit codes. Cover a non-default AZAMI_HEALTH_PORT that overrides the file and an in-container probe that reaches that effective port.

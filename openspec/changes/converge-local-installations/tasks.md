@@ -15,18 +15,13 @@ The [service tests](../../../apps/azami/src/worker_service/path_tests.rs), [hook
 
 ## 3. Separate acceptance suites
 
-- [ ] 3.1 Run steady-state acceptance with matching exact server/Worker/CLI artifacts on supported platforms and both providers under ADR 0012. Execute delivered commands unchanged, run the actual hooks used by each supported transition, and verify reports, Task state, and Delivery outcomes. Test clean refusal for unsupported peers.
-
+- [ ] 3.1 Exercise matching Server, Worker, and CLI artifacts in supported login contexts. On macOS and Linux, run the supported provider hooks and verify the delivered commands, Reports, Task state, and Delivery outcomes. On Windows, use the installed Herdr manual workflow and verify the Result and closure with zero automatic input permissions and start Receipts. Check unsupported peers at the managed host boundary.
 
 ## Consolidated acceptance
 
 - [ ] Qualify current install, repair and replacement around endpoints and hooks, including preserving unowned service definitions, refusal of unsupported marker formats, saved Receipt continuity and rejected incompatible child replacement, and actionable configuration and rollback guidance.
-- [ ] Qualify route and ownership conflict recovery on installed builds. Verify refusal before changing either provider file when the conflict is known during preflight. An edit or lock conflict during application preserves the affected file and reports any provider already updated.
+- [x] Qualify route and ownership conflict recovery on installed builds. Verify refusal before changing either provider file when the conflict is known during preflight. An edit or lock conflict during application preserves the affected file and reports any provider already updated.
 
 ## After v0.0.3: Automatic update eligibility
 
 These checks are separate from the [v0.0.3 in-work replacement gate](../../../docs/roadmap/v0-0-3.md#completion-criteria).
-
-- [ ] 3.2 Test activation with a deterministic interval without a delivery child while the receipt listener remains live. Run candidate hooks and stable paths changed by package replacement for the supported transition. Run the retained executable only for an explicitly supported transition. Assert validated durable acknowledgement before startup, eventual receipt delivery, one ledger Receipt and one provider input as separate counts after a lost response, and refusal before stopping when continuity is unproven. Compare absent-socket behavior separately.
-- [ ] 3.3 Verify the stage 2 release evidence covers admission pause, interrupted recovery, intentional stops, and receipt continuity together. Run strict OpenSpec and workspace checks after implementation. Record each failed or unavailable test.
-- [ ] 3.4 Require both acceptance suites for automatic-update eligibility. Verify a failed command, blocked hook transition, or missing required coverage makes the affected pair ineligible. Require all eight combinations when a future release promises full previous-stable/candidate interoperability.

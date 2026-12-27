@@ -2,7 +2,7 @@
 
 ## 1. Confirmed window loss and notice delivery
 
-- [ ] 1.4 Reuse existing Message and Delivery persistence on SQLite and
+- [x] 1.4 Reuse existing Message and Delivery persistence on SQLite and
   PostgreSQL. Verify zero supplemental records when existing rows
   can explain an addressed route, handoff, failure or expiry. Test
   the minimal facts for no coordinator, missing placement and
@@ -35,12 +35,10 @@ path rejects an offer with a different window, reports an admitted
 notice as unconfirmed until a Receipt exists, and shows it as handed
 off after its body expires.
 
-- **1.4 remaining:** The shared fixture also asserts that addressed
-  notices have no supplemental rows. The writer records missing
-  placement, and a seeded no-coordinator fact keeps its recorded
-  reason after placement. Current seating commands require a
-  coordinator. The new assertion passed on SQLite and still needs a
-  PostgreSQL run.
+- **1.4 verified on SQLite and PostgreSQL:** The shared fixture asserts that
+  addressed notices have no supplemental rows. It records missing placement
+  and preserves a seeded no-coordinator reason after placement. Current
+  seating commands require a coordinator.
 - **1.5 verified on SQLite:** A direct offer that has no response keeps
   its original recipient and reference across coordinator rotation
   and Ledger reopen. The replacement coordinator cannot claim it.
@@ -49,39 +47,9 @@ off after its body expires.
 
 ## 2. Unanswered published Task recovery check
 
-- [ ] 2.1 Arm the existing deadline at publication and make response,
-  subscription expiry and notification wake claim the same check under
-  `recovery_checks`. Fix all three race orders in tests: subscription
-  expires first, wake expires first, and response claims first then
-  blocks on storage beyond the deadline. For the expiry winners verify
-  one release and one notice while ordinary recovery proceeds. For
-  the response winner verify neither expiry path acts, including
-  when the response reports capacity or placement waiting.
-- [ ] 2.2 Verify no notice from an unpolled subscription, an unarmed
-  schedule after restart, a retired generation or a superseded head.
-  Use a new published check after restart. When expiry claims first
-  and eligibility still holds, verify exactly one notice even if a late
-  matching response arrives before the notice writer runs. Verify that
-  a duplicate wake or lost notice acknowledgement cannot duplicate
-  the notice or authorize more input. Preserve existing display for
-  overdue capacity waits without publication and unknown input outcome.
-  Verify no full-queue scan is introduced.
+- [ ] 2.1 Verify that an unanswered published read-only recovery check releases its slot once when expiry consumes it and ordinary recovery can issue a new check. Verify that an in-progress response owns its slot across expiry, including when it reports capacity or placement waiting.
+- [ ] 2.2 Verify that an unpolled subscription, an unarmed schedule after restart, and a retired or superseded check grant no new input authority. Preserve the existing display for capacity waits and unknown input outcomes. An expired check does not generate a missed-check notice.
 
 ## 3. Verified turn completion
 
-- [ ] 3.1 With a supported owned Codex build, capture redacted native
-  start and final status, interruption, continuation and structured
-  wait. Test an ordinary terminal without Herdr. Verify Stop, including
-  a continuing Stop hook, cannot qualify by itself. Keep other
-  configurations disabled until equivalent completion and attachment
-  evidence is verified.
-- [ ] 3.2 Verify a trustworthy Report boundary without a synchronous
-  hook round trip or a change to installed Codex hooks and trust. Test
-  Progress and Result during the turn, another Task's Report, earlier
-  Reports, ambiguous ordering or assignment, cancellation, reassignment,
-  replacement, mismatched and overlapping turns.
-- [ ] 3.3 Verify end-to-end notice delivery once per Report boundary,
-  before the first Report and after a new Report. Cover an ordinary
-  reply wait where intervention is unnecessary and the line stays
-  factual. Cover structured waits, duplicated events, a
-  lost acknowledgement and a turn started by a notice.
+See [next-release verification](../../../docs/roadmap/v0-0-3.md#next-release-verification).

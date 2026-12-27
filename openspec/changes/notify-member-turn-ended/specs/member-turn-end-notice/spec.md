@@ -58,32 +58,28 @@ Operator SHALL see the applicable facts in Team status.
 - **THEN** a later authorized Team read uses surviving Delivery evidence first and the minimal supplemental fact only where needed
 - **AND** expired or ended pending notices remain read-only with the Team history, and neither expiry nor failure creates another notice
 
-### Requirement: Surface an unanswered Task recovery check
+### Requirement: Recover from an unanswered Task recovery check
 
-In stage 2, Azami SHALL notify the current coordinator once per open
-Task Delivery intent when a check published on the current Worker
-subscription has no matching response that claimed the same entry
-before the existing deadline and still qualifies at the write decision.
-The notice SHALL describe the missed check without asserting input or turn start.
+Azami SHALL release an expired, unanswered read-only check once when
+the current subscription consumes it. Expiry alone SHALL create no
+coordinator notice or authority to enter input.
 
-#### Scenario: A published check goes unanswered
+#### Scenario: A published check expires without a matching response
 
-- **WHEN** either the subscription or the notification wake first claims expiry of the same published and unanswered check
-- **AND** the Node, generation, Delivery head and open Task still qualify at the write decision
-- **THEN** Azami records one notice through the existing route and continues ordinary recovery
-- **AND** the other expiry path cannot consume the check or record another notice
-- **AND** a matching response arriving after that expiry claim cannot suppress the notice, even if it arrives before the notice writer runs
+- **WHEN** the current subscription consumes the expired entry
+- **THEN** ordinary recovery can publish another read-only check
+- **AND** a response for the expired check cannot complete the replacement
 
-#### Scenario: The response claims the check before storage is available
+#### Scenario: The matching response already owns the entry
 
-- **WHEN** the matching response claims the check before the deadline and is still waiting on the Ledger
-- **THEN** neither the subscription nor the notification wake can claim expiry or record a missed-check notice
+- **WHEN** the matching response has claimed the entry and is waiting on the Ledger
+- **THEN** expiry leaves it in processing, including for capacity or placement waits
 
-#### Scenario: A check was never published or is resolved
+#### Scenario: No current check was published
 
-- **WHEN** the subscription is unpolled, a schedule is unarmed after restart, a matching response claims the same entry before the deadline, including a response reporting ordinary capacity or placement waiting, or the check or head is superseded
-- **THEN** Azami records no missed-check notice for that schedule or check
-- **AND** overdue capacity waits without a published check and attempted input with an unknown outcome keep their existing display and recovery
+- **WHEN** the subscription is unpolled, the schedule is unarmed after restart, or the response belongs to an earlier check or generation
+- **THEN** none of those states grants new input authority
+- **AND** capacity waits and unknown input retain their existing display and recovery
 
 ### Requirement: Notify on verified turn completion
 

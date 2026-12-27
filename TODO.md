@@ -9,7 +9,6 @@ This comes before every release item.
 
 - [ ] Deliver Messages, Tasks, and Reports with their whole body. Close when [delivery checks](openspec/changes/deliver-directly/tasks.md#direct-delivery) confirm delivery after Claude Code resumes in another Herdr window, and continued delivery with correct waiting status on installed builds.
 - [ ] Qualify cross-window seat recovery on installed builds. Close when the [continuation cases](openspec/changes/rebind-member-session/tasks.md) confirm that a verified resumed conversation retains its Member, Messages, and Tasks in ordinary terminals and Herdr, and the old window loses seat authority.
-- [ ] Tell the coordinator when a verified Member turn ends without a Report for its Task. Close when the [turn completion cases](openspec/changes/notify-member-turn-ended/tasks.md) confirm that the coordinator receives one notice without polling.
 
 ## Respond at once
 

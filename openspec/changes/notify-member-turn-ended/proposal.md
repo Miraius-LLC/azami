@@ -2,10 +2,9 @@
 
 ## Why
 
-Unfinished work can become invisible when its window disappears, a Task
-recovery check goes unanswered, or a Member finishes a turn without a
-Report. A notice can itself go undelivered while the coordinator has no
-seat or route.
+Unfinished work can become invisible when its window disappears or a
+Member finishes a turn without a Report. A notice can itself go
+undelivered while the coordinator has no seat or route.
 
 ## What Changes
 
@@ -13,9 +12,8 @@ seat or route.
   It preserves the existing Herdr path and verifies window loss in
   ordinary terminals. The current coordinator and Team Operator can
   inspect outstanding notice outcomes through Team status.
-- Stage 2 reports an unanswered Task recovery check that the Server
-  actually published. It leaves normal capacity and placement waits
-  on their existing recovery paths.
+- Stage 2 verifies that an unanswered read-only Task recovery check
+  releases its slot and leaves normal recovery available.
 - Stage 3 reports verified turn completion without a new Report. Start
   with owned Codex and enable other configurations only with evidence of
   final turn completion and Report correlation.
@@ -25,7 +23,7 @@ seat or route.
 ### New Capabilities
 
 - `member-turn-end-notice`: Coordinator notices for confirmed window
-  loss, unanswered Task recovery checks, and verified turn completion
+  loss and, once the next stage is enabled, verified turn completion
   without a Report.
 
 ## Impact

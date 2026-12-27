@@ -11,8 +11,6 @@
 
 ## 3. Workflow acceptance and verification
 
-- [ ] 3.1 In disposable provider environments, verify each role appears once for separate standard roots; reject special/shared-root setups before changes, explicit-only activation works, and unrelated unseated work loads neither body. Record provider versions, actual roots and unsupported/blocked cases.
-- [ ] 3.2 Reuse guide-seated-agents routine one-set and pre-release two-provider sets with Japanese/English split; verify correct role selection followed by explicit activation, Task creation, scope, progress blockers, reporting failure and evidence-based close. Keep delivery-only, display-only and installed-mode evidence separate. Verify a second distinct Task and a post-compaction Task, documented explicit reinvocation/rereading, and no stale scope or IDs. Mark unavailable compaction checks unexecuted. Reject example-body submissions and Operator credential searches.
 - [x] 3.3 Run relevant CLI/content/filesystem checks, required workspace checks, strict OpenSpec validation and git diff --check; record actual failures/skips and review no live skill directories or unrelated settings were changed.
 
 ## 4. Retention simplification (supersedes deletion recovery)
@@ -25,4 +23,4 @@
 
 ## Codex skill enablement
 
-- [ ] With an installed Codex build, verify role skill discovery under active personal enablement rules. Cover explicit refusal before writes, provider-neutral installation skipping disabled roles, matching selectors, and preserved Codex configuration, including a linked config.
+The remaining qualification is in the [next-release verification list](../../../docs/roadmap/v0-0-3.md#next-release-verification).

@@ -2,8 +2,7 @@
 
 ## 2. Fill vacant Roles under the original commands
 
-- [ ] 2.4 Document and exercise the four-window walkthrough with existing vacant Roles and active Tasks; verify the Run ID, existing Task IDs/assignees, Delivery state and reports remain unchanged, and each added pane can discover its seat without an Operator token. Assign a new Task to an added Member, verify inbox and report succeed from its own pane, and submit another report on a pre-existing Task from its original Member. Verify inbox/report rejection from another Node, another pane on the same Node, and an ended Run, without inbox disclosure, report writes or actor fallback.
-
+- [x] 2.4 Document and exercise the four-window walkthrough with existing vacant Roles and active Tasks; verify the Run ID, existing Task IDs/assignees, Delivery state and reports remain unchanged, and each added pane can discover its seat without an Operator token. Assign a new Task to an added Member, verify inbox and report succeed from its own pane, and submit another report on a pre-existing Task from its original Member. Verify inbox/report rejection from another Node, another pane on the same Node, and an ended Run, without inbox disclosure, report writes or actor fallback.
 
 ## 3. Acceptance for filling vacant Roles
 
@@ -17,4 +16,4 @@ Use the [Team CLI command table](../archive/2026-12-24-rename-run-to-team/design
 
 ## 5. Create Roles with initial seats
 
-- [ ] 5.7 Verify one real native Delivery to a Member seated in an added Role. Follow the [live acceptance procedure](../../../docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery) and record the correlated prompt, Receipt, and Result.
+- [x] 5.7 Verify one real native Delivery to a Member seated in an added Role. Follow the [live acceptance procedure](../../../docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery) and record the correlated prompt, Receipt, and Result.

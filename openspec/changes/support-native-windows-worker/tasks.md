@@ -40,7 +40,7 @@ build completes the manual Member workflow.
 
 ## Next release: Windows Codex outside Herdr
 
-- [ ] Qualify automatic Task pickup on a standard-user Windows ordinary terminal via the supported Codex route. Verify one input and one correlated start Receipt, manual approval, Message and Report round trip, and continuity after Worker and agent restart.
+See [next-release verification](../../../docs/roadmap/v0-0-3.md#next-release-verification).
 
 ## After v0.0.3: Published channel verification
 

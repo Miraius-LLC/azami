@@ -3,7 +3,7 @@
 ## 1. Keep the same placement and authority
 
 - [ ] Consolidate caller and placement checks at the seating writer. Exercise an observation gap, Worker replacement, Node revocation during commit, and a window returning to its old address without reviving former authority, and a lost commit response reconciled by the original Command ID.
-- [ ] Verify that agent exit leaves the same seat and work recorded. Reopen with fresh evidence, and verify that an unrelated launch or an unverified replacement cannot take over that seat.
+- [x] Verify that agent exit leaves the same seat and work recorded. Reopen with fresh evidence, and verify that an unrelated launch or an unverified replacement cannot take over that seat.
 
 ## 2. Follow a verified continuation
 
