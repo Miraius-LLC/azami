@@ -942,6 +942,7 @@ cli-message-delivery-codex-awaiting-pickup = 会話が読み始めるのを待�
 cli-message-delivery-codex-queued-reason = 今の作業が終わると順に読みます
 cli-message-delivery-started = 読み始めた
 cli-message-delivery-unknown = 分からない
+cli-message-delivery-not-delivered = 届かなかった
 cli-message-sent-unsupported = この Server はまだ送信済みの一覧に対応していません。
 cli-message-sent-unconfirmed = 一覧では未確認
 cli-message-sent-none = 該当する送信済み Message はありません。

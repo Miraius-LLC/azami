@@ -186,7 +186,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                 &generation,
                 &offer.delivery_id,
                 "closure-window",
-                offer.direct_offer_reference.as_deref(),
+                (offer.direct_offer_reference.as_deref(), false),
             )
             .unwrap()
             .expect("ordinary offer has a current placement")
@@ -277,7 +277,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                                 &generation,
                                 &offer.delivery_id,
                                 "closure-window",
-                                offer.direct_offer_reference.as_deref()
+                                (offer.direct_offer_reference.as_deref(), false)
                             )
                             .unwrap()
                             .as_ref()
@@ -2344,7 +2344,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                         "codex-after-input",
                         &offer.delivery_id,
                         "recipient-window",
-                        offer.direct_offer_reference.as_deref(),
+                        (offer.direct_offer_reference.as_deref(), false),
                     )
                     .unwrap()
                     .is_some()
@@ -2360,7 +2360,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                         "codex-after-input",
                         &offer.delivery_id,
                         "recipient-window",
-                        offer.direct_offer_reference.as_deref(),
+                        (offer.direct_offer_reference.as_deref(), false),
                     )
                     .is_err(),
                 "a finished history check must be collected after expiry"
@@ -2423,7 +2423,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 "codex-after-input",
                 &offer.delivery_id,
                 "recipient-window",
-                reference,
+                (reference, false),
             )
         };
         fixture
@@ -2717,7 +2717,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             assert!(
                 transport
                     .connections
-                    .direct_offer_placement("node", generation, id, "sender-window", None)
+                    .direct_offer_placement("node", generation, id, "sender-window", (None, false))
                     .unwrap()
                     .is_some()
             );

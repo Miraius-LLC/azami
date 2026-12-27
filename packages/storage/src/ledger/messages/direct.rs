@@ -688,7 +688,8 @@ pub(in crate::ledger) async fn has_waiting_message(
         "SELECT EXISTS (SELECT 1 FROM azami_direct_deliveries d
          JOIN azami_messages m ON m.sequence = d.message_sequence
          WHERE d.team_id = $1 AND d.member_id = $2 AND d.kind = 'message'
-           AND d.state = 'waiting' AND m.expires_ms > $3 AND m.body_swept = 0)"
+           AND d.state = 'waiting' AND d.offer_route IS DISTINCT FROM 'retired'
+           AND m.expires_ms > $3 AND m.body_swept = 0)"
     )
     .bind(&team.0)
     .bind(&member.0)
@@ -738,7 +739,8 @@ pub(in crate::ledger) async fn state(
         LedgerConnection::Postgres(_) => POSTGRES_DATABASE_TIME,
     };
     let sql = format!(
-        "SELECT CASE WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
+        "SELECT CASE WHEN d.offer_route = 'retired' THEN 'not_delivered'
+                     WHEN d.state = 'waiting' AND s.session_id = '' THEN 'awaiting_first_turn' ELSE d.state END,
                     (m.body_swept = 1 OR m.expires_ms <= ({clock})), d.started_ms IS NOT NULL,
                     d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                         AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
@@ -749,7 +751,7 @@ pub(in crate::ledger) async fn state(
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
-               AND (d.state = 'handed_off' OR d.offer_route = 'direct' OR NOT EXISTS (
+               AND (d.state = 'handed_off' OR d.offer_route IN ('direct', 'retired') OR NOT EXISTS (
                    SELECT 1 FROM azami_message_notices n WHERE n.delivery_id = d.delivery_id
                ))"
     );
@@ -786,6 +788,7 @@ pub(in crate::ledger) async fn state(
         )| {
             let compatibility = match (state.as_str(), expired) {
                 ("handed_off", _) => "received",
+                ("not_delivered", _) => "deferred",
                 (_, true) => "expired",
                 ("awaiting_first_turn", _) => "awaiting_first_turn",
                 _ => "pending",
@@ -793,6 +796,7 @@ pub(in crate::ledger) async fn state(
             let stage = match (started, state.as_str(), unknown || unresolved, expired) {
                 (true, _, _, _) => "started",
                 (_, "handed_off", _, _) => "handed_off",
+                (_, "not_delivered", _, _) => "not_delivered",
                 (_, _, _, false) if reconciling => "awaiting_confirmation",
                 (_, "waiting", _, false) if codex_queued => "waiting",
                 (_, _, true, _) | (_, _, _, true) => "unknown",
@@ -1881,9 +1885,29 @@ impl Storage {
                 "handed_off"
             };
             let notice = format!("{NON_DELIVERY_PREFIX}{delivery}");
+            // A later claim for another conversation leaves its own reference.
+            // Keep the outcome unresolved when the refusal cannot exclude that claim.
             let row = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, Option<bool>, bool)>(
-                    "UPDATE azami_direct_deliveries AS d SET state = $2,
+                sqlx::query_as::<_, (String, Option<bool>, bool, bool)>(
+                    "WITH retired AS MATERIALIZED (
+                         SELECT previous.delivery_id FROM azami_direct_deliveries previous
+                         JOIN azami_delivery_references r USING (delivery_id)
+                         WHERE previous.delivery_id = $1 AND $21 AND NOT $17
+                           AND CAST($12 AS TEXT) IS NOT NULL
+                           AND previous.kind = 'message' AND previous.offer_route = 'direct'
+                           AND previous.started_ms IS NULL AND previous.input_unknown = 1
+                           AND previous.reason IS DISTINCT FROM $20
+                           AND r.direct_reference IS NOT NULL AND r.direct_node = $5 AND r.direct_window = $6
+                           AND NOT EXISTS (SELECT 1 FROM azami_delivery_references other
+                               WHERE other.delivery_id = r.delivery_id
+                                 AND other.direct_reference IS NOT NULL AND other.digest <> r.digest)
+                           AND NOT EXISTS (SELECT 1 FROM azami_delivery_seats s
+                               WHERE s.team_id = previous.team_id AND s.member_id = previous.member_id
+                                 AND (s.placement_event_id = $12 OR s.session_id = r.direct_session))
+                     )
+                     UPDATE azami_direct_deliveries AS d SET state = $2,
+                          offer_route = CASE WHEN EXISTS (SELECT 1 FROM retired)
+                                                 THEN 'retired' ELSE offer_route END,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
@@ -1892,20 +1916,21 @@ impl Storage {
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
+                             WHEN EXISTS (SELECT 1 FROM retired) THEN 2
                              WHEN $10 OR ($19 AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN $21 AND d.reason = $22 THEN 2
                              WHEN input_unknown = 1 OR $7 THEN 1
                              WHEN d.kind = 'message' OR $11 OR (d.kind = 'report' AND $14) THEN 2
                              ELSE 0 END
-                     WHERE delivery_id = $1 AND state = 'waiting'
-                       AND (NOT $21 OR (d.started_ms IS NULL AND d.reason IS DISTINCT FROM $20 AND (d.input_unknown <> 1 OR d.reason = $22)))
+                     WHERE delivery_id = $1 AND state = 'waiting' AND d.offer_route IS DISTINCT FROM 'retired'
+                       AND (EXISTS (SELECT 1 FROM retired) OR NOT $21 OR (d.started_ms IS NULL AND d.reason IS DISTINCT FROM $20 AND (d.input_unknown <> 1 OR d.reason = $22)))
                        AND (NOT $8 OR (d.input_unknown = 2 AND d.reason = $4))
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND (NOT $10 OR (d.kind = 'message' AND d.input_unknown <> 2
                            AND d.outcome_ms IS NULL
                            AND (d.input_unknown = 1 OR d.reason IS DISTINCT FROM $4)))
-                       AND ($17 OR EXISTS (SELECT 1 FROM azami_delivery_seats s
+                       AND (EXISTS (SELECT 1 FROM retired) OR $17 OR EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5
                            AND s.placement_event_id = COALESCE($12, s.placement_event_id)
@@ -1920,7 +1945,7 @@ impl Storage {
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
                            AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
-                       COALESCE(reason = $20, FALSE)",
+                       COALESCE(reason = $20, FALSE), COALESCE(offer_route = 'retired', FALSE)",
                 )
                 .bind(delivery)
                 .bind(state)
@@ -1959,13 +1984,13 @@ impl Storage {
                 .bind(DIRECT_WINDOW_MISSING)
                 .fetch_optional(conn)
             })?;
-            let Some((kind, unoffered_notice, accepted_queue)) = row else {
+            let Some((kind, unoffered_notice, accepted_queue, retired)) = row else {
                 return Ok((false, None, false));
             };
-            if !matches!(
+            if (retired || !matches!(
                 outcome,
                 DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
-            ) && !accepted_queue
+            )) && !accepted_queue
                 && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {
@@ -2332,6 +2357,10 @@ async fn record_moved_message_outcomes(
         sqlx::query_scalar::<_, String>(
             "UPDATE azami_direct_deliveries AS d
              SET outcome_ms = COALESCE(d.outcome_ms, $2),
+                 offer_route = CASE WHEN d.input_unknown = 2 AND NOT EXISTS (
+                     SELECT 1 FROM azami_delivery_seats s
+                     WHERE s.team_id = d.team_id AND s.member_id = d.member_id
+                 ) THEN 'retired' ELSE d.offer_route END,
                  reason = CASE WHEN d.reason = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
@@ -2342,7 +2371,10 @@ async fn record_moved_message_outcomes(
                    AND m.source_operator IS NULL
                        AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))
                AND ($8 OR NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
-                   WHERE n.delivery_id = $4 || d.delivery_id))
+                   WHERE n.delivery_id = $4 || d.delivery_id)
+                   OR (d.input_unknown = 2 AND NOT EXISTS (
+                       SELECT 1 FROM azami_delivery_seats s
+                       WHERE s.team_id = d.team_id AND s.member_id = d.member_id)))
                AND NOT EXISTS (
                    SELECT 1 FROM azami_delivery_seats s
                    JOIN azami_delivery_references r ON r.direct_node = s.node_id

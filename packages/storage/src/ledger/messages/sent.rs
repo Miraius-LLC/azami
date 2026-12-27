@@ -142,7 +142,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
     format!(
         "WITH candidate AS MATERIALIZED ({candidates}), facts AS MATERIALIZED (
             SELECT m.sequence, m.command_id, m.recipient_team, m.recipient_member,
-                   m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
+                   m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms, d.offer_route,
                    d.reason AS direct_reason,
                    CASE WHEN d.state = 'waiting' AND d.offer_route = 'direct'
                              AND (d.input_unknown = 1
@@ -207,6 +207,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN state = 'handed_off' OR exact_handoff_ms IS NOT NULL
                             OR compact_handoffs.handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
+                       WHEN offer_route = 'retired' THEN 'not_delivered'
                        WHEN expires_ms <= $3 THEN 'unknown'
                        WHEN direct_reason = '{reconciling}' THEN 'awaiting_confirmation'
                        WHEN input_unknown THEN 'unknown'
@@ -230,7 +231,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                     WHEN stage = 'handed_off' AND direct_reason = 'codex_queued' THEN direct_reason
                     WHEN stage IN ('started', 'handed_off') THEN NULL
                     WHEN stage = 'untracked' THEN 'unconfirmed'
-                    WHEN expires_ms <= $3 THEN 'expired'
+                    WHEN expires_ms <= $3 AND stage <> 'not_delivered' THEN 'expired'
                     WHEN legacy_reason = 'legacy_expired_waiting' THEN '{LEGACY_EXPIRED_WAITING}'
                     ELSE COALESCE(direct_reason, legacy_reason,
                         CASE WHEN awaiting_first_turn THEN 'awaiting_first_turn' END)

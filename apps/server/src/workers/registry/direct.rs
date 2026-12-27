@@ -559,7 +559,7 @@ impl WorkerConnections {
         generation: &str,
         delivery: &str,
         window: &str,
-        reference: Option<&str>,
+        (reference, final_refusal): (Option<&str>, bool),
     ) -> Result<Option<(String, bool, bool)>, ConnectError> {
         let mut nodes = self.nodes();
         let offer = current(&mut nodes, node, generation)?
@@ -574,7 +574,11 @@ impl WorkerConnections {
             let matches = reference.map_or(!offer.window_reused, |reference| {
                 offer.reference.as_deref() == Some(reference)
             });
-            return Ok((!offer.withdrawn && matches).then(|| {
+            let late_refusal = final_refusal
+                && reference.is_some()
+                && !offer.retransmission
+                && offer.outcome.is_none();
+            return Ok((matches && (!offer.withdrawn || late_refusal)).then(|| {
                 (
                     offer.placement.clone(),
                     azami_formation::PlainClaudeSession::parse(&offer.session).is_some(),
