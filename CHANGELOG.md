@@ -15,21 +15,21 @@
 - **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
 - **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a verified resume in another window after the old window closes. See the [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
-- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. Startup failures preserve the Codex error in the terminal. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
+- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. Managed windows keep their window context and preserve Codex startup errors in the terminal. To use a named profile, open Codex directly with its original arguments. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
 
 ### Tasks and Messages
 
 - **Create Tasks with optional acceptance criteria and cancel with an optional reason.** Results offer the coordinator the next close command. Task and Message reads show the latest item by default, and [Task wait](docs/task-wait.md) can follow all readable open Tasks from a saved position.
 - **Send a private Message to one Member or coordinator.** The former cross-Team broadcast is removed. Use `message list` to distinguish waiting, acceptance, confirmed input, and an unknown result. Azami can recover delivery to a verified conversation without asking the sender to submit the body again. Pending Messages follow a verified Member move when the original input is known not to have started.
 - **Check an uncertain write before repeating it.** Follow the diagnostic. It can direct you to the original Command ID or, for creation and addition with explicit windows, to inspect the Team first.
-
+- **Move a Member by window name.** Use a unique name on the Member’s original Node or its full window ID. To check an uncertain move, use the original Command ID without the window name.
 - **See why caller verification failed.** Formation commands distinguish an unverified window or a changed seat binding from a missing seat.
 
 ### Setup and operations
 
 - On Linux and macOS, Azami creates missing enrollment and configuration directories with owner-only permissions and preserves existing directory permissions.
 - **Set up integrations and manage local services.** Choose a display language, machine name, and agent integrations. Review hook and skill changes while keeping unrelated files and user edits. Check the [running build](docs/operations/server.md#identify-a-running-server-or-worker) when replacing a service. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
-- **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install` to migrate a registration from a versioned keg.
+- **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install` to migrate a registration from a versioned keg. Pressing Enter during the first load explains that the Picker is still reading the list.
 - **Remove a failed Linux login Worker.** Service removal clears the failed unit state so the Worker can be installed again.
 - **Remove a mise installation cleanly.** Unregister the local Worker and remove its integrations before uninstalling the binary.
 
