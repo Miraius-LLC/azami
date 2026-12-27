@@ -328,7 +328,7 @@ pub(crate) async fn observe_selection(
     let mut stream = subscribe_lifecycle(socket)
         .await
         .map_err(|_| HostUnavailable)?;
-    let qualify = async {
+    let mut qualify = async || {
         let mut panes = snapshot(socket).await?;
         panes.retain(|id, _| sources.contains(id));
         let evidence = qualifier
@@ -354,17 +354,17 @@ pub(crate) async fn observe_selection(
         panes.retain(|id, _| !continuity_only.contains(id));
         Ok::<_, ContinuityLost>(panes.into_values().collect())
     };
-    tokio::pin!(qualify);
     // One subscription covers the snapshot and the provider checks.
     loop {
         tokio::select! {
             biased;
-            affected = stream.selection_event(&sources) => {
-                if affected.map_err(|_| HostUnavailable)? {
-                    return Ok(Vec::new());
-                }
-            }
-            panes = &mut qualify => return panes.map_err(|_| HostUnavailable),
+            () = tokio::time::sleep_until(deadline) => return Ok(Vec::new()),
+            updated = async {
+                let mut event = stream.selection_event(&sources).await?;
+                while !event.0 { event = stream.selection_event(&sources).await?; }
+                Ok::<_, ContinuityLost>(event.1)
+            } => if !updated.map_err(|_| HostUnavailable)? { return Ok(Vec::new()); },
+            panes = qualify() => return panes.map_err(|_| HostUnavailable),
         }
     }
 }
@@ -2213,7 +2213,10 @@ impl Wire {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn selection_event(&mut self, sources: &[String]) -> Result<bool, ContinuityLost> {
+    async fn selection_event(
+        &mut self,
+        sources: &[String],
+    ) -> Result<(bool, bool), ContinuityLost> {
         let frame = self.lifecycle_frame().await?;
         let data = &frame["data"];
         let includes = |id: &Value| {
@@ -2223,7 +2226,7 @@ impl Wire {
                 .ok_or(ContinuityLost::Gap)?;
             Ok(sources.iter().any(|source| source == id))
         };
-        match frame["event"].as_str() {
+        let affected = match frame["event"].as_str() {
             Some("pane_created" | "pane_updated") => includes(&data["pane"]["pane_id"]),
             Some("pane_moved") => {
                 let previous = includes(&data["previous_pane_id"])?;
@@ -2234,7 +2237,8 @@ impl Wire {
                 includes(&data["pane_id"])
             }
             _ => Err(ContinuityLost::Gap),
-        }
+        }?;
+        Ok((affected, frame["event"] == "pane_updated"))
     }
 
     async fn lifecycle_frame(&mut self) -> Result<Value, ContinuityLost> {
@@ -3833,11 +3837,13 @@ mod tests {
     #[tokio::test]
     async fn picker_confirmation_checks_only_selected_pane_events() {
         use azami_plugin::worker::PaneQualification;
+        use std::sync::atomic::{AtomicBool, Ordering};
         use tokio::sync::Notify;
 
         struct HeldProof {
             requested: Arc<Notify>,
             reply: Arc<Notify>,
+            foreground_changed: Arc<AtomicBool>,
         }
 
         impl PaneQualifier for HeldProof {
@@ -3854,6 +3860,9 @@ mod tests {
                     );
                     self.requested.notify_one();
                     self.reply.notified().await;
+                    if self.foreground_changed.load(Ordering::Relaxed) {
+                        panes.get_mut("picked").unwrap().session = None;
+                    }
                     BTreeMap::new()
                 })
             }
@@ -3890,62 +3899,89 @@ mod tests {
         replacement["terminal_id"] = json!("other-terminal");
         let mut switched = selected.clone();
         switched["agent_session"]["value"] = json!("other-session");
-        for (event, expected) in [
+        for (event, expected, foreground_changes) in [
             (
                 Some(json!({"event":"pane_updated","data":{"pane":{"pane_id":"other"}}})),
                 Some(1),
+                false,
             ),
             (
                 Some(
                     json!({"event":"pane_moved","data":{"previous_pane_id":"other","pane":{"pane_id":"moved"}}}),
                 ),
                 Some(1),
+                false,
             ),
             (
                 Some(json!({"event":"pane_agent_detected","data":{"pane_id":"other"}})),
                 Some(1),
+                false,
             ),
             (
                 Some(json!({"event":"pane_updated","data":{"pane":{"pane_id":"picked"}}})),
-                Some(0),
+                Some(1),
+                false,
             ),
             (
                 Some(
                     json!({"event":"pane_moved","data":{"previous_pane_id":"picked","pane":{"pane_id":"moved"}}}),
                 ),
                 Some(0),
+                false,
             ),
             (
                 Some(
                     json!({"event":"pane_moved","data":{"previous_pane_id":"other","pane":{"pane_id":"picked"}}}),
                 ),
                 Some(0),
+                false,
             ),
             (
                 Some(json!({"event":"pane_closed","data":{"pane_id":"picked"}})),
                 Some(0),
+                false,
             ),
             (
                 Some(json!({"id":SUBSCRIPTION_ID,"error":{"code":"events_lost"}})),
                 None,
+                false,
             ),
             (
                 Some(json!({"event":"pane_moved","data":{"pane":{"pane_id":"other"}}})),
                 None,
+                false,
             ),
-            (Some(updated(replacement)), Some(0)),
-            (Some(updated(switched)), Some(0)),
-            (Some(updated(selected.clone())), Some(1)),
-            (None, None),
+            (Some(updated(replacement)), Some(1), false),
+            (Some(updated(switched)), Some(1), false),
+            (Some(updated(selected.clone())), Some(1), true),
+            (Some(updated(selected.clone())), Some(1), false),
+            // A held second qualification must still expire.
+            (Some(updated(selected.clone())), Some(0), false),
+            (None, None, false),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("herdr.sock");
             let listener = UnixListener::bind(&path).unwrap();
             let requested = Arc::new(Notify::new());
             let reply = Arc::new(Notify::new());
+            let foreground_changed = Arc::new(AtomicBool::new(false));
+            let fresh = event
+                .as_ref()
+                .filter(|event| {
+                    event["event"] == "pane_updated" && event["data"]["pane"]["pane_id"] == "picked"
+                })
+                .map(|event| {
+                    let pane = &event["data"]["pane"];
+                    if pane.get("terminal_id").is_some() {
+                        pane.clone()
+                    } else {
+                        selected.clone()
+                    }
+                });
             let qualification = Box::new(HeldProof {
                 requested: requested.clone(),
                 reply: reply.clone(),
+                foreground_changed: foreground_changed.clone(),
             });
             let fixture = async {
                 let mut host = accept_subscription(&listener).await;
@@ -3967,12 +4003,19 @@ mod tests {
                     drop(host);
                     None
                 };
+                if let Some(fresh) = &fresh {
+                    // The original proof remains held until a second snapshot is requested.
+                    let (mut snapshot, request) = accept_snapshot(&listener).await;
+                    foreground_changed.store(foreground_changes, Ordering::Relaxed);
+                    reply_snapshot(&mut snapshot, &request, vec![fresh.clone()]).await;
+                    requested.notified().await;
+                }
                 if expected == Some(1) {
                     reply.notify_one();
                 }
                 host
             };
-            let (observed, _host) = timeout(Duration::from_secs(2), async {
+            let (observed, _host) = timeout(Duration::from_secs(3), async {
                 tokio::join!(
                     observe_selection(&path, vec!["picked".into()], qualification, None, None),
                     fixture
@@ -3980,11 +4023,27 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(
-                observed.ok().map(|panes| panes.len()),
-                expected,
-                "{event:?}"
-            );
+            let observed = observed.ok();
+            assert_eq!(observed.as_ref().map(Vec::len), expected, "{event:?}");
+            if let Some(fresh) = fresh.filter(|_| expected == Some(1)) {
+                let new = &observed.as_ref().unwrap()[0];
+                let expected =
+                    Pane::into_observation(serde_json::from_value(fresh).unwrap()).unwrap();
+                let expected_window = expected
+                    .window_id
+                    .as_deref()
+                    .map(|terminal| window_identity(&window_namespace(&path).unwrap(), terminal));
+                assert_eq!(new.window_id, expected_window, "{event:?}");
+                assert_eq!(
+                    new.session.as_ref().map(|session| &session.id),
+                    expected
+                        .session
+                        .as_ref()
+                        .filter(|_| !foreground_changes)
+                        .map(|session| &session.id),
+                    "{event:?}",
+                );
+            }
         }
     }
 
