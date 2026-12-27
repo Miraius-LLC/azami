@@ -1777,7 +1777,7 @@ mod tests {
         let stopped = render(&details, 100);
         assert!(stopped.contains("herdr-picker-worker-stopped"));
         assert!(stopped.contains("herdr-picker-worker-autostart-off"));
-        assert!(stopped.contains("azami node add https://example.net"));
+        assert!(!stopped.contains("azami node add https://example.net"));
         assert!(!stopped.contains("abcd1235"));
 
         details.worker = None;
@@ -1809,6 +1809,57 @@ mod tests {
         );
         details.node = NodeName::Named("Example workstation".into());
         assert!(render(&details).contains("herdr-picker-machine: Example workstation"));
+    }
+
+    #[test]
+    fn member_team_heading_does_not_claim_no_coordinator() {
+        let mut popup = empty_view();
+        popup.seats = vec![Seat {
+            run_id: "own",
+            member_id: "member",
+            role: "reviewer",
+            team_name: Some("Own"),
+        }];
+        let rows = [TeamRow {
+            team_id: "own".into(),
+            team_name: Some("Own".into()),
+            coordinator_node_id: None,
+            coordinator_node_name: None,
+        }];
+        popup.teams.rows = &rows;
+        let frame = panel_frame(&|_| String::new(), (100, 26), |canvas, panel| {
+            teams(canvas, panel, &popup, &str::to_owned)
+        });
+        assert!(
+            !frame.contains("herdr-picker-teams-no-coordinator"),
+            "{frame:?}"
+        );
+    }
+
+    #[test]
+    fn settings_distinguishes_unset_endpoint_and_ignores_seat_name() {
+        use super::super::bundled::{NodeName, Settings, SettingsDetails};
+
+        let details = SettingsDetails {
+            config: Some(Settings::default()),
+            node: NodeName::Unavailable,
+            ..SettingsDetails::default()
+        };
+        let mut view = empty_view();
+        view.settings = Some(&details);
+        view.settings_node = Some("Previous machine");
+        let frame = panel_frame(&|_| String::new(), (100, 30), |canvas, panel| {
+            settings(canvas, panel, &view, &str::to_owned)
+        });
+        assert!(
+            frame.contains("herdr-picker-endpoint: herdr-picker-settings-unset"),
+            "{frame:?}"
+        );
+        assert!(
+            frame.contains("herdr-picker-machine: herdr-picker-settings-unavailable"),
+            "{frame:?}"
+        );
+        assert!(!frame.contains("Previous machine"), "{frame:?}");
     }
 
     #[test]

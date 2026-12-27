@@ -879,16 +879,12 @@ impl<B: Backend> Popup<B> {
         }
         match result {
             Ok((rows, next)) => {
-                let own = self
-                    .seats
-                    .get(self.team_index)
-                    .map(|seat| seat.run_id.as_str());
-                self.teams.apply_page(
+                apply_team_page(
+                    &mut self.teams,
                     more,
                     rows,
                     next,
-                    |row| &row.team_id,
-                    |rows| sort_teams(rows, own),
+                    self.seats.get(self.team_index),
                 );
             }
             Err(error) => {
@@ -1357,6 +1353,22 @@ pub async fn run<B: Backend>(
 mod screen;
 use screen::Session;
 
+fn apply_team_page(
+    directory: &mut Teams,
+    more: bool,
+    rows: Vec<TeamRow>,
+    next: String,
+    seat: Option<&Seat>,
+) {
+    directory.apply_page(
+        more,
+        rows,
+        next,
+        |row| &row.team_id,
+        |rows| sort_teams(rows, seat.map(|seat| seat.run_id.as_str())),
+    );
+}
+
 fn sort_teams(rows: &mut [TeamRow], own: Option<&str>) {
     let own_node = rows
         .iter()
@@ -1400,6 +1412,60 @@ fn sort_teams(rows: &mut [TeamRow], own: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_directory_keeps_first_page_and_pins_own_team() {
+        let seat = Seat {
+            run_id: "own".into(),
+            member_id: "member".into(),
+            role: "reviewer".into(),
+            team_name: Some("Own".into()),
+        };
+        let row = |id: &str| TeamRow {
+            team_id: id.into(),
+            team_name: None,
+            coordinator_node_id: Some("node".into()),
+            coordinator_node_name: Some("Machine".into()),
+        };
+        let mut directory = Teams::default();
+        apply_team_page(
+            &mut directory,
+            false,
+            vec![row("first")],
+            "next".into(),
+            Some(&seat),
+        );
+        assert_eq!(
+            directory
+                .rows
+                .iter()
+                .map(|row| row.team_id.as_str())
+                .collect::<Vec<_>>(),
+            ["own", "first"]
+        );
+        assert_eq!(directory.next, "next");
+        apply_team_page(
+            &mut directory,
+            true,
+            vec![row("own"), row("second")],
+            String::new(),
+            Some(&seat),
+        );
+        assert_eq!(
+            directory
+                .rows
+                .iter()
+                .filter(|row| row.team_id == "own")
+                .count(),
+            1
+        );
+        assert_eq!(
+            directory.rows[directory.focus]
+                .coordinator_node_name
+                .as_deref(),
+            Some("Machine")
+        );
+    }
 
     #[test]
     fn team_directory_sorts_groups_and_keeps_selection_by_id() {

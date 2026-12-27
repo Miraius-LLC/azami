@@ -130,19 +130,12 @@ fn agent_settings() -> Vec<AgentSettings> {
                 _ => IntegrationState::Unavailable,
             };
             let skills = match &skills {
-                Some(entries) => {
-                    let entries = entries.iter().filter(|entry| entry.agent == agent);
-                    if entries.clone().all(|entry| entry.state == "absent") {
-                        IntegrationState::Missing
-                    } else if entries
-                        .clone()
-                        .all(|entry| entry.state == "current" && !entry.disabled_by_codex)
-                    {
-                        IntegrationState::Current
-                    } else {
-                        IntegrationState::NeedsUpdate
-                    }
-                }
+                Some(entries) => skill_state(
+                    entries
+                        .iter()
+                        .filter(|entry| entry.agent == agent)
+                        .map(|entry| (entry.state.as_ref(), entry.disabled_by_codex)),
+                ),
                 None => IntegrationState::Unavailable,
             };
             let repair = |state| {
@@ -162,4 +155,30 @@ fn agent_settings() -> Vec<AgentSettings> {
             })
         })
         .collect()
+}
+
+fn skill_state<'a>(entries: impl Iterator<Item = (&'a str, bool)> + Clone) -> IntegrationState {
+    if entries.clone().all(|(state, _)| state == "absent") {
+        IntegrationState::Missing
+    } else if entries
+        .clone()
+        .all(|(state, disabled)| state == "current" && !disabled)
+    {
+        IntegrationState::Current
+    } else {
+        IntegrationState::NeedsUpdate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_disabled_skill_does_not_offer_install() {
+        assert!(!matches!(
+            skill_state([("current", true)].into_iter()),
+            IntegrationState::NeedsUpdate | IntegrationState::Missing
+        ));
+    }
 }
