@@ -7339,6 +7339,9 @@ async fn verify_shared_commit_recovery(
     };
 
     let proof = prepare(report_body, true).await;
+    let state = &transport.direct_dispatch;
+    let (reached, reading) = tokio::sync::oneshot::channel();
+    *state.before_waiting_direct_read.lock().unwrap() = Some(reached);
     // Drop the result at the database completion boundary after the real
     // SQLite or PostgreSQL commit. The HTTP handler still sends its reply.
     storage.lose_next_prepared_commit_acknowledgement();
@@ -7351,11 +7354,19 @@ async fn verify_shared_commit_recovery(
         LedgerError::CommitUnknown.code(),
         "{diagnostic}"
     );
-    let offered = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
-        .await
-        .expect("the committed Report must wake the same subscription")
-        .unwrap()
-        .unwrap();
+    let (_, dispatch) = transport.connections.direct_gate(&binding.node_id).unwrap();
+    let receive = async {
+        reading.await.ok()?.send(()).ok()?;
+        let _guard = dispatch.lock().await;
+        futures_util::FutureExt::now_or_never(deliveries.next()).flatten()
+    };
+    let offered = tokio::time::timeout(Duration::from_secs(3), receive)
+        .await.ok().flatten().and_then(Result::ok).unwrap_or_else(|| {
+            let starts = state.node_dispatches.load(std::sync::atomic::Ordering::Relaxed);
+            let read = state.direct_read_done.load(std::sync::atomic::Ordering::Relaxed);
+            let offer = transport.connections.live_direct_stage(&binding.node_id, &format!("delivery:report:{command_id}"));
+            panic!("Report not received: dispatches={starts}, DB read completed={read}, offer={offer:?}");
+        });
     assert_eq!(offered.delivery_id, format!("delivery:report:{command_id}"));
     assert!(offered.message.body.ends_with(report_body));
     let committed = storage.read_run_events(run).await.unwrap();

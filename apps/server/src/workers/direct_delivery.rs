@@ -536,6 +536,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) direct_read_done: AtomicBool,
+    #[cfg(test)]
     pub(super) agent_retry_as_of_ms: Mutex<Option<i64>>,
     #[cfg(test)]
     pub(super) fail_pending_window_notice: AtomicBool,
@@ -1005,6 +1007,8 @@ impl DirectDispatcher {
                 return (true, None);
             }
         };
+        #[cfg(test)]
+        self.state.direct_read_done.store(true, Ordering::Relaxed);
         // Start the remaining time after the read so query time cannot shorten it.
         let sampled_at = Instant::now();
         let retry_sample = tokio::time::Instant::now();
