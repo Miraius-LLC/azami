@@ -62,6 +62,10 @@ pub(super) fn discover(selection: Selection) -> Option<Offer> {
         selected,
         registration: Box::new(HerdrRegistration {
             executable,
+            installed: same_homebrew_package(&manifest, &manifest)
+                .then(env::home_dir)
+                .flatten()
+                .map(|home| home.join(".local/share/azami/herdr/herdr-plugin.toml")),
             manifest,
             minimum,
         }),
@@ -117,17 +121,19 @@ pub(super) fn registered(home: Option<&Path>, config: Option<&Path>) -> bool {
 }
 
 impl HerdrPlugin {
-    fn belongs_to(&self, manifest: &Path) -> bool {
+    fn belongs_to(&self, manifest: &Path, installed: Option<&Path>) -> bool {
         self.source
             .as_ref()
             .is_none_or(|source| source.kind == "local")
             && (self.manifest_path == manifest
+                || installed == Some(self.manifest_path.as_path())
                 || same_homebrew_package(&self.manifest_path, manifest))
     }
 }
 
 struct HerdrRegistration {
     executable: PathBuf,
+    installed: Option<PathBuf>,
     manifest: PathBuf,
     minimum: Option<semver::Version>,
 }
@@ -168,7 +174,11 @@ impl Registration for HerdrRegistration {
                 if action.enables() && !plugin.enabled && !explicit {
                     return Ok(Applied::Disabled);
                 }
-                if !plugin.belongs_to(&self.manifest) {
+                let cached = self
+                    .installed
+                    .as_ref()
+                    .and_then(|path| path.canonicalize().ok());
+                if !plugin.belongs_to(&self.manifest, cached.as_deref()) {
                     if action.enables() && !plugin.enabled {
                         herdr_action(
                             herdr_process(&self.executable).args(["plugin", "enable", "azami"]),
@@ -183,19 +193,11 @@ impl Registration for HerdrRegistration {
                     });
                 }
             }
+            let matching = installed
+                .filter(|plugin| self.installed.is_none() && plugin.manifest_path == self.manifest);
             let command = match action {
-                Action::Enable
-                    if installed.is_some_and(|plugin| {
-                        plugin.enabled && plugin.manifest_path == self.manifest
-                    }) =>
-                {
-                    None
-                }
-                Action::Enable
-                    if installed.is_some_and(|plugin| plugin.manifest_path == self.manifest) =>
-                {
-                    Some(("enable", ""))
-                }
+                Action::Enable if matching.is_some_and(|plugin| plugin.enabled) => None,
+                Action::Enable if matching.is_some() => Some(("enable", "")),
                 Action::Remove if installed.is_none() => None,
                 Action::Enable => Some(("link", "--enabled")),
                 Action::Remove => Some(("unlink", "")),
@@ -204,8 +206,28 @@ impl Registration for HerdrRegistration {
                 let mut process = herdr_process(&self.executable);
                 process.args(["plugin", operation]);
                 let next = if operation == "link" {
-                    process.arg(&self.manifest).arg(flag);
-                    link_command(&self.manifest, flag)
+                    let manifest = self.installed.as_deref().unwrap_or(&self.manifest);
+                    if let Some(installed) = &self.installed {
+                        let directory = installed.parent().expect("bundle directory");
+                        for name in ["open.sh", "open-claude.sh", "herdr-plugin.toml"] {
+                            let path = directory.join(name);
+                            let copied = (|| {
+                                fs::create_dir_all(directory)?;
+                                let staged = tempfile::NamedTempFile::new_in(directory)?;
+                                fs::copy(self.manifest.with_file_name(name), staged.path())?;
+                                staged.persist(&path)?;
+                                Ok(())
+                            })();
+                            copied.map_err(|error: std::io::Error| Failure {
+                                path,
+                                inspect: false,
+                                next: "azami plugin install herdr".into(),
+                                reason: error.into(),
+                            })?;
+                        }
+                    }
+                    process.arg(manifest).arg(flag);
+                    link_command(manifest, flag)
                 } else {
                     process.arg("azami");
                     format!("herdr plugin {operation} azami")
@@ -346,8 +368,10 @@ case "$1:$2" in
     printf '{"result":{"plugins":[{"manifest_path":"%s","enabled":true,"source":{"kind":"local"}}]}}
 ' "$manifest"
     ;;
-  plugin:link) printf '%s
-' "$3" > "$root/registry" ;;
+  plugin:link)
+    directory=$(cd -P "${3%/*}" && pwd) || exit 1
+    printf '%s/%s\n' "$directory" "${3##*/}" > "$root/registry"
+    ;;
   plugin:reload)
     read -r manifest < "$root/registry" || exit 1
     test -r "${manifest%/*}/open.sh" && test -r "${manifest%/*}/open-claude.sh" &&
@@ -374,6 +398,7 @@ esac
         );
         let registration = HerdrRegistration {
             executable: executable.clone(),
+            installed: Some(root.path().join("home/herdr/herdr-plugin.toml")),
             manifest: current.join(assets[2]),
             minimum: None,
         };
@@ -449,6 +474,7 @@ esac
         );
         let registration = HerdrRegistration {
             executable,
+            installed: None,
             manifest,
             minimum: None,
         };

@@ -7,6 +7,7 @@ Run `herdr` in its own terminal and leave it open. For the local SQLite trial,
 use its environment and set `HERDR_SESSION=azami-preview` in the Herdr and
 plugin setup terminals. Enable the integration by selecting the Herdr plugin
 in `azami setup` or by running `azami plugin install herdr`.
+After upgrading with Homebrew, run `azami plugin install herdr` to migrate an older registration or refresh the bundled plugin files. A migrated registration remains loadable across upgrades.
 For Herdr's own plugin commands, use its registered ID `azami`, for example
 `herdr plugin list --plugin azami`.
 
