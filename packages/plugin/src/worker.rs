@@ -491,6 +491,10 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).window_id_at(target)
     }
 
+    fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
+        (**self).seed_ended_terminals(ended);
+    }
+
     fn supports_owned_observations(&self) -> bool {
         (**self).supports_owned_observations()
     }
@@ -866,15 +870,20 @@ pub struct EndedWindow {
 /// Previously verified window of a conversation on this Worker.
 pub struct WindowFollow(
     EndedWindow,
-    (u32, std::num::NonZeroU64),
+    Option<(u32, std::num::NonZeroU64)>,
     Option<Box<EndedWindow>>,
 );
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl WindowFollow {
+    /// Seed tracking with a source whose terminal has already been proved ended.
+    pub fn from_ended_source(source: EndedWindow) -> Self {
+        Self(source, None, None)
+    }
+
     /// The old window whose absence must still be checked for this foreground.
     pub fn source(&self, process: (u32, std::num::NonZeroU64)) -> Option<&EndedWindow> {
-        if self.1 == process {
+        if self.1 == Some(process) {
             self.2.as_deref()
         } else {
             Some(&self.0)
@@ -900,18 +909,20 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
     let WindowFollow(previous, previous_process, ended) = match history.entry(key) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            entry.insert(WindowFollow(binding(), process, None));
+            entry.insert(WindowFollow(binding(), Some(process), None));
             return None;
         }
     };
-    if *previous_process != process {
-        if !can_follow || launch_state(*previous_process, uid) != LaunchState::Ended {
+    if *previous_process != Some(process) {
+        if !can_follow
+            || previous_process.is_some_and(|old| launch_state(old, uid) != LaunchState::Ended)
+        {
             return None;
         }
         let next = binding();
         let different_pane = previous.pane_id != next.pane_id;
         let old = std::mem::replace(previous, next);
-        *previous_process = process;
+        *previous_process = Some(process);
         *ended = different_pane.then(|| Box::new(old));
     }
     ended.clone()

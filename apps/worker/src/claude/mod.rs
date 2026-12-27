@@ -462,6 +462,10 @@ impl ClaudeHost {
 }
 
 impl WorkerHost for ClaudeHost {
+    fn seed_ended_terminals(&self, ended: Vec<azami_plugin::worker::EndedWindow>) {
+        self.plain.seed_ended_terminals(ended);
+    }
+
     fn submit_owned_message<'a>(
         &'a self,
         message: azami_plugin::worker::OwnedMessageSubmission<'a>,
