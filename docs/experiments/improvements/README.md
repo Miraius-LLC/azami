@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | cli | Attribute the time in one member show invocation | Adopted | Normal invocations skip localized help construction and retain the same help and failure output. | [Record](../cli/member-show-phases.md) |
 | 2026-12-27 | cli | Keep Picker Settings reads out of the first list | Adopted | Deferred Settings details stayed within the registered first-list timing tolerance. | [Record](../cli/pane/picker-settings-opening.md) |
 | 2026-12-27 | herdr | Use the lookup budget for one selected window | Adopted | Verified delayed Claude and Codex lookups while preserving rejection of a replaced conversation. | [Record](../herdr/selected-window-read-budget.md#lookup-budget) |
 | 2026-12-27 | herdr | Reuse qualified Claude evidence in a selected window lookup | Adopted | Removed one redundant Herdr foreground read per verified Claude lookup while preserving the live conversation and event checks. | [Record](../herdr/selected-window-read-cost.md) |

@@ -5,7 +5,14 @@ use clap::Command;
 
 use crate::{catalog::cached_product_catalog, command_definition};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LOCALIZED_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn command(language: Language) -> Command {
+    #[cfg(test)]
+    LOCALIZED_BUILDS.with(|builds| builds.set(builds.get() + 1));
     let Some(catalog) = cached_product_catalog(language) else {
         return command_definition();
     };
