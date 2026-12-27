@@ -251,13 +251,14 @@ pub enum MemberBindingFailure {
     PreparationExpired,
     PreparationTimedOut,
     ExchangeTimedOut,
-    VerificationTimedOut,
+    VerificationTimedOut(Option<MemberObservationStage>),
 }
 
 /// The known source of a temporary Member observation failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemberObservationStage {
     LocalObservation,
+    LocalRecheck,
     ServerPrepare,
     ServerExecute,
 }
@@ -267,6 +268,7 @@ impl MemberObservationStage {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LocalObservation => "local_observation",
+            Self::LocalRecheck => "local_recheck",
             Self::ServerPrepare => "server_prepare",
             Self::ServerExecute => "server_execute",
         }
@@ -277,7 +279,7 @@ impl MemberBindingFailure {
     fn classification(self) -> ClientError {
         match self {
             Self::ObservationUnavailable(_) => ClientError::Unavailable,
-            Self::PreparationTimedOut | Self::ExchangeTimedOut | Self::VerificationTimedOut => {
+            Self::PreparationTimedOut | Self::ExchangeTimedOut | Self::VerificationTimedOut(_) => {
                 ClientError::DeadlineExceeded
             }
             _ => ClientError::MemberCredentialRejected,

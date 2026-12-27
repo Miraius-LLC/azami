@@ -1604,9 +1604,9 @@ impl ReportArgs {
             };
         }
         let error = match &failure {
-            Failure::MemberPreparationTimedOut { .. } => {
-                ClientError::MemberBinding(azami_client::MemberBindingFailure::VerificationTimedOut)
-            }
+            Failure::MemberPreparationTimedOut { .. } => ClientError::MemberBinding(
+                azami_client::MemberBindingFailure::VerificationTimedOut(None),
+            ),
             Failure::MemberConnection(error) if error.retry_safe() => *error,
             _ => return failure,
         };

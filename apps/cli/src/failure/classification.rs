@@ -486,7 +486,7 @@ impl Failure {
                 matches!(
                     stage,
                     MemberBindingFailure::ObservationUnavailable(_)
-                        | MemberBindingFailure::VerificationTimedOut
+                        | MemberBindingFailure::VerificationTimedOut(_)
                 ),
                 member_binding_guidance(*stage).2,
                 error.exit_code(),

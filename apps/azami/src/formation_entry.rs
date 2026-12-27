@@ -1,6 +1,5 @@
 use std::io::Write as _;
 
-use azami_client::formation_entry::Intent;
 use azami_client::formation_entry::{
     FormationEntryActor, PrepareFormationEntryRequest, PrepareFormationEntryResponse,
     PreparedFormationEntry, execute_formation_entry_request::Command as WireCommand,
@@ -10,6 +9,7 @@ use azami_client::team_messages::{
     LookupTeamMessage, MessageCallError, PrepareTeamMessage, SubmitTeamMessage, TeamMessageRequest,
     team_message_request::Action, team_message_response::Result as MessageResult,
 };
+use azami_client::{MemberObservationStage, formation_entry::Intent};
 use tokio::time::Instant;
 
 use super::*;
@@ -134,9 +134,9 @@ pub(super) async fn prepare_entry(
                 | Intent::MemberSeating(_)
                 | Intent::MemberRestart { .. }
         );
-    let verification_failure = |failure| match failure {
+    let verification_failure = |failure, stage| match failure {
         Failure::MemberPreparationTimedOut { .. } if fresh_write => Failure::MemberConnection(
-            ClientError::MemberBinding(MemberBindingFailure::VerificationTimedOut),
+            ClientError::MemberBinding(MemberBindingFailure::VerificationTimedOut(Some(stage))),
         ),
         failure => failure,
     };
@@ -169,7 +169,7 @@ pub(super) async fn prepare_entry(
         .unwrap_or(Err(Failure::MemberPreparationTimedOut {
             deadline: deadline.into_std(),
         }))
-        .map_err(verification_failure)?
+        .map_err(|error| verification_failure(error, MemberObservationStage::LocalObservation))?
         .1
     };
     let client = enrolled_worker_client(
@@ -310,7 +310,7 @@ pub(super) async fn prepare_entry(
             verify_selected_binding(Some(&selected), &current)
         };
         if let Err(error) = recheck.await {
-            let error = verification_failure(error);
+            let error = verification_failure(error, MemberObservationStage::LocalRecheck);
             return Err(match intent {
                 Intent::TeamRename { .. } | Intent::TeamClose => {
                     error.for_member(&self::actor(proof)?)

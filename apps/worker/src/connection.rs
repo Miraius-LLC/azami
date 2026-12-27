@@ -1795,7 +1795,7 @@ pub fn transient_worker_connection_failure(failure: ClientError) -> bool {
             Binding::ObservationUnavailable(_)
             | Binding::PreparationTimedOut
             | Binding::ExchangeTimedOut
-            | Binding::VerificationTimedOut,
+            | Binding::VerificationTimedOut(_),
         ) => true,
         ClientError::RunRejected(_) => matches!(
             failure.code(),

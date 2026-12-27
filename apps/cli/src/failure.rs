@@ -726,6 +726,10 @@ impl Failure {
                 &[("stage", MessageValue::Text(stage))],
             ));
         }
+        let observation_stage = match self.member_binding_stage() {
+            Some(MemberBindingFailure::VerificationTimedOut(Some(stage))) => Some(stage.as_str()),
+            _ => observation_stage,
+        };
         let outcome_command_id = if code == "client_outcome_unknown" {
             match self {
                 Self::RunWrite { command_id, .. } => command_id.as_deref(),
@@ -1141,7 +1145,7 @@ impl Failure {
                 ..
             } => Some(*stage),
             Self::MemberPreparationTimedOut { .. } => {
-                Some(MemberBindingFailure::VerificationTimedOut)
+                Some(MemberBindingFailure::VerificationTimedOut(None))
             }
             _ => None,
         }
@@ -1593,7 +1597,7 @@ fn member_binding_guidance(
             "cli-member-exchange-rpc-timeout",
             "azami node show",
         ),
-        Stage::VerificationTimedOut => (
+        Stage::VerificationTimedOut(_) => (
             Reason::MemberVerificationTimedOut,
             "cli-error-member-preparation-timeout",
             "azami member show",

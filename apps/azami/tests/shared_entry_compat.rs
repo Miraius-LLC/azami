@@ -14948,3 +14948,170 @@ async fn seated_reads_recover_a_dropped_local_lookup_after_server_replacement() 
     herdr.abort();
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn task_close_reports_the_local_verification_stage() {
+    use azami_worker::{
+        hook_receipts::LocalHookReport,
+        target_resolution::{self, BUDGET, Target},
+    };
+
+    let binary = Path::new(CURRENT);
+    let close = ["task", "close", "task:matrix-task", "--team", TEAM];
+    let phrase = "Verifying the Member seat timed out before the binding could be confirmed.";
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+    let pane = fixture_seating_view(&fixture)
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|row| row.pane.pane_id == PANE)
+        .unwrap()
+        .pane;
+    let target = Target {
+        source: PANE.into(),
+        target: PANE.into(),
+        source_session: Some(pane.session.session_id.clone()),
+        session: Some(pane.session.session_id.clone()),
+        source_window: pane.window_id.clone(),
+        window: pane.window_id.clone(),
+    };
+    std::fs::write(
+        fixture.directory.path().join("config/azami/config.toml"),
+        format!("version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 650\n[plugins.herdr.worker]\nenabled = true\n", fixture.origin),
+    ).unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+
+    let mut stages = Vec::new();
+    for (label, successful_lookups) in [("local_observation", 0), ("local_recheck", 1)] {
+        let local = tempfile::tempdir_in("/tmp").unwrap();
+        fixture.member_runtime = Some(local.path().into());
+        let listener = fixture.bind_local_terminal();
+        trace.take_all();
+        let started = std::time::Instant::now();
+        let invocation = fixture.invoke_from(binary, PANE, &close, None, false);
+        let mut invocation = std::pin::pin!(invocation);
+        let gate = async {
+            for _ in 0..successful_lookups {
+                let (request, peer) = listener.receive_hook(BUDGET).await.unwrap();
+                assert!(matches!(request, LocalHookReport::ResolveTargets(_)));
+                target_resolution::reply(peer, vec![target.clone()]).await;
+            }
+            let (request, peer) = listener.receive_hook(BUDGET).await.unwrap();
+            assert!(matches!(request, LocalHookReport::ResolveTargets(_)));
+            peer
+        };
+        let _held = tokio::select! {
+            peer = gate => peer,
+            result = &mut invocation => panic!("{label}: exited before the gate: {result:?}"),
+        };
+        let (status, result) = invocation.await;
+        let calls = trace.take();
+        println!(
+            "{label} exit={:?} elapsed_ms={} code={} diagnostic={} message={} Server={calls:?}",
+            status.code(),
+            started.elapsed().as_millis(),
+            result["code"],
+            result["diagnostic"],
+            result["message"]
+        );
+        assert_eq!(status.code(), Some(7), "{result}");
+        assert_eq!(result["code"], "client_deadline_exceeded");
+        assert_eq!(
+            result["diagnostic"]["reason"],
+            "member_verification_timed_out"
+        );
+        assert!(
+            result["message"].as_str().unwrap().contains(phrase),
+            "{result}"
+        );
+        assert_eq!(calls, [PREPARE_ENTRY].repeat(successful_lookups));
+        stages.push(result["diagnostic"]["observation_stage"].clone());
+    }
+    fixture.member_runtime = None;
+    {
+        trace.take_all();
+        let (arrived, _release) = trace.pause_request(PREPARE_ENTRY);
+        let started = std::time::Instant::now();
+        let invocation = fixture.invoke_from(binary, PANE, &close, None, false);
+        let mut invocation = std::pin::pin!(invocation);
+        tokio::select! {
+            ready = arrived => ready.unwrap(),
+            result = &mut invocation => panic!("prepare exited before gate: {result:?}"),
+        }
+        let (status, result) = invocation.await;
+        let calls = trace.take();
+        println!(
+            "server_prepare exit={:?} elapsed_ms={} code={} diagnostic={} message={} Server={calls:?}",
+            status.code(),
+            started.elapsed().as_millis(),
+            result["code"],
+            result["diagnostic"],
+            result["message"]
+        );
+        assert!(
+            !status.success() && !result["message"].as_str().unwrap().contains(phrase),
+            "{result}"
+        );
+        assert_eq!(calls, [PREPARE_ENTRY]);
+    }
+
+    let local = tempfile::tempdir_in("/tmp").unwrap();
+    let worker_session = fixture.socket.with_file_name("fixture-leader-session");
+    fixture.socket = local.path().join("local-herdr");
+    let local_herdr = start_fake_herdr(&fixture.socket);
+    fixture.member_runtime = Some(local.path().into());
+    let _local = fixture.publish_local_terminal();
+    std::fs::write(&worker_session, "").unwrap();
+    let observer = fixture_worker_client(&fixture);
+    let reviewer = serde_json::json!(["fixture", "codex", REVIEW_SESSION]).to_string();
+    let source = azami_cli::enrolled_create_source((REVIEW_PANE, &reviewer), &()).unwrap();
+    timeout(Duration::from_secs(12), async {
+        loop {
+            let view = fixture_enrolled_view(&observer, &source).await;
+            if worker_session.with_extension("observed").exists()
+                && view.is_some_and(|view| {
+                    !view
+                        .panes
+                        .iter()
+                        .any(|entry| entry.pane.pane_id == PANE && entry.pane.session.is_set())
+                })
+            {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the living Worker read the gap and published the caller without a session");
+    assert!(worker.try_wait().unwrap().is_none());
+    trace.take_all();
+    let started = std::time::Instant::now();
+    let (status, result) = fixture.invoke_from(binary, PANE, &close, None, false).await;
+    let calls = trace.take();
+    println!(
+        "worker_projection_absent exit={:?} elapsed_ms={} code={} diagnostic={} message={} Server={calls:?}",
+        status.code(),
+        started.elapsed().as_millis(),
+        result["code"],
+        result["diagnostic"],
+        result["message"]
+    );
+    assert!(
+        !status.success() && !result["message"].as_str().unwrap().contains(phrase),
+        "{result}"
+    );
+    assert!(!calls.contains(&EXECUTE_ENTRY), "{calls:?}");
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    local_herdr.abort();
+    herdr.abort();
+    assert_eq!(
+        stages,
+        ["local_observation", "local_recheck"].map(serde_json::Value::from)
+    );
+}

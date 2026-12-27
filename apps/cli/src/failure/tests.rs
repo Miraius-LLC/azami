@@ -444,7 +444,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "交換の応答を期限内に確認できませんでした",
         ),
         (
-            Failure::MemberConnection(ClientError::MemberBinding(Stage::VerificationTimedOut)),
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::VerificationTimedOut(
+                None,
+            ))),
             "member_verification_timed_out",
             "client_deadline_exceeded",
             7,
@@ -514,7 +516,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
                 None
             ))) | Failure::MemberConnection(ClientError::MemberBinding(
-                Stage::VerificationTimedOut
+                Stage::VerificationTimedOut(None)
             ))
         );
         assert_eq!(localized.retry_safe, retry_safe);

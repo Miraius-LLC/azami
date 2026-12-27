@@ -12,7 +12,7 @@ fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
         ClientError::MemberBinding(Binding::ObservationUnavailable(None)),
         ClientError::MemberBinding(Binding::PreparationTimedOut),
         ClientError::MemberBinding(Binding::ExchangeTimedOut),
-        ClientError::MemberBinding(Binding::VerificationTimedOut),
+        ClientError::MemberBinding(Binding::VerificationTimedOut(None)),
     ] {
         assert!(should_reconnect(transient), "{transient:?}");
     }
