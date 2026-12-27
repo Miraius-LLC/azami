@@ -10,5 +10,5 @@ reason = "The server can distinguish probe failures while the CLI uses a single 
 
 Implemented in `2290863ce97664211eb417cf2d965f296aaff220`.
 
-The [MCP tools plan](../../../openspec/changes/define-mcp-tools/tasks.md)
+The MCP tools plan
 records the work that remains for the deferred command.

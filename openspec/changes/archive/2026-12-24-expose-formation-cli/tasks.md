@@ -68,4 +68,4 @@ work or include Member self-discovery or authentication recovery.
 - [ ] 3.2b (v0.0.3) Test generated completion and verify equivalent CLI and picker outcomes for shared intents.
 
 CLI and MCP outcome parity from task 3.2a moved to
-[MCP tools task 2.4](../../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
+MCP tools task 2.4.

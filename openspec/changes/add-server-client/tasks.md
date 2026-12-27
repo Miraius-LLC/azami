@@ -33,8 +33,7 @@
   uncertain mutation without resend safety has no retry or retry command.
   Assert the distinct CLI exit status for each client failure. The conflict
   regression covers a non-retryable Connect response. Preserving typed Ledger
-  conflict details remains part of task 1.2. The MCP parity portion moved to
-  [MCP tools task 2.2](../define-mcp-tools/tasks.md#2-serve-the-phase-1-tools).
+  conflict details remains part of task 1.2.
 - [x] 2.3 Exercise successful enrollment and rejection for invalid,
   revoked, expired, and wrong-scope pairing inputs at the shared client
   boundary with a loopback Connect peer.
@@ -50,6 +49,3 @@
 
 The popup wiring and refresh checks from tasks 1.4 and 2.5 moved to
 [Herdr picker tasks 1.2 and 1.2.2](../archive/2026-12-21-add-herdr-formation-picker/specs/herdr-formation-picker/spec.md#requirement-review-and-create-a-named-team).
-
-The MCP client wiring from task 1.2a moved to
-[MCP tools task 1.2](../define-mcp-tools/tasks.md#1-compose-the-command-contracts).

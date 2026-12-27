@@ -8,5 +8,5 @@ result = "Commit `0517dd3` shares environment capture across Operator, Member, a
 reason = "Use one capture path while preserving each caller's configuration precedence, failure mapping, and read order."
 +++
 
-The [MCP tools plan](../../../openspec/changes/define-mcp-tools/tasks.md)
+The MCP tools plan
 records the work that remains for the deferred command.

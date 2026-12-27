@@ -202,7 +202,7 @@ cannot. Pane reuse or a replaced session invalidates the old binding.
 
 Remove the placeholder `azami mcp` command until the MCP tools can serve requests.
 
-After v0.0.2, the [MCP contract](../../../openspec/changes/define-mcp-tools/specs/mcp-tools/spec.md)
+After v0.0.2, the MCP contract
 makes `azami_send` a client of the same server intent as the CLI. It
 returns Message identity and the Delivery outcome recorded for that
 command. It does not acquire a worker-local endpoint or wait for a
