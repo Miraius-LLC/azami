@@ -350,6 +350,18 @@ pub enum PickerAgent {
     Codex,
 }
 
+impl PickerAgent {
+    /// Display the verified agent runtime reported by Azami.
+    #[must_use]
+    pub fn from_runtime_id(id: &str) -> Option<Self> {
+        match id {
+            "claude-code" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+}
+
 /// Display metadata only. Seating still requires a binding from the Server.
 #[derive(Clone)]
 pub struct PickerWindow {

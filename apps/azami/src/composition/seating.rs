@@ -21,10 +21,9 @@ use azami_i18n::MessageValue;
 use azami_plugin_herdr::picker::{
     self, Activity, PickerAgent,
     bundled::*,
-    controls::Place,
     panes::{Binding, LocalWindow, Pane},
     reads,
-    terminal::{MemberActivity, PaneState},
+    terminal::MemberActivity,
 };
 use azami_worker::target_resolution::Target as Resolved;
 use tokio::{
@@ -698,26 +697,14 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 revision,
                 local,
             });
-            let state = if binding
-                .as_ref()
-                .is_some_and(|binding| !binding.revision.is_empty())
-            {
-                PaneState::Ready
-            } else if entry.freshness == ObservationFreshness::Stale {
-                PaneState::Stale
-            } else {
-                PaneState::Unavailable
-            };
-            Some(Pane {
+            let mut row = Pane {
                 node: entry.node_id,
                 id: pane.pane_id.clone(),
-                unobserved_member: None,
                 window_id: pane.window_id.clone(),
                 session: binding
                     .as_ref()
                     .map_or_else(String::new, |binding| binding.session.clone()),
                 label: pane.label.clone().unwrap_or_default(),
-                state,
                 binding,
                 activity: if entry.freshness == ObservationFreshness::Current {
                     Activity::observed(
@@ -728,17 +715,15 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                 } else {
                     Activity::Unknown
                 },
-                agent: pane.session.as_option().and_then(|session| {
-                    match session.agent_runtime_id.as_deref() {
-                        Some("claude-code") => Some(PickerAgent::Claude),
-                        Some("codex") => Some(PickerAgent::Codex),
-                        _ => None,
-                    }
-                }),
-                group: None,
-                place: Place::Nearby,
-                source: false,
-            })
+                agent: pane
+                    .session
+                    .as_option()
+                    .and_then(|session| session.agent_runtime_id.as_deref())
+                    .and_then(PickerAgent::from_runtime_id),
+                ..Pane::default()
+            };
+            row.classify_observation(entry.freshness == ObservationFreshness::Stale);
+            Some(row)
         })
         .collect()
 }
