@@ -2443,6 +2443,10 @@ async fn contract(storage: Storage) {
             .await,
         Err(MessageError::DestinationUnavailable)
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "reopen the same isolated fixture schema"
+    )]
     let replacement = match &storage.pool {
         Pool::Sqlite(pool) => Storage::from_pool(Pool::Sqlite(
             sqlx::SqlitePool::connect_with(pool.connect_options().as_ref().clone())
