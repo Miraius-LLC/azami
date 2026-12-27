@@ -75,7 +75,7 @@ axum-server.workspace = true
 azami-config = { path = "../../packages/config", features = ["test-fixtures"] }
 azami-protocol = { path = "../../packages/protocol" }
 clap.workspace = true
-rcgen.workspace = true
+rcgen = "0.14"
 connectrpc = { version = "0.10", default-features = false }
 serde_json = "1"
 tokio = { workspace = true, features = ["test-util"] }

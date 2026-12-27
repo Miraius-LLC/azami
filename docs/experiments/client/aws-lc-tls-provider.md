@@ -54,11 +54,7 @@ collection. Keep live configuration and ledgers outside the fixture.
 
 The candidate locks `aws-lc-rs 1.20.0` and `aws-lc-sys 0.48.0`.
 The resolved TLS graph selects only AWS-LC on all four targets below.
-All three rcgen certificate fixture dependencies also select AWS-LC.
-The all-target workspace build graph contains no ring crate. Cargo still
-records an optional ring entry through `rustls-webpki 0.103.17`:
-its `alloc` feature includes `ring?/alloc`. A fresh lockfile with only
-that feature reproduced the entry.
+The workspace graph may also contain ring for rcgen certificate generation.
 
 | Distribution or target | Existing build tools to use | Build and execution |
 | --- | --- | --- |

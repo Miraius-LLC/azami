@@ -109,12 +109,12 @@ pub(crate) async fn http2_unary_response_reset() -> connectrpc::ConnectError {
         }
     }
 
-    let issuer = fixture_ca();
+    let (root, issuer) = fixture_ca();
     let key = KeyPair::generate().unwrap();
     let params = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
     let certificate = params.signed_by(&key, &issuer).unwrap();
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
+        rustls::crypto::ring::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
@@ -179,7 +179,7 @@ pub(crate) async fn http2_unary_response_reset() -> connectrpc::ConnectError {
     });
 
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(issuer.der().clone()).unwrap();
+    roots.add(root.der().clone()).unwrap();
     let transport = SignalHeaders(OriginTransport::new(Some(&roots)).unwrap(), received);
     let client = WorkerServiceClient::new(transport, ClientConfig::new(origin.parse().unwrap()));
     let result = tokio::time::timeout(

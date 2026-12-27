@@ -33,7 +33,7 @@ winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]
 axum.workspace = true
-rcgen.workspace = true
+rcgen = "0.14"
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
