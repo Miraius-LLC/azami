@@ -998,7 +998,7 @@ impl DirectDispatcher {
         };
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
-        let mut blocked_codex = std::collections::HashSet::new();
+        let mut held_windows = std::collections::HashSet::new();
         let retry_as_of_ms = waiting.as_of_ms;
         #[cfg(test)]
         let retry_as_of_ms = self
@@ -1013,9 +1013,9 @@ impl DirectDispatcher {
                 continue;
             };
             let blocked =
-                message.message_id.starts_with("message:") && blocked_codex.contains(window);
+                message.message_id.starts_with("message:") && held_windows.contains(window);
             if message.require_loaded_codex || codex_in_flight.contains(&message.delivery_id) {
-                blocked_codex.insert(window.to_owned());
+                held_windows.insert(window.to_owned());
             }
             let candidate = match windows_by_id.get(window) {
                 Some(None) => continue,
@@ -1057,22 +1057,23 @@ impl DirectDispatcher {
                 if blocked {
                     continue;
                 }
-                if !self.connections.needs_direct_offer(
+                let Some(released) = self.connections.direct_offer_released(
                     node,
                     generation,
                     &message.delivery_id,
                     pane,
                     window,
                     &message.placement_event_id,
-                ) {
+                ) else {
                     continue;
-                }
-                // Other dispatches can run before the delayed retry. Keep the
-                // current refusal until this window has had time to recover.
-                if message.agent_unavailable_ms.is_some_and(|refused_at| {
-                    retry_as_of_ms
-                        < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
-                }) {
+                };
+                if !released
+                    && message.agent_unavailable_ms.is_some_and(|refused_at| {
+                        retry_as_of_ms
+                            < refused_at.saturating_add(i64::from(AGENT_UNAVAILABLE_RETRY_MS))
+                    })
+                {
+                    held_windows.insert(window.to_owned());
                     failed = true;
                     continue;
                 }

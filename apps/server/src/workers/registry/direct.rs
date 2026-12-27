@@ -543,7 +543,8 @@ impl WorkerConnections {
         }
     }
 
-    pub(in crate::workers) fn needs_direct_offer(
+    /// An eligible offer reports whether a held retry was already released.
+    pub(in crate::workers) fn direct_offer_released(
         &self,
         node: &str,
         generation: &str,
@@ -551,13 +552,15 @@ impl WorkerConnections {
         pane: &str,
         window: &str,
         placement: &str,
-    ) -> bool {
-        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
-            connection
-                .direct
-                .as_ref()
-                .is_some_and(|direct| direct.can_send(delivery, pane, Some(window), placement))
-        })
+    ) -> Option<bool> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, node, generation).ok()?;
+        let direct = connection.direct.as_ref()?;
+        let ready = direct.can_send(delivery, pane, Some(window), placement);
+        let held = Some(DirectOfferOutcome::AwaitingAvailableAgent);
+        let offer = direct.offered.get(delivery);
+        let released = offer.is_some_and(|offer| offer.retry_ready && offer.outcome == held);
+        ready.then_some(released)
     }
 
     /// Return the placement, whether it targets plain Claude, and whether it is for input.
