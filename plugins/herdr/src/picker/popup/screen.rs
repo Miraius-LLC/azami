@@ -348,7 +348,6 @@ fn review(
         match outcome {
             Outcome::Created { result, .. } => Modal::Created {
                 name: &result.team_name,
-                id: &result.run_id,
                 status: result.formation_notice_status.as_deref(),
             },
             Outcome::Unknown { run_id, .. } => Modal::Unknown(run_id.clone()),

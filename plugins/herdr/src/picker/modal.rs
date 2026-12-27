@@ -37,7 +37,6 @@ pub enum Modal<'a> {
     Close(Close<'a>),
     Created {
         name: &'a str,
-        id: &'a str,
         status: Option<&'a str>,
     },
     Unknown(String),
@@ -101,14 +100,18 @@ impl Modal<'_> {
         let t = text.label;
         match self {
             Self::Close(state) => state.render(text, height, width, scroll),
-            Self::Created { name, id, status } => (
-                vec![
+            Self::Created { name, status } => (
+                [
                     t("herdr-picker-created"),
                     format!("{}  {name}", t("herdr-picker-name")),
-                    t("herdr-picker-team-id"),
-                    id.into(),
-                    t(notice_status(status)),
-                ],
+                ]
+                .into_iter()
+                .chain(status.map(|status| match status {
+                    "pending" | "awaiting_first_turn" => t("herdr-picker-created-notice-queued"),
+                    "unknown" | "input_unknown" => t("herdr-picker-created-notice-status"),
+                    _ => t(notice_status(Some(status))),
+                }))
+                .collect(),
                 t("herdr-picker-notice-result-help"),
             ),
             Self::Unknown(id) => (
@@ -321,6 +324,54 @@ mod tests {
             .find_map(|(name, value)| (name == key).then_some(value))
             .unwrap_or(key)
             .to_owned()
+    }
+
+    #[test]
+    fn created_modal_shows_team_name_and_notice_status_in_both_languages() {
+        let mut frames = Vec::new();
+        for (language, catalog) in [
+            ("en", include_str!("../../locales/en.ftl")),
+            ("ja", include_str!("../../locales/ja.ftl")),
+        ] {
+            let label = |key: &str| {
+                catalog
+                    .lines()
+                    .filter_map(|line| line.split_once(" = "))
+                    .find_map(|(name, value)| (name == key).then_some(value))
+                    .unwrap_or(key)
+                    .to_owned()
+            };
+            let text = Text {
+                label: &label,
+                wrap: |line, _| vec![line.to_owned()],
+            };
+            let render = |status| {
+                Modal::Created {
+                    name: "shell-first-input",
+                    status,
+                }
+                .render(&text, 20, 100, 0)
+            };
+            let (lines, help) = render(Some("pending"));
+            println!("{language} team-created:\n{}\n{help}", lines.join("\n"));
+            frames.push((
+                lines,
+                render(Some("expired")).0,
+                label("herdr-picker-notice-unavailable"),
+            ));
+        }
+        for (lines, failed, unavailable) in frames {
+            assert!(lines.iter().any(|line| line.contains("shell-first-input")));
+            assert!(
+                !lines.iter().any(|line| line.contains("run:start-")),
+                "{lines:?}"
+            );
+            assert!(
+                lines.iter().any(|line| line.contains("azami message list")),
+                "{lines:?}"
+            );
+            assert!(failed.contains(&unavailable), "{failed:?}");
+        }
     }
 
     #[test]
