@@ -13,6 +13,8 @@ mod release_version;
 mod release_workflow;
 mod skill_revisions;
 mod trial;
+#[cfg(windows)]
+mod windows_test_temp;
 
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -271,14 +273,22 @@ fn run_workspace_tests(postgres: bool) -> bool {
             "Skipping the PostgreSQL integration tests: it requires the disposable PostgreSQL service supplied by CI."
         );
     }
-    let passed = run(&[
+    let args = [
         "nextest",
         "run",
         "--workspace",
         "--locked",
         "--profile",
         "ci",
-    ]);
+    ];
+    #[cfg(windows)]
+    let passed = windows_test_temp::run(Command::new("cargo").args(args))
+        .inspect_err(|error| {
+            eprintln!("Could not run or clean up the Windows workspace tests: {error}")
+        })
+        .is_ok_and(|status| status.success());
+    #[cfg(not(windows))]
+    let passed = run(&args);
     passed && (!postgres || run_postgres_test())
 }
 
