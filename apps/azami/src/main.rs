@@ -3584,6 +3584,25 @@ async fn run_worker(
         )
         .await;
     }
+    let with_display_name = |client: Client| {
+        let name = azami_config::worker_display_name(
+            loaded_deployment.as_ref(),
+            xdg.as_deref(),
+            home.as_deref(),
+        )
+        .unwrap_or_else(|_| {
+            let message = azami_cli::product_catalog(language)
+                .ok()
+                .and_then(|catalog| catalog.render("cli-worker-display-name-invalid", &[]).ok())
+                .unwrap_or_else(|| "Worker display name ignored. Check [worker].display_name in the selected Worker configuration.".into());
+            azami_worker::diagnostics::emit(
+                azami_worker::diagnostics::Priority::Important,
+                format_args!("{message}"),
+            );
+            None
+        });
+        client.with_worker_display_name(name)
+    };
     match action {
         WorkerAction::Install { .. }
         | WorkerAction::Status
@@ -3611,6 +3630,7 @@ async fn run_worker(
                 .as_ref()
                 .ok_or(Failure::WorkerEnrollmentMissing)?;
             let client = enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
+            let client = with_display_name(client);
             let (active, generation) = tokio::sync::watch::channel(None);
             let relay = host
                 .as_ref()
@@ -3816,25 +3836,6 @@ async fn run_worker(
             let delivery_budget =
                 std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
             let client = client.with_delivery_offers();
-            let with_display_name = |client: Client| {
-                let name = azami_config::worker_display_name(
-                    loaded_deployment.as_ref(),
-                    xdg.as_deref(),
-                    home.as_deref(),
-                )
-                .unwrap_or_else(|_| {
-                    let message = azami_cli::product_catalog(language)
-                        .ok()
-                        .and_then(|catalog| catalog.render("cli-worker-display-name-invalid", &[]).ok())
-                        .unwrap_or_else(|| "Worker display name ignored. Check [worker].display_name in the selected Worker configuration.".into());
-                    azami_worker::diagnostics::emit(
-                        azami_worker::diagnostics::Priority::Important,
-                        format_args!("{message}"),
-                    );
-                    None
-                });
-                client.with_worker_display_name(name)
-            };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let owned_routes =
                 std::sync::Arc::new(owned_worker::OwnedTaskRelay::new(receipt_socket.clone()));
