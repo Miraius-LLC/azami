@@ -401,8 +401,60 @@ async fn guard(
             return result;
         }
         DirBuilder::new().mode(0o700).create(directory)?;
-        arguments.clear();
+        arguments = fresh_arguments(arguments);
     }
+}
+
+fn fresh_arguments(arguments: Vec<OsString>) -> Vec<OsString> {
+    const SETTINGS: &[&str] = &[
+        "-p",
+        "--profile",
+        "-m",
+        "--model",
+        "-c",
+        "--config",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-C",
+        "--cd",
+        "--add-dir",
+        "--local-provider",
+        "--enable",
+        "--disable",
+    ];
+    const SWITCHES: &[&str] = &[
+        "--strict-config",
+        "--oss",
+        "--search",
+        "--no-alt-screen",
+        "--approve-for-me",
+    ];
+    let mut original = arguments.into_iter();
+    let mut fresh = Vec::new();
+    while let Some(argument) = original.next() {
+        if argument == "--" {
+            break;
+        }
+        let Some(text) = argument.to_str() else {
+            continue;
+        };
+        let name = text.split_once('=').map_or(text, |(name, _)| name);
+        if SETTINGS.contains(&text) {
+            if let Some(value) = original.next() {
+                fresh.extend([argument, value]);
+            }
+        } else if SETTINGS.contains(&name)
+            || SWITCHES.contains(&text)
+            || SETTINGS
+                .iter()
+                .any(|short| short.len() == 2 && text.starts_with(short))
+        {
+            fresh.push(argument);
+        }
+    }
+    fresh
 }
 
 #[derive(Default)]
@@ -674,5 +726,47 @@ mod tests {
             let arguments = args.into_iter().map(OsString::from).collect::<Vec<_>>();
             assert_eq!(resume_session(&arguments), expected);
         }
+    }
+
+    #[test]
+    fn fresh_arguments_keep_settings_without_replaying_conversation_or_input() {
+        let original = [
+            "resume",
+            "--last",
+            "old-thread",
+            "--profile",
+            "daily",
+            "-mfast",
+            "--sandbox=read-only",
+            "-a",
+            "on-request",
+            "--cd",
+            "/fixture",
+            "--config=approval_policy='on-request'",
+            "--no-alt-screen",
+            "--image",
+            "old.png",
+            "old prompt",
+            "--worktree",
+            "--",
+            "--model",
+            "literal prompt",
+        ];
+        let expected = [
+            "--profile",
+            "daily",
+            "-mfast",
+            "--sandbox=read-only",
+            "-a",
+            "on-request",
+            "--cd",
+            "/fixture",
+            "--config=approval_policy='on-request'",
+            "--no-alt-screen",
+        ];
+        assert_eq!(
+            fresh_arguments(original.map(OsString::from).into()),
+            expected.map(OsString::from),
+        );
     }
 }

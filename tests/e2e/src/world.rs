@@ -1932,6 +1932,14 @@ impl Member {
         }
     }
 
+    pub(crate) async fn submit_real_terminal_input(&self, text: &str) -> Result<()> {
+        match &self.window {
+            MemberWindow::Real(window) => window.conversation.submit_terminal_input(text).await,
+            MemberWindow::ExternalReal(window, _) => window.submit_terminal_input(text).await,
+            MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
+        }
+    }
+
     pub async fn await_turn_after(&self, text: &str) -> Result<()> {
         match &self.window {
             MemberWindow::ExternalReal(window, _) => window.await_turn_after(text).await,

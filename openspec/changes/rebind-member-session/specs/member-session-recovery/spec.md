@@ -47,6 +47,7 @@ previous conversation, and a seat without unresolved work.
 
 - **WHEN** a verified coordinator runs `member move MEMBER --fresh` after the dedicated Codex child exits
 - **THEN** the same terminal guardian starts a new conversation and the existing seating writer transfers the Role to a new Member only after verifying that launch
+- **AND** the new conversation keeps the explicit profile, model, and supported runtime settings without replaying the previous conversation selection or initial input
 
 #### Scenario: A different window or conversation attempts to claim the restart
 

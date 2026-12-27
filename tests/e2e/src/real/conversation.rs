@@ -164,6 +164,11 @@ impl<'a> RealConversation<'a> {
         Ok(())
     }
 
+    pub(crate) async fn submit_terminal_input(&self, text: &str) -> Result<()> {
+        self.wait_for_cli_turn().await?;
+        timeout_at(self.deadline.limit(), (self.submit)(text.to_owned())).await?
+    }
+
     pub(crate) async fn wait_for_cli_turn(&self) -> Result<()> {
         if let Some((finished, previous)) = self.turn_finished.zip(self.last_prompt.as_deref()) {
             let signal = crate::trace::Signal::begin("previous conversation turn");

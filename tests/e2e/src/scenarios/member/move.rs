@@ -13,7 +13,10 @@ pub(crate) async fn fresh_codex(
     codex: &Provider,
 ) -> Result<()> {
     assert_eq!(codex.name, "Codex");
-    let mut world = World::start(binary, peer).await?;
+    let mut world = match crate::world::AgentMode::selected()? {
+        crate::world::AgentMode::Real => World::start_real(binary, peer).await?,
+        crate::world::AgentMode::Substitute => World::start(binary, peer).await?,
+    };
     world.start_worker().await?;
     let mut windows = [
         coordinator.start(&world, "lead").await?,
@@ -21,8 +24,103 @@ pub(crate) async fn fresh_codex(
         codex.start(&world, "verifier").await?,
     ];
     let team = SeatedTeam::create(&world, &mut windows, "fresh-codex").await?;
-    let checked = verify_fresh_codex_move(&world, windows, team).await;
+    let checked = if world.agents() == crate::world::AgentMode::Real {
+        verify_real_fresh_codex_move(&world, &mut windows, team, true, async || {
+            let path = world.root().join("reviewer/terminal.log");
+            Ok(std::fs::read_to_string(path)?.contains("Codex exited. Press Ctrl+C"))
+        })
+        .await
+    } else {
+        return verify_fresh_codex_move(&world, windows, team)
+            .await
+            .and(world.finish().await);
+    };
+    for window in windows {
+        window.stop().await?;
+    }
     checked.and(world.finish().await)
+}
+
+/// Check the real Codex guardian and the replacement seat through the public CLI.
+pub async fn verify_real_fresh_codex_move(
+    world: &World,
+    windows: &mut [Member; 3],
+    mut team: SeatedTeam,
+    check_open_task: bool,
+    mut guardian_waiting: impl AsyncFnMut() -> Result<bool>,
+) -> Result<()> {
+    let [lead, reviewer, _] = windows;
+    let pane = own_pane(reviewer, &team.id, &team.reviewer_id).await?;
+    reviewer.submit_real_terminal_input("/exit").await?;
+    tokio::time::timeout_at(world.deadline.at(), async {
+        let mut observation = tokio::time::interval(std::time::Duration::from_millis(20));
+        while !guardian_waiting().await? {
+            observation.tick().await;
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    let request = [
+        "member",
+        "move",
+        &team.reviewer_id,
+        "--fresh",
+        "--team",
+        &team.id,
+    ];
+    if check_open_task {
+        let task = crate::scenarios::task::create::issue(
+            lead,
+            &format!("id={}", team.reviewer_id),
+            "Keep this Task open for the fresh move control.",
+        )
+        .await?;
+        lead.expect_failure(&request, "managed_restart_work_unresolved")
+            .await?;
+        println!("PASS an open Task refused the fresh move");
+        lead.invoke(&["task", "cancel", &task, "--team", &team.id], None)
+            .await?;
+    }
+    let start = lead.invoke(&request, None).await?;
+    let command = start["result"]["command_id"]
+        .as_str()
+        .ok_or("missing Command ID")?;
+    let status = tokio::time::timeout_at(world.deadline.at(), async {
+        loop {
+            let status = lead
+                .invoke(
+                    &[
+                        "member",
+                        "move",
+                        &team.reviewer_id,
+                        "--fresh",
+                        "--command-id",
+                        command,
+                        "--team",
+                        &team.id,
+                    ],
+                    None,
+                )
+                .await?;
+            if !matches!(
+                status["result"]["phase"].as_str(),
+                Some("reserved" | "claimed")
+            ) {
+                return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(status);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(status["result"]["phase"], "seated", "{status}");
+    let successor = status["result"]["successor_member_id"]
+        .as_str()
+        .ok_or("missing successor Member")?
+        .to_owned();
+    assert_ne!(successor, team.reviewer_id);
+    assert_eq!(own_pane(reviewer, &team.id, &successor).await?, pane);
+    println!("PASS real Codex fresh move kept the pane and assigned a new Member");
+    team.reviewer_id = successor;
+    team.check_alive(windows, &[], &[], &[], &[]).await
 }
 
 /// Verify the dedicated Codex restart from an already formed Team.
