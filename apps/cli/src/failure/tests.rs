@@ -46,37 +46,60 @@ fn enrollment_approval_refusal_points_to_local_administration() {
 }
 
 #[test]
-fn missing_role_addition_guides_the_caller_to_update_the_server() {
-    let failure = |error| Failure::RunWrite {
-        error,
+fn missing_role_addition_names_the_capability_without_dating_the_server() {
+    let failure = Failure::RunWrite {
+        error: ClientError::HandshakeMismatch {
+            local: (1, 1),
+            peer: Some((1, 1)),
+            missing: Some("formation.role-addition"),
+        },
         subcommand: "member-add",
         command_id: Some("seat-fixture".into()),
         inspect_command: None,
     };
-    let missing = failure(ClientError::RoleAdditionUnsupported);
-    let generic = failure(ClientError::ProtocolIncompatible);
-    for (language, action, version) in [
-        (Language::English, "update the server", "local CLI version"),
-        (
-            Language::Japanese,
-            "サーバーを更新",
-            "手元の CLI のバージョン",
-        ),
+    for (language, action, older) in [
+        (Language::English, "does not advertise", "older"),
+        (Language::Japanese, "公開していません", "古い"),
     ] {
-        let report = missing.terminal_report(language);
-        let generic = generic.terminal_report(language);
-        assert_eq!(report.code, generic.code);
+        let report = failure.terminal_report(language);
         assert_eq!(report.code, "client_protocol_incompatible");
         assert_eq!(report.exit_code, 13);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami --version"]);
         assert!(report.message.contains("formation.role-addition"));
         assert!(report.message.contains(action));
-        assert!(report.message.contains(version));
-        assert!(!generic.message.contains("formation.role-addition"));
+        assert!(report.message.contains("1..=1"));
+        assert!(!report.message.contains(older));
     }
-    let report = missing.report();
-    assert!(report.message.contains("No seating request was sent."));
+}
+
+#[test]
+fn handshake_version_guidance_requires_valid_disjoint_ranges() {
+    for (peer, english, japanese) in [
+        (
+            Some((1, 1)),
+            "Server is older",
+            "Server の対応プロトコルが古い",
+        ),
+        (Some((1, 2)), "Cannot tell", "特定できません"),
+        (Some((4, 3)), "Cannot tell", "特定できません"),
+        (None, "Cannot tell", "特定できません"),
+    ] {
+        let failure = Failure::MemberConnection(ClientError::HandshakeMismatch {
+            local: (2, 2),
+            peer,
+            missing: None,
+        });
+        for (language, expected) in [(Language::English, english), (Language::Japanese, japanese)] {
+            let report = failure.terminal_report(language);
+            assert_eq!(report.code, "client_protocol_incompatible");
+            assert_eq!(report.exit_code, 13);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, ["azami --version"]);
+            assert!(report.message.contains(expected), "{}", report.message);
+            assert!(report.message.contains("2..=2"));
+        }
+    }
 }
 
 #[test]

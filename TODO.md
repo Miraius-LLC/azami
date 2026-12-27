@@ -30,10 +30,6 @@ Checks for peer capabilities and installed skills.
   Result between the current Server and the previous CLI and Worker. A
   missing baseline must fail the check. v0.0.3 itself starts on a fresh
   Ledger with matching builds. [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement)
-- [ ] A version mismatch names the side that is out of date. Close when a
-  failed handshake reports the missing capability and the peer build it
-  received, an undeclared build or unknown update path returns a lookup
-  step instead of a guess, and the received build grants nothing.
 
 ## Install and stay current
 

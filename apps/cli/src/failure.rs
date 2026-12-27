@@ -686,7 +686,9 @@ impl Failure {
             Some(MemberBindingFailure::ObservationUnavailable(Some(stage))) => Some(stage.as_str()),
             _ => None,
         };
-        let mut message = self.message(code, language);
+        let handshake = self.handshake_message(language);
+        let version_check = handshake.is_some();
+        let mut message = handshake.unwrap_or_else(|| self.message(code, language));
         if let Self::Enrollment {
             error:
                 EnrollmentFailure::ConfiguredOrigin { sources }
@@ -783,6 +785,7 @@ impl Failure {
                 _ => None,
             },
             next_commands: match self {
+                _ if version_check => vec!["azami --version"],
                 Self::Enrollment {
                     error: EnrollmentFailure::WorkerOriginSwitch { .. },
                     ..
@@ -891,8 +894,8 @@ impl Failure {
         }
     }
 
-    fn remote_credential_rejected(&self) -> bool {
-        let error = match self {
+    fn client_error(&self) -> Option<&ClientError> {
+        match self {
             Self::Client { error, .. }
             | Self::OperatorConnection(error)
             | Self::MemberConnection(error)
@@ -905,8 +908,55 @@ impl Failure {
             | Self::RunStatus { error, .. } => Some(error),
             Self::RunEnd { error, .. } => Some(error.as_ref()),
             _ => None,
+        }
+    }
+
+    fn remote_credential_rejected(&self) -> bool {
+        self.client_error() == Some(&ClientError::RemoteAuthenticationRejected)
+    }
+
+    fn handshake_message(&self, language: Language) -> Option<String> {
+        use azami_client::team_messages::MessageCallError;
+        let error = match self {
+            Self::CodeEnrollment {
+                error: CodeEnrollmentError::Connection(error),
+                ..
+            } => error,
+            Self::Message(failure) if let MessageCallError::Connection(error) = &failure.error => {
+                error
+            }
+            _ => self.client_error()?,
         };
-        error == Some(&ClientError::RemoteAuthenticationRejected)
+        let ClientError::HandshakeMismatch {
+            local: (low, high),
+            peer,
+            missing,
+        } = *error
+        else {
+            return None;
+        };
+        let caller = match self {
+            Self::Worker { .. } => "Worker",
+            _ => "CLI",
+        };
+        let (key, detail) = match (peer, missing) {
+            (_, Some(capability)) => ("cli-handshake-missing", capability),
+            (Some((min, max)), None) if (1..=max).contains(&min) && max < low => {
+                ("cli-handshake-older", "Server")
+            }
+            (Some((min, max)), None) if min <= max && min > high => ("cli-handshake-older", caller),
+            _ => ("cli-handshake-unknown", ""),
+        };
+        let peer = peer.map(|(min, max)| format!("{min}..={max}"));
+        Some(crate::diagnostics::render(
+            language,
+            key,
+            &[
+                ("detail", MessageValue::Text(detail)),
+                ("local", MessageValue::Text(&format!("{low}..={high}"))),
+                ("peer", MessageValue::Text(peer.as_deref().unwrap_or("—"))),
+            ],
+        ))
     }
 
     fn message_key(&self, code: &str) -> String {
@@ -1042,10 +1092,6 @@ impl Failure {
             Self::MemberDeleteTargetNotFound { .. } => {
                 "cli-error-member-delete-target-not-found".to_owned()
             }
-            Self::RunWrite {
-                error: ClientError::RoleAdditionUnsupported,
-                ..
-            } => "cli-error-client-role-addition-unsupported".to_owned(),
             Self::RunWrite {
                 subcommand: "member-rebind",
                 ..
