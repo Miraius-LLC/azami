@@ -219,8 +219,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
             },
             gate = release.accept() => {
                 let (reply, _) = gate?;
-                let mut gate = held.clone().lock_owned().await;
-                let queue = gate.take().ok_or_else(invalid)?;
+                let queue = held.lock().await.take().ok_or_else(invalid)?;
                 if queue.is_empty() {
                     return Err(io::Error::other("No accepted Message held behind this turn"));
                 }
@@ -238,7 +237,6 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                         .iter()
                         .filter_map(|params| params["input"][0]["text"].as_str())
                         .collect();
-                    drop(gate);
                     write_turn_signal(reply, "released", &inputs).await
                 });
             },
@@ -344,7 +342,12 @@ async fn respond(
             .await
             .iter()
             .any(|turn| turn["status"] == "inProgress");
-        let result = match request["method"].as_str().ok_or_else(invalid)? {
+        let method = request["method"].as_str().ok_or_else(invalid)?;
+        let hidden_pickup = env::var("AZAMI_E2E_HIDDEN_PICKUP").ok();
+        let hiding_input = hidden_pickup.is_some()
+            && matches!(method, "thread/read" | "thread/turns/list" | "thread/queue/list")
+            && held.lock().await.as_ref().is_some_and(|queue| !queue.is_empty());
+        let result = match method {
             "initialized" => continue,
             "initialize" => {
                 initialized = true;
@@ -363,13 +366,25 @@ async fn respond(
             "thread/loaded/list" => json!({"data":threads}),
             "thread/read" => {
                 let turns = turns.lock().await;
-                let status = if busy { "active" } else { "idle" };
+                // During pickup the status can already be idle while only the
+                // compacted summary is readable. Let the lost-reply case be
+                // observed active until the harness ends the compaction.
+                let observed_idle = hiding_input
+                    && (hidden_pickup.as_deref() == Some("accepted")
+                        || variable("AZAMI_E2E_TRANSCRIPT")?
+                            .with_file_name("compaction-finished")
+                            .try_exists()?);
+                let status = if busy && !observed_idle { "active" } else { "idle" };
                 json!({"thread":{"id":params["threadId"],"status":{"type":status},"turns": &*turns}})
+            }
+            "thread/turns/list" if hiding_input => {
+                json!({"data":[{"id":ACTIVE_TURN,"status":"inProgress","itemsView":"summary","items":[]}]})
             }
             "thread/turns/list" => {
                 let turns = turns.lock().await;
                 json!({"data": turns.iter().rev().collect::<Vec<_>>()})
             }
+            "thread/queue/list" if hiding_input => json!({"data":[]}),
             "thread/queue/list" => {
                 json!({"data": held.lock().await.as_deref().unwrap_or_default()})
             }
