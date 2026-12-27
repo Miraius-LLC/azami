@@ -266,6 +266,9 @@ pub(super) async fn adapter_targets(
         .await
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::TimedOut => Failure::MemberPreparationTimedOut { deadline },
+            std::io::ErrorKind::PermissionDenied => {
+                Failure::MemberConnection(ClientError::MemberCredentialRejected)
+            }
             _ => Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::ObservationUnavailable(Some(
                     MemberObservationStage::LocalObservation,

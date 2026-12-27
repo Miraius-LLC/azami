@@ -3314,6 +3314,13 @@ async fn observe_member_connection(
                         };
                         let targets = azami_client::retry_unavailable(deadline, async |_| {
                             match composition::adapter_targets(candidates.clone()).await {
+                                Err(Failure::MemberPreparationTimedOut { .. }) => {
+                                    Err(ClientError::MemberBinding(
+                                        MemberBindingFailure::ObservationUnavailable(Some(
+                                            azami_client::MemberObservationStage::LocalObservation,
+                                        )),
+                                    ))
+                                }
                                 Err(Failure::MemberConnection(error)) => Err(error),
                                 result => Ok(result),
                             }
