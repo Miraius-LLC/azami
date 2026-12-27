@@ -189,8 +189,11 @@ pub(crate) type CodexThreadProbe = for<'a> fn(
 ) -> HostFuture<'a, Option<String>>;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) type ForegroundSessionProbe =
-    fn(u32, Option<&azami_plugin::claude_process::ProcessConversation>) -> Option<String>;
+pub(crate) type ForegroundSessionProbe = fn(
+    u32,
+    Option<&azami_plugin::claude_process::ProcessConversation>,
+    Option<&azami_plugin::claude_process::SweepProcessIds>,
+) -> Option<String>;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) type ClaudeSessionProbe = for<'a> fn(

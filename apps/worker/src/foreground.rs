@@ -8,10 +8,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azami_plugin::claude_process::ProcessConversation;
+use azami_plugin::claude_process::{ProcessConversation, SweepProcessIds};
 
 /// Verify a foreground process and return the native conversation ID.
-pub fn foreground_conversation(pid: u32, claude: Option<&ProcessConversation>) -> Option<String> {
+pub fn foreground_conversation(
+    pid: u32,
+    claude: Option<&ProcessConversation>,
+    sweep: Option<&SweepProcessIds>,
+) -> Option<String> {
     use azami_plugin::claude_process::{process_arguments, process_stamp, worker_effective_uid};
 
     let uid = worker_effective_uid()?;
@@ -46,7 +50,7 @@ pub fn foreground_conversation(pid: u32, claude: Option<&ProcessConversation>) -
     } else {
         codex_rollout_session(pid)
     }?;
-    (verified_terminal_without_stopped_jobs(pid)
+    (verified_terminal_without_stopped_jobs(pid, sweep)
         && process_terminal(pid, uid) == Some(terminal)
         && process_stamp(pid, uid) == Some((generation, parent)))
     .then_some(owner)
@@ -147,7 +151,7 @@ fn codex_append_paths(pid: u32) -> Option<BTreeMap<i32, PathBuf>> {
     Some(paths)
 }
 
-fn verified_terminal_without_stopped_jobs(pid: u32) -> bool {
+fn verified_terminal_without_stopped_jobs(pid: u32, sweep: Option<&SweepProcessIds>) -> bool {
     use azami_plugin::claude_process::{process_ids, process_stamp, worker_effective_uid};
 
     let Some(uid) = worker_effective_uid() else {
@@ -160,13 +164,25 @@ fn verified_terminal_without_stopped_jobs(pid: u32) -> bool {
         return false;
     };
     let (device, group, foreground, stopped) = terminal;
-    let processes = process_ids();
+    let mut shared = sweep.and_then(|sweep| sweep.try_lock().ok());
+    let fresh;
+    let processes: &[u32] = if let Some(ids) = &mut shared {
+        // The foreground process may have appeared after this sweep began reading.
+        if ids.as_ref().is_some_and(|ids| !ids.contains(&pid)) {
+            **ids = None;
+        }
+        ids.get_or_insert_with(process_ids)
+    } else {
+        fresh = process_ids();
+        &fresh
+    };
     group != 0
         && group == foreground
         && !stopped
         && processes.contains(&pid)
         && !processes
-            .into_iter()
+            .iter()
+            .copied()
             .any(|other| process_terminal(other, uid).is_some_and(|job| job.0 == device && job.3))
         && process_terminal(pid, uid) == Some(terminal)
         && process_stamp(pid, uid) == Some(before)
@@ -296,7 +312,10 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(foreground_conversation(pid, None).as_deref(), Some(session));
+        assert_eq!(
+            foreground_conversation(pid, None, None).as_deref(),
+            Some(session)
+        );
         child
             .stdin
             .take()

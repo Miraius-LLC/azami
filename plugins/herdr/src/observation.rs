@@ -124,7 +124,7 @@ pub(crate) async fn observe_terminal(
             None,
             None,
             None,
-            Some(|_, _| None),
+            Some(|_, _, _| None),
             Some(|read| {
                 Box::pin(async move {
                     read().await?;
@@ -282,6 +282,7 @@ async fn subscribe(
 struct WindowRead<'a> {
     socket: &'a Path,
     recheck: bool,
+    processes: Option<&'a Arc<azami_plugin::claude_process::SweepProcessIds>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -299,6 +300,7 @@ impl<'a> WindowRead<'a> {
         Self {
             socket,
             recheck: true,
+            processes: None,
         }
     }
 
@@ -344,6 +346,7 @@ pub(crate) async fn observe_selection(
             WindowRead {
                 socket,
                 recheck: false,
+                processes: None,
             },
             &mut panes,
             &mut claude,
@@ -381,6 +384,11 @@ async fn verify_window_rebinds(
     foreground_session: Option<ForegroundSessionProbe>,
     dedicated_codex: &mut DedicatedSessions,
 ) -> BTreeSet<String> {
+    let processes = (read.recheck && current.len() > 1).then(Arc::default);
+    let read = WindowRead {
+        processes: processes.as_ref(),
+        ..read
+    };
     let mut continuity_only = claude.continuity_only();
     dedicated_codex.foregrounds.clear();
     let sessions = &mut dedicated_codex.sessions;
@@ -878,10 +886,12 @@ async fn reconcile_window_session(
             return None;
         }
         let (pid, claude) = (process.pid, claude.cloned());
-        let native_id =
-            tokio::task::spawn_blocking(move || foreground_session(pid, claude.as_ref()))
-                .await
-                .ok()??;
+        let sweep = read.processes.cloned();
+        let native_id = tokio::task::spawn_blocking(move || {
+            foreground_session(pid, claude.as_ref(), sweep.as_deref())
+        })
+        .await
+        .ok()??;
         let owner = if agent == "claude-code" {
             claude_binding(&native_id)
         } else {
@@ -2348,7 +2358,7 @@ mod tests {
             &mut claude,
             Instant::now() + Duration::from_secs(2),
             None,
-            Some(|_, _| None),
+            Some(|_, _, _| None),
             &mut dedicated,
         );
         let serve = async {
@@ -2939,7 +2949,7 @@ mod tests {
                 Some(Box::new(RecheckingClaude(socket.as_ref().clone()))),
                 None,
                 None,
-                Some(|_, _| panic!("the replaced window cannot be proved")),
+                Some(|_, _, _| panic!("the replaced window cannot be proved")),
                 None,
             ),
             None,
@@ -3128,6 +3138,7 @@ mod tests {
                         WindowRead {
                             socket: &socket,
                             recheck: false,
+                            processes: None,
                         },
                         &mut pane,
                         Some(|endpoint, _| {
@@ -3346,6 +3357,7 @@ mod tests {
                         WindowRead {
                             socket: &scope,
                             recheck: false,
+                            processes: None,
                         },
                         &mut current,
                         &mut ClaudeReconciliation::default(),
@@ -3613,11 +3625,12 @@ mod tests {
             WindowRead {
                 socket: &socket,
                 recheck: false,
+                processes: None,
             },
             &mut pane,
             Some(&evidence),
             snapshot_deadline(),
-            Some(|pid, evidence| {
+            Some(|pid, evidence, _| {
                 assert_eq!(pid, 123);
                 Some(evidence.unwrap().session_id.clone())
             }),
@@ -3652,7 +3665,12 @@ mod tests {
     async fn selected_codex_window_reads_past_the_background_pane_budget() {
         const PID: u32 = i32::MAX as u32 + 1;
         const SESSION: &str = "00000000-0000-0000-0000-000000000001";
-        fn probe(pid: u32, owner: Option<&ProcessConversation>) -> Option<String> {
+        fn probe(
+            pid: u32,
+            owner: Option<&ProcessConversation>,
+            sweep: Option<&azami_plugin::claude_process::SweepProcessIds>,
+        ) -> Option<String> {
+            assert!(sweep.is_none());
             assert_eq!(pid, PID);
             assert!(owner.is_none());
             Some(SESSION.into())
@@ -3680,6 +3698,7 @@ mod tests {
             WindowRead {
                 socket: &socket,
                 recheck: false,
+                processes: None,
             },
             &mut panes,
             &mut claude,
@@ -3735,7 +3754,12 @@ mod tests {
     async fn observed_seat_and_native_delivery_select_the_same_foreground_conversation() {
         const PID: u32 = i32::MAX as u32 + 1;
         const FOREGROUND: &str = "00000000-0000-0000-0000-000000000001";
-        fn probe(pid: u32, expected: Option<&ProcessConversation>) -> Option<String> {
+        fn probe(
+            pid: u32,
+            expected: Option<&ProcessConversation>,
+            sweep: Option<&azami_plugin::claude_process::SweepProcessIds>,
+        ) -> Option<String> {
+            assert!(sweep.is_none());
             assert_eq!(pid, PID);
             assert!(expected.is_none());
             Some(FOREGROUND.to_owned())

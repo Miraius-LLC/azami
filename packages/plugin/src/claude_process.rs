@@ -447,6 +447,9 @@ pub fn macos_process_generation(info: &proc_pidinfo::ProcBSDInfo) -> Option<std:
         .and_then(std::num::NonZeroU64::new)
 }
 
+/// A PID list read on demand within one foreground observation sweep.
+pub type SweepProcessIds = std::sync::Mutex<Option<Vec<u32>>>;
+
 /// Enumerate process IDs without reading their environments.
 #[cfg(target_os = "macos")]
 pub fn process_ids() -> Vec<u32> {
