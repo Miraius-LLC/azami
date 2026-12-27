@@ -669,9 +669,12 @@ async fn read_picker_view(
                 .await
                 .map_err(ledger_error)?;
             return Ok(Response::new(ReadPickerViewResponse {
-                enrolled_team_directory: Some(crate::formation_reads::team_directory_response(
-                    view, &directory, limit,
-                )?)
+                enrolled_team_directory: Some(
+                    crate::formation_reads::team_directory_response(
+                        lifecycle, view, &directory, limit,
+                    )
+                    .await?,
+                )
                 .into(),
                 ..Default::default()
             }));

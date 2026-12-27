@@ -34,7 +34,7 @@ pub fn render(
                 team_id: &team.team_id,
                 team_name: team.team_name.as_deref(),
                 formation_display_name: None,
-                coordinator_node_name: None,
+                coordinator_node_name: team.coordinator_node_name.as_deref(),
                 coordinator_node_id: team.coordinator_node_id.as_deref(),
             })
             .collect();
