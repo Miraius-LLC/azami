@@ -132,3 +132,33 @@ fn team_directory_recovery_preserves_filters_and_authority() {
     assert!(report.message.contains("--page-token"));
     assert!(!report.message.contains("private-token"));
 }
+
+#[cfg(test)]
+#[test]
+fn team_directory_names_only_change_json() {
+    let page = azami_client::ListActiveTeamsResponse {
+        teams: vec![azami_client::ActiveTeam {
+            team_id: "fixture-team".into(),
+            team_name: Some("fixture".into()),
+            coordinator_node_id: Some("fixture-node".into()),
+            coordinator_node_name: Some("Fixture workstation".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let actor = serde_json::json!({"mode": "member"});
+    let mut text = Vec::new();
+    render(page.clone(), &mut text, false, actor.clone()).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&text).unwrap(),
+        "Authority: member\nteam_id\tcoordinator_node_id\tteam_name\nfixture-team\tfixture-node\tfixture\n"
+    );
+
+    let mut json = Vec::new();
+    render(page, &mut json, true, actor).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        value["result"]["teams"][0]["coordinator_node_name"],
+        "Fixture workstation"
+    );
+}
