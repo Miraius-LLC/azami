@@ -2785,16 +2785,13 @@ impl MemberAddArgs {
             let additions = resolve_seat_batch(selections, &view, "member-add")?;
             let result = apply_prepared_seating(
                 entry,
-                ApplySeatingPlanRequest {
-                    member_notice_language: Some(language.tag().into()),
-                    ..member_add_request(
-                        &self.actor,
-                        id.clone(),
-                        seating.seating_plan_revision.clone(),
-                        intent,
-                        additions,
-                    )
-                },
+                member_add_request(
+                    &self.actor,
+                    id.clone(),
+                    seating.seating_plan_revision.clone(),
+                    intent,
+                    additions,
+                ),
             )
             .await
             .map_err(|error| match error {
@@ -2913,7 +2910,8 @@ impl SeatSelection {
             }
             target
         } else {
-            target_by_label(view, &self.label).map_err(|error| match error {
+            let allow_window_only = subcommand == "member-add";
+            target_by_label(view, &self.label, allow_window_only).map_err(|error| match error {
                 TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
                 TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
                     subcommand,

@@ -1,6 +1,9 @@
 //! Form a Team from an opening window that has not received its first input.
 
-use azami_e2e::{providers::HostedCodexStart, world::AgentMode};
+use azami_e2e::{
+    providers::HostedCodexStart,
+    world::{AgentMode, formation::starts_team},
+};
 
 use super::{
     Provider, Result, Seat, Session, TeamCheck, Window, World, assert_team_alive, init_repository,
@@ -15,11 +18,19 @@ const ORIGIN: &str = "cold-origin";
 const PEER: &str = "cold-peer";
 const TEAM: &str = "first-conversations";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Create,
+    PickerAdd,
+    CliAdd,
+}
+
 pub(crate) async fn run(
     binary: &Path,
     peer: &Path,
     herdr: &Path,
     providers: &[&Provider],
+    entry: Entry,
 ) -> Result<()> {
     let mode = AgentMode::selected()?;
     if let [lead, member] = providers
@@ -34,7 +45,7 @@ pub(crate) async fn run(
         let host = Session::start(herdr, &world)
             .await?
             .with_codex_start(HostedCodexStart::FirstInput);
-        let result = exercise(&mut world, &host, lead, member).await;
+        let result = exercise(&mut world, &host, lead, member, entry).await;
         result
             .and(host.stop().await.map_err(Into::into))
             .and(world.finish().await)?;
@@ -45,7 +56,7 @@ pub(crate) async fn run(
         .into());
     }
 
-    if mode == AgentMode::Substitute {
+    if mode == AgentMode::Substitute && entry == Entry::Create {
         create_from_shell(binary, peer, herdr, providers).await?;
     }
     Ok(())
@@ -56,6 +67,7 @@ async fn exercise(
     host: &Session,
     coordinator: &Provider,
     cold: &Provider,
+    entry: Entry,
 ) -> Result<()> {
     host.enable_worker(world)?;
     world.start_worker().await?;
@@ -64,6 +76,12 @@ async fn exercise(
     let peer = split(host, &origin).await?;
     let mut lead = Window::start(world, host, coordinator, LEAD, &lead).await?;
     lead.member.await_seating_target(&lead.pane).await?;
+
+    let existing = if entry == Entry::Create {
+        None
+    } else {
+        Some(starts_team(&mut lead.member, TEAM).await?)
+    };
 
     let mut members = Vec::new();
     for (label, pane) in [(PEER, peer), (ORIGIN, origin.clone())] {
@@ -87,7 +105,7 @@ async fn exercise(
                 member
             }
             AgentMode::Real => {
-                host.start_real_member(world, cold, label, &pane, true)
+                host.start_real_member_using(world, cold, label, &pane, true, true)
                     .await?
             }
         };
@@ -100,51 +118,89 @@ async fn exercise(
     }
 
     println!("CHECK picker_pending_origin BEGIN");
-    let picker = open_picker_in(world, host, &origin, "ja").await?;
-    select_candidate(host, &picker, LEAD).await?;
-    keys(host, &picker, &["c"]).await?;
-    visible(host, &picker, "--regex", r"ready-lead[^\n]*→ 司令塔").await?;
-    for (label, _, _) in &members {
-        select_candidate(host, &picker, label).await?;
-        visible(
-            host,
-            &picker,
-            "--regex",
-            &format!(r"❯[^\n]*{label}[^\n]*未選択"),
-        )
-        .await?;
-        keys(host, &picker, &["space"]).await?;
-        visible(
-            host,
-            &picker,
-            "--regex",
-            &format!(r"❯[^\n]*{label}[^\n]*→ メンバー"),
-        )
-        .await?;
-    }
-    println!(
-        "Picker with all three Roles selected:\n{}",
-        screen(host, &picker).await?
-    );
+    let confirmed_at;
+    if entry == Entry::CliAdd {
+        lead.member.await_target_labels(&[PEER, ORIGIN]).await?;
+        let peer = format!("{PEER}@{}", members[0].1);
+        let origin = format!("{ORIGIN}@{}", members[1].1);
+        confirmed_at = tokio::time::Instant::now();
+        lead.member
+            .invoke(
+                &[
+                    "member",
+                    "add",
+                    "--team",
+                    existing.as_deref().unwrap(),
+                    "--new-role",
+                    &peer,
+                    "--new-role",
+                    &origin,
+                ],
+                None,
+            )
+            .await?;
+    } else {
+        let source = if entry == Entry::Create {
+            &origin
+        } else {
+            &lead.pane
+        };
+        let picker = open_picker_in(world, host, source, "ja").await?;
+        if entry == Entry::Create {
+            select_candidate(host, &picker, LEAD).await?;
+            keys(host, &picker, &["c"]).await?;
+            visible(host, &picker, "--regex", r"ready-lead[^\n]*→ 司令塔").await?;
+        }
+        for (label, _, _) in &members {
+            select_candidate(host, &picker, label).await?;
+            visible(
+                host,
+                &picker,
+                "--regex",
+                &format!(r"❯[^\n]*{label}[^\n]*未選択"),
+            )
+            .await?;
+            keys(host, &picker, &["space"]).await?;
+            visible(
+                host,
+                &picker,
+                "--regex",
+                &format!(r"❯[^\n]*{label}[^\n]*→ メンバー"),
+            )
+            .await?;
+        }
+        println!(
+            "Picker with all three Roles selected:\n{}",
+            screen(host, &picker).await?
+        );
 
-    keys(host, &picker, &["n"]).await?;
-    visible(host, &picker, "--match", "↵ 適用").await?;
-    host.invoke(&["pane", "send-text", &picker, TEAM]).await?;
-    visible(host, &picker, "--match", &format!("› {TEAM}▏")).await?;
-    keys(host, &picker, &["enter", "tab", "enter"]).await?;
-    visible(host, &picker, "--match", "最初の着席を確認").await?;
-    println!(
-        "Picker reviewing the three seats:\n{}",
-        screen(host, &picker).await?
-    );
-    let confirmed_at = tokio::time::Instant::now();
-    keys(host, &picker, &["enter"]).await?;
-    visible(host, &picker, "--match", "チームを作成しました").await?;
-    println!(
-        "Picker after confirmation:\n{}",
-        screen(host, &picker).await?
-    );
-    keys(host, &picker, &["q"]).await?;
+        if entry == Entry::Create {
+            keys(host, &picker, &["n"]).await?;
+            visible(host, &picker, "--match", "↵ 適用").await?;
+            host.invoke(&["pane", "send-text", &picker, TEAM]).await?;
+            visible(host, &picker, "--match", &format!("› {TEAM}▏")).await?;
+            keys(host, &picker, &["enter"]).await?;
+        }
+        keys(host, &picker, &["tab", "enter"]).await?;
+        let (reviewed, finished) = if entry == Entry::Create {
+            ("最初の着席を確認", "チームを作成しました")
+        } else {
+            ("席の変更を確認", "席を変更しました。")
+        };
+        visible(host, &picker, "--match", reviewed).await?;
+        println!(
+            "Picker reviewing the three seats:\n{}",
+            screen(host, &picker).await?
+        );
+        confirmed_at = tokio::time::Instant::now();
+        keys(host, &picker, &["enter"]).await?;
+        visible(host, &picker, "--match", finished).await?;
+        println!(
+            "Picker after confirmation:\n{}",
+            screen(host, &picker).await?
+        );
+        keys(host, &picker, &["q"]).await?;
+    }
     let (team, coordinator_id, role) = identity(&mut lead.member).await?;
     assert_eq!(role, "lead");
     let roster = lead.member.invoke(&["team", "show", &team], None).await?;
@@ -218,11 +274,70 @@ async fn exercise(
     })
     .await??;
 
+    if world.agents() == AgentMode::Real {
+        for (_, pane, member) in &mut members {
+            let evidence = host.invoke(&["pane", "get", pane]).await?;
+            let session = evidence["result"]["pane"]["agent_session"]["value"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("missing Codex session after attachment"))?;
+            member.use_codex_session(session)?;
+        }
+    }
+
     let mut seats = vec![Seat::new(&coordinator_id, &role, &mut lead.member)];
     for ((_, _, member), (id, role)) in members.iter_mut().zip(&identities) {
         seats.push(Seat::new(id, role, member));
     }
     assert_team_alive(TeamCheck::new(&team), seats).await?;
+    if entry == Entry::CliAdd {
+        let shell = split(host, &lead.pane).await?;
+        host.invoke(&["pane", "rename", &shell, "empty-shell"])
+            .await?;
+        lead.member.await_target_labels(&["empty-shell"]).await?;
+        let selection = format!("shell@{shell}");
+        let added = lead
+            .member
+            .invoke(
+                &["member", "add", "--team", &team, "--new-role", &selection],
+                None,
+            )
+            .await?;
+        let assignee = added["result"]["added"][0]["member_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other(format!("no shell seat: {added}")))?;
+        let task = lead
+            .member
+            .invoke(
+                &[
+                    "task",
+                    "create",
+                    assignee,
+                    "--team",
+                    &team,
+                    "--summary",
+                    "Wait for the shell to start a conversation",
+                ],
+                None,
+            )
+            .await?;
+        let report = lead
+            .member
+            .invoke(&["task", "list", "--team", &team], None)
+            .await?;
+        let row = report["result"]["contexts"][0]["result"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["task_id"] == task["result"]["task_id"])
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "assigned Task missing from sender's list: {report}"
+                ))
+            })?;
+        assert_eq!(row["delivery_recovery"][0]["state"], "waiting", "{row}");
+        assert_eq!(row["delivery_receipts"], serde_json::json!([]), "{row}");
+        println!("The shell seat's Task is waiting in the sender's list: {row}");
+    }
     println!("CHECK picker_pending_origin PASS");
     Ok(())
 }

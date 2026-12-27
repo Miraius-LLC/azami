@@ -293,7 +293,17 @@ pub(super) async fn prepare_host(
     direct: bool,
     setup: &crate::providers::HostProfileSetup<'_>,
 ) -> Result<crate::real::HostConversation> {
-    let profile = directory.join("profile");
+    prepare_host_with_profile(world, directory, direct, setup, directory.join("profile"), false).await
+}
+
+pub(crate) async fn prepare_host_with_profile(
+    world: &World,
+    directory: &Path,
+    direct: bool,
+    setup: &crate::providers::HostProfileSetup<'_>,
+    profile: std::path::PathBuf,
+    shared: bool,
+) -> Result<crate::real::HostConversation> {
     let model = LocalModel::start(codex::router).await?;
     let policy = sandbox(
         directory,
@@ -337,6 +347,10 @@ pub(super) async fn prepare_host(
         command
     };
     codex::configure(&mut command, &profile, directory, model.address)?;
+    if shared {
+        // Each test terminal still sends its fixture tool prompts to its own model.
+        command.args(["-c", &format!("model_providers.fixture.base_url=\"http://{}/v1\"", model.address)]);
+    }
     // Herdr types into the composer. Keep that text separate from the Enter
     // which submits it in the disposable agent profile.
     use std::io::Write as _;

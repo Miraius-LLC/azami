@@ -48,11 +48,6 @@ pub enum FormationNoticeCopy<'a> {
         seats: &'a [FormationNoticeSeat<'a>],
         addition: bool,
     },
-    Member {
-        team: &'a str,
-        role: &'a str,
-        coordinator: &'a str,
-    },
     RoleChanged(&'a str, &'a str, bool),
     Closure {
         team: &'a str,
@@ -173,7 +168,6 @@ async fn start_run(
         renderer,
         request.formation_notice_language.as_deref(),
         false,
-        true,
     );
     let notified = notice.is_some();
     let lifecycle_override = notice.map(|notice| lifecycle.with_formation_notice(notice));
@@ -1514,7 +1508,8 @@ pub(crate) async fn apply_seating_with_authority(
         command_id: &request.command_id,
         occurred_at: now()?,
     };
-    let notice = if !plan.changes.is_empty()
+    let notice = if request.formation_notice_language.is_some()
+        && !plan.changes.is_empty()
         && plan
             .changes
             .iter()
@@ -1523,12 +1518,8 @@ pub(crate) async fn apply_seating_with_authority(
         requested_formation_notice(
             workers,
             renderer,
-            request
-                .formation_notice_language
-                .as_deref()
-                .or(request.member_notice_language.as_deref()),
+            request.formation_notice_language.as_deref(),
             true,
-            request.formation_notice_language.is_some(),
         )
     } else if plan
         .changes
@@ -1670,7 +1661,6 @@ fn requested_formation_notice(
     renderer: Option<FormationNoticeRenderer>,
     language: Option<&str>,
     addition: bool,
-    include_coordinator: bool,
 ) -> Option<Arc<azami_storage::FormationNotice>> {
     let (renderer, actor_language) = (renderer?, language?.to_owned());
     let observed = workers.picker_observations();
@@ -1716,20 +1706,6 @@ fn requested_formation_notice(
                         }
                         _ => Some("waiting_for_conversation"),
                     };
-                    if addition
-                        && member != coordinator_member
-                        && binding.is_some_and(|binding| !binding.session_id.is_empty())
-                        && let Some(welcome) = renderer(
-                            language,
-                            FormationNoticeCopy::Member {
-                                team: team.as_str(),
-                                role: &role.id.0,
-                                coordinator: &coordinator.0,
-                            },
-                        )
-                    {
-                        notices.insert(member.clone(), welcome);
-                    }
                     Some(FormationNoticeSeat {
                         member: &member.0,
                         role: &role.id.0,
@@ -1738,8 +1714,7 @@ fn requested_formation_notice(
                     })
                 })
                 .collect::<Vec<_>>();
-        if include_coordinator
-            && !rows.is_empty()
+        if !rows.is_empty()
             && let Some(overview) = renderer(
                 language,
                 FormationNoticeCopy::Coordinator {

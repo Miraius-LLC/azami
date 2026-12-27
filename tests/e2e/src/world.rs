@@ -1193,6 +1193,17 @@ impl Member {
         self.provider
     }
 
+    /// Restrict a hosted Codex transcript to its window in a shared profile.
+    pub fn use_codex_session(&mut self, session: &str) -> Result<()> {
+        let MemberWindow::ExternalReal(window, _) = &mut self.window else {
+            return Err(
+                io::Error::other("shared Codex transcripts require a hosted real window").into(),
+            );
+        };
+        window.use_codex_session(uuid::Uuid::parse_str(session)?);
+        Ok(())
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }

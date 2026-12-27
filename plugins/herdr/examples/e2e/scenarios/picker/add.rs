@@ -19,7 +19,7 @@ use crate::{
 mod create;
 #[path = "seats.rs"]
 mod seats;
-pub(super) use create::run as create;
+pub(crate) use create::{Entry as ColdEntry, run as cold};
 pub(super) use seats::run as seats;
 
 const TEAM: &str = "picker-add";
@@ -632,11 +632,6 @@ mod real_cases {
             windows.members[1].member.verify_unprompted()?;
             warm(world, host, &windows.members[1], "picker first", None).await?;
             windows.lead.member.await_seating_target(&candidate).await?;
-        } else {
-            let notice = format!(
-                "azami: You joined Team {TEAM}. Your role is {ROLE}. Your coordinator is lead. Wait for work from the coordinator. No reply needed."
-            );
-            windows.members[1].member.await_turn_after(&notice).await?;
         }
         let shown = windows.members[1]
             .member

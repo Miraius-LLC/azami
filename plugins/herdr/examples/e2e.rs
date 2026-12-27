@@ -63,6 +63,8 @@ const MEMBER_MOVE: &str = "member/move";
 const MEMBER_MOVE_ROLE: &str = "member/move-role";
 const MEMBER_SHOW: &str = "member/show";
 const PICKER_ADD: &str = "picker/add";
+const PICKER_ADD_COLD: &str = "picker/add-cold";
+const MEMBER_ADD_COLD: &str = "member/add-cold";
 const PICKER_CREATE: &str = "picker/create";
 const PICKER_LIST: &str = "picker/list";
 const PICKER_SEATS: &str = "picker/seats";
@@ -109,6 +111,8 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_MOVE_ROLE
                     | MEMBER_SHOW
                     | PICKER_ADD
+                    | PICKER_ADD_COLD
+                    | MEMBER_ADD_COLD
                     | PICKER_CREATE
                     | PICKER_LIST
                     | PICKER_SEATS
@@ -136,7 +140,14 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
                 PICKER_ADD => picker_add::run(binary, &peer, &herdr, &providers).await,
-                PICKER_CREATE => picker_add::create(binary, &peer, &herdr, &providers).await,
+                PICKER_CREATE | PICKER_ADD_COLD | MEMBER_ADD_COLD => {
+                    let entry = match scenario {
+                        PICKER_CREATE => picker_add::ColdEntry::Create,
+                        PICKER_ADD_COLD => picker_add::ColdEntry::PickerAdd,
+                        _ => picker_add::ColdEntry::CliAdd,
+                    };
+                    picker_add::cold(binary, &peer, &herdr, &providers, entry).await
+                }
                 PICKER_LIST => {
                     picker_list::run(binary, &peer, &herdr, [providers[0], providers[1]]).await
                 }
@@ -198,6 +209,8 @@ fn list_scenarios() {
     println!("{MEMBER_MOVE_ROLE}\t@substitute");
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PICKER_ADD}");
+    println!("{PICKER_ADD_COLD}\t@substitute\t@distinct");
+    println!("{MEMBER_ADD_COLD}\t@substitute\t@distinct");
     println!("{PICKER_CREATE}\t@substitute");
     println!("{PICKER_LIST}\t@substitute");
     println!("{PICKER_SEATS}\t@substitute");
