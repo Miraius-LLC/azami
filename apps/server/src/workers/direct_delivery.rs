@@ -396,7 +396,7 @@ impl WorkerTransport {
             }
         };
         for (run, delivery, task, (destination, reservation)) in offers {
-            let command = delivery.0.strip_prefix("delivery:").unwrap_or(&delivery.0);
+            let command = delivery.0.trim_prefix("delivery:");
             let mut offer = crate::run_commands::task_offer(
                 &run,
                 command,

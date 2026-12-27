@@ -136,7 +136,7 @@ pub fn claude_config_from_environment<'a>(
             return None;
         }
     }
-    if let Some(config) = config.filter(|path| !path.as_os_str().is_empty()) {
+    if let Some(config) = config.filter(|path| !path.is_empty()) {
         return config.is_absolute().then(|| config.to_path_buf());
     }
     home.filter(|path| path.is_absolute())

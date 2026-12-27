@@ -47,8 +47,8 @@ impl TeamPanes {
                 .await?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>((
                 output.status,
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
+                String::from_utf8_lossy_owned(output.stdout),
+                String::from_utf8_lossy_owned(output.stderr),
             ))
         };
         let (herdr, panes, seats, node) = tokio::join!(

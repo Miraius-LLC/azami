@@ -97,7 +97,7 @@ impl<'a> DeliveryFrame<'a> {
     pub fn reference(text: &str) -> Option<&str> {
         let (before, line) = text.rsplit_once('\n')?;
         before.strip_suffix('\n')?;
-        line.strip_prefix(REFERENCE_FRAME_PREFIX)?.strip_suffix(']')
+        line.strip_circumfix(REFERENCE_FRAME_PREFIX, ']')
     }
 
     pub fn delivery_id(&self) -> &str {
@@ -149,7 +149,7 @@ impl<'a> DeliveryFrame<'a> {
                     correlation_token,
                 });
         }
-        let fields = line.strip_prefix(LEGACY_FRAME_PREFIX)?.strip_suffix(']')?;
+        let fields = line.strip_circumfix(LEGACY_FRAME_PREFIX, ']')?;
         let (delivery_id, correlation_token) = fields.rsplit_once(' ')?;
         legacy_token(correlation_token).then(|| Self::new(delivery_id, correlation_token))?
     }

@@ -393,7 +393,7 @@ impl Session {
         let descendants = OwnedProcesses::descendants(self.server.id());
         // The scene deadline may already have expired. Stop the host normally
         // before reaping descendants that escaped its terminal groups.
-        let stopped = if self.socket.as_os_str().is_empty() {
+        let stopped = if self.socket.is_empty() {
             Ok(())
         } else {
             self.stop_terminals()

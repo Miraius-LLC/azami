@@ -306,7 +306,7 @@ impl SkillsError {
             Self::Busy(p) => ("cli-skills-busy", Some(p)),
             Self::Io { path, .. } => ("cli-skills-io", Some(path)),
         };
-        let path = path.map(|p| format!("{p:?}")).unwrap_or_default();
+        let path = path.map_or_default(|p| format!("{p:?}"));
         let message = localized(
             language,
             key,

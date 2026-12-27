@@ -469,7 +469,7 @@ async fn unattended_setup_names_the_saved_worker_deployment_without_restarting()
         azami_config::worker_display_name(Some(&deployment), None, None)
             .unwrap()
             .as_deref(),
-        Some(name.strip_suffix(".local").unwrap_or(&name))
+        Some(name.trim_suffix(".local"))
     );
     assert!(!root.join("config/azami/worker.toml").exists());
     assert_eq!(

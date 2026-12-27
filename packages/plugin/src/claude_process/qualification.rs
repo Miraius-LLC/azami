@@ -199,7 +199,7 @@ fn claude_socket(process_id: u32) -> Option<PathBuf> {
     let inodes: BTreeSet<_> = descriptors
         .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
         .filter_map(|link| {
-            let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            let inode = link.to_str()?.strip_circumfix("socket:[", ']')?;
             inode.parse::<u64>().ok()
         })
         .collect();

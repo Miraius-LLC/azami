@@ -300,7 +300,7 @@ fn parse_job(text: &str) -> Result<Job, Error> {
         if depth != 1 {
             continue;
         } else if let Some(path) = line.strip_prefix("path = ") {
-            if job.path.as_os_str().is_empty() {
+            if job.path.is_empty() {
                 job.path = path.into();
             }
         } else if let Some(pid) = line.strip_prefix("pid = ") {

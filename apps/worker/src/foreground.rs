@@ -66,7 +66,7 @@ fn codex_rollout_session(pid: u32) -> Option<String> {
             }
         }
         codex_home
-            .filter(|path| !path.as_os_str().is_empty())
+            .filter(|path| !path.is_empty())
             .or_else(|| home.map(|home| home.join(".codex")))
             .filter(|path| path.is_absolute())
     })??
@@ -81,7 +81,7 @@ fn codex_rollout_session(pid: u32) -> Option<String> {
         .into_values()
         .filter_map(|path| {
             let name = path.strip_prefix(&sessions).ok()?.file_name()?.to_str()?;
-            let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+            let stem = name.strip_circumfix("rollout-", ".jsonl")?;
             let id = stem.get(stem.len().checked_sub(36)?..)?;
             id.bytes()
                 .enumerate()

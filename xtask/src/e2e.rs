@@ -279,9 +279,9 @@ fn check(options: &Options) -> io::Result<bool> {
         .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
         .output()?;
     if !metadata.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&metadata.stderr).into_owned(),
-        ));
+        return Err(io::Error::other(String::from_utf8_lossy_owned(
+            metadata.stderr,
+        )));
     }
     let metadata: Metadata = serde_json::from_slice(&metadata.stdout)?;
     if !cargo()
