@@ -8166,7 +8166,7 @@ async fn open_task_wait_explains_when_home_prevents_saving() {
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
 
     let root = fixture.directory.path();
-    std::fs::set_permissions(root.join("home"), std::fs::Permissions::from_mode(0o775)).unwrap();
+    std::fs::set_permissions(root.join("home"), std::fs::Permissions::from_mode(0o777)).unwrap();
     let wait = ["task", "wait", "--team", TEAM, "--timeout", "1"];
     let output = seated_json_command(&fixture, PANE, &wait)
         .output()
