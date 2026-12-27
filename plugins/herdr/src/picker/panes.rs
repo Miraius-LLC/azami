@@ -15,11 +15,12 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub(super) fn window_id(&self) -> Option<&str> {
+        self.local.as_ref().map(|window| window.window.as_str())
+    }
+
     pub fn pending_window(&self) -> Option<&str> {
-        self.local
-            .as_ref()
-            .filter(|_| self.session.is_empty())
-            .map(|window| window.window.as_str())
+        self.window_id().filter(|_| self.session.is_empty())
     }
 
     pub(super) fn matches_selection(&self, current: &Self) -> bool {
@@ -56,6 +57,8 @@ pub struct LocalWindow {
 pub struct Pane {
     pub node: String,
     pub id: String,
+    pub window_id: Option<String>,
+    pub session: String,
     pub label: String,
     pub state: PaneState,
     pub binding: Option<Binding>,
@@ -67,6 +70,21 @@ pub struct Pane {
 }
 
 impl Pane {
+    pub(super) fn matches_window(
+        &self,
+        node: &str,
+        pane: &str,
+        window: Option<&str>,
+        session: &str,
+    ) -> bool {
+        self.node == node
+            && self.id == pane
+            && window.map_or_else(
+                || session.is_empty() || self.session == session,
+                |id| self.window_id.as_deref() == Some(id),
+            )
+    }
+
     pub fn vacancy(&self) -> Option<&Binding> {
         self.binding
             .as_ref()
@@ -85,6 +103,8 @@ pub struct PaneData {
 pub struct UnobservedSeat<'a, Details> {
     pub node: &'a str,
     pub id: &'a str,
+    pub window_id: Option<&'a str>,
+    pub session: &'a str,
     pub details: Details,
 }
 
@@ -111,7 +131,7 @@ impl PaneData {
         for seat in fallback {
             if panes
                 .iter()
-                .any(|pane| pane.node == seat.node && pane.id == seat.id)
+                .any(|pane| pane.matches_window(seat.node, seat.id, seat.window_id, seat.session))
             {
                 continue;
             }
@@ -124,6 +144,8 @@ impl PaneData {
             panes.push(Pane {
                 node: seat.node.into(),
                 id: seat.id.into(),
+                window_id: seat.window_id.map(str::to_owned),
+                session: seat.session.to_owned(),
                 label,
                 state: PaneState::Unavailable,
                 binding: None,
@@ -175,6 +197,8 @@ pub fn place_windows(
             Pane {
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
+                window_id: None,
+                session: String::new(),
                 label: String::new(),
                 state: PaneState::Unavailable,
                 binding: None,
@@ -207,12 +231,16 @@ pub fn place_windows(
             pane.binding = None;
             pane.state = PaneState::SessionChanged;
         }
+        pane.session = pane
+            .binding
+            .as_ref()
+            .map_or_else(String::new, |binding| binding.session.clone());
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
         }
         if let Some(binding) = &mut pane.binding {
-            binding.local = window.window_id.map(|id| LocalWindow {
+            binding.local = window.window_id.clone().map(|id| LocalWindow {
                 source: window.id,
                 window: id,
             });
@@ -222,6 +250,7 @@ pub fn place_windows(
             }
         }
         pane.source = is_source;
+        pane.window_id = window.window_id;
         pane.activity = window.activity;
         pane.agent = pane.agent.or(window.agent);
         pane.group = Some((window.group_id, window.group));
@@ -275,17 +304,26 @@ pub fn focus_place(panes: &[Pane], include: impl Fn(&Pane) -> bool + Copy) -> us
 pub fn restore_focus(
     panes: &[Pane],
     include: impl Fn(&Pane) -> bool + Copy,
-    previous: Option<(String, String, Place)>,
+    previous: Option<&Pane>,
 ) -> usize {
     previous
-        .and_then(|(node, id, previous_place)| {
+        .and_then(|previous| {
             visible(panes, include)
                 .find(|(_, pane)| {
-                    pane.id == id
-                        && (pane.node == node
-                            || (previous_place != Place::Remote
-                                && pane.place != Place::Remote
-                                && (node.is_empty() || pane.node.is_empty())))
+                    let node = if previous.place != Place::Remote
+                        && pane.place != Place::Remote
+                        && (previous.node.is_empty() || pane.node.is_empty())
+                    {
+                        &pane.node
+                    } else {
+                        &previous.node
+                    };
+                    pane.matches_window(
+                        node,
+                        &previous.id,
+                        previous.window_id.as_deref(),
+                        &previous.session,
+                    )
                 })
                 .map(|(index, _)| index)
         })
@@ -335,6 +373,8 @@ mod tests {
             .map(|id| UnobservedSeat {
                 node: "node",
                 id,
+                window_id: None,
+                session: "",
                 details: move || {
                     assert_eq!(id, "missing");
                     ("Missing pane".into(), Activity::Unknown)
@@ -374,6 +414,8 @@ mod initial_window_tests {
             .map(|id| Pane {
                 node: "node".into(),
                 id: id.into(),
+                window_id: Some(id.into()),
+                session: String::new(),
                 label: id.into(),
                 state: PaneState::Ready,
                 binding: Some(Binding {

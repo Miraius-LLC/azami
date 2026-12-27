@@ -711,6 +711,10 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
             Some(Pane {
                 node: entry.node_id,
                 id: pane.pane_id.clone(),
+                window_id: pane.window_id.clone(),
+                session: binding
+                    .as_ref()
+                    .map_or_else(String::new, |binding| binding.session.clone()),
                 label: pane.label.clone().unwrap_or_default(),
                 state,
                 binding,

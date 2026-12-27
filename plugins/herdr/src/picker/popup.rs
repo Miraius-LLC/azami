@@ -62,27 +62,35 @@ struct SeatDraft {
 impl<T> TeamView<T> {
     fn member_at(&self, pane: &Pane) -> Option<&Member> {
         self.status.members.as_ref()?.iter().find(|member| {
-            member
-                .seat
-                .as_ref()
-                .is_some_and(|seat| seat.node_id == pane.node && seat.pane_id == pane.id)
+            member.seat.as_ref().is_some_and(|seat| {
+                pane.matches_window(
+                    &seat.node_id,
+                    &seat.pane_id,
+                    seat.window_id(),
+                    seat.session(),
+                )
+            })
         })
     }
 
     fn mark(&self, pane: &Pane) -> Option<&'static str> {
-        if self
-            .draft
-            .additions
-            .iter()
-            .any(|binding| binding.node == pane.node && binding.pane == pane.id)
-        {
+        if self.draft.additions.iter().any(|binding| {
+            pane.matches_window(
+                &binding.node,
+                &binding.pane,
+                binding.window_id(),
+                &binding.session,
+            )
+        }) {
             Some("herdr-picker-mark-member")
-        } else if self
-            .draft
-            .exchange
-            .as_ref()
-            .is_some_and(|[_, target]| target.node == pane.node && target.pane == pane.id)
-        {
+        } else if self.draft.exchange.as_ref().is_some_and(|[_, target]| {
+            pane.matches_window(
+                &target.node,
+                &target.pane,
+                target.evidence.window.as_deref(),
+                &target.evidence.session,
+            )
+        }) {
             Some("herdr-picker-mark-coordinator")
         } else if let Some(member) = self.member_at(pane) {
             if member.is_coordinator && self.draft.exchange.is_some() {
@@ -118,12 +126,14 @@ impl<T> TeamView<T> {
             .changed
             .retain(|(node, id)| *node != pane.node || *id != pane.id);
         let Some(member) = self.member_at(pane) else {
-            if let Some(index) = self
-                .draft
-                .additions
-                .iter()
-                .position(|binding| binding.node == pane.node && binding.pane == pane.id)
-            {
+            if let Some(index) = self.draft.additions.iter().position(|binding| {
+                pane.matches_window(
+                    &binding.node,
+                    &binding.pane,
+                    binding.window_id(),
+                    &binding.session,
+                )
+            }) {
                 self.draft.additions.remove(index);
             } else if let Some(binding) = pane.vacancy() {
                 self.draft.additions.push(binding.clone());
@@ -197,8 +207,11 @@ impl<T> TeamView<T> {
     fn reconcile(&mut self, panes: &[Pane]) -> bool {
         let mut draft = std::mem::take(&mut self.draft);
         let mut changed = Vec::new();
-        let current_pane =
-            |node: &str, id: &str| panes.iter().find(|pane| pane.node == node && pane.id == id);
+        let current_pane = |node: &str, id: &str, window: Option<&str>, session: &str| {
+            panes
+                .iter()
+                .find(|pane| pane.matches_window(node, id, window, session))
+        };
         // A session mismatch badge also covers a missing adoption. Use the
         // verified binding or the seat record to tell that a mark changed.
         let pane_changed = |pane: &Pane, binding: Option<&Binding>| {
@@ -222,13 +235,22 @@ impl<T> TeamView<T> {
                 })
             });
             ledger_changed
-                || current_pane(&row.node, &row.pane)
-                    .is_none_or(|pane| pane_changed(pane, row.binding.as_ref()))
+                || current_pane(
+                    &row.node,
+                    &row.pane,
+                    row.evidence.window.as_deref(),
+                    &row.evidence.session,
+                )
+                .is_none_or(|pane| pane_changed(pane, row.binding.as_ref()))
         };
         draft.additions.retain(|binding| {
-            let differs = current_pane(&binding.node, &binding.pane).is_none_or(|pane| {
-                self.member_at(pane).is_some() || pane_changed(pane, Some(binding))
-            });
+            let differs = current_pane(
+                &binding.node,
+                &binding.pane,
+                binding.window_id(),
+                &binding.session,
+            )
+            .is_none_or(|pane| self.member_at(pane).is_some() || pane_changed(pane, Some(binding)));
             if differs {
                 changed.push((binding.node.clone(), binding.pane.clone()));
             }
@@ -572,10 +594,8 @@ impl<B: Backend> Popup<B> {
 
     fn refresh_displayed_panes(&mut self, completed: bool) {
         let node = self.pane_data.node.as_deref();
-        let previous = self
-            .panes
-            .get(self.draft.focus)
-            .map(|pane| (pane.node.clone(), pane.id.clone(), pane.place));
+        let previous = std::mem::take(&mut self.panes);
+        let focused = previous.get(self.draft.focus);
         let fallback = self
             .team
             .as_ref()
@@ -587,6 +607,8 @@ impl<B: Backend> Popup<B> {
                 Some(panes::UnobservedSeat {
                     node: &seat.node_id,
                     id: &seat.pane_id,
+                    window_id: seat.window_id(),
+                    session: seat.session(),
                     details: || {
                         let label = (self.member_label)(&member.member_id);
                         let activity = match member.activity {
@@ -622,7 +644,7 @@ impl<B: Backend> Popup<B> {
             }
         }
         self.panes.sort_by_key(|pane| pane.place != self.place);
-        self.draft.focus = panes::restore_focus(&self.panes, |pane| self.visible(pane), previous);
+        self.draft.focus = panes::restore_focus(&self.panes, |pane| self.visible(pane), focused);
     }
 
     async fn confirm_addition(&mut self) {
@@ -1510,6 +1532,8 @@ mod tests {
         Pane {
             node: "node".into(),
             id: "pane".into(),
+            window_id: Some(window.into()),
+            session: session.into(),
             label: "Editor".into(),
             state: PaneState::Ready,
             binding: Some(Binding {
@@ -1543,6 +1567,118 @@ mod tests {
 
         assert_eq!(draft.coordinator.as_ref(), Some(binding));
         assert!(draft.placements.is_empty(), "one window held two Roles");
+    }
+
+    #[test]
+    fn a_reused_pane_number_does_not_select_the_original_member_for_removal() {
+        assert_reused_pane_does_not_replace_seat(Some("original"), "");
+    }
+
+    #[test]
+    fn a_reused_pane_number_does_not_replace_a_seat_after_session_attachment() {
+        assert_reused_pane_does_not_replace_seat(None, "original-conversation");
+    }
+
+    fn assert_reused_pane_does_not_replace_seat(window_id: Option<&str>, session: &str) {
+        let mut original = picker_pane("original", session);
+        original.window_id = window_id.map(str::to_owned);
+        let replacement = picker_pane("replacement", "new-conversation");
+        let data = PaneData {
+            windows: vec![crate::picker::PickerWindow {
+                id: replacement.id.clone(),
+                adopted: Some((replacement.id.clone(), Some("new-conversation".into()))),
+                name: "Replacement terminal".into(),
+                group: String::new(),
+                group_id: String::new(),
+                nearby: true,
+                activity: Activity::Unknown,
+                agent: Some(crate::picker::PickerAgent::Codex),
+                agent_reported: true,
+                window_id: replacement.window_id.clone(),
+                repo_unverified: false,
+            }],
+            server_panes: vec![replacement],
+            verified: true,
+            node: Some(original.node.clone()),
+        };
+        let rows = data.displayed(
+            data.node.as_deref(),
+            None,
+            [panes::UnobservedSeat {
+                node: &original.node,
+                id: &original.id,
+                window_id: original.window_id.as_deref(),
+                session,
+                details: || ("Original seat".into(), Activity::Unknown),
+            }],
+        );
+        assert_eq!(rows.len(), 2, "the replacement hid the original seat");
+        let [replacement, original] = rows.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(
+            screen::window_name(
+                &rows,
+                &original.node,
+                &original.id,
+                original.window_id.as_deref(),
+                session,
+            ),
+            Some("Original seat".into())
+        );
+        assert_eq!(
+            screen::window_name(
+                std::slice::from_ref(replacement),
+                &original.node,
+                &original.id,
+                original.window_id.as_deref(),
+                session,
+            ),
+            None,
+            "the replacement name must not be shown for the original seat"
+        );
+        assert_eq!(panes::restore_focus(&rows, |_| true, Some(original),), 1,);
+        let mut team = TeamView {
+            value: Team {
+                status: Status {
+                    members: Some(vec![Member {
+                        member_id: "member".into(),
+                        role_id: "reviewer".into(),
+                        seat: Some(MemberPlace {
+                            node_id: original.node.clone(),
+                            pane_id: original.id.clone(),
+                            node_display_name: None,
+                            evidence: Some(SeatEvidence {
+                                session: session.into(),
+                                window: window_id.map(str::to_owned),
+                                revision: None,
+                            }),
+                        }),
+                        ..Member::default()
+                    }]),
+                    ..Status::default()
+                },
+                is_coordinator: true,
+                can_add: true,
+                token: (),
+            },
+            draft: SeatDraft::default(),
+        };
+
+        assert_eq!(team.toggle(replacement, None), None);
+        assert!(
+            team.draft.removals.is_empty(),
+            "a new window removed the old seat"
+        );
+        assert_eq!(
+            team.draft.additions[0].local,
+            replacement.vacancy().unwrap().local
+        );
+        assert_eq!(team.toggle(original, None), None);
+        assert_eq!(team.draft.removals[0].member, "member");
+        assert!(!team.reconcile(&rows));
+        assert_eq!(team.mark(original), Some("herdr-picker-mark-remove"));
+        assert_eq!(team.mark(replacement), Some("herdr-picker-mark-member"));
     }
 
     #[test]
@@ -1657,6 +1793,8 @@ mod tests {
         let pane = |name: &str| Pane {
             node: "node".into(),
             id: name.into(),
+            window_id: Some("window".into()),
+            session: "conversation".into(),
             label: name.into(),
             state: PaneState::Ready,
             binding: Some(Binding {

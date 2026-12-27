@@ -148,8 +148,7 @@ pub(super) fn draw(
             .panes
             .iter()
             .map(|pane| view::Pane {
-                node: &pane.node,
-                id: &pane.id,
+                member: current.and_then(|team| team.member_at(pane)),
                 label: &pane.label,
                 state: pane.state,
                 activity: pane.activity,
@@ -271,8 +270,6 @@ fn team_view(status: &Status) -> view::Team<'_> {
                     role_id: &member.role_id,
                     is_coordinator: member.is_coordinator,
                     seat: member.seat.as_ref().map(|seat| view::MemberPlace {
-                        node_id: &seat.node_id,
-                        pane_id: &seat.pane_id,
                         node_display_name: seat.node_display_name.as_deref(),
                     }),
                     activity: member.activity,
@@ -289,17 +286,44 @@ fn review(
     height: usize,
     width: u16,
 ) -> Option<(Vec<String>, String)> {
+    let window_caption = |node: &str, pane: &str, window: Option<&str>, session: &str| {
+        window_name(&popup.panes, node, pane, window, session).unwrap_or_else(|| "—".into())
+    };
     let modal = if let Some(closure) = &popup.closure {
         let state = match closure {
             Closure::Review(review) => {
                 let status = &review.status;
                 let ready = review.can_close();
                 let members = status.members.as_deref().unwrap_or_default();
+                let observed_members = popup
+                    .team
+                    .as_ref()
+                    .filter(|team| team.status.run_id == status.run_id)
+                    .and_then(|team| team.status.members.as_deref())
+                    .unwrap_or_default();
                 let member_name = |member: &super::Member| {
-                    member.seat.as_ref().map_or_else(
-                        || (popup.member_label)(&member.member_id),
-                        |seat| window_name(popup, &seat.node_id, &seat.pane_id),
-                    )
+                    let observed_seat = member.seat.as_ref().and_then(|seat| {
+                        observed_members.iter().find_map(|current| {
+                            let current_seat = current.seat.as_ref()?;
+                            (current.member_id == member.member_id
+                                && current_seat.node_id == seat.node_id
+                                && current_seat.pane_id == seat.pane_id
+                                && (current_seat.window_id().is_some()
+                                    || !current_seat.session().is_empty()))
+                            .then_some(current_seat)
+                        })
+                    });
+                    observed_seat
+                        .and_then(|seat| {
+                            window_name(
+                                &popup.panes,
+                                &seat.node_id,
+                                &seat.pane_id,
+                                seat.window_id(),
+                                seat.session(),
+                            )
+                        })
+                        .unwrap_or_else(|| (popup.member_label)(&member.member_id))
                 };
                 modal::Close::Review(modal::CloseReview {
                     name: status.team_name.as_deref().unwrap_or(&status.run_id),
@@ -376,7 +400,12 @@ fn review(
                 format!(
                     "{}{} ({}) → {}",
                     row_status(addition.additions_applied),
-                    window_name(popup, &row.binding.node, &row.binding.pane),
+                    window_caption(
+                        &row.binding.node,
+                        &row.binding.pane,
+                        row.binding.window_id(),
+                        &row.binding.session,
+                    ),
                     row.role,
                     label(view::role_key(false))
                 )
@@ -390,7 +419,12 @@ fn review(
             format!(
                 "{}{} ({}) {}",
                 row_status(absent),
-                window_name(popup, &row.node, &row.pane),
+                window_caption(
+                    &row.node,
+                    &row.pane,
+                    row.evidence.window.as_deref(),
+                    &row.evidence.session,
+                ),
                 row.role,
                 (copy.label)("herdr-picker-mark-remove")
             )
@@ -405,7 +439,12 @@ fn review(
                 rows.push(format!(
                     "{}{} ({}) → {}",
                     row_status(observed),
-                    window_name(popup, &from.node, &from.pane),
+                    window_caption(
+                        &from.node,
+                        &from.pane,
+                        from.evidence.window.as_deref(),
+                        &from.evidence.session,
+                    ),
                     to.role,
                     label(view::role_key(coordinator))
                 ));
@@ -457,7 +496,12 @@ fn review(
             .map(|seat| {
                 format!(
                     "{} ({}) → {}",
-                    window_name(popup, &seat.binding.node, &seat.binding.pane),
+                    window_caption(
+                        &seat.binding.node,
+                        &seat.binding.pane,
+                        seat.binding.window_id(),
+                        &seat.binding.session,
+                    ),
                     seat.role,
                     (copy.label)(view::role_key(seat.role == intent.formation.coordinator))
                 )
@@ -483,24 +527,25 @@ fn review(
     ))
 }
 
-fn window_name(popup: &Popup<impl Backend>, node: &str, pane: &str) -> String {
-    let Some(window) = popup
-        .panes
+pub(super) fn window_name(
+    panes: &[super::Pane],
+    node: &str,
+    pane: &str,
+    id: Option<&str>,
+    session: &str,
+) -> Option<String> {
+    let window = panes
         .iter()
-        .find(|window| window.node == node && window.id == pane)
-    else {
-        return "—".into();
-    };
-    if popup
-        .panes
+        .find(|window| window.matches_window(node, pane, id, session))?;
+    if panes
         .iter()
         .filter(|other| other.label == window.label)
         .take(2)
         .count()
         > 1
     {
-        format!("{} ({pane})", window.label)
+        Some(format!("{} ({pane})", window.label))
     } else {
-        window.label.clone()
+        Some(window.label.clone())
     }
 }
