@@ -12,6 +12,10 @@ struct MessageTeamId(String);
 /// The maximum size of an accepted private Message body.
 pub const MESSAGE_BODY_LIMIT: usize = 16 * 1024;
 
+/// A direct Message stopped before input because its agent was not observed.
+pub const DIRECT_AGENT_UNAVAILABLE: &str =
+    "The Worker could not identify the agent in the recipient's window.";
+
 /// Final read-only outcome when the Codex endpoint stays unavailable.
 pub const CODEX_ENDPOINT_CONFIRMATION_EXPIRED: &str =
     "Could not confirm input before the Codex endpoint wait expired.";

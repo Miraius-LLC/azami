@@ -117,6 +117,19 @@ recovery rules.
 - **WHEN** the recipient's seat is removed after a Worker has confirmed the Message never reached input
 - **THEN** the sender sees that the Message was not delivered
 
+#### Scenario: The Worker cannot observe an agent before any input
+
+- **WHEN** the Worker cannot identify the agent on a fresh Message offer and has made no input
+- **THEN** it ends the offer and reports the refusal to the Server
+- **AND** a later observation allows the Server to offer the Message once to the current eligible seat
+- **AND** a removed seat receives no further offer
+
+#### Scenario: An unoffered Message loses its seat
+
+- **WHEN** Member removal or Team closure removes the recipient's seat before any offer
+- **THEN** the seating transaction records that the Message was not delivered
+- **AND** a temporary absence with the seat still present leaves the Message waiting
+
 #### Scenario: An existing seat has no window identity
 
 - **WHEN** a window reports the conversation recorded on the seat

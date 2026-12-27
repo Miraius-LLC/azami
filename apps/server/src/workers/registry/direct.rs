@@ -340,12 +340,15 @@ impl WorkerConnections {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
         {
-            for offer in direct.offered.values_mut() {
-                if matches!(
-                    offer.outcome,
-                    Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
-                ) && !offer.codex_waiting
+            for (delivery, offer) in &mut direct.offered {
+                if !offer.codex_waiting
                     && offer.pane == pane
+                    && (matches!(
+                        offer.outcome,
+                        Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
+                    ) || (offer.outcome.is_none()
+                        && !offer.retransmission
+                        && delivery.starts_with("delivery:message:")))
                 {
                     offer.retry_ready = true;
                 }
@@ -615,7 +618,12 @@ impl WorkerConnections {
         generation: &str,
         delivery: &str,
         window: &str,
-        (outcome, observed_session, codex_waiting): (DirectOfferOutcome, Option<&str>, bool),
+        (outcome, observed_session, codex_waiting, agent_unavailable): (
+            DirectOfferOutcome,
+            Option<&str>,
+            bool,
+            bool,
+        ),
     ) -> bool {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
@@ -626,7 +634,9 @@ impl WorkerConnections {
             let resume_following = offer.codex_waiting && !codex_waiting;
             offer.outcome = Some(outcome);
             offer.codex_waiting = codex_waiting;
-            if observed_session.is_some_and(|observed| observed != offer.session) {
+            if observed_session.is_some_and(|observed| {
+                observed != offer.session || (agent_unavailable && offer.retry_ready)
+            }) {
                 offer.retry_ready = !codex_waiting;
                 return true;
             }
@@ -870,7 +880,7 @@ impl DirectSubscription {
     fn can_send(&self, delivery: &str, pane: &str, window: Option<&str>, placement: &str) -> bool {
         self.offered.get(delivery).is_none_or(|prior| {
             (prior.withdrawn
-                || prior.retry_ready
+                || (prior.retry_ready && prior.outcome.is_some())
                 || prior.pane != pane
                 || prior.placement != placement
                 || prior.window_id.as_deref() != window)

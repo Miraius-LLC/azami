@@ -2686,6 +2686,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 crate::workers::direct_delivery::DirectOfferOutcome::Failed,
                 None,
                 false,
+                false,
             ),
         );
         transport
@@ -6348,6 +6349,180 @@ async fn verify_committed_closure_replies(url: &str) {
 }
 
 #[tokio::test]
+async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
+    use azami_formation::message::MessageRoute;
+    use azami_protocol::azami::v1::DirectDeliveryRoute;
+    use azami_storage::messages::MessageScope;
+    use futures_util::FutureExt as _;
+    use sha2::Digest as _;
+
+    for recovery_before_refusal in [false, true] {
+        Fixture::sqlite(async |fixture| {
+            let team = RunId("a".into());
+            let target = RunId("run:receiver".into());
+            for id in [&team.0, &target.0] {
+                fixture.seed(id, "owner").await;
+            }
+            let transport = &fixture.transport;
+            let storage = &transport.storage;
+            let generation = "receiver-generation";
+            transport.connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                    azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
+                ],
+            );
+            let mut stream = transport.connections.subscribe("node", generation).unwrap();
+            let pane = |id: &str, window: &str| ObservedPane {
+                pane_id: id.into(),
+                window_id: Some(window.into()),
+                session: ObservedSession {
+                    session_id: id.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            };
+            let observe = async |sequence, ready| {
+                let mut panes = vec![pane(&team.0, "sender-window")];
+                if ready {
+                    panes.push(pane(&target.0, "receiver-window"));
+                }
+                fixture
+                    .rpc("WorkerService/ReportObservations", "directory-worker")
+                    .body(
+                        encode_proto(&ReportObservationsRequest {
+                            connection_generation: generation.into(),
+                            sequence,
+                            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                                ObservationSnapshot {
+                                    panes,
+                                    ..Default::default()
+                                },
+                            ))),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+            observe(1, true).await;
+            let credential = digest("directory-worker");
+            let scope = MessageScope {
+                team: &team,
+                member: &MemberId("leader".into()),
+                binding: &SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: team.0.clone(),
+                    session_id: team.0.clone(),
+                    window_id: None,
+                },
+                credential: (&fixture.origin, &credential),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+            let body = b"Submit the body after the window returns";
+            let prepared = storage
+                .prepare_message(
+                    scope,
+                    MessageRoute::TeamCoordinator(target.clone()),
+                    Sha256::digest(body).into(),
+                )
+                .await
+                .unwrap();
+            let recorded = storage
+                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+                .await
+                .unwrap();
+            let delivery_id = format!("delivery:{}", recorded.receipt.id);
+            transport.push_direct_to(&prepared.recipient).await;
+            let original = next_for(&mut stream, &delivery_id).await;
+            let report = async |offer: &Delivery, outcome: DirectDeliveryOutcome, reason: &str| {
+                fixture
+                    .rpc(
+                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                        "directory-worker",
+                    )
+                    .body(
+                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                            connection_generation: generation.into(),
+                            delivery_id: offer.delivery_id.clone(),
+                            window_id: offer.window_id.clone(),
+                            direct_offer_reference: offer.direct_offer_reference.clone(),
+                            route: DirectDeliveryRoute::Unspecified.into(),
+                            outcome: outcome.into(),
+                            reason: reason.into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+            if recovery_before_refusal {
+                observe(2, false).await;
+                observe(3, true).await;
+                while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
+                    assert_ne!(
+                        offer.delivery_id, delivery_id,
+                        "input is not yet known to be absent"
+                    );
+                }
+            }
+            report(
+                &original,
+                DirectDeliveryOutcome::NotHandedOff,
+                azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+            )
+            .await;
+            if !recovery_before_refusal {
+                assert_eq!(
+                    azami_storage::test_fixtures::fixture_direct_message_notice_count(
+                        storage,
+                        &delivery_id
+                    )
+                    .await
+                    .unwrap(),
+                    0
+                );
+                assert!(stream.next().now_or_never().is_none());
+                observe(2, false).await;
+                observe(3, true).await;
+            }
+            let replacement = next_for(&mut stream, &delivery_id).await;
+            assert!(!replacement.retransmission);
+            assert_ne!(
+                replacement.direct_offer_reference,
+                original.direct_offer_reference
+            );
+            assert_eq!(replacement.expected_session_id, target.0);
+            assert_eq!(replacement.message.body.as_bytes(), body);
+            report(&replacement, DirectDeliveryOutcome::HandedOff, "").await;
+            observe(4, true).await;
+            transport.push_direct_to(&prepared.recipient).await;
+            while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
+                assert_ne!(
+                    offer.delivery_id, delivery_id,
+                    "the body must be offered only once after recovery"
+                );
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn committed_seating_cleanup_respects_the_placement_after_restart() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -6492,7 +6667,8 @@ async fn verify_committed_seating_cleanup(url: &str) {
         // Model a newer offer already registered on this subscription before
         // the old cleanup acquires its gate.
         issue(&fresh, new_placement, &replacement);
-        assert_eq!(next(&mut stream).await.delivery_id, fresh);
+        let unavailable_offer = next(&mut stream).await;
+        assert_eq!(unavailable_offer.delivery_id, fresh);
         let observe_review = |generation: &str| {
             transport.connections.report_observations(
                 "node",
@@ -6539,6 +6715,22 @@ async fn verify_committed_seating_cleanup(url: &str) {
         release_notice.resume.send(()).unwrap();
         assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
 
+        fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+            .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: fresh.clone(),
+                connection_generation: "cleanup-generation".into(),
+                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
+                window_id: unavailable_offer.window_id,
+                direct_offer_reference: unavailable_offer.direct_offer_reference,
+                ..Default::default()
+            }).unwrap())
+            .send().await.unwrap().error_for_status().unwrap();
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &fresh).await.unwrap().0,
+            2,
+            "the original offer ended before input",
+        );
         pending_at_restart = send(&replacement).await;
         let removed = [SeatingChange::Vacate {
             role: review.clone(),
@@ -6552,6 +6744,16 @@ async fn verify_committed_seating_cleanup(url: &str) {
             azami_storage::test_fixtures::direct_input_evidence(storage, &pending_at_restart).await.unwrap(),
             (2, true, Some("retired".into())),
             "member delete retires a Message that never had an offer",
+        );
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &fresh).await.unwrap(),
+            (2, true, Some("retired".into())),
+            "the unavailable agent's offer cannot be reissued after deletion",
+        );
+        assert_eq!(
+            azami_storage::test_fixtures::direct_input_evidence(storage, &waiting).await.unwrap(),
+            (1, true, Some("direct".into())),
+            "an offered Message with unresolved input must await its outcome",
         );
         let id = old.strip_prefix("delivery:").unwrap();
         let command = id.strip_prefix("message:").unwrap();

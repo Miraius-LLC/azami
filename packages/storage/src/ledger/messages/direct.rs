@@ -1992,6 +1992,7 @@ impl Storage {
                 DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
             )) && !accepted_queue
                 && let Some(reason) = failure
+                && (retired || reason != azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
@@ -2357,20 +2358,31 @@ async fn record_moved_message_outcomes(
         sqlx::query_scalar::<_, String>(
             "UPDATE azami_direct_deliveries AS d
              SET outcome_ms = COALESCE(d.outcome_ms, $2),
-                 offer_route = CASE WHEN d.input_unknown = 2 AND NOT EXISTS (
+                 offer_route = CASE WHEN (d.input_unknown = 2 OR d.offer_route IS NULL) AND NOT EXISTS (
                      SELECT 1 FROM azami_delivery_seats s
                      WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                  ) THEN 'retired' ELSE d.offer_route END,
                  reason = CASE WHEN d.reason = $7 THEN d.reason ELSE $3 END,
-                 input_unknown = CASE WHEN d.input_unknown = 2 THEN 2 ELSE 1 END
+                 input_unknown = CASE WHEN d.input_unknown = 2 OR d.offer_route IS NULL THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
-               AND d.offer_route = 'direct' AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
+               AND (CAST($5 AS TEXT) IS NULL OR d.member_id = $5)
+               AND (d.offer_route = 'direct' OR (NOT $8 AND d.offer_route IS NULL
+                   AND d.input_unknown = 0 AND d.started_ms IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM azami_delivery_seats s
+                       WHERE s.team_id = d.team_id AND s.member_id = d.member_id)
+                   AND NOT EXISTS (SELECT 1 FROM azami_delivery_references r WHERE r.delivery_id = d.delivery_id)
+                   AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
+                       WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')
+                   AND NOT EXISTS (SELECT 1 FROM azami_ledger_events e
+                       WHERE e.event_id >= 'message-notice-offer:' || d.delivery_id || ':'
+                         AND e.event_id < 'message-notice-offer:' || d.delivery_id || ';'
+                         AND e.causation_id = d.delivery_id)))
                AND (NOT $8 OR (d.input_unknown <> 2 AND d.started_ms IS NULL))
                AND EXISTS (SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
-                   AND m.expires_ms > $2 AND m.source_member IS NOT NULL
-                   AND m.source_operator IS NULL
-                       AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))
-               AND ($8 OR NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                   AND m.expires_ms > $2 AND (d.offer_route IS NULL OR (
+                       m.source_member IS NOT NULL AND m.source_operator IS NULL
+                       AND (CAST($5 AS TEXT) IS NOT NULL OR m.source_team <> $1))))
+               AND ($8 OR d.offer_route IS NULL OR NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
                    WHERE n.delivery_id = $4 || d.delivery_id)
                    OR (d.input_unknown = 2 AND NOT EXISTS (
                        SELECT 1 FROM azami_delivery_seats s
