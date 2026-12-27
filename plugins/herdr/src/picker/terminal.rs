@@ -1784,6 +1784,30 @@ mod tests {
     }
 
     #[test]
+    fn settings_distinguishes_unset_node_name_from_unavailable() {
+        use super::super::bundled::SettingsDetails;
+
+        let render = |details: &SettingsDetails| {
+            let mut view = empty_view();
+            view.settings = Some(details);
+            panel_frame(&|_| String::new(), (100, 30), |canvas, panel| {
+                settings(canvas, panel, &view, &str::to_owned)
+            })
+        };
+        let mut details = SettingsDetails {
+            registration: Some(Ok(())),
+            ..SettingsDetails::default()
+        };
+        assert!(render(&details).contains("herdr-picker-machine: herdr-picker-settings-unset"));
+        details.registration = Some(Err("herdr-picker-node-unreadable"));
+        assert!(
+            render(&details).contains("herdr-picker-machine: herdr-picker-settings-unavailable")
+        );
+        details.node = Some("Example workstation".into());
+        assert!(render(&details).contains("herdr-picker-machine: Example workstation"));
+    }
+
+    #[test]
     fn teams_draws_a_heading_even_for_one_group() {
         let mut popup = empty_view();
         let rows = [TeamRow {
