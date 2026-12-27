@@ -2382,6 +2382,93 @@ mod tests {
         assert_eq!(attempts.get(), 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn closure_notice_reaches_the_original_conversation_after_the_endpoint_returns() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &FIXTURE_DELIVERY_CAPABILITIES
+                .iter()
+                .copied()
+                .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        let (_, heartbeat) = tokio::sync::watch::channel(false);
+        let mut deliveries =
+            DirectDeliveries::with_heartbeat(Arc::default(), heartbeat, Some(worker.clone()));
+        let restored = Arc::new(AtomicBool::new(false));
+        let (submitted, mut inputs) = mpsc::unbounded_channel();
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            let worker = worker.clone();
+            let restored = restored.clone();
+            let submitted = submitted.clone();
+            async move {
+                let attempt = if restored.load(Ordering::Relaxed) {
+                    assert!(retrying);
+                    assert!(!offer.retransmission);
+                    submitted.send(offer.clone()).unwrap();
+                    (DirectDeliveryRoute::SessionSocket, Ok(()))
+                } else {
+                    assert!(!retrying);
+                    (
+                        DirectDeliveryRoute::Unspecified,
+                        Err(DirectFailure::AgentUnavailable),
+                    )
+                };
+                report_attempt(&worker, offer, retrying, &tracking, attempt).await
+            }
+        };
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:team-close-notice:fixture".into(),
+            pane_id: "pane".into(),
+            window_id: Some("original-window".into()),
+            expected_session_id: "original-conversation".into(),
+            direct_offer_reference: Some("original-offer".into()),
+            ..Default::default()
+        };
+        let message = offer.message.get_or_insert_default();
+        message.message_id = "message:team-close-notice:fixture".into();
+        message.body = "Team fixture has closed.".into();
+
+        deliveries.push(offer.clone(), &submit);
+        deliveries.advance(&submit).await.unwrap();
+        assert!(inputs.try_recv().is_err());
+        // Only the socket returns. The window and its reported conversation
+        // do not change, so the Server sends no new offer.
+        restored.store(true, Ordering::Relaxed);
+        while deliveries.has_work() {
+            deliveries.advance(&submit).await.unwrap();
+        }
+
+        assert_eq!(
+            inputs
+                .try_recv()
+                .expect("closure notice after endpoint restoration"),
+            offer
+        );
+        assert!(inputs.try_recv().is_err());
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&requests[0]).unwrap();
+        assert_eq!(report.delivery_id, offer.delivery_id);
+        assert_eq!(report.direct_offer_reference, offer.direct_offer_reference);
+        assert_eq!(
+            report.outcome.as_known(),
+            Some(DirectDeliveryOutcome::HandedOff)
+        );
+    }
+
     #[tokio::test]
     async fn a_waiting_target_does_not_hold_up_another_target() {
         let mut deliveries = DirectDeliveries::default();
