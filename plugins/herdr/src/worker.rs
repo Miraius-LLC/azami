@@ -631,7 +631,8 @@ async fn window_codex_socket(
         if process_stamp(process.pid, uid) != Some((stamp, parent)) {
             return Err(Rejection::ProcessGenerationMismatch);
         }
-        let (path, matched) = if args.get(1).is_some_and(|arg| arg == "app-server") {
+        let is_app_server = args.get(1).is_some_and(|arg| arg == "app-server");
+        let (path, matched) = if is_app_server {
             let path = args
                 .get(2)
                 .filter(|arg| *arg == "--listen")
@@ -652,7 +653,7 @@ async fn window_codex_socket(
             return Err(Rejection::ForegroundMismatch);
         }
         if let Some((previous, _, previous_parent)) = *matched {
-            if args.get(1).is_none_or(|arg| arg != "app-server")
+            if !is_app_server
                 || single_listener_args.take().as_ref() != Some(&args)
                 || (previous != parent && previous_parent != process.pid)
             {
@@ -661,7 +662,7 @@ async fn window_codex_socket(
             if previous == parent {
                 continue;
             }
-        } else if args.get(1).is_some_and(|arg| arg == "app-server") {
+        } else if is_app_server {
             single_listener_args = Some(args);
         }
         *matched = Some((process.pid, stamp, parent));
