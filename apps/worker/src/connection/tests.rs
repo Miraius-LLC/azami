@@ -743,6 +743,63 @@ async fn a_lost_begin_response_allows_reconnect_without_retrying_admission() {
 }
 
 #[tokio::test]
+async fn rejected_bind_does_not_disconnect_other_seats() {
+    use azami_client::BindDeliverySessionRequest;
+
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker(vec![(
+        "/azami.v1.WorkerService/BindDeliverySession",
+        "400 Bad Request",
+        "application/json",
+        br#"{"code":"failed_precondition","message":"delivery_invalid_transition"}"#.to_vec(),
+    )])
+    .await;
+    let gate = handoff_gate();
+    let mut queued = QueuedOffers::default();
+    let attempt = async {
+        worker
+            .bind_delivery_session(BindDeliverySessionRequest {
+                command_id: "bind:fixture".into(),
+                delivery_id: "first".into(),
+                session_id: "session".into(),
+                ..Default::default()
+            })
+            .await
+            .map(|_| ())
+    };
+    tokio::pin!(attempt);
+    let result = supervise_delivery(
+        async || pending().await,
+        async |_| panic!("no offer overflows"),
+        pending(),
+        attempt.as_mut(),
+        &gate,
+        &mut queued,
+        &mut None,
+    )
+    .await;
+    let DeliveryStep::Completed(Err(failure)) = result else {
+        panic!("the Bind response must arrive while the subscription is still live");
+    };
+    assert_eq!(server.await.unwrap().len(), 1, "Bind was the only RPC");
+    assert_eq!(failure.code(), "delivery_invalid_transition");
+    assert!(!failure.retry_safe());
+    for connection_failure in [
+        ClientError::RemoteAuthenticationRejected,
+        ClientError::MemberCredentialRejected,
+        ClientError::Unavailable,
+        ClientError::DeadlineExceeded,
+        ClientError::OutcomeUnknown,
+        ClientError::ProtocolIncompatible,
+    ] {
+        assert!(!crate::delivery::admission_refused(connection_failure));
+    }
+    assert!(
+        crate::delivery::admission_refused(failure),
+        "the pre-input Bind refusal must stay local to its offer: {failure:?}"
+    );
+}
+
+#[tokio::test]
 async fn expired_bind_and_receipt_reconnect_without_repeating_either_rpc() {
     use azami_client::{BindDeliverySessionRequest, RecordDeliveryReceiptRequest};
 
@@ -772,6 +829,7 @@ async fn expired_bind_and_receipt_reconnect_without_repeating_either_rpc() {
     ] {
         assert_eq!(failure.code(), "worker_delivery_connection_expired");
         assert!(!failure.retry_safe());
+        assert!(!crate::delivery::admission_refused(failure));
         assert!(should_reconnect(failure));
     }
     server.await.unwrap();
