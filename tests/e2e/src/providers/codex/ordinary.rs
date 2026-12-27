@@ -125,6 +125,7 @@ async fn start_codex(
         .ok_or_else(|| io::Error::other("managed Codex exited"))?;
     let deadline = world
         .deadline
+        .at()
         .min(tokio::time::Instant::now() + std::time::Duration::from_secs(8));
     let (pid, delivery_socket) = tokio::time::timeout_at(deadline, async {
         loop {
