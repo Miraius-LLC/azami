@@ -3500,10 +3500,24 @@ mod tests {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = Arc::new(directory.path().join("herdr.sock"));
         let listener = UnixListener::bind(path.as_ref()).unwrap();
-        let (updates, _host) = tokio::join!(
-            super::subscribe(path, Arc::default(), (None, None, None, None, None), None),
-            subscribe(&listener, "Codex")
-        );
+        let (updates, _host) = timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                super::subscribe(path, Arc::default(), (None, None, None, None, None), None),
+                async {
+                    let host = accept_subscription(&listener).await;
+                    let (mut wire, request) = accept_snapshot(&listener).await;
+                    reply_snapshot(
+                        &mut wire,
+                        &request,
+                        vec![json!({"pane_id":"w1:p1", "label":"Codex"})],
+                    )
+                    .await;
+                    host
+                }
+            )
+        })
+        .await
+        .expect("initial observation");
         let mut updates = updates.unwrap();
         assert!(updates.current["w1:p1"].session.is_none());
         let (started, ready) = tokio::sync::oneshot::channel();
@@ -3512,20 +3526,24 @@ mod tests {
             ("window".into(), Box::pin(async { ready.await.ok() })),
         );
         let start = Instant::now();
-        let (change, requested) = tokio::join!(updates.next(), async {
-            started.send(()).unwrap();
-            let (mut wire, request) = accept_snapshot(&listener).await;
-            let requested = Instant::now();
-            reply_snapshot(
-                &mut wire,
-                &request,
-                vec![json!({"pane_id":"w1:p1", "label":"Codex", "agent_session":{
-                    "kind":"id", "source":"herdr:codex", "agent":"codex", "value":"session"
-                }})],
-            )
-            .await;
-            requested
-        });
+        let (change, requested) = timeout(Duration::from_secs(6), async {
+            tokio::join!(updates.next(), async {
+                started.send(()).unwrap();
+                let (mut wire, request) = accept_snapshot(&listener).await;
+                let requested = Instant::now();
+                reply_snapshot(
+                    &mut wire,
+                    &request,
+                    vec![json!({"pane_id":"w1:p1", "label":"Codex", "agent_session":{
+                        "kind":"id", "source":"herdr:codex", "agent":"codex", "value":"session"
+                    }})],
+                )
+                .await;
+                requested
+            })
+        })
+        .await
+        .expect("observation refresh");
         assert_eq!(requested, start);
         let ObservationChange::PaneUpdated(pane) = change.unwrap() else {
             panic!("expected the original pane");
