@@ -297,6 +297,15 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
                 assert!(deliveries.next().now_or_never().is_none());
                 let retry = next(&mut deliveries).await;
                 refuse(&retry).await;
+                // Advance the offer's clock without sleeping through the notice deadline.
+                assert!(
+                    !transport.connections.retry_unavailable_agents(
+                        "node",
+                        &generation,
+                        Instant::now() + Duration::from_secs(301),
+                    ),
+                    "an expired closure notice must not wake dispatch"
+                );
                 transport.maintain_direct_offers("node", &generation).await;
                 let resumed = next(&mut deliveries).await;
                 assert_eq!(resumed.delivery_id, retry.delivery_id);
