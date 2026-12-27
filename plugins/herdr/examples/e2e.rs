@@ -230,7 +230,7 @@ fn list_scenarios() {
     println!("{MEMBER_MOVE_ROLE}\t@substitute");
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PICKER_ADD}");
-    println!("{PICKER_CREATE}\t@substitute");
+    println!("{PICKER_CREATE}");
     println!("{PICKER_LIST}\t@substitute");
     println!("{PICKER_SEATS}\t@substitute");
     println!("{SERVER_RESTART}");

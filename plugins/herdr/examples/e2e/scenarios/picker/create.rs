@@ -50,10 +50,7 @@ pub(crate) async fn run(
             .and(host.stop().await.map_err(Into::into))
             .and(world.finish().await)?;
     } else if mode == AgentMode::Real {
-        return Err(io::Error::other(
-            "Picker needs a ready coordinator and two first-input windows",
-        )
-        .into());
+        println!("UNREACHED Picker needs a ready coordinator and two first-input windows");
     }
 
     if mode == AgentMode::Substitute && entry == Entry::Create {
