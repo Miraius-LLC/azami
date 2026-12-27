@@ -129,6 +129,8 @@ Task-to-Result verification with scripted App Servers.
   as withdrawal and exercise the same gate with qualified Claude
   attachment evidence in the Claude change.
 
+- [x] Refresh Worker window observation when a verified dedicated Codex App Server reports a selectable thread. Verify quiet discovery still works without the readiness signal and stop watching an App Server that no longer owns the window.
+
 ### Codex seating evidence
 
 On Linux and macOS, Herdr 0.9.5 ran a disposable Codex App Server

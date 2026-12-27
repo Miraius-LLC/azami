@@ -706,12 +706,13 @@ The retired announcement Command ID returns `message_not_found` from
 `message write -c`.
 Each row shows when the delivery last changed and whether it is waiting,
 awaiting confirmation, handed off to the window, started, not delivered, or unknown.
-A Message for a retired seat shows `not_delivered` once the Worker confirms
-that it never entered the recipient's conversation.
-While the Worker checks the original offer, the list and lookup show
-`awaiting_confirmation`. If the Worker disconnects and its connection lease
-lapses, the next maintenance sweep can mark the outcome unknown and notify
-the sender.
+If a seat is removed before a Message is offered, the sent list shows
+`not_delivered`. An offered Message reaches the same status when the Worker
+confirms that it never entered the original conversation. While the Worker
+checks the offer, the list and lookup show `awaiting_confirmation`. Waiting
+Messages can still reach their existing seat after a temporary window
+absence. If the Worker disconnects and its connection lease lapses, the next
+maintenance sweep can mark the outcome unknown and notify the sender.
 An older delivery may be unconfirmed
 in this list when its input was permitted but the list finds no receipt. The
 body preview is limited to its first 240 bytes and is omitted once the body

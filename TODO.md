@@ -6,12 +6,12 @@ evidence in the linked change, review, or experiment.
 ## Rebuild from the end-to-end baseline
 
 - [ ] Continue rebuilding against the [end-to-end baseline](docs/independent-e2e.md#read-the-results).
-  Finish recognition for windows that open before the Worker and keep seat
-  selection tied to the current conversation. Finish the remaining
+  Verify that windows already open when the Worker starts can be seated and
+  receive their first Task. Finish the remaining
   [Picker command wiring](openspec/changes/isolate-terminal-host-boundary/tasks.md#4-move-bundled-integration-behavior-behind-public-contracts).
   Then consolidate seat authority, seating changes, and conversation recovery
-  before consolidating Task delivery and cancellation and settling Message
-  and Report outcomes. Close each stage when its
+  before consolidating Task delivery and cancellation and resolving uncertain
+  Message and Report outcomes. Close each stage when its
   failing scenarios pass, preceding successes still hold, and the replaced
   decision logic is removed.
   [ADR 0019](docs/adr/0019-build-on-a-proven-foundation.md#decide-each-fact-in-one-place)

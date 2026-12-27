@@ -49,7 +49,8 @@ done
 
 Follow any Codex hook trust prompts. If Picker shows **Waiting for
 conversation**, send the first message in that window, such as “Reply ready”.
-Return to the open Picker once the row is selectable.
+Leave Picker open. It refreshes the row as the Worker verifies the
+conversation and keeps your existing selections.
 
 <a id="start-a-formation-run"></a>
 
