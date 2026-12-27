@@ -275,14 +275,16 @@ pub(super) fn caller_selection() -> io::Result<Option<super::codex_placement::La
     let Some((args, child)) = caller_guardian(std::process::id()) else {
         return Ok(None);
     };
-    let selection = super::codex_placement::LaunchSelection::from_guardian(&args)?;
-    if let Some(selection) = &selection
-        && !read_launch(&selection.directory)
-            .is_some_and(|(launch, _)| launch.server == child || launch.tui == child)
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(selection)
+    let Some(original) = super::codex_placement::LaunchSelection::from_guardian(&args)? else {
+        return Ok(None);
+    };
+    let (launch, _) = read_launch(&original.directory)
+        .filter(|(launch, _)| launch.server == child || launch.tui == child)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    super::codex_placement::LaunchSelection::from_record(
+        &original.directory,
+        launch.selection.as_deref(),
+    )
 }
 
 pub(super) fn socket_selection(

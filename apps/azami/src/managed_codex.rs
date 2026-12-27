@@ -309,7 +309,7 @@ async fn guard(
     arguments: impl Iterator<Item = OsString>,
 ) -> io::Result<ExitCode> {
     let mut arguments = arguments.peekable();
-    let selection = if arguments
+    let mut selection = if arguments
         .peek()
         .is_some_and(|arg| codex_placement::is_launch_selection(arg))
     {
@@ -365,7 +365,7 @@ async fn guard(
             _ = interrupted.recv() => (Ok(ExitCode::SUCCESS), true),
             _ = closed.recv() => (Ok(ExitCode::SUCCESS), true),
             _ = terminated.recv() => (Ok(ExitCode::SUCCESS), true),
-            result = children.launch(directory, (&tty, &terminal), &arguments, &mut child_changed, lease, language) => (result, false),
+            result = children.launch(directory, (&tty, &terminal), (&arguments, selection.take()), &mut child_changed, lease, language) => (result, false),
         };
         stop_children(
             children.tui,
@@ -488,7 +488,7 @@ impl CodexChildren {
         &mut self,
         directory: &Path,
         (tty, terminal): (&File, &Terminal),
-        arguments: &[OsString],
+        (arguments, selection): (&[OsString], Option<OsString>),
         child_changed: &mut tokio::signal::unix::Signal,
         lease: Option<(&ManagedTerminal, Option<&Claim>)>,
         language: Language,
