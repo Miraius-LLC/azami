@@ -437,12 +437,11 @@ async fn verify_window_rebinds(
         .filter(|id| !seen.insert((*id).clone()))
         .cloned()
         .collect();
+    let foregrounds = std::mem::take(&mut dedicated_codex.foregrounds);
     if let Some(uid) = worker_effective_uid() {
-        for (target, foreground) in dedicated_codex.foregrounds.drain() {
-            let Some(pane) = current.get_mut(&target) else {
-                continue;
-            };
-            let (Some(session), Some(window)) = (&mut pane.session, &pane.window_id) else {
+        for (target, foreground) in &foregrounds {
+            let pane = &current[target];
+            let (Some(session), Some(window)) = (&pane.session, &pane.window_id) else {
                 continue;
             };
             if duplicates.contains(&session.id.0) {
@@ -452,22 +451,99 @@ async fn verify_window_rebinds(
                 .resume
                 .as_deref()
                 .map(|id| session_binding("herdr:codex", "codex", id));
-            session.ended_predecessor = follow_window(
+            let can_follow = resume.as_ref() == Some(&session.id);
+            if can_follow
+                && let Some(old) = dedicated_codex
+                    .history
+                    .get(&session.id.0)
+                    .and_then(|history| history.source(foreground.process))
+                    .filter(|old| old.window_id != *window)
+                && !old_window_is_clear(
+                    read,
+                    current,
+                    &foregrounds,
+                    &continuity_only,
+                    old,
+                    deadline,
+                )
+                .await
+            {
+                continue;
+            }
+            let ended = follow_window(
                 &mut dedicated_codex.history,
                 session.id.0.clone(),
                 foreground.process,
                 || EndedWindow {
-                    pane_id: target,
+                    pane_id: target.clone(),
                     session_id: session.id.0.clone(),
                     window_id: window.clone(),
                 },
-                resume.as_ref() == Some(&session.id),
+                can_follow,
                 uid,
             );
+            let session = current.get_mut(target).unwrap().session.as_mut().unwrap();
+            session.ended_predecessor = ended;
             session.window_rebind_verified |= session.ended_predecessor.is_some();
         }
     }
     continuity_only
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn old_window_is_clear(
+    read: WindowRead<'_>,
+    panes: &Panes,
+    foregrounds: &HashMap<String, ManagedForeground>,
+    continuity_only: &BTreeSet<String>,
+    old: &EndedWindow,
+    deadline: Instant,
+) -> bool {
+    let Some(pane) = panes.values().find(|pane| {
+        pane.window_id.as_ref() == Some(&old.window_id)
+            || (pane.target.0 == old.pane_id && pane.window_id.is_none())
+    }) else {
+        return true;
+    };
+    if continuity_only.contains(&pane.target.0) || pane.window_id.is_none() {
+        return false;
+    }
+    if let Some(session) = &pane.session {
+        return session.id.0 != old.session_id
+            && (foregrounds.contains_key(&pane.target.0) || session.window_rebind_verified);
+    }
+
+    // An unreadable foreground is not an empty pane. Check only the possible source.
+    let Some(directory) = codex_launch_directory(&old.window_id) else {
+        return false;
+    };
+    if !std::fs::symlink_metadata(directory)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    tokio::time::timeout_at(
+        deadline.min(Instant::now() + Duration::from_millis(150)),
+        async {
+            let mut wire = foreground_request(read.socket, &pane.target).await.ok()?;
+            let reply = wire.response("process", "pane_process_info").await.ok()?;
+            let info = &reply["process_info"];
+            let shell = info["shell_pid"].as_u64().filter(|pid| *pid != 0)?;
+            let [process] = info["foreground_processes"].as_array()?.as_slice() else {
+                return None;
+            };
+            (info["pane_id"] == pane.target.0
+                && info["foreground_process_group_id"].as_u64() == Some(shell)
+                && process["pid"].as_u64() == Some(shell)
+                && read
+                    .require_current(&pane.target, &old.window_id)
+                    .await
+                    .is_ok())
+            .then_some(())
+        },
+    )
+    .await
+    .is_ok_and(|proof| proof.is_some())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -571,7 +647,7 @@ impl DedicatedSessions {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg(test)]
 tokio::task_local! {
-    static DEDICATED_TEST_DISCOVERY: std::cell::RefCell<VecDeque<Option<azami_plugin::worker::NativeSocket>>>;
+    static DEDICATED_TEST_DISCOVERY: std::cell::RefCell<VecDeque<Option<(azami_plugin::worker::NativeSocket, Option<ManagedForeground>)>>>;
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -612,7 +688,7 @@ async fn qualify_observed_dedicated_codex(
         if let Ok(endpoint) =
             DEDICATED_TEST_DISCOVERY.try_with(|replies| replies.borrow_mut().pop_front().unwrap())
         {
-            return Ok(endpoint.map(|socket| (socket, None)));
+            return Ok(endpoint);
         }
         discover().await
     };
@@ -3009,7 +3085,10 @@ mod tests {
             };
             let qualified = DEDICATED_TEST_DISCOVERY
                 .scope(
-                    std::cell::RefCell::new(VecDeque::from([Some(endpoint), rechecked])),
+                    std::cell::RefCell::new(VecDeque::from([
+                        Some((endpoint, None)),
+                        rechecked.map(|socket| (socket, None)),
+                    ])),
                     qualify_observed_dedicated_codex(
                         WindowRead {
                             socket: &socket,
@@ -3039,6 +3118,109 @@ mod tests {
                 (true, None, false, false),
                 (true, None, false, false)
             ]
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_follow_waits_for_a_reopened_source_with_an_unreadable_conversation() {
+        use azami_plugin::worker::{NativeSocket, TargetKind};
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let window = |target: &str| {
+            hex::encode(Sha256::digest(
+                fixture.path().join(target).as_os_str().as_encoded_bytes(),
+            ))
+        };
+        let old_window = window("A");
+        let new_window = window("B");
+        let directories = [&old_window, &new_window].map(|id| codex_launch_directory(id).unwrap());
+        for directory in &directories {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let uid = worker_effective_uid().unwrap();
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, uid).unwrap();
+        let conversation = session_binding("herdr:codex", "codex", "original");
+        let mut sessions = DedicatedSessions::default();
+        follow_window(
+            &mut sessions.history,
+            conversation.0.clone(),
+            (pid, NonZeroU64::new(generation.get() - 1).unwrap()),
+            || EndedWindow {
+                pane_id: "A".into(),
+                session_id: conversation.0.clone(),
+                window_id: old_window.clone(),
+            },
+            true,
+            uid,
+        );
+        let make_pane = |target: &str, window_id: &str| PaneObservation {
+            alternate_target_id: None,
+            kind: TargetKind::Adapter,
+            target: TargetId(target.into()),
+            window_id: Some(window_id.into()),
+            workspace_id: None,
+            label: None,
+            session: None,
+        };
+        let endpoint = |target: &str| NativeSocket {
+            path: target.into(),
+            process_id: pid,
+            process_generation: generation,
+            #[cfg(target_os = "macos")]
+            identity: NativeSessionIdentity {
+                target: TargetId(target.into()),
+                binding: conversation.clone(),
+                agent_label: "codex".into(),
+                id: "original".into(),
+            },
+        };
+        let foreground = ManagedForeground {
+            process: (pid, generation),
+            resume: Some("original".into()),
+        };
+        let b = || Some((endpoint("B"), Some(foreground.clone())));
+        let mut current = BTreeMap::from([
+            ("A".into(), make_pane("A", &old_window)),
+            ("B".into(), make_pane("B", &new_window)),
+        ]);
+        let scope = fixture.path().join("herdr.sock");
+        DEDICATED_TEST_DISCOVERY
+            .scope(
+                std::cell::RefCell::new(VecDeque::from([Some((endpoint("A"), None)), b(), b()])),
+                verify_window_rebinds(
+                    WindowRead {
+                        socket: &scope,
+                        recheck: false,
+                    },
+                    &mut current,
+                    &mut ClaudeReconciliation::default(),
+                    Instant::now() + Duration::from_secs(2),
+                    Some(|endpoint, _| {
+                        Box::pin(async move {
+                            if endpoint.path == Path::new("A") {
+                                std::future::pending::<()>().await;
+                            }
+                            Some("original".into())
+                        })
+                    }),
+                    None,
+                    &mut sessions,
+                ),
+            )
+            .await;
+        for directory in &directories {
+            std::fs::remove_dir(directory).unwrap();
+        }
+        assert!(
+            current["A"].session.is_none(),
+            "A2's first conversation read timed out"
+        );
+        let b = current["B"].session.as_ref().unwrap();
+        assert_eq!(b.id, conversation);
+        assert!(
+            b.ended_predecessor.is_none(),
+            "B cannot take the seat while A2 is unreadable"
         );
     }
 

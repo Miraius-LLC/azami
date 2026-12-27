@@ -868,6 +868,18 @@ pub struct WindowFollow(
 );
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+impl WindowFollow {
+    /// The old window whose absence must still be checked for this foreground.
+    pub fn source(&self, process: (u32, std::num::NonZeroU64)) -> Option<&EndedWindow> {
+        if self.1 == process {
+            self.2.as_deref()
+        } else {
+            Some(&self.0)
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 /// Advance one conversation only after the old foreground generation is known ended.
 pub fn follow_window<K: Eq + std::hash::Hash>(
     history: &mut std::collections::HashMap<K, WindowFollow>,
