@@ -15,8 +15,8 @@ topic = "server"
 trial_kind = "diagnosis"
 title = "Qualify independent Server and managed Worker replacements"
 status = "On hold"
-reason = "Cycle 1 had a Worker-window read failure. Cycle 2 had no read failures, with required operational effects and fallback still unobserved."
-revisit_when = "Record two complete passing pairs after the Worker-read fix, including both Receipt boundaries and a verified fallback."
+reason = "The December 28 development sweep had one read refusal. Isolated replacement and restore rehearsals have not supplied two complete passing operational pairs."
+revisit_when = "Record two complete passing pairs on the fixed build, including a pending wait, both Receipt boundaries, deployment TLS and a verified fallback."
 anchor = "preregistration"
 +++
 
@@ -334,9 +334,83 @@ boundaries, normal TLS verification, or the exact fallback on a
 post-switch copy. Those checks remain unobserved in this run. It does not
 count as a passing operational cycle.
 
+### December 28 acceptance check
+
+| Passing condition | Evidence and remaining gap |
+| --- | --- |
+| Both windows and effect deadlines, with a zero-failure control | The development switch from `fc0c5f28` to `61fe01a23` recorded 69 control reads with zero refusals and 313 replacement-sweep reads with one refusal. The stop request preceded readiness by 3.018 s and confirmed exit preceded readiness by 2.740 s. The refused read took 226 ms and returned `client_unavailable` with `member_observation_unavailable`. The retained sweep does not identify the preregistered end of each lane or establish clock offsets. The local CLI and Worker switch records show adoption in progress on several Nodes. They do not track the required Member read and effect windows for each affected Node. |
+| Intended Task, Report, Delivery and Receipt identities, final state, and one native input per Delivery | The original isolated T9 rehearsal with real agents on macOS tracked the Task and hook across each outage. The first Server rehearsal lost the writes started during the outage, and the Worker rehearsal lost its intended Result. Later isolated checks recorded the Message and Task once in the Ledger and in the receiving conversation, and recorded the child-gap Result once with a durable delivery start. The socket timeout follow-up exercised the same Command ID with one Execute and one Report event. Controlled CLI tests on `8721f67e9` returned one Result for both a specific-Task wait and an open-Task wait spanning a simulated observation gap and a Server restart. A pending wait and full provider input counts still need to be tracked in the same operational pair. |
+| A hook accepted while the Worker is disconnected, and one accepted by the same listener while the Worker has no child | The real-agent SQLite rehearsal recorded both boundaries, durable local acceptance and one matching receipt event per held hook. In the fixed Worker rehearsal the host and listener identities stayed the same, a new child reached admission and the pending Task and Result were recorded without manually replaying the write. These logs establish the boundaries for their fixture runs. No matching hook evidence was collected in the development switch. |
+| Zero command failures, missing or duplicate effects, and manual recovery | The development read refusal and the original rehearsal's lost writes prevent those runs from passing. Later isolated checks exercise the fixes and the corresponding recorded writes without manual retry. A fixed build has not completed the registered operational series. |
+| Two distinct passing cycles, verified TLS and an exact fallback | The original SQLite T9 pair verified that `1c061419c` could reopen the archive written by `61fe01a23`, reconnect the Worker and read the candidate Task, Result and Receipt. The separate Ledger-restore rehearsal tested SQLite and PostgreSQL 19 with a backup made after quiescence, a separate restore and an incompatible startup refusal. These establish recovery on the tested data. Neither qualifies the old deployed image against a post-switch copy from today's operational run, and neither makes two complete passing pairs. |
+
+#### PostgreSQL 19 rehearsal for the fixed candidate
+
+A disposable loopback PostgreSQL 19.0 instance keeps the candidate and
+fallback databases separate. The real Claude Code and Codex windows use
+a local model fixture. The exact build pair is `61fe01a23` and
+`8721f67e9`. The Server changes at the original HTTPS origin while the
+Worker process and agent windows keep running. The client uses the
+candidate build. The fixture loads a private CA, accepts the certificate
+on its DNS name and rejects the same listener addressed by IP.
+
+With the old Worker still running, the candidate upgrade rejected both
+writes begun during the Server outage with exit 15. The old Worker
+returns an empty local target list when its Server connection drops.
+The candidate client receives a definitive missing observation before
+its Prepare retries can run. The candidate Worker keeps a caller's
+local target lookup available during that outage. With that Worker in
+place before the Server stop, the original Message and Task calls both
+returned success and appeared once in the receiving conversation. There
+was one assignment event for the original Task Command ID. The first
+runner counted two history rows for that ID because it included the
+delivery-deferral row. The repeated run recorded exactly one Message
+and one assignment-issued row. The Ledger and conversation checks
+also counted one each. The old-Worker contrast finished with exit 1 for the missing writes. The fixed-Worker contrast finished with exit 0. Both kept the Server-outage hook and exercised the fallback against their own post-switch archives.
+
+Restoring the candidate's post-switch archive into an empty PostgreSQL
+database let the exact previous Server `61fe01a23` start, reconnect
+the existing Worker, and read the same Task, Report and Receipt in the
+original authorized seat. The migration history, active Event
+registry and audited event counts matched before and after the
+fallback in both Worker conditions. This proves the tested artifact
+pair can read the candidate's representative effects on the isolated
+post-switch state. Versions outside that state are still unqualified. The initial setup attempts exposed a host-port collision
+and a TLS control fixture with indistinct certificate subjects. The
+corrected fixture used a free loopback port and separate certificate
+subjects. The two initialized databases held synthetic data.
+Production CA trust and a fallback on a copy from the actual
+development switch are outside this isolated run.
+
+**Proposed plan simplification.** Keep representative baseline traffic,
+the declared command and effect deadlines, and one observation lane in
+each affected Node. Treat the historical three lanes, 20-second
+baseline, 300 ms spacing and fixed collection budgets as probe
+parameters that can be replaced by equivalent evidence from a runner.
+These parameters describe the old sampler. The checks on command
+outcomes, native input and hook counts, client trust, and fallback
+protect people independently of the sampler.
+
+The December 28 originals are restricted and available from the
+maintainers. Evidence fingerprints identify the recorded inputs without
+publishing deployment identifiers or bodies.
+
+| Record | SHA-256 |
+| --- | --- |
+| Development Server read sweep and switch markers | `c03fc7636bb1b8098f33255176b0b6dc0ff6ee3d73bf40ba253d745756bc60b8` |
+| Original isolated Server replacement transcript | `456712c75088f5aad5346e75f00988c6680061e130bfadd39ff1ba024db64169` |
+| Original isolated Worker replacement transcript | `dd8f0164c9288f820683b2a826c34913e98c73bdf7ce04faa134a2edb349e02e` |
+| Fixed isolated Report during Worker child activation | `7717ae9e7eea85cc49d8e68470963a0b3c137828b912b46a43f1c0e2bca543a5` |
+| Quiescent restore against SQLite and PostgreSQL 19 | `69cb87f23c70f866123245d33d9e55256e8336d786d7c697f16fa8c887ee641e` |
+| Controlled pending Report wait during a restart | `7b2619f01c5057ca5de258fe4e2f0891ef6ba889619ea7bdb3b4641dee219e2e` |
+| PostgreSQL 19 replacement with the old Worker and isolated fallback | `0e9d454541e9bec2fd310a24d87e7f2f8f81faeb700f9d7913e660b9254c913f` |
+| PostgreSQL 19 replacement with the fixed Worker and isolated fallback | `364942d56f83e12e6c698b9b92a89d70ec7b4d6d9c7b859b6205ca9f1adeb0f3` |
+
 ## Decision
 
-Keep criterion 3 open. Cycle 1 failed during Worker replacement.
+Keep criterion 3 open. The December 28 switch still had a read refusal, and no two complete fixed-build operational pairs were recorded.
+
+Cycle 1 failed during Worker replacement.
 Cycle 2 completed every sampled Member read, with required operational
 boundaries, effects and recovery evidence still unobserved. Neither cycle
 counts toward the two complete passing pairs required after the fix.
