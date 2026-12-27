@@ -11,13 +11,19 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
-    http::{Response, StatusCode, header},
+    http::{Response, StatusCode, Version, header},
     response::IntoResponse,
 };
 use buffa::{
     DecodeContext, UnknownFieldData,
     encoding::{Tag, decode_unknown_field, skip_field},
 };
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::TokioExecutor,
+};
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use tokio::{
     sync::oneshot,
     task::JoinHandle,
@@ -46,7 +52,7 @@ pub struct Relay {
 
 struct RelayState {
     backend: String,
-    client: reqwest::Client,
+    client: Client<HttpsConnector<HttpConnector>, Body>,
     armed: Mutex<Option<Fault>>,
 }
 
@@ -67,14 +73,19 @@ pub struct Gate {
 impl Relay {
     pub async fn start(root: &Path, backend: &str) -> Result<Self> {
         install_fixture_tls_provider();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .http1_only()
-            .tls_certs_only([reqwest::Certificate::from_pem(&std::fs::read(
-                root.join("ca.pem"),
-            )?)?])
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(root.join("ca.pem"))?)?;
+        let tls = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_only()
+            .enable_http1()
+            .build();
+        let client = Client::builder(TokioExecutor::new())
+            .retry_canceled_requests(false)
+            .build(connector);
         let state = Arc::new(RelayState {
             backend: backend.to_owned(),
             client,
@@ -196,38 +207,33 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
         }
         fault => fault,
     };
-    let upstream = state
+    parts.uri = format!(
+        "{}{}",
+        state.backend,
+        parts.uri.path_and_query().map_or("/", |path| path.as_str())
+    )
+    .parse()?;
+    parts.version = Version::HTTP_11;
+    let (mut response, incoming) = state
         .client
-        .request(
-            parts.method,
-            format!(
-                "{}{}",
-                state.backend,
-                parts.uri.path_and_query().map_or("/", |path| path.as_str())
-            ),
-        )
-        .headers(parts.headers)
-        .body(body.clone())
-        .send()
-        .await?;
-    let status = upstream.status();
-    let mut headers = upstream.headers().clone();
-    headers.remove(header::TRANSFER_ENCODING);
+        .request(Request::from_parts(parts, Body::from(body.clone())))
+        .await?
+        .into_parts();
+    response.headers.remove(header::TRANSFER_ENCODING);
+    let upstream = Body::new(incoming);
     let response_body = if let Some(fault) = after_commit {
-        let bytes = upstream.error_for_status()?.bytes().await?;
+        if !response.status.is_success() {
+            return Err(io::Error::other(format!("held RPC returned {}", response.status)).into());
+        }
+        let bytes = to_bytes(upstream, 1024 * 1024).await?;
         if !fault.resume(&body).await {
             return Ok(lost_reply());
         }
         Body::from(bytes)
     } else {
-        Body::from_stream(futures_util::stream::try_unfold(
-            upstream,
-            |mut response| async {
-                Ok::<_, reqwest::Error>(response.chunk().await?.map(|chunk| (chunk, response)))
-            },
-        ))
+        upstream
     };
-    Ok((status, headers, response_body).into_response())
+    Ok(Response::from_parts(response, response_body))
 }
 
 fn receipt_reference(path: &str, body: &[u8]) -> Option<Vec<u8>> {
