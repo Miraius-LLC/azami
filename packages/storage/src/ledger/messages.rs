@@ -55,6 +55,7 @@ macro_rules! execute {
 pub(super) mod direct;
 mod sent;
 pub use sent::SentMessagePage;
+pub(crate) use sent::waiting_message_count_sql;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use direct::{

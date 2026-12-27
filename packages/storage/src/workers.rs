@@ -357,15 +357,10 @@ impl Storage {
             Pool::Sqlite(_) => crate::ledger::SQLITE_DATABASE_TIME,
             Pool::Postgres(_) => crate::ledger::POSTGRES_DATABASE_TIME,
         };
+        let waiting = crate::ledger::messages::waiting_message_count_sql(clock);
         let sql = format!(
             "WITH worker AS ({AUTHENTICATE_WORKER})
-             SELECT worker.node_id, seat.placement_event_id,
-                 (SELECT COUNT(*) FROM azami_direct_deliveries d
-                  JOIN azami_messages m ON m.sequence = d.message_sequence
-                  WHERE d.team_id = seat.team_id AND d.member_id = seat.member_id
-                    AND d.kind = 'message' AND d.state = 'waiting' AND d.started_ms IS NULL
-                    AND d.offer_route IS DISTINCT FROM 'retired'
-                    AND m.body_swept = 0 AND m.expires_ms > ({clock})) AS waiting_messages
+             SELECT worker.node_id, seat.placement_event_id, ({waiting}) AS waiting_messages
              FROM worker LEFT JOIN azami_delivery_seats seat
                ON seat.node_id = worker.node_id AND seat.pane_id = $3 AND seat.session_id = $4"
         );
