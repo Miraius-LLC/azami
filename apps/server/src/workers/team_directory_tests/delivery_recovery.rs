@@ -547,3 +547,155 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
         }
     }
 }
+
+#[tokio::test]
+async fn a_returned_codex_observation_reopens_a_deferred_task_without_waiting_for_the_timer() {
+    for restore_at_due in [false, true] {
+        task_recovery_after_returned_observation(restore_at_due).await;
+    }
+}
+
+async fn task_recovery_after_returned_observation(restore_at_due: bool) {
+    Fixture::sqlite(async |fixture| {
+        let run = RunId("a".into());
+        let window = "recipient-window";
+        fixture.seed_team(&run.0, "owner", "a", "node", Some(window), None).await;
+        let generation = "returned-observation";
+        let credential = digest("directory-worker");
+        connect(fixture, generation, &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY]).await;
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        let observe = async |sequence, window: &str, session: Option<&str>| {
+            fixture.rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "a".into(),
+                            window_id: Some(window.into()),
+                            session: session.map(|session| ObservedSession {
+                                session_id: session.into(),
+                                agent_runtime_id: Some("codex".into()),
+                                ..Default::default()
+                            }).into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+        };
+        observe(2, window, Some("a")).await;
+        let summary = "A Task offered after the same conversation returns";
+        let mut source = principal(&run);
+        if let RunPrincipal::Member { binding, .. } = &mut source {
+            binding.window_id = Some(window.into());
+        }
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand { run: &run, command_id: "recovery", occurred_at: now_ms().unwrap() },
+                &source,
+                Task {
+                    id: TaskId("task:recovery".into()),
+                    member: MemberId("leader".into()),
+                    summary: summary.into(),
+                    touching: vec![],
+                    acceptance: vec!["One result".into()],
+                },
+                |_, _| Err(DeliveryDeferralReason::ObservationUnavailable),
+            )
+            .await
+            .unwrap();
+        let clock = Instant::now();
+        let set_clock = |seconds| {
+            *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(seconds));
+        };
+        let read = async |stream: &mut ServiceStream<Delivery>| {
+            timeout(NORMAL_WAIT, stream.next()).await.unwrap().unwrap().unwrap()
+        };
+        set_clock(0);
+        let mut stream = transport
+            .subscribe_node_deliveries("node", generation, (&fixture.origin, credential), NORMAL_WAIT)
+            .unwrap();
+        connections.wait_for_scheduled_recovery(&mut stream, "delivery:recovery", NORMAL_WAIT).await;
+        set_clock(1);
+        connections.wake_delivery_recovery("node", Some(generation));
+        let before = read(&mut stream).await;
+        assert_eq!(before.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        let report = async |check: &azami_protocol::azami::v1::Delivery, outcome| {
+            connections
+                .complete_recovery_check(
+                    &transport.storage,
+                    "node",
+                    (generation, &check.recovery_check_id, &check.delivery_id),
+                    outcome,
+                    (&fixture.origin, &credential),
+                )
+                .await
+                .unwrap();
+        };
+        report(&before, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable).await;
+
+        // Poll the stream to its next idle boundary without advancing its clock.
+        let scan = async |stream: &mut ServiceStream<Delivery>| {
+            let idle = connections.recovery_scan_idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            tokio::select! {
+                offer = stream.next() => Some(offer.unwrap().unwrap()),
+                result = timeout(NORMAL_WAIT, &mut idle) => {
+                    result.expect("the scan triggered by the observation must settle");
+                    None
+                }
+            }
+        };
+        observe(3, window, None).await;
+        assert!(scan(&mut stream).await.is_none());
+        if restore_at_due {
+            set_clock(4);
+            connections.wake_delivery_recovery("node", Some(generation));
+            assert!(scan(&mut stream).await.is_none(), "the timer fired without a verified destination");
+        } else {
+            observe(4, "another-window", Some("a")).await;
+            assert!(scan(&mut stream).await.is_none(), "a different window accelerated recovery");
+            observe(5, window, Some("different-session")).await;
+            assert!(scan(&mut stream).await.is_none(), "a different conversation accelerated recovery");
+        }
+        let returned = std::time::Instant::now();
+        observe(if restore_at_due { 4 } else { 6 }, window, Some("a")).await;
+        let immediate = timeout(Duration::from_millis(500), stream.next())
+            .await
+            .ok()
+            .map(|offer| offer.unwrap().unwrap());
+        let immediate_retry = immediate.is_some();
+
+        let after = match immediate {
+            Some(check) => check,
+            None => {
+                assert!(connections.recovery_next_retry(&before.delivery_id).is_some());
+                set_clock(3);
+                connections.wake_delivery_recovery("node", Some(generation));
+                read(&mut stream).await
+            }
+        };
+        assert_ne!(after.recovery_check_id, before.recovery_check_id);
+        report(&after, azami_formation::DeliveryRecoveryOutcome::Ready).await;
+        let handoff = read(&mut stream).await;
+        assert_eq!(handoff.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        assert_eq!(handoff.expected_session_id, "a");
+        assert_eq!(handoff.message.body, summary);
+        assert!(stream.next().now_or_never().is_none());
+        assert_eq!(
+            transport.storage.read_run_events(&run).await.unwrap().iter().filter(|event|
+                matches!(&event.entry.event.transition, RunTransition::RegisterDeliverySuccessor { predecessor, .. }
+                    if predecessor.0 == before.delivery_id)).count(),
+            1,
+        );
+        eprintln!("job {:?}: {}ms wall after return, delayed by {}ms of recovery clock",
+            handoff.delivery_id, returned.elapsed().as_millis(), if immediate_retry { 0 } else { 2000 });
+        assert!(immediate_retry, "returning observation woke the stream, but the Task waited for the existing retry timer");
+    }).await;
+}

@@ -1,0 +1,19 @@
+## ADDED Requirements
+
+### Requirement: Advance deferred Task recovery after observation returns
+
+After a Task's recovery check reports unavailable observation, the
+Server SHALL advance the next read-only check when newer evidence
+verifies the same window and conversation. The Task SHALL still use
+the existing recovery and input admission rules.
+
+#### Scenario: The original destination is verified again before the retry is due
+
+- **WHEN** the Worker verifies the original window and conversation with a new binding revision
+- **THEN** the Server can recheck readiness before the prior retry deadline
+- **AND** at most one successor is authorized under the existing rules
+
+#### Scenario: The Worker observes a different destination
+
+- **WHEN** the new observation identifies a different window or conversation
+- **THEN** that observation does not advance the original Task's recovery check

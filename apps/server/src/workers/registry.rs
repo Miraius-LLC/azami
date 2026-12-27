@@ -75,7 +75,7 @@ pub struct WorkerConnections {
     #[cfg(test)]
     pub(super) recovery_due_scan_finished: tokio::sync::Notify,
     #[cfg(test)]
-    recovery_scan_idle: tokio::sync::Notify,
+    pub(super) recovery_scan_idle: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -226,6 +226,7 @@ struct Connection {
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    recovery_refresh: bool,
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
@@ -531,6 +532,7 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            recovery_refresh: false,
             capacity_reoffer: None,
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
@@ -2247,7 +2249,8 @@ impl WorkerConnections {
                 ));
             }
         };
-        if let Some(connection) = &node.connection {
+        if let Some(connection) = &mut node.connection {
+            connection.recovery_refresh |= matches!(outcome, Outcome::AcceptedSequence(_));
             connection.observations_changed.send_replace(());
         }
         Ok(ReportObservationsResponse {

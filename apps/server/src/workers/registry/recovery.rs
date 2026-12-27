@@ -23,7 +23,7 @@ pub(super) struct DeferredRecovery {
     cursor: i64,
     capacity_scan_after: Option<i64>,
     checks: u64,
-    due: HashMap<DeliveryId, (Instant, u32)>,
+    due: HashMap<DeliveryId, (Instant, u32, Option<BindingRevision>)>,
     next_first_check: Option<Instant>,
 }
 
@@ -314,6 +314,9 @@ impl DeliveryRecovery {
         let (subscription_has_room, worker_released, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
+            if std::mem::take(&mut connection.recovery_refresh) && !self.deferred.due.is_empty() {
+                self.deferred.cursor = 0;
+            }
             let room = connection
                 .deliveries
                 .as_ref()
@@ -379,7 +382,7 @@ impl DeliveryRecovery {
                     .deferred
                     .due
                     .get(&candidate.delivery)
-                    .is_none_or(|(_, attempts)| *attempts == 0);
+                    .is_none_or(|(_, attempts, _)| *attempts == 0);
             let subscription_full =
                 first_check && candidate.deferral == Some(DeliveryDeferralReason::WorkerQueueFull);
             let worker_full =
@@ -435,6 +438,7 @@ impl DeliveryRecovery {
                         })
                     },
                     0,
+                    None,
                 ));
             if capacity_triggered {
                 self.connections
@@ -450,7 +454,20 @@ impl DeliveryRecovery {
                             .unwrap_or(i64::MAX),
                 );
             }
-            if waits_for_order || (!capacity_triggered && now < due.0) {
+            let binding = &candidate.destination;
+            let returned = now < due.0
+                && candidate.last_outcome == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
+                && binding.window_id.is_some()
+                && self
+                    .connections
+                    .with_active_projection(&self.node, |_, projection| {
+                        unique_seating_window(projection, &binding.pane_id) == binding.window_id
+                            && projection
+                                .current_seating_binding_revision(binding)
+                                .is_some_and(|new| due.2.as_ref().is_some_and(|old| new != old))
+                    })
+                    .unwrap_or(false);
+            if waits_for_order || (!capacity_triggered && now < due.0 && !returned) {
                 if first_check && !capacity_triggered && now < due.0 {
                     let wake = self.deferred.next_first_check;
                     self.deferred.next_first_check =
@@ -499,6 +516,7 @@ impl DeliveryRecovery {
             offer.recovery_check_id = id.clone();
             due.1 = due.1.saturating_add(1);
             due.0 = now + Duration::from_secs(1_u64 << due.1.min(6)).min(Duration::from_secs(60));
+            due.2 = Some(revision.clone());
             let capacity_destination = is_capacity_wait.then(|| candidate.destination.clone());
             if let Some(destination) = &capacity_destination {
                 current(&mut self.connections.nodes(), &self.node, &self.generation)?
