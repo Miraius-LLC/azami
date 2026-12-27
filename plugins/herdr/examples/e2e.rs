@@ -22,6 +22,10 @@ mod member_move;
 #[path = "e2e/scenarios/member/show.rs"]
 mod member_show;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/pane/list.rs"]
+mod pane_list;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/picker/add.rs"]
 mod picker_add;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -62,6 +66,7 @@ const MEMBER_DELETE: &str = "member/delete";
 const MEMBER_MOVE: &str = "member/move";
 const MEMBER_MOVE_ROLE: &str = "member/move-role";
 const MEMBER_SHOW: &str = "member/show";
+const PANE_LIST: &str = "pane/list";
 const PICKER_ADD: &str = "picker/add";
 const PICKER_CREATE: &str = "picker/create";
 const PICKER_LIST: &str = "picker/list";
@@ -108,6 +113,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_MOVE
                     | MEMBER_MOVE_ROLE
                     | MEMBER_SHOW
+                    | PANE_LIST
                     | PICKER_ADD
                     | PICKER_CREATE
                     | PICKER_LIST
@@ -145,6 +151,7 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_DELETE => member_delete::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
+                PANE_LIST => pane_list::run(binary, &peer, &herdr, providers[0]).await,
                 PICKER_ADD => {
                     picker_add::run(binary, &peer, &herdr, &providers).await?;
                     if mode == AgentMode::Substitute {
@@ -229,6 +236,7 @@ fn list_scenarios() {
     println!("{MEMBER_MOVE}\t@substitute\t@distinct");
     println!("{MEMBER_MOVE_ROLE}\t@substitute");
     println!("{MEMBER_SHOW}\t@substitute");
+    println!("{PANE_LIST}\t@substitute");
     println!("{PICKER_ADD}");
     println!("{PICKER_CREATE}");
     println!("{PICKER_LIST}\t@substitute");
