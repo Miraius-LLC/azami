@@ -302,6 +302,14 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn lock_launch_directory(directory: &Path) -> io::Result<File> {
+    // tmpfiles skips the contents of a directory held by flock.
+    let directory = File::open(directory)?;
+    directory.try_lock()?;
+    Ok(directory)
+}
+
 async fn guard(
     directory: &Path,
     input: &Path,
@@ -357,6 +365,8 @@ async fn guard(
     let mut arguments: Vec<_> = arguments.collect();
     let mut interrupted = signal(SignalKind::interrupt())?;
     loop {
+        #[cfg(target_os = "linux")]
+        let _launch_lock = lock_launch_directory(directory)?;
         let mut children = CodexChildren::default();
         let lease = managed.as_ref().map(|parent| (parent, claim.as_ref()));
         let (result, owner_lost) = tokio::select! {
@@ -728,6 +738,55 @@ fn remove_listener(directory: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires systemd-tmpfiles"]
+    fn tmpfiles_preserves_the_managed_codex_socket_alias() {
+        let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
+        assert_tmpfiles_preserves_launch(fixture.path());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_tmpfiles_preserves_launch(root: &Path) {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+
+        let tree = root.join("launches");
+        let config = root.join("fixture.conf");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(&config, format!("d {} - - - mM:0\n", tree.display())).unwrap();
+        let clean = || {
+            let result = std::process::Command::new("systemd-tmpfiles")
+                .args(["--user", "--clean"])
+                .arg(format!("--prefix={}", tree.display()))
+                .arg(&config)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        };
+        let endpoint = root.join("daemon.sock");
+        let _server = UnixListener::bind(&endpoint).unwrap();
+        for path in ["azami-codex", "azami-cn/azami-codex"] {
+            let launch = tree.join(path);
+            std::fs::create_dir_all(&launch).unwrap();
+            let alias = launch.join("app.sock");
+            symlink(&endpoint, &alias).unwrap();
+            let lock = lock_launch_directory(&launch).unwrap();
+            clean();
+            assert_eq!(
+                std::fs::read_link(&alias).ok().as_ref(),
+                Some(&endpoint),
+                "tmpfiles removed the live launch's alias: {path}"
+            );
+            UnixStream::connect(&alias).unwrap();
+            drop(lock);
+            clean();
+            assert!(
+                !alias.is_symlink(),
+                "tmpfiles kept the released alias: {path}"
+            );
+        }
+    }
 
     #[test]
     fn resume_intent_belongs_to_the_command_even_after_global_options() {
