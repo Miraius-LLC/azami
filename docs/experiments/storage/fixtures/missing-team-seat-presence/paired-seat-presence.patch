@@ -1,0 +1,82 @@
+--- a/packages/storage/src/ledger/member_discovery_tests.rs
++++ b/packages/storage/src/ledger/member_discovery_tests.rs
+@@ -2637,4 +2637,79 @@
+         ..pending.clone()
+     };
+     assert!(probe(&different_window, &digest).await.unwrap());
++}
++
++#[tokio::test]
++#[ignore = "paired latency experiment"]
++async fn sqlite_seat_presence_latency_trial() {
++    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
++    seat_presence_latency_trial(Storage::connect(database.url()).await.unwrap(), "sqlite").await;
++}
++
++#[tokio::test]
++#[ignore = "paired latency experiment on disposable PostgreSQL"]
++async fn postgres_seat_presence_latency_trial() {
++    let database = crate::PostgresDatabase::create().await.unwrap();
++    seat_presence_latency_trial(Storage::connect(database.url()).await.unwrap(), "postgres").await;
+ }
++
++async fn seat_presence_latency_trial(storage: Storage, backend: &str) {
++    storage.migrate(crate::MigrationMode::Explicit).await.unwrap();
++    let binding = SeatBinding {
++        node_id: "node".into(),
++        pane_id: "pane".into(),
++        session_id: "session".into(),
++        window_id: None,
++    };
++    seed(&storage, "trial", &binding, false).await;
++    for extra in [0, 37_700] {
++        if extra > 0 {
++            let mut tx = storage.begin_ledger_write().await.unwrap();
++            let transition = v1::encode(&RunTransition::RecordMessage {
++                by: MemberId("member".into()),
++            }).unwrap();
++            const SQL: &str = "WITH RECURSIVE n(i) AS (
++                SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 37700
++            ) INSERT INTO azami_ledger_events
++              (event_id, run_id, event_type, schema_version, occurred_at, transition)
++              SELECT 'fixture-message-' || i, 'trial', 'message_recorded', 1, 1, $1 FROM n";
++            match tx.connection() {
++                LedgerConnection::Sqlite(db) => {
++                    sqlx::query(SQL).bind(transition).execute(db).await.unwrap();
++                }
++                LedgerConnection::Postgres(db) => {
++                    sqlx::query(SQL).bind(transition).execute(db).await.unwrap();
++                }
++            }
++
++            tx.finish(Ok(())).await.unwrap();
++        }
++        let mut tx = storage.begin_ledger_read().await.unwrap();
++        for sample in 0..41 {
++            let variants = if sample % 2 == 0 {
++                [("legacy-a", true), ("current", false), ("legacy-b", true)]
++            } else {
++                [("legacy-b", true), ("current", false), ("legacy-a", true)]
++            };
++            for (variant, legacy) in variants {
++                let ((found, ns), events) = directory_trial::counted_streamed_rows(async {
++                    let start = std::time::Instant::now();
++                    let found = if legacy {
++                        !read_discovery_seats(tx.connection(), &binding).await.unwrap().is_empty()
++                    } else {
++                        enrolled_seats::current_seats_at(&mut tx.0, &binding)
++                            .await
++                            .unwrap()
++                            .into_iter()
++                            .any(|seat| seat.binding() == binding)
++                    };
++                    (found, start.elapsed().as_nanos())
++                }).await;
++                assert!(found);
++                assert_eq!(events, if legacy { extra + 2 } else { 0 });
++                println!("SAMPLE\t{backend}\t{extra}\t{sample}\t{variant}\t{ns}\t{events}");
++            }
++        }
++        tx.finish(Ok(())).await.unwrap();
++    }
++}

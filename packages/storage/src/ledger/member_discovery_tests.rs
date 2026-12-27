@@ -2534,3 +2534,107 @@ async fn generated_seat_view(
     };
     tx.finish(result.map(|()| placements)).await.unwrap()
 }
+
+#[tokio::test]
+async fn sqlite_missing_team_checks_current_seat_without_history() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    missing_team_seat_presence(Storage::connect(database.url()).await.unwrap()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_missing_team_checks_current_seat_without_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    missing_team_seat_presence(Storage::connect(database.url()).await.unwrap()).await;
+}
+
+async fn missing_team_seat_presence(storage: Storage) {
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let origin = "https://discovery.example.test";
+    let digest = [43; 32];
+    register_directory_worker(&storage, "node", origin, &digest).await;
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+        window_id: None,
+    };
+    let missing = azami_formation::TeamName::parse("missing-team").unwrap();
+    let probe = |binding, digest| {
+        storage.with_member_entry_authority(
+            MemberEntryQuery {
+                binding,
+                team: None,
+                team_name: Some(&missing),
+                authorize: None,
+                allow_ended_coordinator: true,
+                infer_task: false,
+            },
+            (origin, digest),
+            MemberEntryAccess::SharedReadSnapshot,
+            true,
+            |_, _| true,
+            |placements, unseated, _| {
+                assert!(placements.is_empty());
+                Ok(unseated)
+            },
+        )
+    };
+    assert!(probe(&binding, &digest).await.unwrap());
+    seed(&storage, "closed", &binding, true).await;
+    assert!(probe(&binding, &digest).await.unwrap());
+    seed(&storage, "current", &binding, false).await;
+
+    let ((result, statements), rows) =
+        directory_trial::counted_streamed_rows(counted(probe(&binding, &digest))).await;
+    assert!(!result.unwrap());
+    assert_eq!((statements, rows), (0, 0), "presence needs no history");
+
+    let other = SeatBinding {
+        session_id: "other-conversation".into(),
+        ..binding.clone()
+    };
+    assert!(probe(&other, &digest).await.unwrap());
+    let wrong_digest = [44; 32];
+    assert_eq!(
+        probe(&binding, &wrong_digest).await,
+        Err(LedgerError::WorkerCredentialRejected)
+    );
+
+    let mut writer = storage.begin_ledger_write().await.unwrap();
+    append_placement_history(
+        &mut writer,
+        &RunId("current".into()),
+        "move-current-seat",
+        [RunTransition::MemberRebound {
+            member: MemberId("member".into()),
+            previous_placement: "current-1".into(),
+            coordinator_placement: "current-1".into(),
+            destination: other.clone(),
+            binding_revision: "next".into(),
+            administrator_recovery: false,
+        }],
+    )
+    .await;
+    writer.finish(Ok(())).await.unwrap();
+    assert!(probe(&binding, &digest).await.unwrap());
+    assert!(!probe(&other, &digest).await.unwrap());
+
+    let pending = SeatBinding {
+        pane_id: "pending".into(),
+        session_id: String::new(),
+        window_id: Some("window".into()),
+        ..binding.clone()
+    };
+    seed(&storage, "pending", &pending, false).await;
+    assert!(!probe(&pending, &digest).await.unwrap());
+    let different_window = SeatBinding {
+        window_id: Some("another-window".into()),
+        ..pending.clone()
+    };
+    assert!(probe(&different_window, &digest).await.unwrap());
+}
