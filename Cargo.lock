@@ -637,7 +637,6 @@ dependencies = [
  "azami-plugin",
  "crossterm",
  "hex",
- "nix",
  "proc_pidinfo",
  "rustix",
  "semver",
