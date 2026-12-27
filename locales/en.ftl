@@ -701,7 +701,7 @@ cli-command-task-wait =
     Name Task IDs to narrow the wait. Without -p, wait returns Results only. Repeat to resume when Azami can verify the last Report for the same seat and filter. Use --after=0 to start from the beginning, with or without Task IDs.
     Use task read to reread Reports or check uncertain delivery.
 
-cli-example-member-add = Use azami pane list for window labels. If the status is identity_pending, ask the person in that pane to complete one turn, then inspect again.
+cli-example-member-add = Use azami pane list for window labels. A window marked ready can be added before its conversation starts. If the status is identity_pending, check that an agent is running in the window, then refresh the list.
 cli-examples-member-add =
     Fill a vacant Role
       azami member add review@review-pane

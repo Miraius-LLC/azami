@@ -333,9 +333,10 @@ Member mode. Render the actual parser's help and parse every example in tests.
 | Remove / 外す | `azami run seat --as-member --vacate review` | Vacate only; do not end the Run or cancel Tasks implicitly |
 
 Before additions, list labels with `azami pane list --as-member`. Without
-`--as-member` both pane listing and seating use Operator credentials. For
-`identity_pending`, complete one interaction in that pane and list again;
-stale/unknown evidence requires its own existing recovery guidance. Replace
+`--as-member` both pane listing and seating use Operator credentials. A
+window marked `ready` can be added before its conversation starts. For
+`identity_pending`, check that an agent is running in that window and list
+again. Stale or unknown evidence requires its existing recovery guidance. Replace
 example Role/label/Member names before running. In multiple Runs, add
 `--run '[RUN ID]'` to inventory and seating commands. Keep `--reseat
 SOURCE=DESTINATION` described as moving the current Member/session between

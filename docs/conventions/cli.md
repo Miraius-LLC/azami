@@ -349,11 +349,11 @@ See [Claude Code native Delivery approval](../architecture/agent-and-shell-integ
 
 Use `azami member add --new-role helper@work-pane` to add a
 Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
-in the same batch. Use `azami pane list` to find eligible windows. A unique,
-explicit Herdr Codex window can take a seat before it has a conversation.
+in the same batch. Use `azami pane list` to find eligible windows. An eligible
+Codex window can take a seat before its conversation starts.
 Use the positional `ROLE@LABEL` form for existing vacant Roles in a separate
-batch. If you omit the window, Azami only selects from windows with a verified
-conversation. A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
+batch. If you omit the window, Azami counts eligible windows with or without
+a conversation. A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
 only one eligible window is free in that Team. Use `azami member add` when
 the Team also has exactly one vacant Role. If several windows qualify,
 the CLI lists Node, pane, and label. If windows share a label, use the Node

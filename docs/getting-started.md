@@ -236,9 +236,9 @@ true and `seating.status` set to `ready`.
 
 From the verified, unseated lead window, run the following. Replace
 `REVIEWER_WINDOW` with the reviewer's eligible `target_id` from the list.
-In Herdr, an explicitly selected eligible Codex window can be added before
-its first conversation. A [unique pane label](../plugins/herdr/README.md)
-also works.
+An eligible Codex window can be added before its conversation starts.
+A [unique pane label](../plugins/herdr/README.md) also works. If exactly one
+window is eligible, `azami member add --new-role reviewer` can omit the window.
 
 ```sh
 azami team create first-review
