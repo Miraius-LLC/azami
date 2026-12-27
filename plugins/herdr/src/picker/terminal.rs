@@ -1622,6 +1622,27 @@ mod tests {
     }
 
     #[test]
+    fn teams_draws_a_heading_even_for_one_group() {
+        let mut popup = empty_view();
+        popup.teams.rows.push(ListedTeam {
+            team_id: "team",
+            team_name: Some("local-team"),
+        });
+        let frame = panel_frame(&|_| String::new(), (80, 18), |canvas, panel| {
+            teams(canvas, panel, &popup, &|key| {
+                match key {
+                    "herdr-picker-teams-no-coordinator" => "No coordinator",
+                    _ => "",
+                }
+                .to_owned()
+            })
+        });
+        assert!(frame.contains("No coordinator"), "{frame:?}");
+        assert!(!frame.contains("❯\u{1b}[0mNo coordinator"), "{frame:?}");
+        assert!(frame.contains("local-team"), "{frame:?}");
+    }
+
+    #[test]
     fn narrow_review_lists_each_change_once() {
         use crate::picker::modal::{Modal, Text};
 
