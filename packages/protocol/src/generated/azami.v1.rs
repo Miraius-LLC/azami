@@ -11929,7 +11929,7 @@ pub struct ObservedSession {
     ///
     /// Field 7: `window_rebind_verified`
     pub window_rebind_verified: bool,
-    /// A predecessor for this binding, verified ended in the same Snapshot.
+    /// The exact predecessor whose process the Worker confirmed had ended.
     ///
     /// Field 8: `ended_predecessor`
     pub ended_predecessor: ::buffa::MessageField<
@@ -54325,7 +54325,7 @@ pub mod __buffa {
             ///
             /// Field 7: `window_rebind_verified`
             pub window_rebind_verified: bool,
-            /// A predecessor for this binding, verified ended in the same Snapshot.
+            /// The exact predecessor whose process the Worker confirmed had ended.
             ///
             /// Field 8: `ended_predecessor`
             pub ended_predecessor: ::buffa::MessageFieldView<
@@ -54769,7 +54769,7 @@ pub mod __buffa {
             pub fn window_rebind_verified(&self) -> bool {
                 self.0.reborrow().window_rebind_verified
             }
-            /// A predecessor for this binding, verified ended in the same Snapshot.
+            /// The exact predecessor whose process the Worker confirmed had ended.
             ///
             /// Field 8: `ended_predecessor`
             #[must_use]
