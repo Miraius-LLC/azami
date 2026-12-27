@@ -62,6 +62,9 @@ struct SeatDraft {
 impl<T> TeamView<T> {
     fn member_at(&self, pane: &Pane) -> Option<&Member> {
         self.status.members.as_ref()?.iter().find(|member| {
+            if let Some(id) = &pane.unobserved_member {
+                return member.member_id == *id;
+            }
             member.seat.as_ref().is_some_and(|seat| {
                 pane.matches_window(
                     &seat.node_id,
@@ -74,26 +77,31 @@ impl<T> TeamView<T> {
     }
 
     fn mark(&self, pane: &Pane) -> Option<&'static str> {
-        if self.draft.additions.iter().any(|binding| {
-            pane.matches_window(
-                &binding.node,
-                &binding.pane,
-                binding.window_id(),
-                &binding.session,
-            )
-        }) {
+        let observed = pane.unobserved_member.is_none();
+        if observed
+            && self.draft.additions.iter().any(|binding| {
+                pane.matches_window(
+                    &binding.node,
+                    &binding.pane,
+                    binding.window_id(),
+                    &binding.session,
+                )
+            })
+        {
             Some("herdr-picker-mark-member")
-        } else if self.draft.exchange.as_ref().is_some_and(|[_, target]| {
-            pane.matches_window(
-                &target.node,
-                &target.pane,
-                target.evidence.window.as_deref(),
-                &target.evidence.session,
-            )
-        }) {
+        } else if observed
+            && self.draft.exchange.as_ref().is_some_and(|[_, target]| {
+                pane.matches_window(
+                    &target.node,
+                    &target.pane,
+                    target.evidence.window.as_deref(),
+                    &target.evidence.session,
+                )
+            })
+        {
             Some("herdr-picker-mark-coordinator")
         } else if let Some(member) = self.member_at(pane) {
-            if member.is_coordinator && self.draft.exchange.is_some() {
+            if observed && member.is_coordinator && self.draft.exchange.is_some() {
                 Some("herdr-picker-mark-member")
             } else if self
                 .draft
@@ -210,6 +218,7 @@ impl<T> TeamView<T> {
         let current_pane = |node: &str, id: &str, window: Option<&str>, session: &str| {
             panes
                 .iter()
+                .filter(|pane| pane.unobserved_member.is_none())
                 .find(|pane| pane.matches_window(node, id, window, session))
         };
         // A session mismatch badge also covers a missing adoption. Use the
@@ -235,13 +244,23 @@ impl<T> TeamView<T> {
                 })
             });
             ledger_changed
-                || current_pane(
-                    &row.node,
-                    &row.pane,
-                    row.evidence.window.as_deref(),
-                    &row.evidence.session,
-                )
-                .is_none_or(|pane| pane_changed(pane, row.binding.as_ref()))
+                || panes
+                    .iter()
+                    .filter(|pane| {
+                        pane.unobserved_member.is_none()
+                            && pane.node == row.node
+                            && pane.id == row.pane
+                    })
+                    .any(|pane| {
+                        pane_changed(pane, row.binding.as_ref())
+                            || (row.observed
+                                && pane.window_match(
+                                    &row.node,
+                                    &row.pane,
+                                    row.evidence.window.as_deref(),
+                                    &row.evidence.session,
+                                ) == panes::WindowMatch::Different)
+                    })
         };
         draft.additions.retain(|binding| {
             let differs = current_pane(
@@ -301,6 +320,7 @@ fn seated_member(member: &Member, pane: &Pane) -> Option<SeatedMember> {
         pane: seat.pane_id.clone(),
         evidence: seat.evidence.clone()?,
         binding: pane.binding.clone(),
+        observed: pane.unobserved_member.is_none(),
     })
 }
 
@@ -605,6 +625,7 @@ impl<B: Backend> Popup<B> {
             .filter_map(|member| {
                 let seat = member.seat.as_ref()?;
                 Some(panes::UnobservedSeat {
+                    member: &member.member_id,
                     node: &seat.node_id,
                     id: &seat.pane_id,
                     window_id: seat.window_id(),
@@ -1532,6 +1553,7 @@ mod tests {
         Pane {
             node: "node".into(),
             id: "pane".into(),
+            unobserved_member: None,
             window_id: Some(window.into()),
             session: session.into(),
             label: "Editor".into(),
@@ -1590,6 +1612,104 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_conversation_clears_the_reviewed_removal() {
+        let mut original = picker_pane("terminal", "original");
+        original.window_id = None;
+        let observed = seat_rows(
+            &[&original],
+            picker_pane("terminal", "original"),
+            Some("original"),
+            true,
+        );
+        let current = seat_rows(
+            &[&original],
+            picker_pane("terminal", "replacement"),
+            Some("replacement"),
+            true,
+        );
+        let mut team = team_with_seat(&original);
+        assert_eq!(team.toggle(&observed[0], None), None);
+        let mut unidentified = picker_pane("terminal", "");
+        unidentified.window_id = None;
+        let missing = seat_rows(&[&original], unidentified, None, false);
+        assert!(!team.reconcile(&[]));
+        assert!(!team.reconcile(&missing));
+        assert!(!team.reconcile(&observed));
+        assert_eq!(team.mark(&observed[0]), Some("herdr-picker-mark-remove"));
+        assert!(team.reconcile(&current));
+        assert!(team.draft.removals.is_empty());
+        assert_eq!(
+            team.mark(current.last().unwrap()),
+            Some("herdr-picker-seat-changed")
+        );
+    }
+
+    #[test]
+    fn a_removal_marked_on_an_unobserved_seat_survives_refresh() {
+        let mut original = picker_pane("terminal", "original");
+        original.window_id = None;
+        let rows = seat_rows(&[&original], picker_pane("terminal", ""), None, false);
+        let seat = rows.last().unwrap();
+        let mut matching_window = seat.clone();
+        matching_window.unobserved_member = None;
+        assert_eq!(
+            panes::restore_focus(&[matching_window, seat.clone()], |_| true, Some(seat)),
+            1,
+        );
+        let mut team = team_with_seat(&original);
+        assert_eq!(team.toggle(seat, None), None);
+        assert!(!team.reconcile(&rows));
+        assert_eq!(team.mark(seat), Some("herdr-picker-mark-remove"));
+    }
+
+    #[test]
+    fn a_replacement_conversation_clears_the_reviewed_exchange() {
+        let mut original = picker_pane("terminal", "original");
+        original.window_id = None;
+        let observed = seat_rows(
+            &[&original],
+            picker_pane("terminal", "original"),
+            Some("original"),
+            true,
+        );
+        let mut coordinator = picker_pane("lead-terminal", "lead");
+        coordinator.id = "lead-pane".into();
+        coordinator.binding.as_mut().unwrap().pane = coordinator.id.clone();
+        let mut team = team_with_seat(&original);
+        let mut lead = seated_member("lead", &coordinator);
+        lead.is_coordinator = true;
+        team.value.status.members.as_mut().unwrap().push(lead);
+        assert_eq!(team.toggle(&observed[0], Some(&coordinator)), None);
+        assert_eq!(team.toggle(&observed[0], Some(&coordinator)), None);
+        assert!(team.draft.exchange.is_some());
+
+        assert!(!team.reconcile(&[coordinator.clone(), observed[0].clone()]));
+        let mut unidentified = picker_pane("terminal", "");
+        unidentified.window_id = None;
+        let mut missing = seat_rows(&[&original], unidentified, None, false);
+        assert!(!team.reconcile(std::slice::from_ref(&coordinator)));
+        missing.push(coordinator.clone());
+        assert!(!team.reconcile(&missing));
+        assert!(!team.reconcile(&[coordinator.clone(), observed[0].clone()]));
+        assert_eq!(
+            team.mark(&observed[0]),
+            Some("herdr-picker-mark-coordinator")
+        );
+        assert_eq!(team.mark(&coordinator), Some("herdr-picker-mark-member"));
+        let mut current = seat_rows(
+            &[&original],
+            picker_pane("terminal", "replacement"),
+            Some("replacement"),
+            true,
+        );
+        current.push(coordinator);
+        assert!(team.reconcile(&current));
+        assert!(team.draft.exchange.is_none());
+        assert_eq!(team.mark(&current[1]), Some("herdr-picker-seat-changed"));
+        assert_eq!(team.mark(&current[2]), None);
+    }
+
+    #[test]
     fn an_unprompted_codex_is_distinct_from_the_attached_seat() {
         assert_reused_pane_does_not_replace_seat(None, "original-conversation", None);
     }
@@ -1628,10 +1748,10 @@ mod tests {
         let rows = seat_rows(&[&first, &second], picker_pane("visible", ""), None, false);
         assert_eq!(rows.len(), 2, "an unconfirmed window added or hid a seat");
 
-        for (row, member) in rows.iter().zip(["first", "second"]) {
+        assert_eq!(panes::restore_focus(&rows, |_| true, Some(&rows[1])), 1);
+        for (row, member) in rows.iter().zip(["member", "second"]) {
             let mut team = team_with_seat(&first);
             let members = team.value.status.members.as_mut().unwrap();
-            members[0].member_id = "first".into();
             members.push(seated_member("second", &second));
             assert_eq!(team.toggle(row, None), None);
             assert_eq!(team.draft.removals.len(), 1);
@@ -1721,13 +1841,17 @@ mod tests {
         data.displayed(
             data.node.as_deref(),
             None,
-            seats.iter().map(|seat| panes::UnobservedSeat {
-                node: &seat.node,
-                id: &seat.id,
-                window_id: seat.window_id.as_deref(),
-                session: &seat.session,
-                details: || ("Original seat".into(), Activity::Unknown),
-            }),
+            seats
+                .iter()
+                .enumerate()
+                .map(|(index, seat)| panes::UnobservedSeat {
+                    member: if index == 0 { "member" } else { "second" },
+                    node: &seat.node,
+                    id: &seat.id,
+                    window_id: seat.window_id.as_deref(),
+                    session: &seat.session,
+                    details: || ("Original seat".into(), Activity::Unknown),
+                }),
         )
     }
 
@@ -1957,6 +2081,7 @@ mod tests {
         let pane = |name: &str| Pane {
             node: "node".into(),
             id: name.into(),
+            unobserved_member: None,
             window_id: Some("window".into()),
             session: "conversation".into(),
             label: name.into(),

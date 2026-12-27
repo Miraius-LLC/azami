@@ -57,6 +57,7 @@ pub struct LocalWindow {
 pub struct Pane {
     pub node: String,
     pub id: String,
+    pub unobserved_member: Option<String>,
     pub window_id: Option<String>,
     pub session: String,
     pub label: String,
@@ -70,7 +71,7 @@ pub struct Pane {
 }
 
 #[derive(PartialEq, Eq)]
-enum WindowMatch {
+pub(super) enum WindowMatch {
     Same,
     Unconfirmed,
     Different,
@@ -87,7 +88,7 @@ impl Pane {
         self.window_match(node, pane, window, session) == WindowMatch::Same
     }
 
-    fn window_match(
+    pub(super) fn window_match(
         &self,
         node: &str,
         pane: &str,
@@ -129,6 +130,7 @@ pub struct PaneData {
 }
 
 pub struct UnobservedSeat<'a, Details> {
+    pub member: &'a str,
     pub node: &'a str,
     pub id: &'a str,
     pub window_id: Option<&'a str>,
@@ -173,6 +175,7 @@ impl PaneData {
         for seat in seats {
             if panes
                 .iter()
+                .filter(|pane| pane.unobserved_member.is_none())
                 .any(|pane| pane.matches_window(seat.node, seat.id, seat.window_id, seat.session))
             {
                 continue;
@@ -186,6 +189,7 @@ impl PaneData {
             panes.push(Pane {
                 node: seat.node.into(),
                 id: seat.id.into(),
+                unobserved_member: Some(seat.member.into()),
                 window_id: seat.window_id.map(str::to_owned),
                 session: seat.session.to_owned(),
                 label,
@@ -239,6 +243,7 @@ pub fn place_windows(
             Pane {
                 node: local_node.unwrap_or_default().to_owned(),
                 id: window.id.clone(),
+                unobserved_member: None,
                 window_id: None,
                 session: String::new(),
                 label: String::new(),
@@ -349,10 +354,21 @@ pub fn restore_focus(
     include: impl Fn(&Pane) -> bool + Copy,
     previous: Option<&Pane>,
 ) -> usize {
+    if let Some(previous) = previous
+        && let Some(member) = &previous.unobserved_member
+        && let Some((index, _)) = visible(panes, include).find(|(_, pane)| {
+            pane.unobserved_member.as_ref() == Some(member) && pane.node == previous.node
+        })
+    {
+        return index;
+    }
     previous
         .and_then(|previous| {
             visible(panes, include)
                 .find(|(_, pane)| {
+                    if previous.unobserved_member.is_some() && pane.unobserved_member.is_some() {
+                        return false;
+                    }
                     let node = if previous.place != Place::Remote
                         && pane.place != Place::Remote
                         && (previous.node.is_empty() || pane.node.is_empty())
@@ -414,6 +430,7 @@ mod tests {
         let fallback = ["observed", "missing"]
             .into_iter()
             .map(|id| UnobservedSeat {
+                member: id,
                 node: "node",
                 id,
                 window_id: None,
@@ -457,6 +474,7 @@ mod initial_window_tests {
             .map(|id| Pane {
                 node: "node".into(),
                 id: id.into(),
+                unobserved_member: None,
                 window_id: Some(id.into()),
                 session: String::new(),
                 label: id.into(),
