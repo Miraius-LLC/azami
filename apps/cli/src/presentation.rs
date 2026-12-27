@@ -8,12 +8,12 @@ use azami_i18n::{ConfiguredLanguage, Language, resolve_native_language};
 pub(super) fn language(flag: Option<&OsStr>) -> Language {
     let environment = env::var_os(DISPLAY_LANGUAGE_ENV);
     let xdg_config_home = env::var_os("XDG_CONFIG_HOME");
-    let home = env::var_os("HOME");
+    let home = env::home_dir();
     resolve(
         flag,
         environment.as_deref(),
         xdg_config_home.as_deref().map(Path::new),
-        home.as_deref().map(Path::new),
+        home.as_deref(),
         |preference| resolve_native_language(None, None, preference),
     )
 }

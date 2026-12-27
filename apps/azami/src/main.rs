@@ -2819,15 +2819,16 @@ fn write_hook_settings_result(
 fn capture_config_environment<T>(
     prepare: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<T, Failure>,
 ) -> Result<(T, Environment), Failure> {
-    capture_config_environment_with(|key| std::env::var_os(key), prepare)
+    capture_config_environment_with(|key| std::env::var_os(key), std::env::home_dir, prepare)
 }
 
 fn capture_config_environment_with<T>(
     mut read: impl FnMut(&str) -> Option<OsString>,
+    home: impl FnOnce() -> Option<PathBuf>,
     prepare: impl FnOnce(Option<PathBuf>, Option<PathBuf>) -> Result<T, Failure>,
 ) -> Result<(T, Environment), Failure> {
     let xdg = read("XDG_CONFIG_HOME").map(PathBuf::from);
-    let home = azami_config::user_home_from(&mut read);
+    let home = home();
     let prepared = prepare(xdg, home)?;
     Ok((prepared, Environment::capture(read)))
 }
@@ -3102,7 +3103,7 @@ fn configured_native_codex_root() -> Option<PathBuf> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn native_codex_root(receipt_socket: &Path, origin: &str) -> Option<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME");
-    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let home = std::env::home_dir();
     let credentials =
         azami_config::credential_directory(data.as_deref().map(Path::new), home.as_deref())?;
     let target = CredentialTarget::new(origin, CredentialScope::Worker).ok()?;
@@ -4962,9 +4963,10 @@ mod config_environment_tests {
                 steps.borrow_mut().push(key.to_owned());
                 Some(OsString::from(key))
             },
+            || Some(PathBuf::from("fixture-home")),
             |xdg, home| {
                 assert_eq!(xdg.as_deref(), Some(Path::new("XDG_CONFIG_HOME")));
-                assert_eq!(home.as_deref(), Some(Path::new("HOME")));
+                assert_eq!(home.as_deref(), Some(Path::new("fixture-home")));
                 steps.borrow_mut().push("prerequisite".to_owned());
                 Ok(())
             },
@@ -4974,7 +4976,6 @@ mod config_environment_tests {
             steps.into_inner(),
             [
                 "XDG_CONFIG_HOME",
-                "HOME",
                 "prerequisite",
                 "AZAMI_LANG",
                 "AZAMI_SERVER_URL",
@@ -4990,6 +4991,7 @@ mod config_environment_tests {
                 keys.push(key.to_owned());
                 None
             },
+            || None,
             |xdg, home| {
                 assert!(xdg.is_none());
                 assert!(home.is_none());
@@ -5003,10 +5005,7 @@ mod config_environment_tests {
                 ..
             })
         ));
-        #[cfg(not(windows))]
-        assert_eq!(keys, ["XDG_CONFIG_HOME", "HOME"]);
-        #[cfg(windows)]
-        assert_eq!(keys, ["XDG_CONFIG_HOME", "HOME", "USERPROFILE"]);
+        assert_eq!(keys, ["XDG_CONFIG_HOME"]);
     }
 }
 

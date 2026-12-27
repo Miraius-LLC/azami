@@ -120,7 +120,7 @@ pub(super) fn detect_agents(configs: [Option<&Path>; 2]) -> Vec<Agent> {
 
 impl Context {
     pub fn environment(selected: Option<Agent>) -> Result<Self, SkillsError> {
-        let home = azami_config::user_home_from(|key| env::var_os(key))
+        let home = env::home_dir()
             .filter(|p| p.is_absolute() && p.is_dir())
             .ok_or(SkillsError::Home)?;
         let home = fs::canonicalize(&home).map_err(|e| io_error(&home, e))?;

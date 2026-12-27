@@ -830,7 +830,6 @@ fn apply_to_files(
 
 pub(super) fn provider_path(agent: crate::skills::Agent) -> Option<PathBuf> {
     use crate::skills::Agent;
-    use azami_config::user_home_from;
     let (variable, directory, file) = match agent {
         Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
         Agent::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
@@ -838,7 +837,7 @@ pub(super) fn provider_path(agent: crate::skills::Agent) -> Option<PathBuf> {
     std::env::var_os(variable)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .or_else(|| user_home_from(|key| std::env::var_os(key)).map(|home| home.join(directory)))
+        .or_else(|| std::env::home_dir().map(|home| home.join(directory)))
         .filter(|path| path.is_absolute())
         .map(|path| path.join(file))
 }

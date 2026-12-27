@@ -2626,7 +2626,7 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
 
         let (status, missing_path) = run(
             &["worker", "start"],
-            &[("XDG_CONFIG_HOME", "relative"), ("HOME", "")],
+            &[("XDG_CONFIG_HOME", "relative"), ("HOME", "relative")],
         );
         assert_eq!(status, Some(78), "{missing_path}");
         assert_eq!(missing_path, worker);

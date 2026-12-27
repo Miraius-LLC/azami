@@ -21,7 +21,7 @@ pub(crate) async fn delete(
     #[cfg(not(windows))]
     Failure::require_local_protected_state("azami node delete --help")?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
-    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let home = std::env::home_dir();
     let path = super::worker_origin_path(xdg.as_deref(), home.as_deref())
         .ok_or(Failure::WorkerCredentialStore)?;
     let _lock = lock_enrollment(&path)?;

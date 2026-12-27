@@ -18,6 +18,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_azami"))
         .env_clear()
         .env("HOME", root)
+        .env("USERPROFILE", root)
         .env("PATH", "")
         .env("LANG", "en_US.UTF-8")
         .current_dir(root)
@@ -120,29 +121,29 @@ fn isolated_cli_lifecycle_and_offline_display() {
 }
 #[cfg(windows)]
 #[test]
-fn skills_install_uses_userprofile_when_home_is_missing() {
-    let temp = tempfile::tempdir().unwrap();
-    let profile = isolated_home(temp.path());
-    let installed = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .env_clear()
-        .env("USERPROFILE", &profile)
-        .current_dir(temp.path())
-        .args([
-            "--lang", "en", "--json", "skills", "install", "--agent", "codex",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        installed.status.success(),
-        "exit {:?}: {}",
-        installed.status.code(),
-        String::from_utf8_lossy(&installed.stderr)
-    );
-    assert!(
-        profile
-            .join(".agents/skills/azami-member/SKILL.md")
-            .is_file()
-    );
+fn skills_install_uses_userprofile_when_home_is_missing_or_different() {
+    for separate_home in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = isolated_home(temp.path());
+        let other_home = temp.path().join("shell-home");
+        fs::create_dir(&other_home).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        command.env_clear().env("USERPROFILE", &profile);
+        if separate_home {
+            command.env("HOME", &other_home);
+        }
+        let installed = command
+            .current_dir(temp.path())
+            .args([
+                "--lang", "en", "--json", "skills", "install", "--agent", "codex",
+            ])
+            .output()
+            .unwrap();
+        assert!(installed.status.success(), "{installed:?}");
+        let member = profile.join(".agents/skills/azami-member/SKILL.md");
+        assert!(member.is_file(), "{installed:?}");
+        assert!(!other_home.join(".agents").exists());
+    }
 }
 
 #[test]
@@ -153,7 +154,7 @@ fn invalid_home_explains_how_to_retry_installation() {
         Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
             .env("HOME", profile.join("missing"))
-            .env("USERPROFILE", &profile)
+            .env("USERPROFILE", profile.join("missing"))
             .current_dir(temp.path())
             .args(options)
             .args(["skills", "install", "--agent", "codex"])
@@ -210,6 +211,7 @@ fn missing_codex_home_explains_how_to_restore_skill_status() {
         Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
             .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .env("CODEX_HOME", &codex_home)
             .env("PATH", "")
             .current_dir(&home)

@@ -423,15 +423,11 @@ async fn apply_plugin(
 ) -> Result<(), Failure> {
     use azami_plugin::setup::Applied;
 
-    #[cfg(not(windows))]
-    let (home, xdg) = (
-        azami_config::user_home_from(|name| std::env::var_os(name)),
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-    );
-    // The login task and an interactive uninstall read the same profile
-    // registration even when the invoking shell sets another XDG directory.
-    #[cfg(windows)]
-    let (home, xdg): (_, Option<PathBuf>) = (super::composition::plugin_home(), None);
+    let home = std::env::home_dir();
+    // The login task and an interactive uninstall use the same registration.
+    let xdg = (!cfg!(windows))
+        .then(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .flatten();
     let config =
         azami_config::user_config_path(xdg.as_deref(), home.as_deref()).ok_or_else(|| {
             Failure::SetupPluginConfig {
@@ -913,7 +909,7 @@ fn name_machine(yes: bool, language: Language) -> Result<(Option<String>, bool),
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         saved.is_some(),
     );
-    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let home = std::env::home_dir();
     let invalid = || Failure::InvalidConfiguration {
         diagnostic: azami_cli::product_catalog(language)
             .ok()
@@ -1040,13 +1036,10 @@ pub(super) async fn run(
         report.steps.push(Step::new(Component::WorkerService));
     }
     if !yes && agent.is_none() && !plugins.is_empty() {
-        #[cfg(not(windows))]
-        let (home, xdg) = (
-            azami_config::user_home_from(|name| std::env::var_os(name)),
-            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        );
-        #[cfg(windows)]
-        let (home, xdg): (_, Option<PathBuf>) = (super::composition::plugin_home(), None);
+        let home = std::env::home_dir();
+        let xdg = (!cfg!(windows))
+            .then(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+            .flatten();
         let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref()).ok();
         for &plugin in plugins {
             let enabled = local
@@ -1283,7 +1276,7 @@ fn show_detection(report: &Report, language: Language) {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn worker_registration_settings() -> Result<(Option<String>, u64), Failure> {
     use azami_config::{Environment, Invocation, resolve_worker};
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::home_dir();
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref())
         .map_err(super::formation_configuration_failure)?;

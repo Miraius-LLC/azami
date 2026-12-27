@@ -34,17 +34,12 @@ pub(super) const ADAPTER_CLAUDE_BINDING: azami_worker::claude::ConversationBindi
         decode: azami_plugin_herdr::parse_claude_binding,
     };
 
-#[cfg(windows)]
-pub(super) fn plugin_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("USERPROFILE").map(std::path::PathBuf::from)
-}
-
 #[cfg(all(windows, feature = "bundled-herdr"))]
 pub(super) fn registered_terminal()
 -> Result<Option<azami_config::WorkerAdapterConfig>, azami_config::ConfigError> {
     let id = azami_plugin::Plugin::name(&azami_plugin_herdr::HerdrPlugin);
     Ok(
-        azami_config::load_user_config(None, plugin_home().as_deref())?
+        azami_config::load_user_config(None, std::env::home_dir().as_deref())?
             .and_then(|mut user| user.settings.plugins.remove(id))
             .and_then(|plugin| plugin.worker)
             .filter(|registration| registration.enabled),
@@ -200,7 +195,7 @@ async fn codex_launch_pane() -> Option<(std::path::PathBuf, azami_plugin::Target
         .invoking_target()
         .filter(|target| !target.is_empty())?;
     let config = env::var_os("XDG_CONFIG_HOME");
-    let home = azami_config::user_home_from(|key| env::var_os(key));
+    let home = env::home_dir();
     let config = config.as_deref().map(Path::new);
     let local = azami_cli::LocalConfig::load(config, home.as_deref()).ok()?;
     let endpoint = env::var_os(azami_config::WORKER_PROVIDER_SOCKET_ENV);

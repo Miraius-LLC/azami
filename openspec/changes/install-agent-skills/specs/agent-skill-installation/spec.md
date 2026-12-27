@@ -47,7 +47,7 @@ Both skills SHALL ship explicit-only metadata and require a verified seat for se
 
 ### Requirement: Prevent duplicate and foreign installation
 
-Installation SHALL use independent regular directories only in standard HOME/.agents/skills and HOME/.claude/skills roots. It SHALL reject unsupported layouts and foreign collisions before mutating any selected target, never repair user layouts, and disclose inspection limits.
+Installation SHALL use independent regular directories only in standard .agents/skills and .claude/skills roots under the current user’s home directory. It SHALL reject unsupported layouts and foreign collisions before mutating any selected target, never repair user layouts, and disclose inspection limits.
 
 #### Scenario: Unsupported layout
 
