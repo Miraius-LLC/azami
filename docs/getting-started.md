@@ -5,7 +5,7 @@
 1. [Install Azami](#install-azami). Use matching Server, Worker, and CLI builds.
 2. [Register with an existing HTTPS server](#register-with-a-live-approval-code)
    or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
-   choose the skills and receipt hooks for your agent.
+   choose your agent’s skills and, on macOS or Linux, its receipt hooks. Windows setup skips receipt hooks.
 3. [Open Codex for seating](#open-codex-for-seating). Check the Worker with
    `azami node show` and look for `is_self: true` and `seating.status: ready`
    in `azami --json pane list`.
@@ -176,6 +176,8 @@ From a second terminal in the same directory, run
 review the effects, and enter the phrase displayed by the requester to
 approve. After registration, run `azami setup` in the requesting terminal.
 
+If setup rejects skills because `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory, unset that override to use the default location and rerun `azami setup`.
+
 Select the skills and hooks for your agent. Stop the managed Worker before
 starting the foreground Worker, which inherits the trial CA:
 
@@ -260,13 +262,17 @@ azami task read TASK_ID
 azami task close TASK_ID
 ```
 
-For a local trial, exit the agent sessions, stop the foreground Worker
-with Ctrl+C, run `azami node delete` in the trial account, and stop the
-local Server. The Ledger stays in `azami-preview/`. For ongoing work, see
-[Seated Team commands](seated-run-commands.md) and
-[Server deployment](operations/server.md).
+To uninstall, exit the agent sessions and stop any foreground Worker with Ctrl+C. In the same account, run these commands in order:
+
+1. `azami node delete` to remove the login service and local registration.
+2. `azami hooks uninstall` to remove Azami’s receipt hooks. On Windows this only removes any old Azami hooks.
+3. `azami skills uninstall` to remove the installed role guides.
+
+The Node stays active on the Server. To revoke it, run `azami server node list --config server.toml` on the Server host to find its ID, then `azami server node delete NODE --config server.toml`. Remove the executable through its original installation channel. For a local trial, stop the Server when finished. The Ledger stays in `azami-preview/`.
 
 ## Install Azami
+
+The release channels are Homebrew on Apple silicon macOS, mise on x86-64 GNU Linux, and WinGet on Windows x64 once the package is listed. Use a matching source build while a release package is unavailable.
 
 This guide uses v0.0.3 features, including setup and approval-code
 registration. If your installation channel has an older version, use its

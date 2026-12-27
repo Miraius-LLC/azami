@@ -31,7 +31,7 @@ This comes before every release item.
 
 ## Install and stay current
 
-- [ ] Install and update from the supported channel on macOS, Linux, and Windows. Close when a new user can register to a remote Server, upgrade, and uninstall, with matching hooks and skills and no manual recovery. [Local updates](openspec/changes/converge-local-installations/tasks.md) · [Windows](openspec/changes/support-native-windows-worker/tasks.md)
+- [ ] Verify install, registration, manual update, and uninstall with artifacts from one candidate in clean OS logins. Close when Homebrew on macOS and mise on Linux pass with working login startup, matching hooks and skills, and when the Windows WinGet candidate passes with public-root TLS, login startup, matching skills, and the manual Task and Result workflow, all without manual recovery. [Local updates](openspec/changes/converge-local-installations/tasks.md) · [Windows](openspec/changes/support-native-windows-worker/tasks.md)
 - [ ] Replace the Server and Worker separately during work. Close when the [operational replacement checks](docs/experiments/server/operational-replacement-acceptance.md#passing-a-cycle) pass with TLS, a verified fallback, and uninterrupted effects and Receipts.
 
 ## Release

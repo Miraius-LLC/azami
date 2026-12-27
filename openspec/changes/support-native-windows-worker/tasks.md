@@ -16,21 +16,8 @@
   unreadable matching CA slots, including a dangling junction and a held file.
   Verify no public-root fallback or connection on a broken or unreadable slot.
   Keep parser and explicit-Operator tests, including a missing credential.
-- [ ] 1.3 On standard-user Windows 11 x64, enroll with Operator approval and
-  restart the foreground Worker after sign-out with the same Node.
-  Verify interrupted local writes, the private-CA path and ordinary TLS.
-  On a standard-user Windows 11 logon, a disposable private-CA Server accepted
-  approval resumed after interruption and both foreground starts under the same
-  Node. Sign-out and sign-in remain unverified because the follow-up
-  shared an existing interactive logon. The public-root TLS round trip
-  has not been run and is awaiting a disposable Server with a publicly
-  trusted HTTPS endpoint.
-  The follow-up used a candidate on PATH in an unelevated Windows 11
-  logon, with empty Azami directories and no Credential Manager entry
-  for the test origin. The requester completed live code approval over
-  name-verified private-CA HTTPS and saved its Worker credential in
-  Credential Manager. Two foreground starts in that logon authenticated
-  as the same Node with distinct connection generations.
+- [x] 1.3a In an existing standard-user Windows 11 x64 logon with empty Azami state, approve registration over private-CA HTTPS, resume after interruption, and start the foreground Worker twice under the same Node. The follow-up confirmed the saved Credential Manager entry and distinct connection generations.
+- [ ] 1.3b Verify a fresh standard-user login, continuity after sign-out and sign-in, interrupted local credential writes, and registration against a disposable Server with publicly trusted HTTPS.
 
 ## 2. Complete a Task from an owned Codex conversation
 
@@ -46,21 +33,8 @@
   common disconnect checks, positive ownership capability and the Windows
   manual Worker's deferral before reserve. Exercise missing capabilities and supported peer versions without
   unsafe fallback. Preserve eligible native Delivery on macOS and Linux.
-- [ ] 2.3 Enroll from an empty standard-user profile. Use another terminal
-  for the coordinator. Seat the owned conversation with the picker, create
-  one Task, list it and write a Result from that seat, then read and close it
-  from the coordinator. Verify zero input permits and Receipts. Follow
-  the [installed Windows walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker)
-  and match the
-  [common acceptance checks](../archive/2026-12-27-own-member-sessions/tasks.md).
-  Starting from the empty Azami state in 1.3, the enrolled Windows Worker
-  used Herdr 0.9.5 and a scripted Codex App Server with the real stdio tools.
-  A separate Linux coordinator used the picker to seat the owned pane,
-  created one Task, read its Result and closed it. The Windows conversation
-  listed the assigned Task and wrote the Result. There were zero native
-  input permits, Delivery Receipts or model connections. This run isolated
-  Azami state inside an existing unelevated Windows logon. A fresh Windows
-  user profile remains unverified.
+- [x] 2.3a Complete the manual Task/Result round trip from empty Azami state in an existing unelevated Windows logon using a scripted Codex App Server. A separate Linux coordinator seated the pane and closed the Task. The run observed no native input permits, Delivery Receipts, or model connections. See the [Windows acceptance record](../../../docs/reviews/windows-manual-workflow-acceptance.md).
+- [ ] 2.3b Repeat the [installed Windows walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker) in a fresh standard-user profile with live Codex and a separate coordinator. Verify Task pickup, Result and closure with zero input permits and Receipts.
 
 ## 3. Publish the manual workflow through WinGet
 
@@ -78,12 +52,12 @@ build completes the manual Member workflow.
   before upload and publishes the retained Windows ZIP unchanged. Document
   Windows verification against the signer and tagged commit. Verify the
   existing macOS and Linux verification against the tag ref.
-- [ ] 3.3 Exercise restart, the manual workflow and uninstall on an
-  installed Windows build. Submit the WinGet manifest for the verified
-  stable ZIP after publication. Verify macOS Homebrew and Linux mise from
-  the same release, retain Linuxbrew tap behavior, and test that WinGet
-  catalog delay or rejection leaves both channels available.
+- [ ] 3.3 Exercise restart, the manual workflow and uninstall on an installed Windows candidate. Use the same candidate for macOS Homebrew and Linux mise and retain Linuxbrew tap behavior.
 
 ## Consolidated acceptance
 
 - [ ] Qualify automatic Task pickup on a standard-user Windows ordinary terminal via the supported Codex route. Verify one input and one correlated start Receipt, manual approval, Message and Report round trip, and continuity after Worker and agent restart.
+
+## After v0.0.3: Published channel verification
+
+- [ ] Submit the WinGet manifest for the verified stable ZIP and verify the published channel. Verify the official Homebrew tap and public mise archives. A WinGet catalog delay or rejection leaves Homebrew and mise available.
