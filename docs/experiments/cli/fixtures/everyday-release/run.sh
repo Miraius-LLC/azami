@@ -20,7 +20,7 @@ shasum -a 256 "$cli" "$test" | awk '{print $1}' > "$output/binary.sha256"
 {
     uname -mrs
     uptime
-    sysctl -n machdep.cpu.brand_string hw.logicalcpu
+    /usr/sbin/sysctl -n machdep.cpu.brand_string hw.logicalcpu
     ps -axo comm | awk -F/ '$NF ~ /^(cargo|rustc|rust-lld|clang|clang\+\+)$/ { count[$NF]++ } END { for (kind in count) print kind, count[kind] }'
 } > "$output/begin.txt"
 status=0

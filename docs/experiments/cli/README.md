@@ -29,6 +29,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Latency | Screen everyday CLI commands before release | Adopted | All 34 successful forms were below the 100 ms p95 threshold on the fixed release screen. | [Record](../cli/startup/everyday-release-latency.md) |
 | 2026-12-27 | Latency | Project waiting Message counts into Formation Prepare | Adopted | The two-Message follow-up met the paired latency limit for all three commands and kept the existing RPC exchange. | [Record](../cli/member/waiting-inbox-hint.md#results) |
 | 2026-12-27 | Latency | Attribute the time in one member show invocation | Adopted | Normal invocations skip localized help construction and retain the same help and failure output. | [Record](../cli/member-show-phases.md) |
 | 2026-12-27 | Latency | Keep Picker Settings reads out of the first list | Adopted | Deferred Settings details stayed within the registered first-list timing tolerance. | [Record](../cli/pane/picker-settings-opening.md) |
@@ -100,12 +101,6 @@ is outside that count. A dash marks an unmeasured count.
 | Unknown | Diagnosis | Apple Silicon first-output diagnosis | On hold | Whole Member-path gap identifies where to investigate. Stacks cannot isolate waiting or attribute a wall-time saving. | [Record](../cli/startup/cli-runtime-startup.md#trial-apple-silicon-profile) |
 | Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/startup/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-28 | Latency | Screen everyday CLI commands before release | In progress | Measure the fixed release build against the everyday-command thresholds. | [Record](../cli/startup/everyday-release-latency.md) |
 
 ## Stopped
 
