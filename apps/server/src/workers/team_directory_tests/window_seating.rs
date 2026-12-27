@@ -3037,7 +3037,6 @@ enum Arrival {
 }
 
 async fn exercise(url: &str, arrival: Arrival) {
-    use crate::observations::PaneView;
     use futures_util::{FutureExt as _, StreamExt as _};
     const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'late'\n";
     Fixture::with_database(url)
@@ -3070,6 +3069,7 @@ async fn exercise(url: &str, arrival: Arrival) {
             let mut subscription = connections.subscribe("node", "fresh").unwrap();
             let pane = |pane: &str, window: &str, session: Option<&str>| ObservedPane {
                 pane_id: pane.into(),
+                window_seatable: true,
                 window_id: Some(window.into()),
                 session: session
                     .map(|id| ObservedSession {
@@ -3150,16 +3150,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     pane_id: id.into(),
                     session_id,
                     window_id,
-                    binding_revision: found.binding_revision.unwrap_or_else(|| {
-                        connections
-                            .with_active_projection("node", |_, projection| {
-                                let PaneView::Current(pane) = projection.pane(id) else {
-                                    panic!("fixture window disappeared");
-                                };
-                                pane.revision.opaque_token()
-                            })
-                            .unwrap()
-                    }),
+                    binding_revision: found.binding_revision.unwrap(),
                     ..Default::default()
                 }
             };

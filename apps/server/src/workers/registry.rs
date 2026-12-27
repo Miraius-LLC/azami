@@ -1542,10 +1542,6 @@ impl WorkerConnections {
         }
     }
 
-    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_node(None)
-    }
-
     pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
         self.with_active_projection(node, |_, projection| {
             let PaneView::Current(current) = projection.pane(pane) else {
@@ -1569,14 +1565,11 @@ impl WorkerConnections {
         .flatten()
     }
 
-    fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {
+    pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
         for (node_id, node) in nodes.iter() {
-            if requested.is_some_and(|requested| requested != node_id) {
-                continue;
-            }
             let current = node.projection.is_current() && node.has_live_connection(now);
             let freshness = if current {
                 ObservationFreshness::Current
@@ -1602,12 +1595,6 @@ impl WorkerConnections {
                         pane: ObservedPane {
                             target_kind: observation.target_kind.into(),
                             pane_id: observation.pane_id.clone(),
-                            window_id: requested
-                                .and(observation.window_id.as_deref())
-                                .map(str::to_owned),
-                            workspace_id: requested
-                                .and(observation.workspace_id.as_deref())
-                                .map(str::to_owned),
                             label: observation.label.clone(),
                             session: ObservedSession {
                                 session_id: launch.session(),
@@ -1623,15 +1610,19 @@ impl WorkerConnections {
                         ..Default::default()
                     });
                 }
+                let window_only = observation.window_seatable
+                    && observation.session.is_none()
+                    && observation
+                        .window_id
+                        .as_deref()
+                        .is_some_and(|id| window_counts.get(id) == Some(&1));
+                let eligible = observation.can_seat_or_deliver() || window_only;
                 Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
                         target_kind: observation.target_kind.into(),
                         pane_id: observation.pane_id.clone(),
                         window_id: observation.window_id.clone(),
-                        workspace_id: requested
-                            .and(observation.workspace_id.as_deref())
-                            .map(str::to_owned),
                         label: observation.label.clone(),
                         session: observation
                             .session
@@ -1647,17 +1638,8 @@ impl WorkerConnections {
                     }
                     .into(),
                     freshness: freshness.into(),
-                    binding_revision: (current
-                        && (observation.can_seat_or_deliver()
-                            || (observation.session.is_none()
-                                && observation
-                                    .window_id
-                                    .as_deref()
-                                    .is_some_and(|id| window_counts.get(id) == Some(&1)))))
-                    .then(|| pane.revision.opaque_token()),
-                    seating_issue: (current && !observation.can_seat_or_deliver())
-                        .then(identity_pending_issue)
-                        .into(),
+                    binding_revision: (current && eligible).then(|| pane.revision.opaque_token()),
+                    seating_issue: (current && !eligible).then(identity_pending_issue).into(),
                     ..Default::default()
                 })
             }));
@@ -1711,9 +1693,10 @@ impl WorkerConnections {
                 PaneView::Current(_) if !node.has_live_connection(now) => {
                     return Err(SeatingBindingRejection::ObservationStale);
                 }
-                PaneView::Current(_) if binding.awaiting_session() => {
-                    if unique_seating_window(&node.projection, &binding.pane_id)
-                        != binding.window_id
+                PaneView::Current(pane) if binding.awaiting_session() => {
+                    if !pane.observation.window_seatable
+                        || unique_seating_window(&node.projection, &binding.pane_id)
+                            != binding.window_id
                     {
                         return Err(SeatingBindingRejection::SelectionChanged);
                     }
@@ -2336,6 +2319,7 @@ fn projectable_pane(
         .ok_or_else(|| ConnectError::invalid_argument("Invalid Worker target kind"))?;
     let mut projection = PaneObservation {
         target_kind,
+        window_seatable: pane.window_seatable,
         window_id: pane.window_id.filter(|id| !id.is_empty()),
         workspace_id: pane
             .workspace_id
@@ -2953,6 +2937,101 @@ mod tests {
         assert!(Instant::now() >= recovery.next_message_scan);
     }
 
+    #[tokio::test]
+    async fn cold_seating_requires_a_current_agent_window_even_across_nodes() {
+        let connections = WorkerConnections::new(Duration::from_secs(30));
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        let pane = |id: &str, window_seatable| {
+            projectable_pane(
+                ObservedPane {
+                    pane_id: id.into(),
+                    window_id: Some(format!("window-{id}")),
+                    window_seatable,
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap()
+        };
+        let mut panes = vec![pane("cold", true), pane("shell", false)];
+        let report = |sequence, panes| {
+            connections
+                .nodes()
+                .get_mut("node")
+                .unwrap()
+                .projection
+                .report(
+                    "node",
+                    "generation",
+                    sequence,
+                    ObservationReport::Snapshot(panes),
+                )
+        };
+        assert_eq!(report(1, panes.clone()), ReportOutcome::Accepted);
+        let inventory = crate::run_commands::member_pane_inventory(&connections);
+        assert!(inventory.panes[0].eligible);
+        assert!(!inventory.panes[0].seating_issue.is_set());
+        assert!(!inventory.panes[1].eligible);
+
+        let view = connections.picker_observations();
+        let revision = view[0].binding_revision.clone().unwrap();
+        assert!(view[1].binding_revision.is_none());
+        let target = |id: &str| {
+            (
+                SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: id.into(),
+                    session_id: String::new(),
+                    window_id: Some(format!("window-{id}")),
+                },
+                revision.clone(),
+            )
+        };
+        let cold = [target("cold")];
+        connections.connect(
+            "another-node",
+            "another-generation",
+            WorkerResources::default(),
+            vec![],
+        );
+        let caller = SeatBinding {
+            node_id: "another-node".into(),
+            pane_id: "coordinator".into(),
+            session_id: "coordinator-session".into(),
+            window_id: None,
+        };
+        let admission = azami_storage::MemberWriteAdmission {
+            query: azami_storage::MemberEntryQuery {
+                binding: &caller,
+                team: None,
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            credential: ("fixture", &[0; 32]),
+            consume: &|_| Ok(()),
+            confirm_live: &|| Ok(()),
+            commit_gate: None,
+            record_outcome: &|_| {},
+        };
+        assert!(
+            connections
+                .seating_commit(&cold, Some(admission))
+                .unwrap()
+                .await
+                .is_ok()
+        );
+        assert!(
+            connections
+                .check_seating_bindings(&[target("shell")])
+                .is_err()
+        );
+        panes[0].window_seatable = false;
+        assert_eq!(report(2, panes), ReportOutcome::Accepted);
+        assert!(connections.check_seating_bindings(&cold).is_err());
+    }
+
     #[test]
     fn continuity_preserves_existing_access_and_rejects_a_previous_picker_reference() {
         let connections = WorkerConnections::new(Duration::from_secs(30));
@@ -2980,6 +3059,7 @@ mod tests {
                         workspace_id: None,
                         label: None,
                         owned_launch: None,
+                        window_seatable: false,
                         session,
                     }]),
                 )
@@ -3103,6 +3183,7 @@ mod tests {
             workspace_id: None,
             label: None,
             owned_launch: None,
+            window_seatable: false,
             session: Some(SessionObservation {
                 ended_predecessor: None,
                 window_rebind_verified: false,
@@ -3167,6 +3248,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         owned_launch: None,
+                        window_seatable: false,
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
                         workspace_id: None,
@@ -3207,6 +3289,7 @@ mod tests {
                 ObservationReport::PaneUpdated(PaneObservation {
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     owned_launch: None,
+                    window_seatable: false,
                     pane_id: old.pane_id.clone(),
                     window_id: None,
                     workspace_id: None,
@@ -3273,6 +3356,7 @@ mod tests {
                         pane_id: binding.pane_id.clone(),
                         label: None,
                         owned_launch: None,
+                        window_seatable: false,
                         session: Some(SessionObservation {
                             ended_predecessor: None,
                             window_rebind_verified: false,
@@ -3312,6 +3396,7 @@ mod tests {
                     pane_id: old.pane_id.clone(),
                     label: None,
                     owned_launch: None,
+                    window_seatable: false,
                     session: None,
                 }),
             ),
@@ -3441,6 +3526,7 @@ mod tests {
                     pane_id: destination.pane_id.clone(),
                     label: None,
                     owned_launch: None,
+                    window_seatable: false,
                     session: Some(SessionObservation {
                         ended_predecessor: None,
                         window_rebind_verified: false,
@@ -3523,6 +3609,7 @@ mod tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     owned_launch: None,
+                    window_seatable: false,
                     pane_id: destination.pane_id.clone(),
                     window_id: None,
                     workspace_id: None,
@@ -4195,6 +4282,7 @@ mod member_status_tests {
                     workspace_id: None,
                     label: Some("Review".into()),
                     owned_launch: None,
+                    window_seatable: false,
                     session: Some(SessionObservation {
                         ended_predecessor: None,
                         window_rebind_verified: false,

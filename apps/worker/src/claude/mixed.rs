@@ -44,8 +44,11 @@ impl Pane {
             .map(str::to_owned);
         let terminal = process
             .filter(|_| {
-                observation.kind == azami_plugin::worker::TargetKind::Adapter
-                    && conversation.is_some()
+                matches!(
+                    observation.kind,
+                    azami_plugin::worker::TargetKind::Adapter
+                        | azami_plugin::worker::TargetKind::AdapterWithWindowSeating
+                ) && conversation.is_some()
             })
             .and_then(|(pid, start)| {
                 let (terminal, foreground) = super::native_foreground(pid)?;

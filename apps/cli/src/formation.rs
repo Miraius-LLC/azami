@@ -4867,6 +4867,7 @@ mod tests {
         }
         .into();
         view.panes[0].binding_revision = Some("revision".into());
+        view.panes[0].seating_issue = Default::default();
         let definition = azami_formation::FormationDefinition::from_toml(
             "version = 1\nid = 'sample'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reviewer'\n",
         ).unwrap();
@@ -4904,6 +4905,70 @@ mod tests {
             selection.resolve(&view, "seat", true),
             Err(Failure::InvalidSeatingSelection { .. })
         ));
+    }
+
+    #[test]
+    fn member_add_counts_a_cold_window_with_a_ready_window() {
+        use azami_client::{
+            ObservationFreshness, ObservedPane, ObservedSession, PickerPaneObservation,
+        };
+
+        let pane = |name: &str, session: Option<&str>| PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: name.into(),
+                label: Some(name.into()),
+                window_id: Some(format!("window-{name}")),
+                session: session
+                    .map(|id| ObservedSession {
+                        session_id: id.into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some(format!("revision-{name}")),
+            ..Default::default()
+        };
+        let mut view = ReadPickerViewResponse {
+            panes: vec![pane("warm", Some("session")), pane("cold", None)],
+            ..Default::default()
+        };
+        let omitted = SeatSelection {
+            role: "reviewer".into(),
+            member: "member".into(),
+            label: String::new(),
+        };
+        let explicit: SeatSelection = "reviewer=member@cold".parse().unwrap();
+        assert_eq!(
+            explicit
+                .clone()
+                .resolve(&view, "member-add", true)
+                .unwrap()
+                .target
+                .window_id
+                .as_deref(),
+            Some("window-cold")
+        );
+        assert!(matches!(
+            omitted.clone().resolve(&view, "member-add", true),
+            Err(Failure::MemberAddAmbiguousWindow { candidates })
+                if candidates.contains("cold") && candidates.contains("warm")
+        ));
+        view.panes.remove(0);
+        assert_eq!(
+            omitted
+                .resolve(&view, "member-add", true)
+                .unwrap()
+                .target
+                .window_id
+                .as_deref(),
+            Some("window-cold")
+        );
+        view.panes[0].binding_revision = None;
+        assert!(explicit.resolve(&view, "member-add", true).is_err());
     }
 
     #[test]

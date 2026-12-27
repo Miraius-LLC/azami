@@ -414,6 +414,7 @@ async fn verify_window_rebinds(
             .await
             {
                 pane.session = None;
+                pane.kind = azami_plugin::worker::TargetKind::Adapter;
                 claude.evidence.remove(id);
                 continuity_only.remove(id);
             }
@@ -1808,6 +1809,7 @@ struct Pane {
     label: Option<String>,
     title: Option<String>,
     agent_status: Option<String>,
+    agent: Option<String>,
     agent_session: Option<AgentSession>,
 }
 
@@ -1863,6 +1865,12 @@ impl Pane {
         }
         // Path references can contain local paths. Only host-issued IDs cross
         // the provider boundary, with the agent and source as their namespace.
+        use azami_plugin::worker::TargetKind;
+        let kind = if self.agent.as_deref() == Some("codex") {
+            TargetKind::AdapterWithWindowSeating
+        } else {
+            TargetKind::Adapter
+        };
         let session = self.agent_session.and_then(|session| {
             Some(SessionObservation {
                 ended_predecessor: None,
@@ -1873,7 +1881,7 @@ impl Pane {
             })
         });
         Ok(PaneObservation {
-            kind: azami_plugin::worker::TargetKind::Adapter,
+            kind,
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             workspace_id: self.workspace_id,
@@ -2034,6 +2042,95 @@ mod tests {
     use tokio::{io::AsyncWriteExt as _, net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn only_an_identified_window_agent_supports_window_seating() {
+        use azami_plugin::worker::TargetKind;
+
+        for (agent, kind) in [
+            (Some("codex"), TargetKind::AdapterWithWindowSeating),
+            (Some("claude"), TargetKind::Adapter),
+            (None, TargetKind::Adapter),
+        ] {
+            let pane: Pane = serde_json::from_value(json!({
+                "pane_id": "pane",
+                "terminal_id": "window",
+                "agent": agent,
+            }))
+            .unwrap();
+            let observation = pane.into_observation().unwrap();
+            assert_eq!(observation.kind, kind);
+            assert!(observation.session.is_none());
+        }
+    }
+
+    #[test]
+    fn window_seating_does_not_use_only_the_reported_session_agent() {
+        let pane: Pane = serde_json::from_value(json!({
+            "pane_id": "pane",
+            "terminal_id": "window",
+            "agent_session": {
+                "agent": "codex", "source": "herdr:codex", "kind": "id", "value": "conversation"
+            }
+        }))
+        .unwrap();
+        let observation = pane.into_observation().unwrap();
+        assert_eq!(observation.kind, azami_plugin::worker::TargetKind::Adapter);
+        assert_eq!(
+            observation.session.unwrap().id,
+            session_binding("herdr:codex", "codex", "conversation")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn window_seating_is_withheld_after_observing_a_replacement_window() {
+        use azami_plugin::worker::TargetKind;
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let pane = PaneObservation {
+            kind: TargetKind::AdapterWithWindowSeating,
+            target: TargetId("pane".into()),
+            window_id: Some(window_identity(
+                &window_namespace(&socket).unwrap(),
+                "original",
+            )),
+            workspace_id: None,
+            label: None,
+            session: None,
+        };
+        let mut panes = BTreeMap::from([("pane".into(), pane)]);
+        let mut claude = ClaudeReconciliation::default();
+        let mut dedicated = DedicatedSessions::default();
+        let reconcile = verify_window_rebinds(
+            WindowRead::live(&socket),
+            &mut panes,
+            &mut claude,
+            Instant::now() + Duration::from_secs(2),
+            None,
+            Some(|_, _| None),
+            &mut dedicated,
+        );
+        let serve = async {
+            let (mut wire, request) = accept_snapshot(&listener).await;
+            reply_snapshot(
+                &mut wire,
+                &request,
+                vec![json!({
+                    "pane_id": "pane", "terminal_id": "replacement", "agent": "codex"
+                })],
+            )
+            .await;
+        };
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(reconcile, serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(panes["pane"].kind, TargetKind::Adapter);
+    }
 
     #[test]
     fn reads_and_preserves_the_stored_claude_binding() {

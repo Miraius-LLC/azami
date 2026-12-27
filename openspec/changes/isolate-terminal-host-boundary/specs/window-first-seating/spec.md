@@ -3,7 +3,8 @@
 ### Requirement: Seat a window before its first conversation
 
 A coordinator SHALL have a verified conversation. A Member may be
-placed at a current, unique window before its conversation is known.
+placed before its conversation is known when its Worker identifies an
+agent at a current, unique window.
 A window-only choice SHALL retain its reviewed window identity at
 confirmation, including when a conversation begins during confirmation.
 
@@ -20,7 +21,8 @@ confirmation, including when a conversation begins during confirmation.
 - **THEN** an eligible window without a conversation SHALL use the same list and controls as a window with a conversation
 - **AND** `member add` and `team create --seat` SHALL accept a unique, explicitly named Member window without a conversation
 - **AND** the coordinator SHALL use a verified conversation
-- **AND** automatic CLI selection SHALL still require a verified conversation
+- **AND** the CLI SHALL report that window as ready and count it when a window is omitted
+- **AND** shell, unknown, and stale windows SHALL NOT qualify for window-only seating
 
 #### Scenario: A conversation starts during confirmation
 

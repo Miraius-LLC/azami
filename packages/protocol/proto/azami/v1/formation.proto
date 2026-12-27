@@ -631,6 +631,9 @@ message ObservedPane {
 
   // The authenticated Worker's verification source for this opaque target.
   ObservedTargetKind target_kind = 6;
+
+  // The adapter identified an agent that can be seated by window identity.
+  bool window_seatable = 7;
 }
 
 enum ObservedTargetKind {
