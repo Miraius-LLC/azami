@@ -66,6 +66,7 @@ impl<Row, Detail> Directory<Row, Detail> {
         rows: Vec<Row>,
         next: String,
         id: impl Fn(&Row) -> &str,
+        order: impl FnOnce(&mut [Row]),
     ) {
         let selected = self.rows.get(self.focus).map(|row| id(row).to_owned());
         if !more {
@@ -79,6 +80,7 @@ impl<Row, Detail> Directory<Row, Detail> {
                 .filter(|row| known.insert(id(row).to_owned())),
         );
         self.next = next;
+        order(&mut self.rows);
         self.focus = selected
             .and_then(|selected| self.rows.iter().position(|row| id(row) == selected))
             .unwrap_or_default();

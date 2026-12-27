@@ -25,6 +25,10 @@ pub(super) async fn run(
     picker_add::init_repository(&world).await?;
     let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
+    std::fs::write(
+        world.root().join("config/azami/worker.toml"),
+        "[worker]\ndisplay_name = 'Primary workstation'\n",
+    )?;
     world.start_worker().await?;
     let other = world
         .join_node()
@@ -83,10 +87,17 @@ pub(super) async fn run(
             .into());
         }
 
-        let own_first = screen.lines().any(|line| line.contains('❯') && line.contains(local_name));
-        if !own_first {
-            host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
+        assert!(screen.lines().any(|line| line.contains('❯') && line.contains(local_name)), "{screen}");
+        for name in ["Primary workstation", "Unnamed machine"] {
+            let heading = format!("│ {name} ");
+            assert_eq!(screen.lines().filter(|line| line.trim_start().starts_with(&heading)).count(), 1, "{screen}");
         }
+        host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
+        picker_add::visible(&host, &picker, "--regex", r"❯[^\n]*picker-remote").await?;
+        host.invoke(&["pane", "send-keys", &picker, "r"]).await?;
+        picker_add::visible(&host, &picker, "--regex", r"❯[^\n]*picker-remote").await?;
+        host.invoke(&["pane", "send-keys", &picker, "up"]).await?;
+        picker_add::visible(&host, &picker, "--regex", r"❯[^\n]*picker-local").await?;
         let agent = coordinator.terminal_agent();
         let session = local.member.session_id().ok_or_else(|| io::Error::other("fixture omitted the conversation"))?;
         host.invoke(&[
@@ -125,8 +136,7 @@ pub(super) async fn run(
         if !matches!(denied["code"].as_str(), Some("member_selection_no_match" | "team_not_found" | "team_actor_required")) {
             return Err(io::Error::other(format!("CLI did not report a status access limit: {denied}")).into());
         }
-        let direction = if own_first { "down" } else { "up" };
-        host.invoke(&["pane", "send-keys", &picker, direction, "enter"]).await?;
+        host.invoke(&["pane", "send-keys", &picker, "down", "enter"]).await?;
         picker_add::visible(&host, &picker, "--match", "This window cannot read the selected Team's status.").await?;
         println!("Seated directory: 2 Teams on 2 Nodes, local coordinator state {activity}, remote status denied in CLI and Picker.");
         host.invoke(&["pane", "send-keys", &picker, "q"]).await?;
@@ -136,9 +146,7 @@ pub(super) async fn run(
         host.invoke(&["pane", "send-keys", &picker, "right"]).await?;
         picker_add::visible(&host, &picker, "--regex", r"稼働中のチーム[^\n]*2件").await?;
         let screen = picker_add::screen(&host, &picker).await?;
-        if !screen.lines().any(|line| line.contains('❯') && line.contains(local_name)) {
-            host.invoke(&["pane", "send-keys", &picker, "down"]).await?;
-        }
+        assert!(screen.lines().any(|line| line.contains('❯') && line.contains(local_name)), "{screen}");
         host.invoke(&["pane", "send-keys", &picker, "enter"]).await?;
         picker_add::visible(&host, &picker, "--regex", &format!(r"lead[^\n]*{japanese_status}")).await?;
         println!("Japanese coordinator activity: {japanese_status}.");
@@ -201,7 +209,8 @@ pub(super) async fn run(
 async fn open_teams(world: &World, host: &Session, source: &str) -> Result<String> {
     let picker = picker_add::open_picker(world, host, source).await?;
     picker_add::visible(host, &picker, "--match", "Picker").await?;
-    host.invoke(&["pane", "send-keys", &picker, "right"])
+    // Enter through Settings while the opening seat read may still be in flight.
+    host.invoke(&["pane", "send-keys", &picker, "left", "left"])
         .await?;
     picker_add::visible(host, &picker, "--regex", r"Active Teams[^\n]*\d+ teams").await?;
     Ok(picker)

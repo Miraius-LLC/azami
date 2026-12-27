@@ -166,15 +166,7 @@ pub(super) fn draw(
         team_index: popup.team_index,
         team: current.map(|team| team_view(&team.status)),
         teams: view::Teams {
-            rows: popup
-                .teams
-                .rows
-                .iter()
-                .map(|team| view::ListedTeam {
-                    team_id: &team.team_id,
-                    team_name: team.team_name.as_deref(),
-                })
-                .collect(),
+            rows: &popup.teams.rows,
             focus: popup.teams.focus,
             has_more: !popup.teams.next.is_empty(),
             detail: popup.teams.detail.as_ref().map(team_view),

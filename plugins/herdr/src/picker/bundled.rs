@@ -37,6 +37,14 @@ pub struct Settings {
 pub struct TeamRow {
     pub team_id: String,
     pub team_name: Option<String>,
+    pub coordinator_node_id: Option<String>,
+    pub coordinator_node_name: Option<String>,
+}
+
+impl TeamRow {
+    pub(super) fn name(&self) -> &str {
+        self.team_name.as_deref().unwrap_or(&self.team_id)
+    }
 }
 
 pub struct Seat {
