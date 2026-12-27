@@ -1,6 +1,6 @@
 //! Add a working window through the visible Herdr Picker.
 
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
 use azami_e2e::{
     Member, Result, World,
@@ -311,9 +311,7 @@ pub(super) fn copy(key: &str) -> Result<&'static str> {
         .ok_or_else(|| io::Error::other(format!("missing Picker translation key: {key}")).into())
 }
 
-async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
-    visible(host, pane, "--match", label).await?;
-    let screen = screen(host, pane).await?;
+fn selection_positions(screen: &str, label: &str) -> Result<(usize, usize)> {
     let rows: Vec<_> = screen
         .lines()
         .filter(|row| {
@@ -326,6 +324,69 @@ async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()>
     let (Some(current), Some(target)) = (current, target) else {
         return Err(io::Error::other(format!("Picker selection is missing: {screen}")).into());
     };
+    Ok((current, target))
+}
+
+const PICKER_WAIT_MS: u64 = 8000;
+// The footer is painted last. Herdr matches a single line and returns the
+// snapshot containing it, so do not read the pane again after the match.
+const PICKER_FOOTER: &str = r"(?:^|[[:blank:]])q (?:close|閉じる)[[:blank:]]*$";
+
+async fn complete_frame(
+    mut wait: impl AsyncFnMut(&str, &str) -> Result<String>,
+    matcher: &str,
+    expected: &str,
+) -> Result<String> {
+    tokio::time::timeout(Duration::from_millis(PICKER_WAIT_MS), async {
+        wait(matcher, expected).await?;
+        wait("--regex", PICKER_FOOTER).await
+    })
+    .await
+    .map_err(|_| io::Error::other(format!("Picker did not finish drawing {expected}")))?
+}
+
+pub(super) async fn completed_screen(
+    host: &Session,
+    pane: &str,
+    matcher: &str,
+    expected: &str,
+) -> Result<String> {
+    complete_frame(
+        async |matcher, expected| matched_screen(host, pane, matcher, expected).await,
+        matcher,
+        expected,
+    )
+    .await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn picker_selection_uses_the_complete_frame() {
+    const PARTIAL: &str = "│ ❯#1 seat-cycle-b │\n";
+    const COMPLETE: &str = "│ ❯#1 seat-cycle-a │\n│ #2 seat-cycle-b │\n  ←→ tabs   q close\n";
+    let mut snapshots = [
+        ("--match", "seat-cycle-b", PARTIAL),
+        ("--regex", PICKER_FOOTER, COMPLETE),
+    ]
+    .into_iter();
+    let frame = complete_frame(
+        async |matcher, expected| {
+            let (want_matcher, want_expected, frame) = snapshots.next().unwrap();
+            assert_eq!((matcher, expected), (want_matcher, want_expected));
+            Ok(frame.into())
+        },
+        "--match",
+        "seat-cycle-b",
+    )
+    .await
+    .unwrap();
+    assert_eq!(selection_positions(&frame, "seat-cycle-b").unwrap(), (0, 1));
+    assert!(snapshots.next().is_none());
+}
+
+async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
+    let frame = completed_screen(host, pane, "--match", label).await?;
+    let (current, target) = selection_positions(&frame, label)?;
     if current != target {
         let direction = if current < target { "down" } else { "up" };
         let mut keys = vec!["pane", "send-keys", pane];
@@ -389,8 +450,20 @@ pub(super) async fn visible(
     matcher: &str,
     expected: &str,
 ) -> Result<()> {
+    matched_screen(host, pane, matcher, expected)
+        .await
+        .map(|_| ())
+}
+
+async fn matched_screen(
+    host: &Session,
+    pane: &str,
+    matcher: &str,
+    expected: &str,
+) -> Result<String> {
     let signal = Signal::begin(format!("Herdr Picker visibility: {expected}"));
-    if let Err(error) = host
+    let budget = PICKER_WAIT_MS.to_string();
+    let response = host
         .invoke(&[
             "pane",
             "wait-output",
@@ -400,22 +473,22 @@ pub(super) async fn visible(
             matcher,
             expected,
             "--timeout",
-            "8000",
+            &budget,
         ])
-        .await
-    {
-        signal.missing();
-        let screen = host
-            .output(&["pane", "read", pane, "--source", "visible"])
-            .await?;
-        return Err(io::Error::other(format!(
-            "{error}\n{}",
-            String::from_utf8_lossy(&screen.stdout)
-        ))
-        .into());
-    }
+        .await;
+    let mut response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            signal.missing();
+            let screen = screen(host, pane).await?;
+            return Err(io::Error::other(format!("{error}\n{screen}")).into());
+        }
+    };
+    let serde_json::Value::String(screen) = response["result"]["read"]["text"].take() else {
+        return Err(io::Error::other("Herdr wait-output omitted the matching frame").into());
+    };
     signal.seen("matched visible output");
-    Ok(())
+    Ok(screen)
 }
 
 pub(super) async fn open_picker(world: &World, host: &Session, source: &str) -> Result<String> {
@@ -591,14 +664,13 @@ mod real_cases {
                 "picker-c[^\\n]*Codex[^\\n]*会話待ち",
             )
             .await?;
-            visible(
+            let frame = completed_screen(
                 host,
                 &japanese,
                 "--match",
                 "最初のメッセージを送ると、この窓を選べます",
             )
             .await?;
-            let frame = screen(host, &japanese).await?;
             let waiting = frame.lines().any(|line| {
                 line.contains('❯')
                     && line.contains(CANDIDATE)
@@ -746,9 +818,8 @@ mod real_cases {
             "picker-c[^\\n]*Codex[^\\n]*First input",
         )
         .await?;
-        visible(host, picker, "--match", copy(FIRST_MESSAGE_HELP)?).await?;
+        let screen = completed_screen(host, picker, "--match", copy(FIRST_MESSAGE_HELP)?).await?;
         let candidate = &windows.members[1].pane;
-        let screen = screen(host, picker).await?;
         let row = screen
             .lines()
             .find(|line| line.contains('❯') && line.contains(CANDIDATE))
@@ -777,7 +848,7 @@ mod real_cases {
         host.invoke(&["pane", "send-keys", picker, "space"]).await?;
         only_original_seats(&mut windows.lead.member, team).await?;
         let expected = copy(FIRST_MESSAGE_HELP);
-        let expanded = super::screen(host, picker).await?;
+        let expanded = completed_screen(host, picker, "--match", copy(FIRST_MESSAGE_HELP)?).await?;
         let selectable = expanded.contains(copy("herdr-picker-mark-member")?);
         if active.is_some() {
             return Err(io::Error::other(
