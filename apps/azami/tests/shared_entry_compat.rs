@@ -14625,3 +14625,83 @@ async fn check_seating_window_guidance(database: Option<&str>) {
     stop(&mut fixture.server).await;
     herdr.abort();
 }
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn mixed_wait_references_pin_one_canonical_target() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let id = format!("assign-1234abcd{}", "a".repeat(24));
+    let full = format!("task:{id}");
+    let mut create = CREATE.to_vec();
+    *create.last_mut().unwrap() = &id;
+    successful_member(&fixture, binary, PANE, &create, None).await;
+
+    let tasks = vec![full.clone(), "1234abcd".into()];
+    let intent = Intent::TaskWait { tasks: &tasks };
+    let prepared = fixture_worker_client(&fixture)
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: TEAM.into(),
+            pane_id: PANE.into(),
+            session_id: SESSION.into(),
+            payload_digest: intent.payload_digest().to_vec(),
+            target_ids: tasks,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(prepared.scope.target_ids, [full.clone()]);
+    let azami_client::formation_entry::ReportWaitStart::Reader(reader, _) =
+        prepared.start_report_reader(None, None).await.unwrap()
+    else {
+        panic!("explicit wait did not open its pinned reader");
+    };
+    assert_eq!(reader.target_ids(), &[full]);
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn lost_short_report_reply_recovers_the_original_task_once() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let id = format!("assign-1234abcd{}", "b".repeat(24));
+    let full = format!("task:{id}");
+    let mut create = CREATE.to_vec();
+    *create.last_mut().unwrap() = &id;
+    successful_member(&fixture, binary, PANE, &create, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let mut args = WRITE.to_vec();
+    args[4] = "1234abcd";
+    let result = successful_member(&fixture, binary, REVIEW_PANE, &args, Some(REPORT)).await;
+    let calls = trace.take();
+    assert_eq!(calls.first(), Some(&PREPARE_ENTRY), "{calls:?}");
+    assert_eq!(
+        calls.iter().filter(|&&call| call == EXECUTE_ENTRY).count(),
+        2,
+        "{calls:?}"
+    );
+    assert_eq!(result["result"]["report_id"], "report:matrix-report");
+    let lookup = format!("azami task read '{full}' --team='{TEAM}' --history");
+    assert_eq!(
+        result["result"]["next_commands"],
+        serde_json::json!([lookup])
+    );
+    let mut read_args = READ.to_vec();
+    read_args[4] = &full;
+    let read = successful_member(&fixture, binary, PANE, &read_args, None).await;
+    let reports = read["result"]["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1, "{read}");
+    assert_eq!(reports[0]["task_id"], full);
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}

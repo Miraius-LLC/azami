@@ -13,7 +13,7 @@ Message write help requires an explicit destination form and shows both source
 scope and a full Command ID for reconciliation. Team show already accepts a
 positional name or immutable ID.
 
-The [command length survey](../../../docs/research/command-length.md) supplies
+The [command length survey](../../../../docs/research/command-length.md) supplies
 the synthetic values used below. Counts are ASCII characters for a complete
 invocation, excluding the newline. Candidate commands describe this proposal.
 
@@ -35,11 +35,11 @@ eligible. Collision fallback, inbox paging, saved targets, and Machine
 trailers are excluded from these savings. The Task Delivery counts cover its
 two command lines and exclude labels, header IDs and the body.
 The reference shape comes from
-[Message ID construction](../../../packages/storage/src/ledger/messages.rs#L254)
-and [Task ID construction](../../../apps/server/src/run_commands.rs#L785).
-The [Worker renderer](../../../apps/worker/src/delivery.rs#L1461) currently
+[Message ID construction](../../../../packages/storage/src/ledger/messages.rs#L254)
+and [Task ID construction](../../../../apps/server/src/run_commands.rs#L785).
+The [Worker renderer](../../../../apps/worker/src/delivery.rs#L1461) currently
 includes the full Message ID and recipient Team. The [receipt lookup
-formatter](../../../apps/azami/src/team_messages.rs#L312) pins the source Team
+formatter](../../../../apps/azami/src/team_messages.rs#L312) pins the source Team
 and Command ID.
 
 ## Goals / Non-Goals
@@ -93,7 +93,7 @@ may infer that another matching record exists if the short lookup later
 refuses while the full ID still works. This is an accepted limit of
 Ledger-wide uniqueness in the single-Operator deployment. Expired bodies
 still reserve their references through retained Message metadata
-([read and retention paths](../../../packages/storage/src/ledger/messages.rs#L1258)).
+([read and retention paths](../../../../packages/storage/src/ledger/messages.rs#L1258)).
 Do not enable abbreviated reads in a future design that removes this metadata
 unless it preserves the non-redirection rule.
 
@@ -255,7 +255,7 @@ indexes exposed as IDs, and stored events keep their durable values.
 ## Risks / Trade-offs
 
 An eight-digit namespace can collide even for uniform IDs. The
-[CLI conventions](../../../docs/conventions/cli.md#short-references) accept that
+[CLI conventions](../../../../docs/conventions/cli.md#short-references) accept that
 risk and rule out further safeguards. Keeping the full
 fallback avoids an allocation registry, and retaining expired identity
 metadata prevents reuse after expiry. Ledger-wide collision checks have

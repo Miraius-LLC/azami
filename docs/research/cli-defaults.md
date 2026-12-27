@@ -111,7 +111,7 @@ proposes changes. It does not change the CLI or select a rollout.
    copyable commands only where the existing short-reference resolver
    agrees. Keep list pagination and wait continuation separate from read
    checkpoints. Use the existing short-ID rules for collision behavior.
-   [Short references](../../openspec/changes/shorten-cli-references/design.md).
+   [Short references](../../openspec/changes/archive/2026-12-27-shorten-cli-references/design.md).
 
 ## Inventory at 05595980
 

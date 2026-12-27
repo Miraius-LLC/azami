@@ -1,0 +1,290 @@
+BEGIN
+CREATE TABLE
+CREATE TABLE
+INSERT 0 30003
+INSERT 0 1
+ANALYZE
+ANALYZE
+PREPARE
+PREPARE
+full
+                                                                                      QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual rows=1.00 loops=1)
+   Join Filter: ((m.expires_ms > '100'::bigint) AND (b.sequence = m.sequence))
+   Rows Removed by Join Filter: 1
+   Buffers: shared hit=5
+   ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual rows=1.00 loops=1)
+         Index Cond: (command_id = 'message-write-aabbccdd00000000000000000000000000000000000000000000000000000001'::text)
+         Filter: (((recipient_team = 'fixture-to'::text) AND (recipient_member = 'recipient'::text)) OR ((source_team = 'fixture-to'::text) AND (source_member = 'recipient'::text)))
+         Index Searches: 1
+         Buffers: shared hit=4
+   ->  Seq Scan on azami_message_bodies b (actual rows=1.00 loops=1)
+         Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=105 read=3
+(13 rows)
+
+Null display is "NULL".
+ sequence |                                   command_id                                   | source_team  | source_member | source_operator | recipient_team | recipient_member | accepted_ms | expires_ms | body
+----------+--------------------------------------------------------------------------------+--------------+---------------+-----------------+----------------+------------------+-------------+------------+------
+        1 | message-write-aabbccdd00000000000000000000000000000000000000000000000000000001 | fixture-from | sender        | NULL            | fixture-to     | recipient        |           0 |         50 | NULL
+(1 row)
+
+short
+                                                                                      QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual rows=1.00 loops=1)
+   Join Filter: ((m.expires_ms > '100'::bigint) AND (b.sequence = m.sequence))
+   Rows Removed by Join Filter: 1
+   Buffers: shared hit=9
+   InitPlan expr_1
+     ->  Aggregate (actual rows=1.00 loops=1)
+           Filter: (count(*) = 1)
+           Buffers: shared hit=4
+           ->  Limit (actual rows=1.00 loops=1)
+                 Buffers: shared hit=4
+                 ->  Index Only Scan using azami_messages_command_id_key on azami_messages (actual rows=1.00 loops=1)
+                       Index Cond: ((command_id >= 'message-write-aabbccdd'::text) AND (command_id < 'message-write-aabbccddg'::text))
+                       Filter: ((SUBSTRING(command_id FROM 15) !~ '[^0-9a-f]'::text) AND (length(command_id) = 78))
+                       Heap Fetches: 1
+                       Index Searches: 1
+                       Buffers: shared hit=4
+   ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual rows=1.00 loops=1)
+         Index Cond: (command_id = (InitPlan expr_1).col1)
+         Filter: (((recipient_team = 'fixture-to'::text) AND (recipient_member = 'recipient'::text)) OR ((source_team = 'fixture-to'::text) AND (source_member = 'recipient'::text)))
+         Index Searches: 1
+         Buffers: shared hit=8
+   ->  Seq Scan on azami_message_bodies b (actual rows=1.00 loops=1)
+         Buffers: shared hit=1
+ Planning:
+   Buffers: shared hit=18 read=2
+(25 rows)
+
+Null display is "NULL".
+ sequence |                                   command_id                                   | source_team  | source_member | source_operator | recipient_team | recipient_member | accepted_ms | expires_ms | body
+----------+--------------------------------------------------------------------------------+--------------+---------------+-----------------+----------------+------------------+-------------+------------+------
+        1 | message-write-aabbccdd00000000000000000000000000000000000000000000000000000001 | fixture-from | sender        | NULL            | fixture-to     | recipient        |           0 |         50 | NULL
+(1 row)
+
+ambiguous
+                                                                                      QUERY PLAN
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual rows=0.00 loops=1)
+   Join Filter: ((m.expires_ms > '100'::bigint) AND (b.sequence = m.sequence))
+   Buffers: shared hit=4
+   InitPlan expr_1
+     ->  Aggregate (actual rows=0.00 loops=1)
+           Filter: (count(*) = 1)
+           Rows Removed by Filter: 1
+           Buffers: shared hit=4
+           ->  Limit (actual rows=2.00 loops=1)
+                 Buffers: shared hit=4
+                 ->  Index Only Scan using azami_messages_command_id_key on azami_messages (actual rows=2.00 loops=1)
+                       Index Cond: ((command_id >= 'message-write-11223344'::text) AND (command_id < 'message-write-11223344g'::text))
+                       Filter: ((SUBSTRING(command_id FROM 15) !~ '[^0-9a-f]'::text) AND (length(command_id) = 78))
+                       Heap Fetches: 2
+                       Index Searches: 1
+                       Buffers: shared hit=4
+   ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual rows=0.00 loops=1)
+         Index Cond: (command_id = (InitPlan expr_1).col1)
+         Filter: (((recipient_team = 'fixture-to'::text) AND (recipient_member = 'recipient'::text)) OR ((source_team = 'fixture-to'::text) AND (source_member = 'recipient'::text)))
+         Index Searches: 0
+         Buffers: shared hit=4
+   ->  Seq Scan on azami_message_bodies b (never executed)
+ Planning:
+   Buffers: shared hit=8
+(24 rows)
+
+Null display is "NULL".
+ sequence | command_id | source_team | source_member | source_operator | recipient_team | recipient_member | accepted_ms | expires_ms | body
+----------+------------+-------------+---------------+-----------------+----------------+------------------+-------------+------------+------
+(0 rows)
+
+        server_version         | collation  | plan_cache
+-------------------------------+------------+------------
+ 19.0 (Debian 19.0-2.pgdg13+1) | en_US.utf8 | auto
+(1 row)
+
+CREATE FUNCTION
+probe,probe
+0.022,0.031
+0.011,0.022
+0.01,0.019
+0.01,0.019
+0.009,0.017
+CREATE TABLE
+DO
+phase,pair,side,ms
+aa,1,left,0.024
+aa,1,right,0.012
+aa,2,left,0.01
+aa,2,right,0.009
+aa,3,left,0.011
+aa,3,right,0.009
+aa,4,left,0.009
+aa,4,right,0.009
+aa,5,left,0.009
+aa,5,right,0.009
+aa,6,left,0.009
+aa,6,right,0.008
+aa,7,left,0.038
+aa,7,right,0.012
+aa,8,left,0.011
+aa,8,right,0.009
+aa,9,left,0.009
+aa,9,right,0.009
+aa,10,left,0.009
+aa,10,right,0.013
+aa,11,left,0.009
+aa,11,right,0.009
+aa,12,left,0.008
+aa,12,right,0.008
+aa,13,left,0.008
+aa,13,right,0.008
+aa,14,left,0.008
+aa,14,right,0.008
+aa,15,left,0.008
+aa,15,right,0.008
+aa,16,left,0.008
+aa,16,right,0.008
+aa,17,left,0.008
+aa,17,right,0.008
+aa,18,left,0.008
+aa,18,right,0.008
+aa,19,left,0.008
+aa,19,right,0.008
+aa,20,left,0.019
+aa,20,right,0.008
+ab,1,full,0.009
+ab,1,short,0.034
+ab,2,short,0.02
+ab,2,full,0.008
+ab,3,full,0.008
+ab,3,short,0.018
+ab,4,short,0.017
+ab,4,full,0.008
+ab,5,full,0.008
+ab,5,short,0.016
+ab,6,short,0.016
+ab,6,full,0.008
+ab,7,full,0.008
+ab,7,short,0.016
+ab,8,short,0.016
+ab,8,full,0.008
+ab,9,full,0.008
+ab,9,short,0.016
+ab,10,short,0.016
+ab,10,full,0.008
+ab,11,full,0.008
+ab,11,short,0.016
+ab,12,short,0.016
+ab,12,full,0.008
+ab,13,full,0.008
+ab,13,short,0.017
+ab,14,short,0.019
+ab,14,full,0.017
+ab,15,full,0.01
+ab,15,short,0.023
+ab,16,short,0.019
+ab,16,full,0.009
+ab,17,full,0.008
+ab,17,short,0.017
+ab,18,short,0.016
+ab,18,full,0.008
+ab,19,full,0.008
+ab,19,short,0.016
+ab,20,short,0.016
+ab,20,full,0.008
+ab,21,full,0.008
+ab,21,short,0.016
+ab,22,short,0.016
+ab,22,full,0.008
+ab,23,full,0.008
+ab,23,short,0.016
+ab,24,short,0.016
+ab,24,full,0.008
+ab,25,full,0.008
+ab,25,short,0.019
+ab,26,short,0.016
+ab,26,full,0.008
+ab,27,full,0.008
+ab,27,short,0.016
+ab,28,short,0.016
+ab,28,full,0.008
+ab,29,full,0.008
+ab,29,short,0.016
+ab,30,short,0.016
+ab,30,full,0.008
+warm_full
+                                                       QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual rows=1.00 loops=1)
+   Join Filter: ((m.expires_ms > $1) AND (b.sequence = m.sequence))
+   Rows Removed by Join Filter: 1
+   Buffers: shared hit=5
+   ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual rows=1.00 loops=1)
+         Index Cond: (command_id = $2)
+         Filter: (((recipient_team = $3) AND (recipient_member = $4)) OR ((source_team = $3) AND (source_member = $4)))
+         Index Searches: 1
+         Buffers: shared hit=4
+   ->  Seq Scan on azami_message_bodies b (actual rows=1.00 loops=1)
+         Buffers: shared hit=1
+(11 rows)
+
+warm_short
+                                                       QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual rows=1.00 loops=1)
+   Join Filter: ((m.expires_ms > $1) AND (b.sequence = m.sequence))
+   Rows Removed by Join Filter: 1
+   Buffers: shared hit=9
+   InitPlan expr_1
+     ->  Aggregate (actual rows=1.00 loops=1)
+           Filter: (count(*) = 1)
+           Buffers: shared hit=4
+           ->  Limit (actual rows=1.00 loops=1)
+                 Buffers: shared hit=4
+                 ->  Index Only Scan using azami_messages_command_id_key on azami_messages (actual rows=1.00 loops=1)
+                       Index Cond: ((command_id >= $2) AND (command_id < $3))
+                       Filter: ((SUBSTRING(command_id FROM 15) !~ '[^0-9a-f]'::text) AND (length(command_id) = 78))
+                       Heap Fetches: 1
+                       Index Searches: 1
+                       Buffers: shared hit=4
+   ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual rows=1.00 loops=1)
+         Index Cond: (command_id = (InitPlan expr_1).col1)
+         Filter: (((recipient_team = $4) AND (recipient_member = $5)) OR ((source_team = $4) AND (source_member = $5)))
+         Index Searches: 1
+         Buffers: shared hit=8
+   ->  Seq Scan on azami_message_bodies b (actual rows=1.00 loops=1)
+         Buffers: shared hit=1
+(23 rows)
+
+warm_ambiguous
+                                                       QUERY PLAN
+------------------------------------------------------------------------------------------------------------------------
+ Nested Loop Left Join (actual rows=0.00 loops=1)
+   Join Filter: ((m.expires_ms > $1) AND (b.sequence = m.sequence))
+   Buffers: shared hit=4
+   InitPlan expr_1
+     ->  Aggregate (actual rows=0.00 loops=1)
+           Filter: (count(*) = 1)
+           Rows Removed by Filter: 1
+           Buffers: shared hit=4
+           ->  Limit (actual rows=2.00 loops=1)
+                 Buffers: shared hit=4
+                 ->  Index Only Scan using azami_messages_command_id_key on azami_messages (actual rows=2.00 loops=1)
+                       Index Cond: ((command_id >= $2) AND (command_id < $3))
+                       Filter: ((SUBSTRING(command_id FROM 15) !~ '[^0-9a-f]'::text) AND (length(command_id) = 78))
+                       Heap Fetches: 2
+                       Index Searches: 1
+                       Buffers: shared hit=4
+   ->  Index Scan using azami_messages_command_id_key on azami_messages m (actual rows=0.00 loops=1)
+         Index Cond: (command_id = (InitPlan expr_1).col1)
+         Filter: (((recipient_team = $4) AND (recipient_member = $5)) OR ((source_team = $4) AND (source_member = $5)))
+         Index Searches: 0
+         Buffers: shared hit=4
+   ->  Seq Scan on azami_message_bodies b (never executed)
+(22 rows)
+
+ROLLBACK
