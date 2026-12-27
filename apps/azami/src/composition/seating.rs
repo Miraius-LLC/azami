@@ -711,6 +711,7 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
             Some(Pane {
                 node: entry.node_id,
                 id: pane.pane_id.clone(),
+                unobserved_member: None,
                 window_id: pane.window_id.clone(),
                 session: binding
                     .as_ref()
