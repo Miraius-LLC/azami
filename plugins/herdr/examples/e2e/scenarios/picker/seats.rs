@@ -71,7 +71,32 @@ async fn exercise(world: &World, host: &Session, windows: &mut TeamPanes) -> Res
         "Keep the occupied seat",
     )
     .await?;
-    lead.member.invoke(&["task", "cancel", task], None).await?;
+    let cancellation = "Release the occupied seat";
+    lead.member
+        .invoke(&["task", "cancel", task, "--reason", cancellation], None)
+        .await?;
+    let notice = Signal::begin("Cancellation notice received before changing seats");
+    first.member.await_input_line(cancellation).await?;
+    tokio::time::timeout_at(
+        world.deadline.min(Instant::now() + Duration::from_secs(8)),
+        async {
+            loop {
+                let roster = lead.member.invoke(&["team", "show", &team], None).await?;
+                let notices = roster["result"]["contexts"][0]["result"]["cancellation_notices"]
+                    .as_array()
+                    .ok_or_else(|| io::Error::other("team show omitted cancellation notices"))?;
+                if notices.iter().any(|entry| {
+                    entry["task_id"] == task
+                        && matches!(entry["state"].as_str(), Some("received" | "turn_started"))
+                }) {
+                    return Result::Ok(());
+                }
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await??;
+    notice.seen("The old conversation contains the notice and the Ledger has its Receipt");
 
     let picker = open_picker(world, host, &lead.pane).await?;
     select_candidate(host, &picker, &first.label).await?;
