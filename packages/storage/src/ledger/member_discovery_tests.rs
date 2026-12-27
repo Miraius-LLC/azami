@@ -1481,13 +1481,19 @@ async fn current_seat_discovery_contract(
         member: lead.clone(),
         role: RoleId("lead".into()),
     };
-    assert_eq!(discover(binding.clone(), 1).await, [coordinator.clone()]);
+    assert_eq!(
+        discover(binding.clone(), 1).await,
+        std::slice::from_ref(&coordinator)
+    );
     append(
         "discovery-history",
         vec![RunTransition::RecordMessage { by: lead.clone() }; 256],
     )
     .await;
-    assert_eq!(discover(binding.clone(), 1).await, [coordinator.clone()]);
+    assert_eq!(
+        discover(binding.clone(), 1).await,
+        std::slice::from_ref(&coordinator)
+    );
 
     let original = read_discovery_payload(storage, "selected-1").await;
     replace_discovery_payload(storage, "selected-1", "{").await;
