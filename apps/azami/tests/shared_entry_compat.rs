@@ -1428,6 +1428,25 @@ fn start_fake_herdr_with_reviewer_and_process(
     review_session: &'static str,
     foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
 ) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_process_gate(socket, session_source, review_session, foreground, None)
+}
+
+type ForegroundGate = Arc<
+    Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+>;
+
+fn start_fake_herdr_with_process_gate(
+    socket: &Path,
+    session_source: &'static str,
+    review_session: &'static str,
+    foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
+    gate: Option<ForegroundGate>,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let successor_identity = socket.with_file_name("fixture-successor-session");
@@ -1439,6 +1458,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let mut foreground = foreground.clone();
+            let gate = gate.clone();
             let destination_session = destination_session.clone();
             let successor_identity = successor_identity.clone();
             let reviewer_hidden = reviewer_hidden.clone();
@@ -1515,6 +1535,11 @@ fn start_fake_herdr_with_reviewer_and_process(
                     Some("pane.process_info")
                         if request["params"]["pane_id"] == REVIEW_PANE && foreground.is_some() =>
                     {
+                        let held = gate.as_ref().and_then(|gate| gate.lock().unwrap().take());
+                        if let Some((arrived, resume)) = held {
+                            let _ = arrived.send(());
+                            let _ = resume.await;
+                        }
                         let process = foreground.as_ref().unwrap().borrow();
                         serde_json::json!({"type":"pane_process_info","process_info":{"pane_id":REVIEW_PANE,
                             "foreground_processes": [{"pid":process.pid,"name":process.name}]}})

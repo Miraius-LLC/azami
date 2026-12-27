@@ -381,8 +381,14 @@ async fn verify_window_rebinds(
 ) -> BTreeSet<String> {
     let mut continuity_only = claude.continuity_only();
     dedicated_codex.retain(|id, _| current.contains_key(id));
+    // Explicit selections are already fenced by a lifecycle subscription.
+    let single_selection = !read.recheck && current.len() == 1;
     for (id, pane) in current {
-        let limit = deadline.min(Instant::now() + Duration::from_millis(150));
+        let limit = if single_selection {
+            deadline
+        } else {
+            deadline.min(Instant::now() + Duration::from_millis(150))
+        };
         if !qualify_observed_dedicated_codex(
             read,
             pane,
@@ -3129,6 +3135,88 @@ mod tests {
             None
         );
         assert!(sessions.is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn selected_codex_window_reads_past_the_background_pane_budget() {
+        const PID: u32 = i32::MAX as u32 + 1;
+        const SESSION: &str = "00000000-0000-0000-0000-000000000001";
+        fn probe(pid: u32, owner: Option<&ProcessConversation>) -> Option<String> {
+            assert_eq!(pid, PID);
+            assert!(owner.is_none());
+            Some(SESSION.into())
+        }
+
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut panes = Panes::from([(
+            "pane".into(),
+            PaneObservation {
+                kind: azami_plugin::worker::TargetKind::Adapter,
+                target: TargetId("pane".into()),
+                window_id: Some("window".into()),
+                workspace_id: None,
+                label: None,
+                session: None,
+            },
+        )]);
+        let mut claude = ClaudeReconciliation::default();
+        let mut sessions = DedicatedSessions::new();
+        let deadline = snapshot_deadline();
+        let observe = verify_window_rebinds(
+            WindowRead {
+                socket: &socket,
+                recheck: false,
+            },
+            &mut panes,
+            &mut claude,
+            deadline,
+            None,
+            Some(probe),
+            &mut sessions,
+        );
+        let serve =
+            async {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.process_info");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let response = json!({
+                    "id": request["id"],
+                    "result":{"type":"pane_process_info", "process_info":{
+                        "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":PID}]
+                    }}
+                });
+                let _ = wire
+                    .socket
+                    .get_mut()
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await;
+                if let Ok(mut wire) = timeout(Duration::from_millis(100), accept(&listener)).await {
+                    let request = wire.frame().await.unwrap();
+                    assert_eq!(request["method"], "pane.process_info");
+                    send(&mut wire, json!({
+                    "id": request["id"],
+                    "result":{"type":"pane_process_info", "process_info":{
+                        "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":PID}]
+                    }}
+                })).await;
+                }
+            };
+        timeout(Duration::from_secs(3), async {
+            tokio::join!(observe, serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            panes["pane"]
+                .session
+                .as_ref()
+                .map(|session| session.id.clone()),
+            Some(session_binding("herdr:codex", "codex", SESSION)),
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
