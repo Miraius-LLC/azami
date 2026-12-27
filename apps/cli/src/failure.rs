@@ -815,7 +815,7 @@ impl Failure {
                     open: Some((_, list)),
                     ..
                 } => vec![next_command, list],
-                Self::Message(_) if next_command.is_empty() => Vec::new(),
+                Self::Message(_) | Self::Skills(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerSavedCredentialRejected => {
                     vec![next_command, "azami node delete --help"]
                 }

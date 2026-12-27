@@ -203,7 +203,7 @@ impl Bundle {
 pub enum SkillsError {
     #[error("No supported agent detected; select --agent codex or --agent claude.")]
     NoAgent,
-    #[error("HOME must be an absolute existing directory.")]
+    #[error("Set HOME to an existing absolute directory and rerun the command.")]
     Home,
     #[error("CODEX_HOME must resolve to an existing directory.")]
     CodexHome,
@@ -269,7 +269,8 @@ impl SkillsError {
                 "azami skills install --help",
                 2,
             ),
-            Self::Home | Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
+            Self::Home => ("skills_layout_unsupported", false, "", 2),
+            Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
                 ("skills_layout_unsupported", false, "azami skills read", 2)
             }
             Self::CodexHome => ("skills_layout_unsupported", false, "azami skills show", 2),
@@ -349,6 +350,7 @@ pub fn executable_on_path(name: &str) -> Option<PathBuf> {
 
 /// Inspect the configured provider location without treating access errors as absence.
 pub fn probe_agent(agent: Agent) -> Result<bool, SkillsError> {
+    use azami_config::user_home_from;
     let (variable, directory) = match agent {
         Agent::Codex => ("CODEX_HOME", ".codex"),
         Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
@@ -356,7 +358,7 @@ pub fn probe_agent(agent: Agent) -> Result<bool, SkillsError> {
     let config = env::var_os(variable)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(directory)));
+        .or_else(|| user_home_from(|key| env::var_os(key)).map(|home| home.join(directory)));
     if let Some(path) = config {
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => return Ok(true),

@@ -146,6 +146,36 @@ fn skills_install_uses_userprofile_when_home_is_missing() {
 }
 
 #[test]
+fn invalid_home_explains_how_to_retry_installation() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = isolated_home(temp.path());
+    for (language, instruction) in [("en", "rerun the command"), ("ja", "同じコマンドを実行")]
+    {
+        let installed = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", profile.join("missing"))
+            .env("USERPROFILE", &profile)
+            .current_dir(temp.path())
+            .args([
+                "--lang", language, "--json", "skills", "install", "--agent", "codex",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(installed.status.code(), Some(2), "{installed:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&installed.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "skills_layout_unsupported");
+        assert_eq!(diagnostic["next_commands"], serde_json::json!([]));
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains(instruction)
+        );
+    }
+    assert!(!profile.join(".agents").exists());
+}
+
+#[test]
 fn isolated_both_provider_detection_and_localized_help() {
     let temp = tempfile::tempdir().unwrap();
     let home = isolated_home(temp.path());

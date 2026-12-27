@@ -515,7 +515,7 @@ cli-command-skills-read = 同梱の役割別ガイドをオフラインで読み
 cli-option-agent = codex または claude を選びます。両方の役割を含みます。
 
 cli-skills-agent-required = 対応するエージェントが見つかりません。--agent codex または --agent claude を指定してください。
-cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
+cli-skills-home = HOME に既存のディレクトリの絶対パスを指定し、同じコマンドを実行してください。Windows で HOME が未設定の場合は USERPROFILE を使います。
 cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills read を使ってください。配置は変更していません。
 cli-skills-codex-home = CODEX_HOME が既存のディレクトリを指していません。使う Codex のディレクトリを指定するか、既定の場所を使うなら変数を解除してください。その後、azami skills show で確認してください。
 cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills read で読めます。

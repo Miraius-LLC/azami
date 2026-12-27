@@ -86,12 +86,9 @@ pub fn formation_communication_tag(directory: Option<&Path>, display: crate::Lan
         let current = env::current_dir();
         let directory = directory.map_or_else(|| current.as_deref().map_err(invalid_config), Ok)?;
         let xdg = env::var_os("XDG_CONFIG_HOME");
-        let home = env::var_os("HOME");
-        let local = LocalConfig::load(
-            xdg.as_deref().map(Path::new),
-            home.as_deref().map(Path::new),
-        )
-        .map_err(invalid_config)?;
+        let home = user_home_from(|key| env::var_os(key));
+        let local = LocalConfig::load(xdg.as_deref().map(Path::new), home.as_deref())
+            .map_err(invalid_config)?;
         let repository = repository_root(directory)?
             .map(load_repository_config)
             .transpose()
