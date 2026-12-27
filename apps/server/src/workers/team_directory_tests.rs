@@ -945,6 +945,64 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 }
 
 #[tokio::test]
+async fn named_message_with_no_source_seat_reports_the_missing_seat() {
+    use azami_protocol::{
+        azami::v1::{
+            PrepareFormationEntryRequest, PrepareTeamMessage, prepare_team_message::Destination,
+        },
+        formation_entry::Intent,
+    };
+
+    Fixture::sqlite(async |fixture| {
+        fixture.seed_node_team("a").await;
+        fixture.seed_node_team("b").await;
+        fixture.observe(1, "a").await;
+        let digest = [1_u8; 32];
+        let intent = Intent::MessageWrite(digest);
+        let prepare = async |session: &str, team: &str| {
+            fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(intent.route() as u8).into(),
+                        team_name: Some(team.into()),
+                        pane_id: "a".into(),
+                        session_id: session.into(),
+                        payload_digest: intent.payload_digest().to_vec(),
+                        message_write: Some(PrepareTeamMessage {
+                            destination: Some(Destination::CoordinatorTeamName("b".into())),
+                            body_sha256: digest.to_vec(),
+                            ..Default::default()
+                        })
+                        .into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
+        assert!(prepare("a", "a").await.status().is_success());
+        let wrong_name = prepare("a", "missing").await;
+        assert_eq!(wrong_name.status().as_u16(), 400);
+        let body: serde_json::Value =
+            serde_json::from_slice(&wrong_name.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["message"], "team_name_not_found");
+
+        fixture.observe(2, "other").await;
+        let unseated = prepare("other", "a").await;
+        let status = unseated.status().as_u16();
+        let body: serde_json::Value =
+            serde_json::from_slice(&unseated.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["message"], "message_source_seat_required");
+        assert_eq!(status, 403);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn seated_formation_entries_distinguish_unpublished_and_conflicting_callers() {
     use azami_protocol::{
         FORMATION_PREPARATION_HEADER, MEMBER_OBSERVATION_UNAVAILABLE,

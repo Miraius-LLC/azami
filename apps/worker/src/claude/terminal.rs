@@ -21,9 +21,18 @@ impl TerminalWindow {
 
     /// Read a local foreground process's terminal and its session leader.
     pub(super) fn foreground(pid: u32, uid: u32) -> Option<Self> {
+        Self::observe(pid, uid, true)
+    }
+
+    pub(super) fn still_hosts(self, pid: u32, uid: u32, start: NonZeroU64) -> bool {
+        Self::observe(pid, uid, false) == Some(self)
+            && process_stamp(pid, uid).is_some_and(|(observed, _)| observed == start)
+    }
+
+    fn observe(pid: u32, uid: u32, require_foreground: bool) -> Option<Self> {
         let stamp = process_stamp(pid, uid)?.0;
         let (device, group, foreground) = terminal_groups(pid, uid)?;
-        if group == 0 || group != foreground {
+        if require_foreground && (group == 0 || group != foreground) {
             return None;
         }
         let process = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;

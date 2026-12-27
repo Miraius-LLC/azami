@@ -81,6 +81,19 @@ impl Route {
         }
     }
 
+    fn pending_pane(&self, uid: u32) -> Option<PaneObservation> {
+        let (window, conversation) = self.claude.as_ref()?;
+        if !window.still_hosts(self.pid, uid, self.start)
+            || RegisteredConversation::read(&self.config, self.pid, self.start, None, uid)
+                .is_ok_and(|record| record.conversation.session_id != conversation.session_id)
+        {
+            return None;
+        }
+        let mut pane = self.pane();
+        pane.session = None;
+        Some(pane)
+    }
+
     async fn verify_peer(&self) -> Result<(), NativeRouteRejection> {
         let uid = worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
         connect_claude_peer(&self.path, self.pid, uid)
@@ -461,6 +474,7 @@ impl PlainClaude {
                     #[cfg(target_os = "linux")]
                     hangups,
                     routes,
+                    pending_routes: HashMap::new(),
                     panes,
                     owned,
                     changed: self.owned.get().cloned(),
@@ -658,6 +672,7 @@ struct Updates {
     #[cfg(target_os = "linux")]
     hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
+    pending_routes: HashMap<TargetId, Route>,
     panes: HashMap<TargetId, PaneObservation>,
     owned: HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
     changed: Option<
@@ -713,6 +728,8 @@ impl ObservationUpdates for Updates {
                 {
                     self.hangups.retain(|target, watch| {
                         if watch.closed() {
+                            self.routes.remove(target);
+                            self.pending_routes.remove(target);
                             self.pending
                                 .push_back(ObservationChange::NativeWindowClosed(target.clone()));
                             false
@@ -737,6 +754,32 @@ impl ObservationUpdates for Updates {
                     &duplicates,
                     &mut current,
                 );
+                let missing: Vec<_> = self
+                    .routes
+                    .drain()
+                    .chain(self.pending_routes.drain())
+                    .filter(|(target, route)| {
+                        route.claude.is_some() && !current.contains_key(target)
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    let pending = tokio::task::spawn_blocking(move || {
+                        let uid = worker_effective_uid();
+                        missing
+                            .into_iter()
+                            .filter_map(|(target, route)| {
+                                let pane = route.pending_pane(uid?)?;
+                                Some((target, route, pane))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .map_err(|_| ContinuityLost::Gap)?;
+                    for (target, route, pane) in pending {
+                        current.insert(target.clone(), pane);
+                        self.pending_routes.insert(target, route);
+                    }
+                }
                 let previous = std::mem::replace(&mut self.panes, current);
                 self.pending.extend(
                     previous
@@ -828,6 +871,130 @@ mod tests {
             .unwrap();
         assert!(matches!(change, ObservationChange::PaneUpdated(pane)
             if pane.session.as_ref().is_some_and(|observed| observed.id.0.ends_with(session))));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_registration_does_not_remove_a_live_plain_terminal() {
+        use crate::test_terminal::TerminalPeer;
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let register = |name: &str, session: &str| {
+            let socket = root.path().join(name);
+            let mut terminal =
+                TerminalPeer::spawn_with_config("accept", Some(&socket), Some(root.path()));
+            let pid = terminal.ready()[0];
+            let record = sessions.join(format!("{pid}.json"));
+            std::fs::write(
+                &record,
+                serde_json::json!({"pid": pid, "sessionId": session, "messagingSocketPath": socket})
+                    .to_string(),
+            )
+            .unwrap();
+            (terminal, record)
+        };
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        let (terminal, record) = register("first.sock", session);
+        let host = PlainClaude::from_test_config(root.path().to_owned());
+        let mut subscription = host.observe().await.unwrap();
+        let [original] = subscription.initial.panes.as_slice() else {
+            panic!("the original terminal was not observed");
+        };
+        let original = original.clone();
+        let hidden = root.path().join("hidden-registration");
+        std::fs::rename(&record, &hidden).unwrap();
+        let marker = "0f919a62-c170-4906-ae84-95dd553181cc";
+        let (_other, _) = register("marker.sock", marker);
+        host.changed.notify_one();
+
+        let other = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut pending = false;
+            let mut other = None;
+            loop {
+                match subscription.updates.next().await.unwrap() {
+                    ObservationChange::PaneRemoved(target) if target == original.target => {
+                        panic!("one missed scan removed the live terminal");
+                    }
+                    ObservationChange::PaneUpdated(pane) if pane.target == original.target => {
+                        assert!(pane.session.is_none(), "the pending pane exposed a session");
+                        assert_eq!(pane.window_id, original.window_id);
+                        pending = true;
+                    }
+                    ObservationChange::PaneUpdated(pane)
+                        if pane
+                            .session
+                            .as_ref()
+                            .is_some_and(|seen| seen.id.0.ends_with(marker)) =>
+                    {
+                        other = Some(pane.target);
+                    }
+                    _ => {}
+                }
+                if pending && let Some(target) = other.take() {
+                    break target;
+                }
+            }
+        })
+        .await
+        .expect(
+            "one scan should keep the original pending and independently verify the other terminal",
+        );
+
+        assert!(
+            subscription
+                .updates
+                .qualified_foreground_process(&original.target)
+                .is_none()
+        );
+        assert!(matches!(
+            host.socket(&original.target).await,
+            Err(NativeRouteRejection::SocketMissing)
+        ));
+        assert!(host.socket(&other).await.is_ok());
+
+        let next = async |updates: &mut Box<dyn ObservationUpdates>| {
+            tokio::time::timeout(Duration::from_secs(5), updates.next())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        std::fs::rename(&hidden, &record).unwrap();
+        host.changed.notify_one();
+        assert_eq!(
+            next(&mut subscription.updates).await,
+            ObservationChange::PaneUpdated(original.clone())
+        );
+
+        let changed = "fa069486-6301-4cb8-8d08-4570a8817561";
+        let mut registration: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        registration["sessionId"] = serde_json::json!(changed);
+        std::fs::write(&record, registration.to_string()).unwrap();
+        host.changed.notify_one();
+        assert!(matches!(
+            next(&mut subscription.updates).await,
+            ObservationChange::PaneUpdated(pane)
+                if pane.target == original.target
+                    && pane.session.as_ref().is_some_and(|seen| seen.id.0.ends_with(changed))
+        ));
+
+        // Process termination must also withdraw a window that was already pending.
+        std::fs::rename(&record, &hidden).unwrap();
+        host.changed.notify_one();
+        assert!(matches!(
+            next(&mut subscription.updates).await,
+            ObservationChange::PaneUpdated(pane)
+                if pane.target == original.target && pane.session.is_none()
+        ));
+        drop(terminal);
+        host.changed.notify_one();
+        assert!(matches!(
+            next(&mut subscription.updates).await,
+            ObservationChange::PaneRemoved(target) | ObservationChange::NativeWindowClosed(target)
+                if target == original.target
+        ));
+        assert!(host.socket(&other).await.is_ok());
     }
 
     #[tokio::test]
