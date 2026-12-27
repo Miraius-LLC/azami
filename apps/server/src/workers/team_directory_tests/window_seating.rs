@@ -668,9 +668,9 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
             let cases = [
                 (
                     "plain",
-                    "claude:tty:42:100:conversation-a",
-                    "claude:tty:43:200:conversation-a",
-                    "claude:tty:43:200:conversation-b",
+                    "claude:tty:42:100:plain-a",
+                    "claude:tty:43:200:plain-a",
+                    "claude:tty:43:200:plain-b",
                 ),
                 (
                     "claude",
@@ -701,6 +701,12 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                     "claude:tty:53:100:reverse-a",
                     r#"["adapter","claude","reverse-a"]"#,
                     r#"["adapter","claude","reverse-b"]"#,
+                ),
+                (
+                    "same-adapter",
+                    r#"["adapter","claude","same-a"]"#,
+                    r#"["adapter","claude","same-a"]"#,
+                    r#"["adapter","claude","same-b"]"#,
                 ),
             ];
             transport.connections.connect(
@@ -791,7 +797,11 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                         pane.into()
                     };
                     assert_eq!(binding.pane_id, target, "observation {sequence}");
-                    assert_eq!(binding.session_id, if moved { after } else { before });
+                    assert_eq!(
+                        binding.session_id,
+                        if moved { after } else { before },
+                        "observation {sequence}"
+                    );
                 }
             };
             check(1, original.iter().chain(&resumed).cloned().collect(), &[]).await;
@@ -820,7 +830,11 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                 .unwrap()
                 .ended_predecessor = Some(ended.clone()).into();
             conflicting.push(original[3].clone());
-            check(3, conflicting, &["plain"]).await;
+            conflicting.push(observation(
+                "duplicate-plain".into(),
+                "claude:tty:70:300:plain-a",
+            ));
+            check(3, conflicting, &[]).await;
             check(4, resumed.clone(), &["plain"]).await;
             resumed[3]
                 .session
@@ -958,6 +972,63 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
             )
             .await;
 
+            let (old_pane, old_binding, _, _) = cases[6];
+            reverse[6]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ContinuationBinding {
+                pane_id: old_pane.into(),
+                session_id: old_binding.into(),
+                window_id: format!("window-{old_pane}"),
+                ..Default::default()
+            })
+            .into();
+            let moved = [
+                "plain",
+                "native-codex",
+                "codex",
+                "claude",
+                "mixed",
+                "mixed-reverse",
+            ];
+            let mut old_unreadable = reverse.clone();
+            let mut old = original[6].clone();
+            old.session = Default::default();
+            old_unreadable.push(old);
+            check(21, old_unreadable, &moved).await;
+            let mut old_resumed = reverse.clone();
+            old_resumed.push(original[6].clone());
+            check(22, old_resumed, &moved).await;
+            let mut refused = reverse.clone();
+            refused[6]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .window_rebind_verified = false;
+            let mut other_foreground = observation(old_pane.into(), cases[6].3);
+            other_foreground
+                .session
+                .as_option_mut()
+                .unwrap()
+                .window_rebind_verified = false;
+            refused.push(other_foreground);
+            check(23, refused, &moved).await;
+            check(
+                24,
+                reverse.clone(),
+                &[
+                    "plain",
+                    "native-codex",
+                    "codex",
+                    "claude",
+                    "mixed",
+                    "mixed-reverse",
+                    "same-adapter",
+                ],
+            )
+            .await;
+
             // The same Member follows the adapter → native → adapter sequence.
             let destination = "second-adapter";
             let native_pane = "resumed-mixed";
@@ -976,7 +1047,7 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
             .into();
             reverse[4] = final_pane;
             let team = RunId(cases[4].0.into());
-            for sequence in [21, 22] {
+            for sequence in [25, 26] {
                 publish(sequence, reverse.clone()).await;
                 let (run, _) = store
                     .read_rebind_placement(

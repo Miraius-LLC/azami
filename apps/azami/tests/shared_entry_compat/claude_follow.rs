@@ -172,32 +172,43 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
                     subscription.updates.next().await.unwrap()
                     && pane.target.0.starts_with("tty:")
                     && pane.alternate_target_id.is_some() == has_adapter
-                    && let Some(predecessor) =
-                        pane.session.and_then(|session| session.ended_predecessor)
+                    && let Some(session) = pane.session
                 {
-                    assert_eq!(predecessor.pane_id, "B");
-                    assert_eq!(predecessor.window_id, prior_window);
-                    break predecessor.destination_alias;
+                    if let Some(predecessor) = &session.ended_predecessor {
+                        assert_eq!(predecessor.pane_id, "B");
+                        assert_eq!(predecessor.window_id, prior_window);
+                    }
+                    break (session.window_rebind_verified, session.ended_predecessor);
                 }
             }
         })
         .await
         .expect("expected the resumed native observation")
     };
-    assert_eq!(next_native(false).await, None);
+    let (verified, before_adapter) = next_native(false).await;
+    assert!(verified);
+    assert!(before_adapter.unwrap().destination_alias.is_none());
 
     let (windows, view) =
         tokio::sync::watch::channel(vec![("B", Some(process.clone())), ("C", None)]);
     let listener = fake_herdr(&fixture.socket, view, blocked.clone());
-    let (alias, ()) = tokio::join!(next_native(true), async {
+    let ((verified, ended), ()) = tokio::join!(next_native(true), async {
         timeout(Duration::from_secs(8), blocked.notified())
             .await
             .expect("C's foreground request reached the gate");
     });
-    assert_eq!(alias, None, "C still reports the same conversation");
+    assert!(
+        !verified && ended.is_none(),
+        "C still reports the same conversation"
+    );
     windows.send(vec![("B", Some(process))]).unwrap();
     assert_eq!(
-        next_native(true).await.as_deref(),
+        next_native(true)
+            .await
+            .1
+            .unwrap()
+            .destination_alias
+            .as_deref(),
         Some(
             azami_plugin_herdr::claude_binding(MANAGED_REVIEW_SESSION)
                 .0

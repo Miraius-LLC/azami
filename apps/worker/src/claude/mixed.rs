@@ -772,13 +772,21 @@ impl Windows {
         choices.resolved_adapters = resolved;
         // Remember the address that was published, regardless of which source saw it first.
         if let Some(plain) = &self.plain {
+            let mut blocked = plain.rebind_blocks.borrow().clone();
             let mut seen = HashSet::new();
-            let duplicates: HashSet<_> = current
-                .values()
-                .filter_map(Pane::conversation)
-                .filter(|conversation| !seen.insert(*conversation))
-                .map(str::to_owned)
-                .collect();
+            blocked.extend(
+                current
+                    .values()
+                    .filter_map(Pane::conversation)
+                    .filter(|conversation| !seen.insert(*conversation))
+                    .map(str::to_owned),
+            );
+            blocked.extend(plugin.values().filter_map(|pane| {
+                let session = pane.observation.session.as_ref()?;
+                (!session.window_rebind_verified)
+                    .then_some(pane.conversation()?)
+                    .map(str::to_owned)
+            }));
             for pane in current.values_mut() {
                 let (Some(conversation), Some(process), Some(window), Some(session)) = (
                     pane.conversation().map(str::to_owned),
@@ -788,7 +796,8 @@ impl Windows {
                 ) else {
                     continue;
                 };
-                if !session.window_rebind_verified || duplicates.contains(&conversation) {
+                if !session.window_rebind_verified || blocked.contains(&conversation) {
+                    session.window_rebind_verified = false;
                     session.ended_predecessor = None;
                     continue;
                 }
@@ -803,7 +812,6 @@ impl Windows {
                     && let Some(adapter) = pane.observation.alternate_target_id.as_ref()
                     && let Some(adapter) = plugin.get(&TargetId(adapter.clone()))
                     && let Some(other) = &adapter.observation.session
-                    && other.window_rebind_verified
                     && ended.session_id == other.id.0
                     && !plugin
                         .values()
@@ -862,6 +870,7 @@ impl Windows {
                 windows,
                 pins,
                 plain: plain.clone(),
+                native_blocks: plain.rebind_blocks.subscribe(),
                 native: native.updates,
                 native_panes,
                 plugin: receiver,
@@ -899,6 +908,7 @@ struct Updates {
     windows: Windows,
     pins: Option<Arc<WindowPins>>,
     plain: PlainClaude,
+    native_blocks: tokio::sync::watch::Receiver<HashSet<String>>,
     native: Box<dyn ObservationUpdates>,
     native_panes: Panes,
     plugin: mpsc::Receiver<PluginView>,
@@ -941,6 +951,7 @@ impl ObservationUpdates for Updates {
                     return Ok(change);
                 }
                 self.window_layout_changed = tokio::select! {
+                    biased;
                     change = self.native.next() => {
                         let change = change?;
                         if let ObservationChange::NativeWindowClosed(target) = &change {
@@ -948,8 +959,12 @@ impl ObservationUpdates for Updates {
                             self.pending.push_back(ObservationChange::NativeWindowClosed(target.clone()));
                         }
                         apply(&mut self.native_panes, change, &*self.native)?;
+                        if self.native.refresh_has_pending_changes() {
+                            continue;
+                        }
                         false
                     }
+                    _ = self.native_blocks.changed() => false,
                     view = self.plugin.recv() => {
                         let view = view.ok_or(ContinuityLost::Disconnected)?;
                         self.plugin_panes = view.panes;
@@ -1019,6 +1034,98 @@ mod tests {
                 owned: None,
             },
         )
+    }
+
+    #[tokio::test]
+    async fn an_unverified_native_peer_still_blocks_mixed_recovery() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let conversation = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        let register = |name, mode| {
+            let socket = root.path().join(name);
+            let mut terminal = crate::test_terminal::TerminalPeer::spawn_with_config(
+                mode,
+                Some(&socket),
+                Some(root.path()),
+            );
+            let pid = terminal.ready()[0];
+            let peer = (mode == "idle").then(|| {
+                let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+                listener
+            });
+            std::fs::write(
+                sessions.join(format!("{pid}.json")),
+                serde_json::json!({"pid": pid, "sessionId": conversation, "messagingSocketPath": socket})
+                    .to_string(),
+            ).unwrap();
+            (terminal, peer)
+        };
+        let (old, _) = register("old.sock", "accept");
+        let plain = PlainClaude::from_test_config(root.path().into());
+        let windows = Windows {
+            plain: Some(plain.clone()),
+            ..Windows::default()
+        };
+        let mut before = plain.observe(true).await.unwrap();
+        let before = windows.merge(&initial(&mut before), &Panes::new(), None, |id| {
+            plain.window_evidence(id)
+        });
+        let source = before.values().next().unwrap().observation.target.clone();
+        drop(old);
+        let (_replacement, _) = register("new.sock", "accept");
+        let (competing, _unqualified_endpoint) = register("unverified.sock", "idle");
+        let mut with_competitor = plain.observe(true).await.unwrap();
+        let native = initial(&mut with_competitor);
+        assert_eq!(native.len(), 1, "competing peer must stay unpublished");
+        let current = native.values().next().unwrap();
+        let id = &current.observation.target;
+        let (leader, owner) = plain.window_evidence(id).unwrap();
+        let (adapter_id, mut adapter) = pane("B", "window-B", owner.pid);
+        adapter.process = current.process;
+        adapter.conversation = Some(conversation.into());
+        adapter.terminal = Some((id.clone(), leader));
+        adapter
+            .observation
+            .session
+            .as_mut()
+            .unwrap()
+            .window_rebind_verified = true;
+        let adapter = Panes::from([(adapter_id, adapter)]);
+        let merged = windows.merge(&native, &adapter, None, |id| plain.window_evidence(id));
+        let session = merged
+            .values()
+            .next()
+            .unwrap()
+            .observation
+            .session
+            .as_ref()
+            .unwrap();
+        assert!(
+            session.ended_predecessor.is_none(),
+            "an unpublished competitor must veto the move"
+        );
+
+        drop(competing);
+        let mut clear = plain.observe(true).await.unwrap();
+        let merged = windows.merge(&initial(&mut clear), &adapter, None, |id| {
+            plain.window_evidence(id)
+        });
+        let ended = merged
+            .values()
+            .next()
+            .unwrap()
+            .observation
+            .session
+            .as_ref()
+            .unwrap()
+            .ended_predecessor
+            .as_ref()
+            .unwrap();
+        assert_eq!(ended.pane_id, source.0);
     }
 
     #[test]
@@ -1266,17 +1373,16 @@ mod tests {
         };
         assert_eq!(first.len(), 1);
         assert!(first.contains_key(&first_id));
+        let session = first[&first_id].observation.session.as_ref().unwrap();
+        assert_eq!(
+            session.ended_predecessor.is_some(),
+            session.window_rebind_verified
+        );
         assert!(
-            first[&first_id]
-                .observation
-                .session
-                .as_ref()
-                .unwrap()
+            session
                 .ended_predecessor
                 .as_ref()
-                .unwrap()
-                .destination_alias
-                .is_none()
+                .is_none_or(|old| old.destination_alias.is_none())
         );
         let combined = windows.merge(&native, &adapter, Some(pins), evidence(new_generation));
         assert_eq!(combined.len(), adapter.len());
@@ -1310,6 +1416,25 @@ mod tests {
             (ended.pane_id.as_str(), ended.window_id.as_str()),
             ("pane-a", "window-a")
         );
+    }
+
+    #[test]
+    fn a_refused_adapter_rebind_is_retained_at_either_address() {
+        for native_first in [false, true] {
+            let (ended, address) = recovery_predecessor(native_first, false, |adapter| {
+                let session = adapter
+                    .values_mut()
+                    .next()
+                    .unwrap()
+                    .observation
+                    .session
+                    .as_mut()
+                    .unwrap();
+                session.window_rebind_verified = false;
+            });
+            assert_eq!(address, if native_first { "tty:new" } else { "pane-b" });
+            assert!(ended.is_none());
+        }
     }
 
     #[test]

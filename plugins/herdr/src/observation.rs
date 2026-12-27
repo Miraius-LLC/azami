@@ -471,24 +471,17 @@ async fn verify_window_rebinds(
             let (Some(session), Some(window)) = (&pane.session, &pane.window_id) else {
                 continue;
             };
-            if duplicates.contains(&session.id.0) {
-                let duplicate = current.get_mut(target).unwrap();
-                duplicate.session.as_mut().unwrap().window_rebind_verified = false;
-                continue;
-            }
             let matches = resume.as_ref() == Some(&session.id);
-            if requires_verified_window && !matches {
-                continue;
-            }
+            let duplicate = duplicates.contains(&session.id.0);
             let can_follow =
                 matches && (!requires_verified_window || session.window_rebind_verified);
-            if can_follow
-                && let Some(old) = dedicated_codex
-                    .history
-                    .get(&session.id.0)
-                    .and_then(|history| history.source(process))
-                    .filter(|old| old.window_id != *window)
-                && !old_window_is_clear(
+            let old = dedicated_codex
+                .history
+                .get(&session.id.0)
+                .and_then(|history| history.source(process))
+                .filter(|old| can_follow && !duplicate && old.window_id != *window);
+            let blocked = if let Some(old) = old {
+                !old_window_is_clear(
                     read,
                     current,
                     &claude.evidence,
@@ -498,7 +491,18 @@ async fn verify_window_rebinds(
                     (codex_thread, foreground_session),
                 )
                 .await
-            {
+            } else {
+                false
+            };
+            if duplicate || blocked {
+                current
+                    .get_mut(target)
+                    .and_then(|pane| pane.session.as_mut())
+                    .unwrap()
+                    .window_rebind_verified &= !duplicate && !requires_verified_window;
+                continue;
+            }
+            if requires_verified_window && !matches {
                 continue;
             }
             let ended = follow_window(
@@ -3241,6 +3245,8 @@ mod tests {
         let (generation, _) = process_stamp(pid, uid).unwrap();
         let original = claude_binding("original");
         let other = claude_binding("unrelated");
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
         let pane = |id: &str, binding: &SessionId, verified| PaneObservation {
             alternate_target_id: None,
             kind: azami_plugin::worker::TargetKind::Adapter,
@@ -3261,7 +3267,7 @@ mod tests {
                              sessions: &mut DedicatedSessions| {
             verify_window_rebinds(
                 WindowRead {
-                    socket: Path::new("unused"),
+                    socket: &socket,
                     recheck: false,
                     processes: None,
                 },
@@ -3288,12 +3294,13 @@ mod tests {
             )]),
             ..Default::default()
         };
-        for (ended, verified, duplicate, matches, expected) in [
-            (false, true, false, true, false),
-            (true, false, false, true, false),
-            (true, true, true, true, false),
-            (true, true, false, false, false),
-            (true, true, false, true, true),
+        for (ended, verified, duplicate, matches, source_unreadable, expected) in [
+            (false, true, false, true, false, false),
+            (true, false, false, true, false, false),
+            (true, true, true, true, false, false),
+            (true, true, false, false, false, false),
+            (true, true, false, true, false, true),
+            (true, true, false, true, true, false),
         ] {
             let old_generation = if ended {
                 NonZeroU64::new(generation.get() - 1).unwrap()
@@ -3318,8 +3325,28 @@ mod tests {
             if duplicate {
                 panes.insert("C".into(), pane("C", &original, false));
             }
+            if source_unreadable {
+                panes.insert("A".into(), pane("A", &other, false));
+            }
+            let gate = source_unreadable.then(|| UnixListener::bind(&socket).unwrap());
             let mut claude = evidence("B", binding, generation);
-            observe(&mut panes, &mut claude, &mut sessions).await;
+            if let Some(gate) = gate {
+                let ((), ()) =
+                    tokio::join!(observe(&mut panes, &mut claude, &mut sessions), async {
+                        let (mut stream, _) = timeout(Duration::from_secs(1), gate.accept())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        // Keep A's final read unanswered until the existing deadline closes the connection.
+                        let mut request = Vec::new();
+                        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut request)
+                            .await
+                            .unwrap();
+                        assert!(!request.is_empty());
+                    });
+            } else {
+                observe(&mut panes, &mut claude, &mut sessions).await;
+            }
             let source = panes["B"]
                 .session
                 .as_ref()
@@ -3330,6 +3357,9 @@ mod tests {
                 source.map(|old| old.pane_id.as_str()),
                 expected.then_some("A")
             );
+            if source_unreadable {
+                assert!(!panes["B"].session.as_ref().unwrap().window_rebind_verified);
+            }
         }
     }
 

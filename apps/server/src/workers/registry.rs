@@ -1988,9 +1988,7 @@ impl WorkerConnections {
             let binding = alias.unwrap_or(&destination.session_id);
             let from_native = PlainClaudeSession::parse(&ended.session_id).is_some();
             let to_native = PlainClaudeSession::parse(&destination.session_id).is_some();
-            let identity = (from_native || to_native)
-                .then(|| claude_conversation(&destination.session_id))
-                .flatten();
+            let identity = claude_conversation(&destination.session_id);
             let same_claude = |seen: &str| {
                 identity
                     .as_ref()
@@ -2001,21 +1999,18 @@ impl WorkerConnections {
             } else {
                 &ended.session_id == binding || from_native && same_claude(&ended.session_id)
             };
-            let cross_address = from_native != to_native;
-            let unique = from_native && to_native && &ended.session_id != binding
-                || !view.panes().any(|candidate| {
-                    let old = &candidate.observation;
-                    let window = old.window_id.as_ref();
-                    let unreadable_source = cross_address
-                        && !old.can_seat_or_deliver()
-                        && (window == Some(&ended.window_id)
-                            || window.is_none() && old.pane_id == ended.pane_id);
-                    candidate.observation.pane_id != destination.pane_id
-                        && candidate.observation.session.as_ref().is_some_and(|seen| {
-                            &seen.session_id == binding || same_claude(&seen.session_id)
-                        })
-                        || unreadable_source
-                });
+            let unique = !view.panes().any(|candidate| {
+                let old = &candidate.observation;
+                let window = old.window_id.as_ref();
+                let unreadable_source = !old.can_seat_or_deliver()
+                    && (window == Some(&ended.window_id)
+                        || window.is_none() && old.pane_id == ended.pane_id);
+                candidate.observation.pane_id != destination.pane_id
+                    && candidate.observation.session.as_ref().is_some_and(|seen| {
+                        &seen.session_id == binding || same_claude(&seen.session_id)
+                    })
+                    || unreadable_source
+            });
             (session.window_rebind_verified
                 && ended.pane_id != destination.pane_id
                 && pane

@@ -44,6 +44,7 @@ pub(super) struct PlainClaude {
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
     pending_routes: Arc<Mutex<HashMap<TargetId, Route>>>,
     history: Arc<Mutex<HashMap<(&'static str, String), WindowFollow>>>,
+    pub(super) rebind_blocks: tokio::sync::watch::Sender<HashSet<String>>,
     changed: Arc<Notify>,
 }
 
@@ -376,6 +377,11 @@ impl PlainClaude {
             .filter(|route| !seen.insert(&route.identity.id))
             .map(|route| route.identity.id.clone())
             .collect();
+        self.rebind_blocks.send_if_modified(|known| {
+            let previous = known.len();
+            known.extend(duplicates.iter().cloned());
+            known.len() != previous
+        });
         let mut codex_sessions: HashMap<_, _> = candidates
             .iter()
             .filter_map(|(target, route)| {
@@ -439,6 +445,11 @@ impl PlainClaude {
         )
     }
 
+    fn report_rebind_blocks(&self, duplicates: HashSet<String>) {
+        self.rebind_blocks
+            .send_if_modified(|known| std::mem::replace(known, duplicates) != *known);
+    }
+
     pub(super) fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
         let mut sources = HashMap::new();
         for source in ended {
@@ -481,6 +492,7 @@ impl PlainClaude {
                 mixed,
             );
             self.retain_pending(&mut panes).await?;
+            self.report_rebind_blocks(duplicates);
             #[cfg(target_os = "linux")]
             let hangups = routes
                 .iter()
@@ -749,6 +761,10 @@ fn terminal_hangup(route: &Route) -> Option<super::terminal::TerminalHangup> {
 }
 
 impl ObservationUpdates for Updates {
+    fn refresh_has_pending_changes(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
         self.owned.get(target).cloned()
     }
@@ -816,6 +832,7 @@ impl ObservationUpdates for Updates {
                     .retain_pending(&mut current)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
+                self.host.report_rebind_blocks(duplicates);
                 let previous = std::mem::replace(&mut self.panes, current);
                 self.pending.extend(
                     previous
