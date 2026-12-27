@@ -1060,22 +1060,32 @@ mod tests {
         .unwrap()
         .unwrap_err();
         server.await.unwrap();
-        assert!(response_interrupted(&error));
+        let errors = [
+            #[cfg(target_os = "macos")]
+            (
+                "TLS + HTTP/2",
+                crate::tls::http2_unary_response_reset().await,
+            ),
+            ("HTTP/1.1", error),
+        ];
 
-        for (replay_safe, expected) in [
-            (false, ClientError::OutcomeUnknown),
-            (true, ClientError::Unavailable),
-        ] {
-            let mut possibly_committed = false;
-            let failure = classify_formation_attempt_failure(
-                Some(error.clone()),
-                replay_safe,
-                Some(&mut possibly_committed),
-                &|_| ClientError::ServerErrorUnknown,
-            );
-            assert_eq!(failure, expected);
-            assert_eq!(failure.retry_safe(), replay_safe);
-            assert!(possibly_committed);
+        for (transport, error) in errors {
+            assert!(response_interrupted(&error), "{transport}: {error}");
+            for (replay_safe, expected) in [
+                (false, ClientError::OutcomeUnknown),
+                (true, ClientError::Unavailable),
+            ] {
+                let mut possibly_committed = false;
+                let failure = classify_formation_attempt_failure(
+                    Some(error.clone()),
+                    replay_safe,
+                    Some(&mut possibly_committed),
+                    &|_| ClientError::ServerErrorUnknown,
+                );
+                assert_eq!(failure, expected, "{transport}, replay_safe={replay_safe}");
+                assert_eq!(failure.retry_safe(), replay_safe);
+                assert!(possibly_committed);
+            }
         }
 
         let not_listening = tokio::net::TcpSocket::new_v4().unwrap();
