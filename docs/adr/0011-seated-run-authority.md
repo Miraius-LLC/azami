@@ -8,11 +8,8 @@ seated operations are protected.
 
 Proposed. The authority boundary below is the recommended design for
 [seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
-At the time of this decision, verified seat authority and filling vacant Roles
-(Stage A) were implemented. The
-[Team CLI command table](../../openspec/changes/archive/2026-12-24-rename-run-to-team/design.md#stage-1-authoritative-command-table)
-updates their public interface. Creating Roles with their initial seats
-(Stage B) was designed as the follow-up.
+The [seated Team guide](../seated-run-commands.md) describes the current
+commands for filling vacant Roles or creating Roles with their initial seats.
 
 ## Context
 
@@ -22,15 +19,13 @@ end its active Team and start a same-Formation follow-on, and the current candid
 minimal pane inventory. The earlier separate addition and seating commands
 provided overlapping entry points for changing the same Team membership.
 
-A Role currently exists only in the immutable Formation definition captured
-at Team start. Filling vacant Roles is already a supported seating operation;
-creating another Team does not move active Tasks, reports or Delivery evidence
-into it. Adding colleagues must not disguise a cross-Team work migration.
+The Formation snapshot defines the initial Roles. Creating another Team
+keeps active Tasks, Reports, and Delivery evidence in their original Team.
 
 ## Proposed decision
 
-1. The owning Operator and the current coordinator retain Team/seating mutation
-   authority. An ordinary active Member gains a minimal read of deployment
+1. The verified coordinator has Team and seating mutation authority.
+   An ordinary active Member can read the scoped deployment
    pane inventory, including unseated panes on enrolled Nodes, but no authority
    to change seats, create a follow-on Team, or end the Team. Expose no Task
    contents, other Team seating details, raw sessions or credentials in this
@@ -39,14 +34,10 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    (window names) as visible to everyone in the deployment. Do not put secrets
    or names of work that should remain private in labels. Azami does not
    automatically hide or redact them.
-2. Use verified Member authority by default and select Operator authority only
-   with explicit --operator. Missing or rejected credentials never change the
-   actor. Target selectors do not select an acting Member. Writes require one
-   verified seat; --team can narrow it, while own-context reads may return scoped
-   results for several seats. These Team CLI rules supersede the earlier opt-in
-   Member mode; see ADR 0009 and the authoritative Team CLI command table.
-3. Every mutation retains the verified Member/Role/session actor or explicit
-   Operator actor in the Ledger and revalidates current authority in the write
+2. Use the verified caller. Target selectors leave the actor unchanged.
+   Existing-Team writes require one verified seat. Use `--team` to narrow
+   the seat, while own-context reads can return scoped results for several seats.
+3. Every mutation records its actor in the Ledger and revalidates authority in the write
    transaction. A short command does not weaken binding, revision, command
    intent, retry, Delivery uncertainty or Task handover rules. Reads do not
    require new mutation Events merely to record inventory access.
@@ -54,8 +45,8 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    one atomic batch per verb. Add fills existing vacant Roles with automatic
    Member IDs; delete removes explicit Members; move preserves Member/session
    identities. Mixed replacement and Task handover are not exposed. This
-   supersedes the earlier folded seating syntax. Future additive-Role work
-   uses the same member add verb with explicit Role-and-pane pairs. Commit the
+   supersedes the earlier folded seating syntax. `member add --new-role`
+   adds Roles with their initial seats. Commit the
    Roles and initial seats together as versioned facts and preserve the original
    Formation snapshot, coordinator authority and current Tasks. The command
    syntax and acceptance cases are owned by the
@@ -73,9 +64,8 @@ into it. Adding colleagues must not disguise a cross-Team work migration.
    compatible reader. Protocol capability negotiation does not replace this
    storage gate. Introduce a new mechanism only for a demonstrated
    gap in the existing registry; none is required by this decision.
-6. Worker enrollment and revocation require Operator authority. The current
-   coordinator and owning Operator can abandon unresolved input in that Team
-   after the lease and grace period. Attachment to existing agents remains
+6. Node enrollment and revocation require Server administration. The Server
+   settles unresolved input after the lease and grace period. Attachment remains
    separate from spawning windows or agents.
 
 ## Expand an active Team beyond its original Roles

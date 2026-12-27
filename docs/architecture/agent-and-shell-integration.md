@@ -8,9 +8,7 @@ work together.
 
 Install and update a single `azami` executable. Run the central service
 with `azami server start` and the Worker on a Node with
-`azami worker start`. The
-[application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
-describe the planned Web UI and Model Context Protocol (MCP) surfaces.
+`azami worker start`. See [application boundaries](../adr/0002-layout-and-boundaries.md#application-surfaces-and-packages).
 
 ## Seating target inventory
 
@@ -32,13 +30,9 @@ The Member inventory excludes raw sessions, binding revisions, activity, credent
 other Teams' seating and Task contents. Eligibility is observation
 readiness, not permission to seat a pane.
 
-The full picker remains restricted to seating authority. A coordinator preparing
-a same-Formation follow-on reads it with the source Team and supplies that Team
-as `StartRun.source_run_id`. Start, seating and end retain their existing
-transaction-time authority checks, actor attribution and retry contracts.
-The shared client rejects an old server without the inventory capability using
-`client_protocol_incompatible`; compare versions and update through the original
-installation channel.
+Picker offers writes only to callers with seating authority. See
+[seated Team commands](../seated-run-commands.md) for follow-on Teams and
+membership changes. Use matching Server, Worker, and CLI builds.
 
 ## Provider usage limits
 
@@ -51,18 +45,16 @@ The planned notice would expose the Member's blocked state through
 the design retains the original display text and an absolute timestamp when
 resolvable.
 
-## CLI, skills, and MCP
+<a id="cli-skills-and-mcp"></a>
+
+## CLI and skills
 
 The CLI is the current interface for agents. See
 [Agent-first interface](../conventions/cli.md#agent-first-interface)
 for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks)
 for installation and removal.
 
-[First-run setup](#first-run-setup) installs agent skills and hooks.
-The owned Codex launcher serves `task_list` and `task_result` over stdio MCP.
-The verified launch supplies the Server, Team, Member, and placement for both
-tools. The [standard Codex launch](#start-codex-with-a-dedicated-app-server)
-uses the seated CLI for those operations. See the
+[First-run setup](#first-run-setup) installs agent skills and hooks. See the
 [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
 ### Manual Tasks in an owned Codex conversation
@@ -71,14 +63,9 @@ Use a connected, enrolled Worker and [open Codex for seating](../getting-started
 Use `azami pane list` to find the ready window and `azami member add` to
 seat it. In Herdr, the Formation Picker also works.
 
-The conversation can list its assigned Tasks and submit a Result through
-its two tools. The coordinator reads the Result and closes the Task from
-their seat. Ask for the tools from within the conversation. This walkthrough
-uses manual Task handling. A matching Linux or macOS
-Worker and an eligible owned launch can also receive Tasks automatically and
-record a turn-start Receipt. Windows uses the owned launcher and the manual
-tools until the Windows launcher migration (stage 3). See
-the [automatic Delivery qualification](../../openspec/changes/archive/2026-12-27-own-member-sessions/tasks.md).
+Read assigned work with `azami task list` and submit a Result with
+`azami task write`. The coordinator reads and closes the Task from their seat.
+On macOS and Linux, eligible Codex launches can also receive Tasks automatically.
 
 If the window has more than one Member placement, launch it with
 `azami agent create codex --team TEAM-ID --member MEMBER-ID` and seat that
@@ -109,8 +96,9 @@ publishes Linux and macOS archives.
    request from the Server host using the
    [live approval procedure](../getting-started.md#register-with-a-live-approval-code).
    Keep the code and phrase out of shell history.
-3. Run `azami worker start` in that pane and leave it running. To restart it,
-   run the same command with the saved enrollment.
+3. Check the managed Worker with `azami node show`. To use a foreground
+   Worker instead, stop the managed Worker with `azami worker stop` before
+   running `azami worker start` in the Herdr session.
 4. [Open Codex for seating](../getting-started.md#open-codex-for-seating).
    On Linux or macOS, prepare a coordinator window with the Picker enabled.
    Once the Windows conversation is ready, follow
@@ -130,7 +118,8 @@ publishes Linux and macOS archives.
 6. The Windows pane uses manual Task pickup. In the owned conversation,
    use `azami task list` and submit the answer to
    `azami task write TASK_ID -k result` on standard input.
-   The Task list and Result MCP tools are also available in the conversation.
+   The Windows owned launcher also exposes the scoped `task_list` and
+   `task_result` MCP tools.
    Back in the coordinator seat, run
    `azami task read TASK_ID --history` and
    `azami task close TASK_ID`. Use `/exit` to leave the
@@ -387,9 +376,8 @@ foreground attachment before using a prompt.
 On macOS and Linux, `azami agent create codex` opens the standard Codex
 interface with a private App Server and closes the listener with the session.
 Codex handles input, paste, cancellation, and approvals in its own interface.
-Azami does not inject the `azami_member` MCP server or its `task_list` and
-`task_result` tools. From the seated conversation, use `azami task list`
-and `azami task write TASK_ID --kind result`.
+From the seated conversation, use `azami task list` and
+`azami task write TASK_ID --kind result`.
 
 Append `-- resume THREAD_ID` to reopen a saved conversation. The enrolled
 Worker verifies the unique current conversation on the listener before
@@ -397,9 +385,8 @@ offering it for seating. The same listener receives the first Task even
 before a human prompt. The interface remains available while Azami verifies
 the conversation. In Herdr, a verified window that is eligible for a Member
 seat can be selected before it has a conversation.
-The interface also opens when the launch cannot resolve an enrolled Worker
-scope. Check the Worker connection and reopen Codex before attempting to
-seat that window.
+If the window is unavailable, check `azami node show` and the
+[seating requirements](../getting-started.md#open-codex-for-seating).
 
 If the App Server fails, Azami restores the terminal and reports the failed
 stage, exit status, and the path if it saves a private diagnostic file. Check
@@ -431,10 +418,8 @@ to check the placement before changing it.
 
 ## Shell startup and completion
 
-`azami setup` leaves shell startup files untouched. The
-[planned shell integration conventions](../conventions/cli.md#shell-integration)
-describe a deferred opt-in managed block for zsh and bash, completion
-generation, and diagnostics.
+`azami setup` leaves shell startup files untouched. Command help is available
+from `azami --help` and each command's `--help`.
 
 ## First-run setup
 
@@ -451,10 +436,9 @@ when there is room. Teams groups authorized Teams by the coordinator's
 machine. Settings shows the local machine name, Worker state and login
 policy, the running and selected builds when they differ, and the
 installed agent Hooks and skills. It also points to the full read-only
-reports in `azami config show` and `azami node show`. The checkout manifest is under
-`plugins/herdr/popup`. A release includes this manifest for setup.
-Select the Herdr plugin in `azami setup`, or use Herdr's
-`plugin link PATH` and `plugin enable azami` commands.
+reports in `azami config show` and `azami node show`.
+Enable Picker with `azami setup` or `azami plugin install herdr`.
+See the [Herdr integration guide](../../plugins/herdr/README.md).
 
 With the manifest linked, open a workspace and select the source pane.
 Run `herdr plugin action invoke azami.open` in that context. Use the Left and
@@ -546,10 +530,6 @@ The picker leaves existing pane labels intact. To keep Auto Title's tab
 and workspace updates while suppressing its pane renames, configure
 `HERDR_AUTO_TITLE_PANES=false` in Auto Title's environment.
 
-## Open questions
-
-- Which uninstall invocation removes the shell startup block?
-
 ## Start from a delivered Task
 
 Run the delivered `task list --json` command before working. Read the allowed paths
@@ -567,9 +547,9 @@ for the receiving conversation's steps.
 ## Bundled role skills
 
 `azami skills read member` or `azami skills read coordinator` prints the bundled
-English instructions offline. Omit the role to read both. The same source assets
-are installed by `azami skills install`; `azami skills show` compares installed
-and bundled content revisions, even when their version strings match.
+English instructions offline. Omit the role to read both. `azami skills install`
+installs short entry points that read instructions from the current executable.
+Use `azami skills show` to compare installed and bundled entry-point revisions.
 
 Install detects Codex or Claude Code from an executable on PATH or its personal
 configuration directory. Select explicitly with `--agent codex` or `--agent claude`
@@ -585,12 +565,11 @@ Create an initial Team from a verified window on a registered Node.
 Never look for, request, display or transfer credentials. Reinvoke the role
 or reread `skills read` after losing context or conversation compaction.
 
-Run `azami skills install` again to update unchanged owned files. Keep local edits
-by leaving them installed without updating; to update, move the edited directory
-to a backup location first. `azami skills uninstall` moves only verified owned
-entries to retained backups and preserves foreign or edited files. A fresh session is needed to clear
-already loaded conversation guidance. Default removal includes owned installations
-even if the provider executable is no longer present.
+Run `azami skills install` once to replace unchanged full role files with entry
+points. Later binary updates supply new instructions on the next read. To use an
+entry point in place of an edited skill, move the edited directory aside before
+installing. Uninstall preserves foreign and edited files. Open a fresh session
+to clear previously loaded instructions.
 
 Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
 default. Azami reads that file, including a symlink to a regular file, and

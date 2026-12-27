@@ -37,14 +37,8 @@ release process generates the Homebrew formula for a separate tap repository.
 
 Install one `azami` executable. The `azami server start` and `azami worker start`
 subcommands start the central server and the Worker, respectively.
-The same executable will serve the Web UI through the server and
-provide an MCP endpoint over standard input and output when those surfaces
-ship. Both remain planned as of v0.0.2.
-
-`apps/cli`, `apps/server`, `apps/worker`, and `apps/mcp` are libraries
-with the dependency boundaries below. Only the thin `azami` binary crate
-in `apps/azami` may depend on all four. It connects the application libraries,
-the web UI, and bundled plugins.
+The thin `azami` binary crate in `apps/azami` wires the CLI, Server,
+Worker, and bundled plugins. The Web UI is still a design.
 
 ### Application surfaces and packages
 
@@ -52,7 +46,7 @@ the web UI, and bundled plugins.
 | --- | --- |
 | `apps/azami` | Assemble the executable and wire the available application surfaces and bundled providers. |
 | `apps/cli` | Define and present command-line operations. |
-| `apps/mcp` | Reserved for exposing central server operations as MCP tools. |
+| `apps/mcp` | Scoped tools for the Windows owned Codex launch. |
 | `apps/server` | Own the central API, authenticated request and Worker connection boundaries, and observation projection. |
 | `apps/web` | Reserved for presenting central server data and operations through the Web UI. |
 | `apps/worker` | Maintain the Node's connection and carry out local observations, evidence collection, and delivery for the server. |
@@ -117,7 +111,7 @@ development, optional, and target-specific dependencies. The `azami`
 assembly binary wires the product libraries together.
 
 Calls from client surfaces flow through the shared client to the central
-API. The CLI, MCP, Web UI, and Worker cannot reach the server's application
+API. Client surfaces and the Worker cannot reach the server's application
 or storage crates, even through intermediate packages. The CLI and Worker
 may depend on `packages/config` to resolve their settings. The Worker may
 also depend on `packages/agent-runtime` for runtime definitions and on

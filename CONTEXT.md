@@ -15,13 +15,9 @@ The terms under **Avoid** can have other meanings in their own contexts.
   **Avoid** Run, Formation instance, session, or job as public names for a Team.
   Existing storage and protocol fields retain Run names. Team IDs may start
   with `run:`; copy them as returned. Public fields use `team_id`.
-- **Operator** is the person who owns a Team. The Operator acts in a
-  capacity separate from any Member seat and uses their own client
-  credentials in the CLI or [picker](docs/adr/0002-layout-and-boundaries.md#application-surfaces-and-packages).
-  The Operator can start a first Team. The current coordinator Member can
-  start a follow-on Team of the same Formation for the same Operator.
-  Either can change seating or end a Team they control. Events record
-  the authenticated actor separately from Team ownership.
+- **Team owner** identifies the authority under which a Team was created.
+  The verified coordinator seat manages the Team and can start a follow-on
+  Team under the same owner. Events record the actor separately from ownership.
 - **Role** defines a responsibility in a Formation. A coordinator is a Role
   that assigns work and receives reports.
 
@@ -56,7 +52,7 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
   **Avoid** payload, prompt, or delivery as names for a Message.
 - **Node** is a registered Worker identity on a machine. A machine may have
-  multiple registrations. `--machine` selects the immutable Node ID.
+  multiple registrations. `--node` filters by immutable Node ID.
   Selecting a Node by a readable machine name is planned.
 
   **Avoid** host, runner, or worker as names for a registered Node.
@@ -128,8 +124,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
   A **Ledger reader lease** keeps a server in the set of readers that must
   support a new Event version before activation. Readiness also depends on
   a current lease. An **input admission** is a one-time permit for a
-  Delivery. Its expiry lets the current coordinator or owning Operator abandon
-  unresolved input explicitly. The admission can still require reconciliation after expiry.
+  Delivery. Unresolved input is settled automatically after the lease and
+  grace period. Expiry alone does not prove that input was never sent.
 
   **Avoid** permanent lock or session as names for a Lease.
 - **Event** is an immutable record of a fact, such as a Task transition

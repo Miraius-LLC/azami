@@ -1,8 +1,7 @@
 # CLI conventions
 
 Run `azami --help` and the relevant subcommand's help for the commands
-and options available in the installed executable. Planned operations
-are marked below. Model Context Protocol (MCP) tools are planned after v0.0.2.
+and options available in the installed executable.
 
 ## Agent-first interface
 
@@ -26,9 +25,8 @@ help grouping and verified-context reads. The
 defines the current command and argument contract. For the coordinated cutover, follow the
 [v0.0.3 upgrade procedure](../operations/upgrade-v0-0-3.md).
 
-Users install one executable, `azami`. Run the central server with
-`azami server start` and the Worker with `azami worker start`. The central server
-will also serve the planned web UI.
+Users install one executable, `azami`. See [Getting started](../getting-started.md)
+for Server and Worker setup.
 
 Provide a JSON output mode. Keep secrets out of argv. Register a Node with
 `azami node add SERVER`. Member commands obtain their Member credentials
@@ -489,8 +487,8 @@ For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
 Setup reports the outcome for each component and displays `azami node add SERVER`
-when registration is needed. Run the command in a terminal and then run setup
-again to install the Worker service if it was deferred. A component whose status
+when registration is needed. Registration configures the Worker login service.
+A component whose status
 cannot be checked stays visible and cannot be selected. A check or
 installation failure yields `setup_incomplete` with exit status 5
 and `retry_safe: false`. With `--json`, its standard error report includes
@@ -509,9 +507,9 @@ Update the binary through its original package channel. Run
 `azami setup` again to reconcile installed integrations, or update an
 individual component with its installer. See the
 [Delivery receipt hook guide](../architecture/agent-and-shell-integration.md#delivery-receipt-hooks)
-for hook installation and removal. For planned plugin, skill, and MCP
-installation behavior, see the
-[plugin lifecycle ADR](../adr/0006-plugins.md#installation-and-updates).
+for hook installation and removal and the
+[role skill guide](../architecture/agent-and-shell-integration.md#bundled-role-skills)
+for skill management.
 
 For v0.0.3 use matching server, Worker, and CLI builds. On a protocol
 incompatibility, check `azami --version` and the running server and
@@ -520,11 +518,8 @@ Worker build identities. See
 
 ## Shell integration
 
-Leave shell startup files untouched by default. The
-[agent and shell integration design](../architecture/agent-and-shell-integration.md#shell-startup-and-completion)
-describes planned opt-in shell configuration, static and dynamic completion,
-and diagnostics. The `completion` command, `doctor`, and the setup flag
-`--modify-shell-rc` are planned.
+Setup leaves shell startup files untouched. See the
+[shell integration design](../architecture/agent-and-shell-integration.md#shell-startup-and-completion).
 
 ## Proposed xtask checks
 

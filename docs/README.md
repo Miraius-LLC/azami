@@ -17,7 +17,8 @@
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |
 | Find a version's scope, acceptance status, and upgrade guidance | [v0.0.3 preview](release/v0-0-3.md) · [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
 | Plan work for the next release | [v0.0.3 roadmap](roadmap/v0-0-3.md) |
-| Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
+| Run current Formation acceptance checks | [Independent end-to-end suite](independent-e2e.md) |
+| Read historical Formation acceptance evidence | [Single-host record](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
 | Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/specs/formation-run-lifecycle/spec.md) · [Native Delivery with admission](../openspec/specs/message-delivery/spec.md) · [Direct Delivery change](../openspec/changes/deliver-directly/specs/direct-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |

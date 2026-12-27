@@ -70,20 +70,9 @@ A Claude Code session started with `azami agent create claude` can also
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
-On macOS and Linux, the default `azami agent create codex` opens the standard
-Codex interface. Use the seated CLI to list Tasks and submit Results.
-
-On Windows 11 x64, an enrolled Worker supports
-[manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
-The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).
-See the [Windows seating requirements](docs/getting-started.md#open-codex-for-seating).
-The Member can receive Messages, list Tasks, and submit Results from the
-conversation. Starting work automatically in an ordinary Windows terminal
-is still a release goal.
-Use the seated CLI from that conversation, or ask Codex to use the
-`task_list` and `task_result` MCP tools.
-Use matching development builds while the Windows release package is being
-qualified.
+See [Open Codex for seating](docs/getting-started.md#open-codex-for-seating)
+for ordinary terminals on macOS and Linux and Herdr on Windows. Use the
+seated CLI to list Tasks and submit Results.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">

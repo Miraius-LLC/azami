@@ -2,9 +2,8 @@
 
 ## Decision
 
-This records the initial architecture. For the v0.0.2 implementation and
-the surfaces still planned, see [ADR 0002](0002-layout-and-boundaries.md)
-and the [release roadmap](../roadmap/v0-0-2.md).
+This records the initial architecture. For the current application surfaces,
+see [ADR 0002](0002-layout-and-boundaries.md#application-surfaces-and-packages).
 
 - Rust everywhere: tokio for async, Topcoat for the server-rendered web UI.
 - One central server per deployment, shared by every terminal (CLI, MCP, web, plugins). Trial servers run in Docker.
