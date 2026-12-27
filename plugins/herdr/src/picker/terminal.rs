@@ -1725,6 +1725,13 @@ mod tests {
             assert!(full.contains(expected), "{full}");
         }
         assert!(!full.contains("azami node add"));
+        for language in ["en", "ja"] {
+            let guidance = crate::picker::catalog_source(language)
+                .lines()
+                .find_map(|line| line.strip_prefix("herdr-picker-worker-no-restart = "))
+                .unwrap();
+            assert!(guidance.contains("azami worker restart"));
+        }
         let compact = render(&details, 80);
         assert!(compact.contains("abcd1235"));
         assert!(!compact.contains("herdr-picker-worker-no-restart"));
