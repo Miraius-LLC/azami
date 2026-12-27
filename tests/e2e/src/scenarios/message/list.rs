@@ -6,7 +6,7 @@ use super::{Envelope, only_message, rows};
 use crate::{
     Member, Result,
     team::{TeamCheck, wait_for_message_receipts},
-    world::departure::{not_delivered, wait_for_departure},
+    world::departure::{not_delivered, wait_for_conversation_departure},
 };
 
 pub const EVENTS: [&str; 3] = [
@@ -156,7 +156,7 @@ async fn scenario(
     let target = crate::world::departure::ready_target(world, disappearing).await?;
     disappearing.end_conversation().await?;
     let deadline = Instant::now() + Duration::from_secs(8);
-    wait_for_departure(lead, deadline, &target).await?;
+    wait_for_conversation_departure(lead, deadline, &target).await?;
     let pending = "Keep this note pending for the absent conversation.";
     let message = super::write::waits_for_disappeared(
         lead,
