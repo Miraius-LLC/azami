@@ -54,7 +54,11 @@ pub(super) fn serve_fixture_targets(
         .unwrap();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let host = host.with_session_probes(
-        azami_worker::native_input::codex_loaded_conversation,
+        |socket, readiness| {
+            Box::pin(azami_worker::native_input::codex_loaded_conversation(
+                socket, None, readiness,
+            ))
+        },
         azami_worker::foreground_conversation,
         azami_worker::claude::qualify_adapter_foreground,
     );
