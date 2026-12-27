@@ -803,7 +803,31 @@ async fn sqlite_observed_seat_follows_only_its_reopened_conversation() {
                 ..Default::default()
             })
             .into();
-            check(6, resumed, &["plain", "native-codex", "codex"]).await;
+            check(6, resumed.clone(), &["plain", "native-codex", "codex"]).await;
+
+            // Claude uses the same exact predecessor check. Even with its conversation
+            // on the new pane, evidence about a different Team's old pane cannot move it.
+            let (pane, session, _, _) = cases[1];
+            let mut ended = ContinuationBinding {
+                pane_id: cases[2].0.into(),
+                session_id: session.into(),
+                window_id: format!("window-{}", cases[2].0),
+                ..Default::default()
+            };
+            resumed[1]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ended.clone()).into();
+            check(7, resumed.clone(), &["plain", "native-codex", "codex"]).await;
+            ended.pane_id = pane.into();
+            ended.window_id = format!("window-{pane}");
+            resumed[1]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Some(ended).into();
+            check(8, resumed, &["plain", "native-codex", "codex", "claude"]).await;
         })
         .await;
     database.close().unwrap();
