@@ -7303,3 +7303,235 @@ async fn recover_message_backlog(heartbeat: bool) -> (Vec<String>, Vec<String>) 
     .await;
     observed
 }
+
+#[tokio::test]
+#[ignore = "known red until Tasks and Messages share the ordering check"]
+async fn mixed_delivery_order_preserves_an_earlier_message_known_to_be_unsubmitted() {
+    mixed_delivery_order(false).await;
+}
+
+#[tokio::test]
+async fn mixed_delivery_order_allows_a_task_after_an_unknown_message_without_replaying_it() {
+    mixed_delivery_order(true).await;
+}
+
+async fn mixed_delivery_order(unknown: bool) {
+    use azami_formation::message::MessageRoute;
+    use azami_protocol::azami::v1::{CreateAssignmentRequest, DirectDeliveryRoute};
+    use azami_storage::messages::MessageScope;
+    use futures_util::FutureExt as _;
+
+    Fixture::sqlite(async |fixture| {
+        let sender = RunId("run:mixed-order-sender".into());
+        let receiver = RunId("run:mixed-order-receiver".into());
+        for team in [&sender, &receiver] {
+            fixture.seed(&team.0, "owner").await;
+        }
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let generation = "mixed-order-generation";
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DIRECT_DELIVERY_CAPABILITY,
+                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                WORKER_DELIVERY_REOFFER_CAPABILITY,
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        );
+        let mut stream = transport.connections.subscribe("node", generation).unwrap();
+        observe_closure_window(fixture, &receiver.0, generation).await;
+        // Keep the actual retry transitions, but drive dispatch and the retry clock
+        // explicitly so a timer cannot release the older Message during Task creation.
+        transport
+            .connections
+            .direct_retry("node", generation)
+            .unwrap()
+            .lock()
+            .unwrap()
+            .running = true;
+
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &sender,
+            member: &MemberId("leader".into()),
+            binding: &SeatBinding {
+                node_id: "node".into(),
+                pane_id: sender.0.clone(),
+                session_id: sender.0.clone(),
+                window_id: None,
+            },
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let body = b"Message A";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(receiver.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let recorded = storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        let message_delivery = format!("delivery:{}", recorded.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+        let first = next_for(&mut stream, &message_delivery).await;
+
+        let (outcome, reason) = if unknown {
+            (DirectDeliveryOutcome::InputUnknown, "Input outcome unknown")
+        } else {
+            (
+                DirectDeliveryOutcome::NotHandedOff,
+                azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+            )
+        };
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    connection_generation: generation.into(),
+                    delivery_id: message_delivery.clone(),
+                    window_id: first.window_id.clone(),
+                    direct_offer_reference: first.direct_offer_reference.clone(),
+                    outcome: outcome.into(),
+                    route: DirectDeliveryRoute::SessionSocket.into(),
+                    reason: reason.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        let mut refused_at = None;
+        if unknown {
+            assert_eq!(
+                azami_storage::test_fixtures::direct_input_evidence(storage, &message_delivery)
+                    .await
+                    .unwrap()
+                    .0,
+                1,
+                "the original Message is uncertain before the new Task is created"
+            );
+        } else {
+            let waiting = storage
+                .waiting_direct_messages_for_window("node", None, None)
+                .await
+                .unwrap();
+            refused_at = waiting
+                .ready
+                .iter()
+                .find(|row| row.delivery_id == message_delivery)
+                .and_then(|row| row.agent_unavailable_ms);
+            assert!(
+                refused_at.is_some(),
+                "A must be waiting after a confirmed refusal"
+            );
+            *transport
+                .direct_dispatch
+                .agent_retry_as_of_ms
+                .lock()
+                .unwrap() = refused_at;
+        }
+
+        let task_delivery = "delivery:mixed-order-task";
+        let response = crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            &transport.connections,
+            RunPrincipal::Member {
+                placement_event: None,
+                run: receiver.clone(),
+                member: MemberId("leader".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: receiver.0.clone(),
+                    session_id: receiver.0.clone(),
+                    window_id: None,
+                },
+            },
+            CreateAssignmentRequest {
+                run_id: receiver.0.clone(),
+                command_id: "mixed-order-task".into(),
+                member_id: "leader".into(),
+                summary: "Task B".into(),
+                acceptance_criteria: vec!["One Task".into()],
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.body.assignment_id, "task:mixed-order-task");
+
+        let sender_notice = format!("non-delivery:{message_delivery}");
+        let next_input = async |stream: &mut ServiceStream<Delivery>| {
+            loop {
+                let offer = next(stream).await;
+                if offer.delivery_id != sender_notice {
+                    assert_eq!(offer.pane_id, first.pane_id);
+                    assert_eq!(offer.expected_session_id, first.expected_session_id);
+                    return offer;
+                }
+            }
+        };
+        if unknown {
+            transport.push_direct_node("node", None).await;
+            let task = next_input(&mut stream).await;
+            assert_eq!(task.delivery_id, task_delivery);
+            assert!(!task.retransmission);
+            while let Some(Some(Ok(offer))) = stream.next().now_or_never() {
+                assert_eq!(offer.delivery_id, sender_notice, "unexpected second body");
+            }
+            assert_eq!(
+                azami_storage::test_fixtures::direct_input_evidence(storage, &message_delivery)
+                    .await
+                    .unwrap()
+                    .0,
+                1,
+                "the new Task does not reopen input for the original Message"
+            );
+        } else {
+            // Read any Task already available to the Worker while the older
+            // Message is still held. Once both are ready the stream favors
+            // direct Messages, which can hide the earlier Task offer.
+            let early = next_input(&mut stream).now_or_never();
+            *transport
+                .direct_dispatch
+                .agent_retry_as_of_ms
+                .lock()
+                .unwrap() = refused_at.map(|ms| ms + 250);
+            transport.push_direct_node("node", None).await;
+            let first = match early {
+                Some(offer) => offer,
+                None => next_input(&mut stream).await,
+            };
+            assert_eq!(
+                first.delivery_id, message_delivery,
+                "a Task must not overtake a Message known to be unsubmitted"
+            );
+        }
+    })
+    .await;
+}
