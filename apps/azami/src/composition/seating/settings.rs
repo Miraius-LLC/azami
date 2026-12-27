@@ -95,7 +95,7 @@ pub(super) async fn details(registration: Result<(), &'static str>) -> SettingsD
                 status.running(),
                 status.delivery_ready(),
             ) {
-                (false, _, _) => WorkerState::Unconfigured,
+                (false, false, _) => WorkerState::Unconfigured,
                 (_, false, _) => WorkerState::Stopped,
                 (_, _, Some(true)) => WorkerState::Ready,
                 (_, _, Some(false)) => WorkerState::Preparing,
@@ -166,10 +166,7 @@ fn skill_state<'a>(mut entries: impl Iterator<Item = (&'a str, bool)> + Clone) -
         IntegrationState::Disabled
     } else if entries.clone().all(|(state, _)| state == "absent") {
         IntegrationState::Missing
-    } else if entries
-        .clone()
-        .all(|(state, disabled)| state == "current" && !disabled)
-    {
+    } else if entries.all(|(state, _)| state == "current") {
         IntegrationState::Current
     } else {
         IntegrationState::NeedsUpdate
