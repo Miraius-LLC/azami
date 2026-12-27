@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | CPU | Share a fresh PID enumeration within each Worker observation sweep | Adopted | In the 13-pane fixture, the candidate cut full PID enumerations from 13 to 1 per complete sweep in each Worker process and showed no slower pane appearance or removal. | [Record](../worker/managed-worker-sweep-pid-enumeration.md) |
 | 2026-12-27 | Latency | Observe Claude socket delivery in the transcript | Adopted | Enqueue appeared in all twenty writes and the applied records depended on turn state. Use matching rows as positive evidence only. | [Record](../worker/claude-socket-transcript-evidence.md) |
 | 2026-12-27 | Latency | Wait for managed Worker window lookup capacity | Adopted | One deadline-bounded admission queue eliminated both reproduced silent drops without a measured single-command regression on the test host. | [Record](../worker/managed-window-lookups.md) |
 | 2026-12-24 | Memory | Release the idle dedicated Codex launcher runtime | Adopted | The median paired owner footprint fell by 6.05 MiB while guardian footprint stayed within 32 KiB. | [Record](../worker/codex-window-launch.md#idle-launcher-runtime) |
