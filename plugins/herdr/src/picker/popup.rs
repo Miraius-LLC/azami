@@ -6,7 +6,11 @@ use std::{
 };
 
 use crossterm::event::KeyCode;
-use tokio::time::{Instant, timeout_at};
+use tokio::{
+    sync::watch,
+    task::JoinSet,
+    time::{Instant, timeout_at},
+};
 
 use super::{
     Activity, PickerOrigin,
@@ -16,7 +20,7 @@ use super::{
     reads::{self, Directory, Pending, Updates},
     terminal::{self, PaneState, Tab},
 };
-use crate::HerdrWorkerHost;
+use crate::{HerdrWorkerHost, observation::subscribe_lifecycle};
 
 fn pane_keys_blocked<T>(read: &Option<Updates<T>>, refresh: bool) -> bool {
     read.is_some() && !refresh
@@ -305,7 +309,8 @@ struct Popup<B: Backend> {
     member_label: fn(&str) -> String,
     source_window: Option<String>,
     shell_origin: bool,
-    refresh_at: Instant,
+    last_pane_read: Instant,
+    pane_changes: Option<watch::Receiver<()>>,
     tab: Tab,
     draft: Draft,
     edit: Option<Editing>,
@@ -353,7 +358,8 @@ impl<B: Backend> Popup<B> {
             member_label,
             source_window: None,
             shell_origin: false,
-            refresh_at: Instant::now(),
+            last_pane_read: Instant::now(),
+            pane_changes: None,
             tab: Tab::Picker,
             draft: Draft::default(),
             edit: None,
@@ -395,6 +401,9 @@ impl<B: Backend> Popup<B> {
     }
 
     fn read_panes(&mut self, refresh: bool) {
+        if let Some(changes) = &mut self.pane_changes {
+            changes.mark_unchanged();
+        }
         self.pane_refresh_interrupted = false;
         self.background_updates = refresh.then(Vec::new);
         if !refresh {
@@ -429,23 +438,38 @@ impl<B: Backend> Popup<B> {
         }));
     }
 
-    // Herdr can publish the conversation before the Worker publishes the
-    // corresponding selectable observation. Revisit waiting rows while open.
-    fn refresh_pending(&mut self) {
-        if self.pane_load.is_none()
-            && self.tab == Tab::Picker
-            && self.review.is_none()
-            && self.addition.is_none()
-            && self.closure.is_none()
-            && self.edit.is_none()
-            && self.outcome.is_none()
-            && self.addition_result.is_none()
-            && self
-                .panes
-                .iter()
-                .any(|pane| matches!(pane.state, PaneState::Pending | PaneState::SessionChanged))
-            && Instant::now() >= self.refresh_at
+    fn refresh_unresolved(&mut self) {
+        if self.pane_load.is_some()
+            || self.tab != Tab::Picker
+            || self.review.is_some()
+            || self.addition.is_some()
+            || self.closure.is_some()
+            || self.edit.is_some()
+            || self.outcome.is_some()
+            || self.addition_result.is_some()
         {
+            return;
+        }
+        let mut unresolved = self
+            .panes
+            .iter()
+            .filter(|pane| pane.state != PaneState::Ready)
+            .peekable();
+        if unresolved.peek().is_none() {
+            return;
+        }
+        let host_changed = self
+            .pane_changes
+            .as_ref()
+            .is_some_and(|changes| matches!(changes.has_changed(), Ok(true)));
+        // A Herdr event can precede the Worker's adoption. Keep checking for the
+        // later observation, at a lower rate when all we know is that a row is unresolved.
+        let delay = if host_changed || unresolved.any(|pane| pane.state == PaneState::Pending) {
+            Duration::from_millis(350)
+        } else {
+            Duration::from_millis(1500)
+        };
+        if self.last_pane_read.elapsed() >= delay {
             self.read_panes(true);
         }
     }
@@ -530,7 +554,7 @@ impl<B: Backend> Popup<B> {
             }
             Update::Finished(message) => {
                 self.pane_load = None;
-                self.refresh_at = Instant::now() + Duration::from_millis(350);
+                self.last_pane_read = Instant::now();
                 self.pane_message = message.or_else(|| {
                     self.pane_data
                         .windows
@@ -1362,6 +1386,21 @@ pub async fn run<B: Backend>(
                 popup.message = Some("herdr-picker-file-error");
             }
         }
+    }
+    let mut subscription = JoinSet::new();
+    if let Some(host) = &popup.host {
+        let socket = host.socket_path();
+        let (changes, receiver) = watch::channel(());
+        popup.pane_changes = Some(receiver);
+        subscription.spawn(async move {
+            if let Ok(mut events) = subscribe_lifecycle(&socket).await {
+                while events.event().await.is_ok() {
+                    if changes.send(()).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
     }
     popup.read_panes(false);
     terminal::run(

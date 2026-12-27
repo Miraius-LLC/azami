@@ -4,3 +4,4 @@
 - [x] 1.2 Load local vacancies and distinguish shell and first-input rows.
 - [x] 1.3 Create a Team using the selected coordinator's verified conversation.
 - [x] 1.4 Verify shell-origin creation, the notice, and existing agent-origin creation.
+- [x] 1.5 Verify that a window detected after opening becomes selectable without a key and that existing choices are kept.

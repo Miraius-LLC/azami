@@ -21,7 +21,7 @@ impl<B: Backend> view::Session for Session<'_, B> {
     }
 
     fn idle(&mut self) {
-        self.popup.refresh_pending();
+        self.popup.refresh_unresolved();
     }
 
     fn loading(&self) -> bool {
