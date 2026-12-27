@@ -28,8 +28,6 @@ use crate::{
 use crate::delivery::DirectWindowError;
 
 const FIRST_RETRY: Duration = Duration::from_millis(250);
-const CLOSURE_AGENT_UNAVAILABLE: &str =
-    "The Worker could not identify the agent at the closure notice's original window.";
 const REPLY_LOST_RETRY: Duration = Duration::from_secs(3);
 const SAVED_RECEIPT_READ_BUDGET: Duration = Duration::from_secs(5);
 #[cfg(unix)]
@@ -355,19 +353,12 @@ async fn report_attempt(
         outcome => (route, outcome),
     };
     let rechecking = message && (offer.retransmission || tracking.retransmission);
-    // A closure notice addresses a frozen destination rather than a current seat.
-    let closure_notice = offer
-        .delivery_id
-        .starts_with("delivery:message:team-close-notice:");
-    let disposition = if message
-        && !closure_notice
-        && !rechecking
-        && matches!(outcome, Err(DirectFailure::AgentUnavailable))
-    {
-        AttemptOutcome::Complete
-    } else {
-        disposition(&outcome)
-    };
+    let disposition =
+        if message && !rechecking && matches!(outcome, Err(DirectFailure::AgentUnavailable)) {
+            AttemptOutcome::Complete
+        } else {
+            disposition(&outcome)
+        };
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -441,14 +432,7 @@ async fn report_attempt(
                 let mut report = report.lock().unwrap();
                 report.outcome = DirectDeliveryOutcome::NotHandedOff.into();
                 report.route = route.into();
-                report.reason =
-                    if closure_notice && matches!(reason, DirectFailure::AgentUnavailable) {
-                        // A local retry abandoned on window loss must not start
-                        // another retry cycle for the same Server observation.
-                        CLOSURE_AGENT_UNAVAILABLE.into()
-                    } else {
-                        reason.to_string()
-                    };
+                report.reason = reason.to_string();
             }
             return Ok(disposition);
         }
@@ -478,11 +462,6 @@ async fn report_attempt(
         Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() || rechecking => {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
         }
-        Err(DirectFailure::AgentUnavailable) if closure_notice && retrying => (
-            // The existing local retry already used the attempt for this observation.
-            DirectDeliveryOutcome::NotHandedOff,
-            CLOSURE_AGENT_UNAVAILABLE.into(),
-        ),
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
     };
     let reconciliation_pending = (outcome == DirectDeliveryOutcome::InputUnknown
@@ -2401,128 +2380,6 @@ mod tests {
         assert_eq!(route, DirectDeliveryRoute::Terminal);
         assert!(matches!(result, Err(DirectFailure::WindowUnavailable)));
         assert_eq!(attempts.get(), 1);
-    }
-
-    #[tokio::test]
-    async fn closure_notice_reaches_the_original_conversation_after_the_endpoint_returns() {
-        assert_closure_notice_endpoint(true, false).await;
-    }
-
-    #[tokio::test]
-    async fn closure_notice_reports_a_final_refusal_when_the_endpoint_stays_unavailable() {
-        assert_closure_notice_endpoint(false, false).await;
-    }
-
-    #[tokio::test]
-    async fn closure_notice_reports_a_final_refusal_if_its_local_retry_is_withdrawn() {
-        assert_closure_notice_endpoint(false, true).await;
-    }
-
-    async fn assert_closure_notice_endpoint(restore: bool, window_removed: bool) {
-        use crate::delivery::tests::{
-            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
-        };
-        use buffa::Message as _;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-        let (worker, server) = connect_fixture_worker_with_capabilities(
-            vec![(
-                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
-                "200 OK",
-                "application/proto",
-                Vec::new(),
-            )],
-            &FIXTURE_DELIVERY_CAPABILITIES
-                .iter()
-                .copied()
-                .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
-                .collect::<Vec<_>>(),
-        )
-        .await;
-        let (_, heartbeat) = tokio::sync::watch::channel(false);
-        let mut deliveries =
-            DirectDeliveries::with_heartbeat(Arc::default(), heartbeat, Some(worker.clone()));
-        let restored = Arc::new(AtomicBool::new(false));
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let (submitted, mut inputs) = mpsc::unbounded_channel();
-        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
-            let worker = worker.clone();
-            let restored = restored.clone();
-            let attempts = attempts.clone();
-            let submitted = submitted.clone();
-            async move {
-                assert_eq!(retrying, attempts.fetch_add(1, Ordering::Relaxed) == 1);
-                let attempt = if restored.load(Ordering::Relaxed) {
-                    assert!(retrying);
-                    assert!(!offer.retransmission);
-                    submitted.send(offer.clone()).unwrap();
-                    (DirectDeliveryRoute::SessionSocket, Ok(()))
-                } else {
-                    (
-                        DirectDeliveryRoute::Unspecified,
-                        Err(DirectFailure::AgentUnavailable),
-                    )
-                };
-                report_attempt(&worker, offer, retrying, &tracking, attempt).await
-            }
-        };
-        let mut offer = Delivery {
-            delivery_id: "delivery:message:team-close-notice:fixture".into(),
-            pane_id: "pane".into(),
-            window_id: Some("original-window".into()),
-            expected_session_id: "original-conversation".into(),
-            direct_offer_reference: Some("original-offer".into()),
-            ..Default::default()
-        };
-        let message = offer.message.get_or_insert_default();
-        message.message_id = "message:team-close-notice:fixture".into();
-        message.body = "Team fixture has closed.".into();
-
-        deliveries.push(offer.clone(), &submit);
-        deliveries.advance(&submit).await.unwrap();
-        assert!(inputs.try_recv().is_err());
-        if window_removed {
-            deliveries
-                .windows()
-                .observe(&ObservationPayload::PaneRemoved(offer.pane_id.clone()));
-        }
-        // Only the socket returns. The window and its reported conversation
-        // do not change, so the Server sends no new offer.
-        restored.store(restore, Ordering::Relaxed);
-        while deliveries.has_work() {
-            deliveries.advance(&submit).await.unwrap();
-        }
-
-        assert_eq!(
-            attempts.load(Ordering::Relaxed),
-            if window_removed { 1 } else { 2 }
-        );
-        if restore {
-            assert_eq!(
-                inputs
-                    .try_recv()
-                    .expect("closure notice after endpoint restoration"),
-                offer
-            );
-        }
-        assert!(inputs.try_recv().is_err());
-        let requests = server.await.unwrap();
-        assert_eq!(requests.len(), 1);
-        let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&requests[0]).unwrap();
-        assert_eq!(report.delivery_id, offer.delivery_id);
-        assert_eq!(report.direct_offer_reference, offer.direct_offer_reference);
-        if restore {
-            assert_eq!(
-                report.outcome.as_known(),
-                Some(DirectDeliveryOutcome::HandedOff)
-            );
-        } else {
-            assert_eq!(
-                report.outcome.as_known(),
-                Some(DirectDeliveryOutcome::NotHandedOff)
-            );
-            assert_eq!(report.reason, CLOSURE_AGENT_UNAVAILABLE);
-        }
     }
 
     #[tokio::test]

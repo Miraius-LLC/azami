@@ -432,8 +432,9 @@ told once with the reason.
 #### Scenario: A closure notice cannot identify the agent before input
 
 - **WHEN** a fresh closure notice cannot identify the agent at its frozen destination
-- **THEN** the Worker SHALL use the existing local retry for the same offer and verify the original window and conversation again before input
-- **AND** if the agent is still unavailable on that retry or the retry is abandoned before input, the Worker SHALL report definitive non-submission without triggering another retry for the unchanged observation
+- **THEN** the Worker SHALL report definitive non-submission for the original offer
+- **AND** the Server SHALL wait at least 250 ms before its retry and revalidate the frozen window and conversation before the new offer
+- **AND** another definitive refusal SHALL NOT trigger an additional retry for the unchanged observation
 
 ### Requirement: Show how far each item got
 
