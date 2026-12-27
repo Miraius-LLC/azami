@@ -1,18 +1,14 @@
 # Web UI and monitoring
 
 The UI is deferred beyond v0.0.3. [ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md)
-supersedes the Candidate and check evidence screens below.
+assigns Candidate and check evidence to repository tooling.
 
-The planned Phase 1 Web UI gives the coordinator, Members, reviewers,
-and Operators a way to inspect a Team and act on its work without installing
-a monitoring stack. v0.0.2 uses the CLI for Team operations and reads.
-The screens and drill-down links below describe the design. The overview starts with counts of
-lost Members, overdue Task acknowledgments, and stuck Deliveries.
-Each count opens the affected list. Stuck Deliveries show how long they
-have been waiting.
+Use the [seated CLI](../seated-run-commands.md) to inspect Teams and act on
+their work. The proposed Web UI opens the affected list from counts of
+missing Members, overdue acknowledgments, and stuck Deliveries.
 
-Operators can scrape the [available Server metrics](metrics.md#available-server-metrics)
-in v0.0.2. The [dashboard proposal](metrics.md#phase-1-grafana-dashboard-proposal)
+The Server exposes [readiness and Ledger metrics](metrics.md#available-server-metrics).
+The [dashboard proposal](metrics.md#phase-1-grafana-dashboard-proposal)
 describes how Grafana would link aggregate trends to Web UI views. Database
 access stays behind the server. Alerting is handled by the monitoring stack.
 See the [Prometheus alerting overview](https://prometheus.io/docs/alerting/latest/overview/).
@@ -34,7 +30,6 @@ when it helps explain an observation.
 | Delivery receipts | A coordinator wants to see where a Message stopped, how long it has waited, and what confirms each stage. | Read the recorded stages and their sources. The pending Delivery projection shows its latest evidenced stage and wait age. The history includes supporting observations when available. |
 | Nodes and resources | An operator wants to see connected Nodes, available capacity, and the age of the resource information before placing work. | The Node projection uses connection and lease state. The planned resource history would supply samples from Worker handshakes. Show its timestamp and distinguish missing data from a measured zero. |
 | Failures and retries | A Member or coordinator wants to understand what failed, whether it can be retried, and what can be retried on the same candidate or work item. | Failure events supply the result code, class, retryability, and the resource snapshot at failure. The Task projection shows current retry eligibility. Authorized, retained failure text is available from the content record. |
-| Candidates and reviews | A reviewer or coordinator wants the exact change under review, the verdict, and the checks and evidence behind it. | Candidate and review events expose repository, base and head commits, reviewer, verdict, typed evidence references, and selected checks with their rationale. The candidate view links to the relevant Task history. |
 
 Delivery details preserve the difference between `sent` (server acceptance
 for dispatch), `received` (worker handoff to the pane), and `turn_started`

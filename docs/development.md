@@ -292,8 +292,8 @@ the [slow test fixture trials](experiments/check/slow-test-fixture-trials.md#ski
 
 For live Formation workflows, use the
 [acceptance protocol](experiments/formation/single-host-acceptance.md).
-For release criteria and recorded results on SQLite and PostgreSQL 19,
-see the [v0.0.2 release record](release/v0-0-2.md#second-machine-acceptance-status).
+See the [v0.0.3 release criteria](roadmap/v0-0-3.md#completion-criteria) and the
+[historical v0.0.2 results](release/v0-0-2.md#second-machine-acceptance-status).
 
 [Renovate](../.github/renovate.json) opens updates against `develop` for
 local verification and manual merge. Major and Rust toolchain updates

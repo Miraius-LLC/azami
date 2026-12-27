@@ -4,11 +4,9 @@ The [v0.0.3 roadmap](../roadmap/v0-0-3.md#later-releases) defers new metrics
 and dashboards. [ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md)
 supersedes the proposed check failure and integration metrics.
 
-v0.0.2 exports the two Server counter families listed below. The planned
-Phase 1 Grafana dashboard uses aggregate counts, rates, and durations and
-links to the [planned Web UI](web-ui-and-monitoring.md) for individual
-records. Alerting rules and notifications stay in the external monitoring
-stack.
+The Server exports readiness and Ledger counters. The planned Grafana
+dashboard links aggregates to the [planned Web UI](web-ui-and-monitoring.md).
+The external monitoring stack owns alerting.
 
 ## Collection and export
 
@@ -62,10 +60,8 @@ base units, including seconds for time and bytes for sizes, and the
 | `azami_delivery_pending` | Gauge | `stage` = `sent`, `received` | Pending Deliveries, grouped by the latest evidenced stage. |
 | `azami_delivery_stages_total` | Counter | `stage` = `sent`, `received`, `turn_started` | Recorded Delivery stage facts, one observation per stage per Delivery. |
 | `azami_oldest_stuck_delivery_age_seconds` | Gauge | None | Age of the oldest item in the stuck Delivery list. Zero when the list is empty. |
-| `azami_task_failures_total` | Counter | `failure_class` = `check_failed`, `timeout`, `resource` | Recorded failure results, grouped by the ledger's class. |
 | `azami_connected_workers` | Gauge | None | Workers currently connected to the server. Member liveness is evaluated separately from connection state. |
 | `azami_node_resource_reports_total` | Counter | None | Node resource report events recorded from Worker handshakes. |
-| `azami_reviews_recorded_total` | Counter | None | Review events recorded in the ledger. The planned Web UI would show verdicts and their evidence. |
 
 Use the ledger server timestamps for elapsed times between committed
 Task transitions. Treat current queue counts and completed waits as
@@ -119,7 +115,6 @@ zeroes. Format elapsed results in seconds.
 | Active Teams and waiting work | Time series for `azami_active_runs` and `azami_tasks_waiting`. | Team overview and Task wait queues. |
 | Delivery progress | Current pending counts by stage from `azami_delivery_pending`. Plot the rate of `azami_delivery_stages_total` for each stage. | Delivery list and Receipt history. |
 | Task acknowledgment wait | Median and 95th percentile of `azami_task_ack_wait_seconds` using histogram quantiles on bucket rates. Show the sample count for the selected interval. | Task timelines and overdue acknowledgments. |
-| Failures and reviews | Plot the rate of `azami_task_failures_total` by class and the rate of `azami_reviews_recorded_total` in a separate panel. | Failure and retry details, or candidate and review evidence. |
 | Worker and Node availability | Show `azami_connected_workers` and the rate of `azami_node_resource_reports_total`. With Worker scrapes enabled, show `azami_worker_server_connected` and the rate of `azami_worker_reconnect_attempts_total` per target. | Node list and latest resource reports. |
 | Worker handoff and Receipt reporting | With Worker scrapes enabled, plot `azami_worker_handoffs_in_flight`, the rates of `azami_worker_handoff_attempts_total` and `azami_worker_receipt_reports_total` by outcome, and quantiles from `azami_worker_handoff_duration_seconds`. | Pending Deliveries and their Receipt history. |
 

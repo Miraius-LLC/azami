@@ -31,11 +31,8 @@ for terminal workspaces and the Formation picker.
 
 ## One Formation across many machines
 
-Seat agents on several machines in one Formation Team. A coordinator can
-assign work to Members on other machines and read their Reports from the
-same Team. The server stores Team history in SQLite or PostgreSQL. To add a
-machine, enroll and connect a Worker. On eligible routes, the Worker
-delivers Messages, Tasks, and Reports to local agent panes.
+Enroll a Worker on each machine to seat agents in one Team. The Server
+stores Team history in SQLite or PostgreSQL 19.
 
 <img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
 <img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
@@ -45,42 +42,23 @@ both Workers reconnected after the server was replaced, and the
 coordinator read both Reports. Workers also reconnected in a
 [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
-Use `azami message list` to check whether a Message is waiting for the
-recipient to connect, was handed off, or has evidence of a turn starting.
-Codex can accept a Message into its queue before the conversation starts
-reading it.
-
-Bring agents on your organization's machines at different sites into
-one Formation. You can also seat agents on machines that host development
-or production environments, or divide a large project across machines.
+See [Message status](docs/conventions/cli.md#team-messages) for the
+difference between waiting, input acceptance, and a confirmed start.
 
 ## How a Formation works
 
 A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
-On each machine, the Worker verifies eligible local agent sessions.
-It sends Messages directly to eligible Codex and Claude Code sessions and
-records the reason when it detects a condition that prevents Delivery. In
-an ordinary terminal, Azami follows a verified `/clear` in the same Claude
-Code process and window. See the
-[conversation recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
-A Claude Code session started with `azami agent create claude` can also
-[reopen in the same terminal](docs/architecture/agent-and-shell-integration.md#start-a-fresh-claude-code-conversation-in-the-same-terminal) on macOS or Linux.
-See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
-for live Receipt and recovery evidence.
-
+The Worker verifies eligible local agent sessions before delivering work.
 See [Open Codex for seating](docs/getting-started.md#open-codex-for-seating)
-for ordinary terminals on macOS and Linux and Herdr on Windows. Use the
-seated CLI to list Tasks and submit Results.
+and [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
 
-The server replays recorded Team Events to recover the Team's history after
-a restart. The pre-release checks exercise both Ledger backends. See the
-[v0.0.2 release record](docs/release/v0-0-2.md#second-machine-acceptance-status)
-for direct TLS acceptance by database and placement.
+The Server recovers Team history from its Ledger on restart. See the
+[release criteria](docs/roadmap/v0-0-3.md#completion-criteria) for the checks.
 
 ## A Formation makes team roles explicit
 
