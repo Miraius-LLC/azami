@@ -164,5 +164,5 @@ and dependent work.
 - Operator wait includes repository checks, CI, review, and intervention.
   Keep those waits separate from the initial 500 ms p95 target from
   ancestry verification through recorded closure in a fixed small local
-  repository. The [manual Integration measurement plan](../../measure-formation-workflow/tasks.md#6-measure-manual-integration)
+  repository. The [manual Integration measurement plan](../2026-12-28-measure-formation-workflow/tasks.md#6-measure-manual-integration)
   defines the procedure. Run deterministic fixture and replay checks in CI.

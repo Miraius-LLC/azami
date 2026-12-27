@@ -1,5 +1,7 @@
 # Tasks
 
+> Consolidated into [recover-commands-during-server-replacement](../../recover-commands-during-server-replacement/tasks.md) on 2026-12-28.
+
 Shared entry covers the seven commands in the design. Seat operations
 (`member add`, `member move`, `member delete`, and related picker
 flows) retain their existing path. Their lower frequency does not

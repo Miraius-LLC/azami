@@ -122,7 +122,7 @@ Popup integration is tracked in
   records the four SQLite recovery cases.
 
 The controlled measurements are specified in the
-[Run lifecycle measurement plan](../../measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
+[Run lifecycle measurement plan](../2026-12-28-measure-formation-workflow/tasks.md#5-measure-run-lifecycle).
 
 This change introduces `formation-run-lifecycle`. Once its acceptance
 criteria are satisfied, archive it before changes that add, modify, or

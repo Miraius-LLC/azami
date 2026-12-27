@@ -1,6 +1,6 @@
 ## Context
 
-In the [Claude observation trials](../observe-claude-session-start/design.md#provider-evidence), `/resume` reported the new UUID in a hook while the foreground PID registration still named the previous UUID. The PID and socket inode stayed the same. The [managed admission probe](../../../docs/research/claude-managed-admission-probe.md#four-orderings) also found that a native envelope for A could be accepted after a return to A. Its UUID did not identify the attachment retired earlier.
+In the [Claude observation trials](../archive/2026-12-28-observe-claude-session-start/design.md#provider-evidence), `/resume` reported the new UUID in a hook while the foreground PID registration still named the previous UUID. The PID and socket inode stayed the same. The [managed admission probe](../../../docs/research/claude-managed-admission-probe.md#four-orderings) also found that a native envelope for A could be accepted after a return to A. Its UUID did not identify the attachment retired earlier.
 
 The existing hook IPC and foreground resolver verify local provenance and are useful for observation. The Worker reports ordered snapshots. The Server already pins a Worker generation and observation revision in a prepared entry, checks live authority before returning a Task read, and checks placement inside the writer for Result and Delivery admission. These mechanisms can agree on a stale observation when the provider makes a switch visible without delivering usable transition evidence.
 
@@ -152,7 +152,7 @@ registration lagged that report. Neither source established an
 independently enforceable pre-switch hold. The hook-free run did not
 freeze the on-disk registration or exercise a real Worker reading a
 stale projection. The earlier
-[delayed-registration trial](../observe-claude-session-start/design.md#delayed-registration-with-a-running-worker)
+[delayed-registration trial](../archive/2026-12-28-observe-claude-session-start/design.md#delayed-registration-with-a-running-worker)
 covers a real Worker and the different-UUID negative case on 2.1.348.
 Neither that case nor the positive startup identity qualifies
 same-UUID reuse or proves a provider guarantee through a Server effect.

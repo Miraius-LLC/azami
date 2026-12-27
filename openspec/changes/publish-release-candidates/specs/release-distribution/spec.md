@@ -32,7 +32,7 @@ Every candidate SHALL document its Ledger and configuration cutover and rollback
 
 #### Scenario: Prepare a v0.0.3 candidate or final release
 
-- **WHEN** preparing an initial v0.0.3 candidate under [ADR 0013](../../../../../docs/adr/0013-fresh-ledger-release-cutover.md)
+- **WHEN** preparing an initial v0.0.3 candidate under [ADR 0013](../../../../../../docs/adr/0013-fresh-ledger-release-cutover.md)
 - **THEN** the instructions require a fresh Ledger and matching builds
 - **AND** any RC-to-final reuse requires reader evidence for the exact final candidate
 

@@ -386,7 +386,7 @@ open Assignment, or an unfilled coordinator Role. Run the same transfer
 contract against normalized sessions from different adapters and compare
 the resulting Events and failures.
 
-The [Run lifecycle measurement plan](../../measure-formation-workflow/tasks.md#5-measure-run-lifecycle)
+The [Run lifecycle measurement plan](../2026-12-28-measure-formation-workflow/tasks.md#5-measure-run-lifecycle)
 defines the controlled fixtures and procedure. For a single host and a
 warmed SQLite ledger with up to 1,000 Events per Run, use provisional
 p95 targets of 250 ms for start, removal, transfer, reseat, applying a plan

@@ -10,8 +10,6 @@ After Stage 1 review, implement and verify it independently of Stage 2.
 - [ ] 1.4 Test deadline expiry, cancel, silent short requests, exactly one interactive stderr notice for a response pending longer than one second, silence while only waiting for a Result, and one final JSON diagnostic.
 - [ ] 1.5 Instrument Worker disconnect, reconnect, snapshot acceptance, seat re-verification, and durable Receipt convergence separately. Verify local hook acknowledgement within 900 ms while offline and one later Ledger Receipt. Compare one early reconnect attempt and parallel fresh snapshot acquisition without changing long-outage backoff or the new-generation input gate.
 - [ ] 1.6 Preregister and execute the Stage 1 acceptance matrix on disposable PostgreSQL 19/SCRAM. Require zero failed commands, duplicate or missing effects, and manual recovery in routine local HTTP and remote TLS swaps. Record negative tests separately and run strict OpenSpec validation and the workspace check.
-- [x] 1.7 Reprepare Member credentials once on a generic exchange rejection. Exercise Server replacement, seat transfer, and Worker revocation before exchange.
-
 ## 2. Stage 2 — Activate the first committed Event
 
 Use sequential replacement with confirmed drain, reader retirement and process exit.
@@ -24,3 +22,7 @@ Use sequential replacement with confirmed drain, reader retirement and process e
 ## Consolidated acceptance
 
 - [ ] On matching current builds, verify Windows seated status and typed rejection of missing shared entry or status evidence, and qualify retained SQLite and PostgreSQL Ledgers with unchanged current records and Receipts, same-ID retries, and rollback to the corresponding build and backup.
+
+## Shared entry qualification
+
+- [ ] On matching builds, check losing a Prepare or execute reply, stale placement, lost commit reconciliation by Command ID, typed intent conflicts, and cancellation ordering before dispatch. Verify read scope and cursor continuity. After v0.0.3, use the supported previous stable build for cross-version acceptance.

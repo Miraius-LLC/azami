@@ -50,7 +50,7 @@
   reconnect and stale-binding cases listed above.
 
 Controlled measurements from task 3.3 moved to
-[Worker connection measurements](../../measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).
+[Worker connection measurements](../2026-12-28-measure-formation-workflow/tasks.md#3-measure-worker-connections-and-projections).
 
 ## Herdr activity reconciliation
 

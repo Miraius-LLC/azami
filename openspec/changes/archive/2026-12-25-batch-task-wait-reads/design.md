@@ -2,7 +2,7 @@
 
 ## Context
 
-Base `67cc2684` includes [shared command entry](../../share-formation-command-entry/proposal.md) and `06793289`. The
+Base `67cc2684` includes [shared command entry](../2026-12-28-share-formation-command-entry/proposal.md) and `06793289`. The
 latter fixed the in-process cursor reset. `TaskWaitState::request` uses
 the server token while paging and the last consumed page's sequence at
 the tail. `consume` advances the page only after processing it. The same

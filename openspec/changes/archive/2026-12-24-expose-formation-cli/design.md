@@ -174,7 +174,7 @@ shown in the terminal and JSON. See the
   Revalidate current authority and seating preconditions server-side.
 - Lost responses can conceal a successful mutation. Preserve the
   command identity and expose a recorded outcome where available.
-- Use the [Formation CLI measurement plan](../../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations)
+- Use the [Formation CLI measurement plan](../2026-12-28-measure-formation-workflow/tasks.md#4-measure-formation-cli-operations)
   to isolate startup, shared client calls, and Ledger operations from
   human selection and asynchronous Delivery.
 

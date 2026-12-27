@@ -1,8 +1,6 @@
 ## 1. Verify the authorization boundary
 
 - [ ] 1.1 Review the exact native Windows caller proof and protected enrollment administration requests. Preserve seated access to retained Teams without creator provenance and identify the existing continuity checks that support same-seat reconnect.
-- [x] 1.2 Check the current event envelope and directory representation for follow-on creator provenance. Keep old rows replayable and present any event or migration change before implementing it. Check existing experiment records before changing the directory query.
-
 ## 2. Cover one registration and daily operations
 
 - [ ] 2.1 Make `azami node add SERVER` the single registration entry. Verify private-CA enrollment with system trust and rejection of an untrusted Server. Verify removal of CA import, export and the provisional CA option. Verify explicit replacement with `--replace`, plain setup without a request, rejection of `login`, `--with-worker` and `worker join`, and removal of legacy Client selection, storage and resume. Verify that one approval configures login startup on the same Node on Windows and Unix. Verify that local deletion removes both startup and the selected credential.

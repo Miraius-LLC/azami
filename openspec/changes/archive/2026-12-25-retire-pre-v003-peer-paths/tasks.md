@@ -153,5 +153,5 @@
   [status change](../2026-12-21-show-run-member-status/proposal.md) so the old
   unsupported-peer success requirement is replaced.
 - Apply the shared-entry delta after the originating
-  [shared-entry change](../../share-formation-command-entry/proposal.md)
+  [shared-entry change](../2026-12-28-share-formation-command-entry/proposal.md)
   so the mixed-peer requirement reflects the retired routes.

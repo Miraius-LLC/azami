@@ -94,7 +94,7 @@ intent is tracked under task 3.1 for v0.0.3.
   and caller-owned rendering. New Delivery
   events start at `schema_version: 1`. Recorded guidance arguments,
   rendering deferral, cross-language parity, and picker display moved to
-  [workflow localization](../../localize-formation-workflow/tasks.md).
+  [workflow localization](../2026-12-28-localize-formation-workflow/tasks.md).
 - [x] 3.3 Run the workspace check and document the evidence each route
   can produce, including how to diagnose an unknown capability. See
   [the CLI Delivery guidance](../../../../docs/conventions/cli.md#failure-codes-and-recovery).
@@ -104,7 +104,7 @@ intent is tracked under task 3.1 for v0.0.3.
 - [ ] 4.3 Use the [shared single-host acceptance](../../../../docs/roadmap/v0-0-2.md#v002-live-session-checks) evidence for both native routes. Record available dispatch, handoff, and Receipt timestamps alongside route, stage, and submission evidence. Keep deterministic behavior and submission-count tests in CI.
 
 See the controlled Delivery timing and recording plan in
-[Formation workflow measurements](../../measure-formation-workflow/tasks.md#2-measure-native-delivery).
+[Formation workflow measurements](../2026-12-28-measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 ## Deferred after v0.0.2
 

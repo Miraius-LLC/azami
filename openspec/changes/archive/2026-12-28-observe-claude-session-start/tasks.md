@@ -1,5 +1,7 @@
 # Tasks
 
+> Consolidated into [rebind-member-session](../../rebind-member-session/tasks.md) on 2026-12-28.
+
 ## 1. Establish provider evidence
 
 - [x] 1.1 Compare default and explicit socket startup on macOS with Claude Code 2.1.348. Record foreground PID, hook, PID registration and socket inode for fork, same-process clear and same-process resume. Try stale and current UUID inputs, including a fork with no provider ID and no forwarded hint. Record the limits of the samples.

@@ -119,7 +119,7 @@ operational logs remain locale-independent.
 Use the same native envelope on both routes: the submitted body verbatim,
 including its line endings, followed by a separately framed correlation
 token. The token is transport metadata outside the stored Message body.
-The [workflow localization follow-up](../../localize-formation-workflow/tasks.md)
+The [workflow localization follow-up](../2026-12-28-localize-formation-workflow/tasks.md)
 tracks persisted Member guidance, Run tag usage, and safe rendering before
 input. All new Delivery event types start at `schema_version: 1`.
 
@@ -368,7 +368,7 @@ and a durable coordinator notice when no guaranteed route is available.
 Collect available stage timestamps in the live acceptance record. Keep
 deterministic evidence and submission-count tests in CI. Controlled
 comparisons and advisory budgets moved to
-[Formation workflow measurements](../../measure-formation-workflow/tasks.md#2-measure-native-delivery).
+[Formation workflow measurements](../2026-12-28-measure-formation-workflow/tasks.md#2-measure-native-delivery).
 
 For the Phase 1 acceptance in ADR 0007, verify supported Receipt
 stages separately. Each native route must show `sent` and matching

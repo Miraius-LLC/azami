@@ -1,6 +1,6 @@
 > This design records the approval-code implementation before the
 > v0.0.3 cutover. The active authority, discovery, and retirement decisions
-> are specified in [code-only enrollment](../use-code-enrollment-only/design.md)
+> are specified in [code-only enrollment](../../use-code-enrollment-only/design.md)
 > and the requirements in this change.
 
 # Design
@@ -12,7 +12,7 @@ This design uses existing verified HTTPS and deployment Operator authority
 to register a Client, a Worker, or both with one approval. Interactive
 setup can continue into the same registration workflow. This gives multi-machine deployments
 a common onboarding path while leaving workload movement and cluster
-management to later work. [Research and current setup inventory](../../../docs/research/operator-code-authentication.md)
+management to later work. [Research and current setup inventory](../../../../docs/research/operator-code-authentication.md)
 
 ## Local setup
 
@@ -29,7 +29,7 @@ order and reports each result:
 
 Use each installer's ownership, consent and compatibility rules.
 A compatible already managed Worker uses the
-[existing activation path](../converge-local-installations/design.md).
+[existing activation path](../../converge-local-installations/design.md).
 Prepare local components before registration if their installer can do so.
 When the service installer needs enrollment first, run the existing
 service operation at the end of Worker registration with the selected
@@ -86,14 +86,14 @@ registration command or its resume guidance. Non-interactive setup
 prints the applicable standalone command for any outstanding registration.
 `--yes` applies only to the local installation plan.
 Both modes check for HTTPS before inspecting enrollment. For loopback HTTP,
-setup directs the user to the [local trial pairing procedure](../../../docs/getting-started.md#try-a-local-sqlite-server).
+setup directs the user to the [local trial pairing procedure](../../../../docs/getting-started.md#try-a-local-sqlite-server).
 
 **Presentation.** Use the shared
-[CLI presentation language resolver](../../../docs/conventions/cli.md#cli-presentation-language)
+[CLI presentation language resolver](../../../../docs/conventions/cli.md#cli-presentation-language)
 for all interactive setup text, including checklist labels, controls,
 and component results. Use its English and Japanese messages and its
 existing preference and fallback rules. Use the
-[CLI JSON contract](../../../docs/conventions/cli.md#json-output) for
+[CLI JSON contract](../../../../docs/conventions/cli.md#json-output) for
 non-interactive JSON results and diagnostics, with stable field names,
 identifiers and English diagnostic text across languages.
 
@@ -125,9 +125,9 @@ cross-component lock.
 
 Installation is the update path for local integrations. After
 `brew upgrade azami`, rerun setup or an individual installer.
-[CLI conventions](../../../docs/conventions/cli.md#installation-and-updates)
+[CLI conventions](../../../../docs/conventions/cli.md#installation-and-updates)
 keep binary acquisition with the package channel. The
-[stable update TODO](../../../TODO.md) remains open: it requires hooks
+[stable update TODO](../../../../TODO.md) remains open: it requires hooks
 and skills to converge without a user command, beyond this explicit setup.
 
 **Component diagnostics.** Check available providers and their readable
@@ -142,10 +142,10 @@ any component check or installation fails.
 
 ### Setup arguments
 
-The [installer comparison](../../../docs/research/operator-code-authentication.md#setup-argument-precedents)
+The [installer comparison](../../../../docs/research/operator-code-authentication.md#setup-argument-precedents)
 covers consent flags, TTY and CI detection, component selection, and previews.
 
-Keep the [short setup command and existing CLI conventions](../../../docs/conventions/cli.md#installation-and-updates).
+Keep the [short setup command and existing CLI conventions](../../../../docs/conventions/cli.md#installation-and-updates).
 Use `--yes` in docs and scripts, with `-y` as its short form.
 One flag expresses consent to apply the detected plan. A separate
 `--non-interactive` switch or environment variable would leave callers
@@ -393,8 +393,8 @@ candidates for reconciliation.
 
 ### Use code registration on matching builds
 
-Use the [code enrollment contract](../use-code-enrollment-only/proposal.md)
-and the [fresh-Ledger cutover](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+Use the [code enrollment contract](../../use-code-enrollment-only/proposal.md)
+and the [fresh-Ledger cutover](../../../../docs/adr/0013-fresh-ledger-release-cutover.md).
 Verify approval, authorization, and Worker reconnect on matching builds.
 Distinguish unavailable capability, failed approval, and endpoint verification
 failure without trying another enrollment route.

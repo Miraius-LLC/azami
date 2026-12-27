@@ -15,4 +15,4 @@ about latency.
 - Retain live acceptance and deterministic behavior checks in the
   owning changes. Keep timing advisory for shared CI.
 - Record inputs, conditions, limitations, and results under the
-  [experiment guide](../../../docs/experiments/README.md#experiment-record).
+  [experiment guide](../../../../docs/experiments/README.md#experiment-record).

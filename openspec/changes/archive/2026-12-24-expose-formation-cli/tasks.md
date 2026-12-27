@@ -38,7 +38,7 @@
 - [x] 3.3.2 Recover identical seating intent after a Role is vacated without appending events. Cover changed intents, legacy records, and reader admission.
 
 Controlled measurements from task 3.4 moved to
-[Formation CLI measurements](../../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations).
+[Formation CLI measurements](../2026-12-28-measure-formation-workflow/tasks.md#4-measure-formation-cli-operations).
 
 ## 4. Explain pane readiness in v0.0.3
 

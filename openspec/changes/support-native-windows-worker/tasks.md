@@ -2,21 +2,6 @@
 
 ## 1. Enroll and restart the foreground Worker
 
-- [x] 1.1 Add the Windows Credential Manager Worker store and protected
-  LocalAppData files at the existing configuration boundaries. Verify the
-  supported filesystem, permissions, atomic replacement, and recoverable
-  enrollment across the file and credential stores.
-- [x] 1.2 Enable approved-code Worker join, recovery, trust import and
-  foreground start with hidden code input, pinned origin trust and normal TLS
-  name validation. Check both enrollment capabilities before Start, Resume,
-  Complete or persisting new pending state. Verify missing capabilities leave
-  existing pending state intact. In `windows_protected_state.rs`, keep early
-  refusal tests for unsupported invocations with stdin open and no connection
-  or writes allowed. Add supported Worker fixtures for valid, missing, broken and
-  unreadable matching CA slots, including a dangling junction and a held file.
-  Verify no public-root fallback or connection on a broken or unreadable slot.
-  Keep parser and explicit-Operator tests, including a missing credential.
-- [x] 1.3a In an existing standard-user Windows 11 x64 logon with empty Azami state, approve registration over private-CA HTTPS, resume after interruption, and start the foreground Worker twice under the same Node. The follow-up confirmed the saved Credential Manager entry and distinct connection generations.
 - [ ] 1.3b Verify a fresh standard-user login, continuity after sign-out and sign-in, interrupted local credential writes, and registration against a disposable Server with publicly trusted HTTPS.
 
 ## 2. Complete a Task from an owned Codex conversation
@@ -33,7 +18,6 @@
   common disconnect checks, positive ownership capability and the Windows
   manual Worker's deferral before reserve. Exercise missing capabilities and supported peer versions without
   unsafe fallback. Preserve eligible native Delivery on macOS and Linux.
-- [x] 2.3a Complete the manual Task/Result round trip from empty Azami state in an existing unelevated Windows logon using a scripted Codex App Server. A separate Linux coordinator seated the pane and closed the Task. The run observed no native input permits, Delivery Receipts, or model connections. See the [Windows acceptance record](../../../docs/reviews/windows-manual-workflow-acceptance.md).
 - [ ] 2.3b Repeat the [installed Windows walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker) in a fresh standard-user profile with live Codex and a separate coordinator. Verify Task pickup, Result and closure with zero input permits and Receipts.
 
 ## 3. Publish the manual workflow through WinGet
@@ -61,3 +45,7 @@ build completes the manual Member workflow.
 ## After v0.0.3: Published channel verification
 
 - [ ] Submit the WinGet manifest for the verified stable ZIP and verify the published channel. Verify the official Homebrew tap and public mise archives. A WinGet catalog delay or rejection leaves Homebrew and mise available.
+
+## Windows login startup
+
+- [ ] Qualify the limited interactive login task on the installed Windows candidate. Verify one task and one console-free Worker after repeat install and sign-in, saved enrollment and trust, separate registration/process/connection status, bounded cooperative restart and uninstall, and preservation of unowned tasks and configuration. Reuse the same standard-user session for the native delivery acceptance.

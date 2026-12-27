@@ -23,7 +23,7 @@ happened and avoid duplicate input.
   environment can still report acceptance.
 - Expose deferred delivery through ledger-backed status or inbox.
   Recorded guidance and Worker rendering during live Delivery are
-  tracked in [workflow localization](../../localize-formation-workflow/proposal.md).
+  tracked in [workflow localization](../2026-12-28-localize-formation-workflow/proposal.md).
 - Extend the Worker protocol with durable correlation binding and
   Receipt evidence. Keep reconciliation read-only with respect to
   agent input.

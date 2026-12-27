@@ -2,17 +2,6 @@
 
 ## 1. Confirmed window loss and notice delivery
 
-- [x] 1.1 Verify zero notices across replacement and observation loss for
-  30 open-Task windows, then one genuine disappearance on the current
-  Herdr generation.
-- [x] 1.2 Recheck current placement and open Tasks for a localized direct
-  Message. Cover moves, repeated reports, rebind, Team end, restart and
-  a planned close preceding rebind. Verify isolated Herdr delivery and
-  the existing recovery command.
-- [x] 1.3 In an ordinary terminal without Herdr, verify one confirmed
-  native window closure and zero notices across observation disconnect,
-  restoration, conversation exit and pane reuse. Leave unsupported
-  observations disabled.
 - [ ] 1.4 Reuse existing Message and Delivery persistence on SQLite and
   PostgreSQL. Verify zero supplemental records when existing rows
   can explain an addressed route, handoff, failure or expiry. Test
@@ -20,14 +9,6 @@
   otherwise lost evidence at body removal. Verify identity reuse on
   duplicate observations and recovery after COMMIT before wake,
   the send cutoff, Team-end behavior and retention with Team history.
-- [x] 1.5 Drive the existing Role retarget operation under the input
-  fence with proven non-submission, waiting without proof, admitted
-  input and an unresolved attempt. Verify only proven non-submission
-  moves, with the old outcome and reference preserved for unresolved
-  input across rotation and restart. Verify authorized Team status,
-  original author access, and zero notices about notice expiry or
-  failure.
-
 Stage 1 verification uses a real disposable Linux PTY hangup and the
 Server's Worker observation RPC. The 30-window fixture records no
 notice across Worker replacement or an observation gap and uses both

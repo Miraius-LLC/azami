@@ -3,7 +3,6 @@
 ## 1. Canonical content and command alignment
 
 - [ ] 1.1 Verify naming/identity prerequisites and reconcile guide-seated-agents stage 3/help/spec/tasks to skills read, with no unavailable command advertisement; review ADR 0006's concrete update guidance and document ownership.
-- [x] 1.2 Verify the [bundled role skills](../../../apps/cli/assets/skills/) and provider metadata. Parse both YAML frontmatters and both openai.yaml files, assert typed explicit-only fields, reject a malformed colon-bearing description, and test role descriptions, combined 350–550-word/90-line budgets and offline English role output.
 - [ ] 1.3 Implement skills read and localized role/CLI presentation; verify offline stdout/exit zero and absence of identity/config writes, and document Japanese response handling and explicit invocation examples.
 
 ## 2. Safe local installation
@@ -20,23 +19,12 @@
 
 ## 4. Retention simplification (supersedes deletion recovery)
 
-- [x] 4.1 Replace delete/journal/cleaning recovery with staging and whole-directory retention renames. Verify old and temporary files survive every interrupted boundary and are reported on subsequent install.
-- [x] 4.2 Verify edits after validation/rename survive, foreign/edited installed skills remain refused, and backup directories never enter provider discovery.
-- [x] 4.3 Update localized output and documentation for retained paths and manual disposal; keep default uninstall ownership selection and linked-root guidance.
-- [x] 4.4 Run focused and workspace checks; report actual skips and storage.rs line count against the original 459-line baseline.
-
 ## 5. Text and cutover follow-up
-
-- [x] 5.1 Add courteous bounded requests with evidence-based acknowledgement; do not infer progress or a stall from silence alone.
-- [x] 5.2 Explain unsupported cross-filesystem locations in documentation and typed localized errors; test classification without real mounts.
-- [x] 5.3 Extract bundled command examples and test the current parser against an explicit unavailable-command inventory. Register a deferred all-commands parser acceptance test for the coordinated cutover.
-- [x] 5.4 At the noun/Task/identity cutover, remove the unavailable-command inventory and run the all-commands parser acceptance test explicitly.
 
 ## 6. Retain edited and interrupted skills
 
-- [x] 6.1 Generate and check the embedded stock revision list from canonical Git assets.
-- [x] 6.2 Verify that install removes stock backups after success and preserves edited and interrupted directories.
-
 ## 7. Read updated guidance from the executable
 
-- [x] 7.1 Verify one-time migration of unchanged full role skills, preservation of local edits, body updates between builds without reinstalling, and the combined reading budget.
+## Codex skill enablement
+
+- [ ] With an installed Codex build, verify role skill discovery under active personal enablement rules. Cover explicit refusal before writes, provider-neutral installation skipping disabled roles, matching selectors, and preserved Codex configuration, including a linked config.

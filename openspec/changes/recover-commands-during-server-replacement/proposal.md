@@ -36,6 +36,6 @@ manual recovery.
 CLI command entry, shared client, Server admission and member preparation,
 ledger reader registration, and SQLite/PostgreSQL append paths. Coordinate
 with [server-client](../add-server-client/specs/server-client/spec.md) and
-[share-formation-command-entry](../share-formation-command-entry/proposal.md).
+[share-formation-command-entry](../archive/2026-12-28-share-formation-command-entry/proposal.md).
 The change keeps the existing CLI commands, Ledger payloads, Worker fences,
 and public v0.0.3 [fresh Ledger policy](../../../docs/adr/0013-fresh-ledger-release-cutover.md).

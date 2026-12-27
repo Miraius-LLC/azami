@@ -2,9 +2,9 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
 
 ## 1. Compare CLI and Worker rendering
 
-Use the [localization latency design](../archive/2026-12-15-add-localized-messages/design.md)
+Use the [localization latency design](../2026-12-15-add-localized-messages/design.md)
 for the rendering boundaries.
-The [CLI presentation record](../../../docs/experiments/cli/startup/cli-presentation-startup.md)
+The [CLI presentation record](../../../../docs/experiments/cli/startup/cli-presentation-startup.md)
 supplies prior evidence. It does not measure the future live guidance path.
 
 - [ ] 1.1 Measure CLI help from process launch through output completion
@@ -33,9 +33,9 @@ supplies prior evidence. It does not measure the future live guidance path.
 
 ## 2. Measure native Delivery
 
-Use the [Delivery design](../archive/2026-12-27-add-message-delivery/design.md) for route
+Use the [Delivery design](../2026-12-27-add-message-delivery/design.md) for route
 and stage boundaries.
-The [Worker Message Delivery decision](../../../docs/experiments/decisions/worker-message-delivery.md)
+The [Worker Message Delivery decision](../../../../docs/experiments/decisions/worker-message-delivery.md)
 records the evidence behind the route choices.
 
 - [ ] 2.1 Measure Worker offer to adapter result on one monotonic Worker
@@ -64,7 +64,7 @@ records the evidence behind the route choices.
 ## 3. Measure Worker connections and projections
 
 Use the
-[provisional Worker budgets](../archive/2026-12-25-connect-workers-to-server/design.md).
+[provisional Worker budgets](../2026-12-25-connect-workers-to-server/design.md).
 
 - [ ] 3.1 Evaluate the design's Worker connect, observation projection,
   repository read, Delivery overhead, and reconnect targets on a
@@ -86,8 +86,8 @@ Use the
 ## 4. Measure Formation CLI operations
 
 Use the
-[CLI design](../archive/2026-12-24-expose-formation-cli/design.md). The
-[CLI presentation record](../../../docs/experiments/cli/startup/cli-presentation-startup.md)
+[CLI design](../2026-12-24-expose-formation-cli/design.md). The
+[CLI presentation record](../../../../docs/experiments/cli/startup/cli-presentation-startup.md)
 provides startup evidence for help output.
 
 - [ ] 4.1 Use fixed Run fixtures to measure CLI startup and parsing,
@@ -108,8 +108,8 @@ provides startup evidence for help output.
 ## 5. Measure Run lifecycle
 
 Use the
-[provisional lifecycle budgets](../archive/2026-12-24-establish-formation-run-lifecycle/design.md#verification-and-latency).
-The [SQLite replay record](../../../docs/experiments/formation/run-lifecycle-replay.md)
+[provisional lifecycle budgets](../2026-12-24-establish-formation-run-lifecycle/design.md#verification-and-latency).
+The [SQLite replay record](../../../../docs/experiments/formation/run-lifecycle-replay.md)
 records the functional replay checks.
 
 - [ ] 5.1 Before the v0.0.3 release, time server commands on a controlled
@@ -120,7 +120,7 @@ records the functional replay checks.
   histories, transfers with zero, one, and many open Assignments, atomic
   starts and seating plans of different sizes, and replays with later
   Events. Separate disjoint and competing Run workloads.
-- [ ] 5.2 Follow the [experiment contract](../../../docs/experiments/README.md).
+- [ ] 5.2 Follow the [experiment contract](../../../../docs/experiments/README.md).
   For existing seating and replay paths, verify equivalent outcomes and
   measure A/A variation before alternating paired A/B runs. For new
   commands, pin the baseline inputs and compare later candidates against
@@ -134,5 +134,5 @@ records the functional replay checks.
 
 ## 6. Measure manual Integration
 
-Closed under [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+Closed under [ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
 because repository tools own Git integration.

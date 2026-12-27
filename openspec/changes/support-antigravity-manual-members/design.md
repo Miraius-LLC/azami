@@ -29,7 +29,7 @@ admission checks in addition to the macOS Antigravity walkthrough.
 Apply the shared per-target manual Delivery policy. Do not disable
 eligible Claude Code Delivery on a mixed Node. Qualify Antigravity
 seating and Task completion before v0.0.3 under
-[ADR 0017](../../../docs/adr/0017-own-member-sessions.md).
+[ADR 0017](../../../../docs/adr/0017-own-member-sessions.md).
 
 ## Risks / Trade-offs
 

@@ -5,7 +5,7 @@
 See the [candidate publication proposal](proposal.md). The read-only survey on
 2026-12-14 used repository revision `48ccc5b7163c6fc1133d7cb26eb4a964d37b7ea1`
 and the then-uncommitted
-[build-identity publication guard](../archive/2026-12-27-identify-prerelease-builds/proposal.md),
+[build-identity publication guard](../2026-12-27-identify-prerelease-builds/proposal.md),
 which was later integrated at `1004a86`. Workflow execution, publishing and runtime compatibility trials were not performed. Source inspection predicts
 behavior; it does not certify a deployed release or current registry contents.
 
@@ -81,7 +81,7 @@ after publication, the macOS tester downloads
 checks `shasum -a 256 -c azami-aarch64-apple-darwin.tar.xz.sha256`, extracts
 into a new candidate directory, and invokes that binary by absolute path.
 Linux uses `azami-x86_64-unknown-linux-gnu.tar.xz` and `sha256sum -c`.
-Follow [direct installation](../../../docs/release.md) for archive layout;
+Follow [direct installation](../../../../docs/release.md) for archive layout;
 record `--version` and commit provenance before any replacement.
 Do not overwrite Homebrew-managed files. `brew upgrade` remains stable-only.
 RC images are not published. Build locally from the exact commit if needed.
@@ -163,7 +163,7 @@ image, digest or floating tag is promised for an RC.
 
 ### Ledger and configuration transitions
 
-[ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md) requires
+[ADR 0013](../../../../docs/adr/0013-fresh-ledger-release-cutover.md) requires
 a fresh public v0.0.3 Ledger and matching server, Worker, and CLI builds.
 Candidate records must name schema generation, activated Event versions,
 configuration and Formation changes, and tested rollback targets.
@@ -180,13 +180,13 @@ floors, registry entries, and historical Events during recovery.
 Resolve uncertain Team and Task creation outcomes with the originating
 toolchain before moving between deployments. Retain the original Command ID,
 actor, and input if the outcome is unknown. See the
-[coordinated cutover](../../../docs/operations/upgrade-v0-0-3.md).
+[coordinated cutover](../../../../docs/operations/upgrade-v0-0-3.md).
 
 Operational sequence: stage verified artifacts; pause agent commands; resolve
 uncertain writes; stop Workers, then server; take a consistent database backup
 and protected snapshots of config/launchers/Formation files and Worker state.
 Do not copy a live SQLite main file without its consistency procedure. Follow
-[server migration/replacement](../../../docs/operations/server.md) for SQLite
+[server migration/replacement](../../../../docs/operations/server.md) for SQLite
 or PostgreSQL backup/restore. Apply only documented migration; start server,
 check readiness, start matching Workers, verify observations and existing
 Task/report identities, then resume CLI sessions. On rollback, stop new writers

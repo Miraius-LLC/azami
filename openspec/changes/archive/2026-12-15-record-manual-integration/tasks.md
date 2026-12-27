@@ -40,7 +40,7 @@
   and contradictory evidence.
 
 See the controlled measurements in the
-[manual Integration measurement plan](../../measure-formation-workflow/tasks.md#6-measure-manual-integration).
+[manual Integration measurement plan](../2026-12-28-measure-formation-workflow/tasks.md#6-measure-manual-integration).
 
 <a id="source-tasks"></a>
 

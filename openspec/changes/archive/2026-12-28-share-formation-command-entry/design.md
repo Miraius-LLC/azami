@@ -2,7 +2,7 @@
 
 ## Context
 
-The [review at `7a2b86d`](../../../docs/reviews/2026-12-15-formation-command-entry-design-review.md)
+The [review at `7a2b86d`](../../../../docs/reviews/2026-12-15-formation-command-entry-design-review.md)
 identifies gaps in seat identity and recovery after an uncertain commit.
 The count baseline `f7d7ef8` includes batched discovery (`a8d65de`) and
 the wait cursor fix (`0679328`), and predates the counted candidate
@@ -192,11 +192,11 @@ that placement. An occupant who returns to the same pane and session
 under a later placement cannot continue the old cursor.
 
 cannot trigger a singleton fallback that bypasses the check.
-[Batched Task wait reads](../archive/2026-12-25-batch-task-wait-reads/proposal.md) use this
+[Batched Task wait reads](../2026-12-25-batch-task-wait-reads/proposal.md) use this
 contract for batch negotiation. That design records the inspected baseline,
 `67cc2684`.
 
-Use the [registered fixture and attribution rules](../../../docs/experiments/storage/postgres-cli-round-trips.md).
+Use the [registered fixture and attribution rules](../../../../docs/experiments/storage/postgres-cli-round-trips.md).
 One shared counter at the storage execution boundary counts the real
 invocation across both RPCs and the body. Attribute each awaited SQL
 statement including lock, `BEGIN`, `COMMIT` or rollback once, tagging
@@ -276,7 +276,7 @@ and use two RPCs for one command.
 
 Before rollout or rollback, retain the preceding compatible binary
 and a restorable deployment configuration and Ledger backup using the
-[existing Server procedure](../../../docs/operations/server.md).
+[existing Server procedure](../../../../docs/operations/server.md).
 During rollback, stop new shared admissions, drain or classify
 in-flight writes, and retain their nonsecret Command IDs and resolved
 selectors for reconciliation. Restore the preceding Server against

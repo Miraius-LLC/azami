@@ -1,8 +1,5 @@
 ## 1. Record the v0.0.3 decision and provider evidence
 
-- [x] 1.1 Run the isolated Stage 1 probe and record the build, launch modes, evidence gaps and cleanup. Record safe refusal separately from qualification. The existing routes ship with the documented limitation.
-- [x] 1.2 Check the existing Task read and Result authorization paths for a minimal fix. Record why the stale observation case requires provider evidence.
-- [x] 1.3 Document the stock workflow, inspection and recovery steps and release note. Prepare the upstream request for a transition or input-acceptance contract.
 - [ ] 1.4 Before enabling a fence, independently verify provider selection and the ordering through each protected effect on the exact build and launch mode. Include notification loss, timeout and abort, and positive controls for a Task read, Result and correctly correlated Delivery. Verify actual provider acceptance after a pause following Server admission.
 
 ## 2. Future implementation after qualifying provider evidence

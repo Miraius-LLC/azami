@@ -1,5 +1,7 @@
 # Tasks
 
+> Consolidated into [use-code-enrollment-only](../../use-code-enrollment-only/tasks.md) on 2026-12-28.
+
 Assign each row to one Member. Agree on the wire contract before relying
 on it across branches. Start independent installer and trust work in
 parallel. Treat the merge order as independently verifiable changes on
@@ -34,7 +36,7 @@ registry initialization must account for existing Worker credential
 digests before enforcing cross-source uniqueness. Declare the policy in
 `packages/storage/src/compatibility.rs`. Fresh startup creates the empty
 registry with its normal migrations. For an existing Ledger follow the
-[backup and writer-fencing procedure](../../../docs/operations/server.md#startup-migrations)
+[backup and writer-fencing procedure](../../../../docs/operations/server.md#startup-migrations)
 and apply `azami server migrate`. Verify startup refusal before the
 explicit migration, startup and restart afterward, preservation of
 existing Events and Worker authorization, and transactional rejection of

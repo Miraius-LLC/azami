@@ -2,10 +2,9 @@
 
 ## Why
 
-The native Windows CLI builds and checks successfully, but a Windows user
-can enroll and restart the foreground Worker, but still needs an
-authorized Member seat to complete a Task. A WinGet release provides an
-entry point for the manual workflow. Automatic input is a separate follow-up.
+The native Windows CLI supports enrollment and a manual seated workflow.
+The release candidate must qualify limited interactive login startup and
+ordinary-terminal Task pickup on installed Windows builds.
 
 ## What Changes
 
@@ -32,6 +31,7 @@ entry point for the manual workflow. Automatic input is a separate follow-up.
 
 - `cli-failures` — Enable the manual Windows Worker protected-state paths
   while preserving early refusal for unsupported protected operations.
+- `service-autostart` — Qualify the owned, console-free Windows login task.
 - `develop-ci` — Qualify the Windows release target with pre-tag exact-SHA
   evidence while preserving the shared native checks.
 - `release-distribution` — Add the Windows ZIP, qualify WinGet independently,
