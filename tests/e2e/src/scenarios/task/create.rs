@@ -74,7 +74,12 @@ pub async fn first_task(
     let team = starts_team(&mut lead, "first-task").await?;
     let before = lead.invoke(&["pane", "list"], None).await?;
     let known = target_rows(&before)?;
-    let mut reviewer = recipient.start_unprompted(world, "reviewer").await?;
+    let explicit_team = std::env::var_os("AZAMI_E2E_FIRST_TASK_EXPLICIT_TEAM").is_some();
+    let mut reviewer = if explicit_team {
+        recipient.start_for_team(world, "reviewer", &team).await?
+    } else {
+        recipient.start_unprompted(world, "reviewer").await?
+    };
     let mut last_inventory = before.clone();
     let deadline = world
         .deadline
@@ -170,6 +175,15 @@ pub async fn first_task(
         match_row["assignee_member_id"], seated.reviewer_id,
         "{match_row}"
     );
+    if explicit_team {
+        let body = "Result from an explicitly selected Team";
+        let report = super::write::report(&mut reviewer, &task, "result", body).await?;
+        let history = lead
+            .invoke(&["task", "read", &task, "--history"], None)
+            .await?;
+        assert_eq!(history["result"]["reports"][0]["report_id"], report);
+        println!("First Task {task} has its Result {report}");
+    }
     let mut windows = [lead, reviewer, verifier];
     seated.check_alive(&mut windows, &[], &[], &[], &[]).await?;
     for window in windows {

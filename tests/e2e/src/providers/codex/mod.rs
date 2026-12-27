@@ -508,12 +508,28 @@ pub(super) async fn start(
     terminal: Option<LaunchTerminal<'_>>,
     requested_session: Option<&str>,
 ) -> Result<Member> {
+    start_with_team(world, name, environment, terminal, requested_session, None).await
+}
+
+pub(super) async fn start_for_team(world: &World, name: &str, team: &str) -> Result<Member> {
+    start_with_team(world, name, &[], None, None, Some(team)).await
+}
+
+async fn start_with_team(
+    world: &World,
+    name: &str,
+    environment: &[(&str, &str)],
+    terminal: Option<LaunchTerminal<'_>>,
+    requested_session: Option<&str>,
+    team: Option<&str>,
+) -> Result<Member> {
     let session = requested_session
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let mut environment = environment.to_vec();
     environment.push(("AZAMI_E2E_THREAD", session.as_str()));
     let managed = ["agent", "create", "codex"];
+    let selected = ["agent", "create", "codex", "--team", team.unwrap_or_default()];
     let resume = ["agent", "create", "codex", "--", "resume", &session];
     let hosted = matches!(terminal, Some(LaunchTerminal::External(_)));
     let new_conversation = environment.contains(&(FRESH, "1"));
@@ -522,7 +538,11 @@ pub(super) async fn start(
         if !new_conversation {
             environment.push((FRESH, "1"));
         }
-        managed.as_slice()
+        if team.is_some() {
+            selected.as_slice()
+        } else {
+            managed.as_slice()
+        }
     } else {
         resume.as_slice()
     };

@@ -58,6 +58,44 @@ impl FixtureDirectory {
 }
 
 #[test]
+fn codex_json_reports_a_conversation_without_an_interactive_terminal() {
+    const THREAD: &str = "12345678-1234-4234-8234-123456789abc";
+    let root = tempfile::tempdir().unwrap();
+    executable_fixture::write_executable(
+        root.path().join("codex"),
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"12345678-1234-4234-8234-123456789abc"}}}' ;;
+    *) exit 97 ;;
+  esac
+done
+"#,
+        0o700,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+        .args(["--json", "agent", "create", "codex"])
+        .env_clear()
+        .env("HOME", root.path())
+        .env("PATH", root.path())
+        .current_dir(root.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let generation = body["result"]["launch_generation"].as_str().unwrap();
+    assert_eq!(generation.len(), 32);
+    assert!(generation.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(
+        body,
+        serde_json::json!({"result":{"thread_id":THREAD,"launch_generation":generation}})
+    );
+}
+
+#[test]
 fn terminal_finish_drains_output_larger_than_the_pty_buffer() {
     let mut terminal = pairing_terminal::Terminal::new();
     let child = Command::new("/bin/dd")
