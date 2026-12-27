@@ -2,7 +2,7 @@
 
 ## 1. Keep the same placement and authority
 
-- [ ] Consolidate caller and placement checks at the seating writer. Exercise an observation gap, Worker replacement, Node revocation during commit, and a window returning to its old address without reviving former authority, and a lost commit response reconciled by the original Command ID.
+- [ ] Consolidate caller and placement checks at the seating writer. Exercise an observation gap, Worker replacement, Node revocation during commit, and a reused window address with a different verified identity without reviving former authority, and a lost commit response reconciled by the original Command ID.
 - [x] Verify that agent exit leaves the same seat and work recorded. Reopen with fresh evidence, and verify that an unrelated launch or an unverified replacement cannot take over that seat.
 
 ## 2. Follow a verified continuation
@@ -17,4 +17,4 @@
 
 ## Claude observation
 
-- [ ] In an isolated stock Claude terminal, verify foreground and registration with a missing hook, a delayed or unreadable registration, a verified in-process conversation change, and a provider still reporting the previous conversation. A live ordinary terminal remains pending while independently identifiable. Incomplete evidence grants no new authority, and the previous conversation cannot accept input after its identity changes. Check the matching-seat recovery and no duplicate Receipt after reconnect.
+- [ ] In an isolated stock Claude terminal, verify foreground and registration with a missing hook, a delayed or unreadable registration, a verified in-process conversation change, and a provider still reporting the previous conversation. A live ordinary terminal remains pending while independently identifiable. Incomplete evidence grants no new authority. Once a different identity is verified, refuse new input using the superseded observation. See the [stock workflow limitation](../../../docs/seated-run-commands.md#switching-claude-code-conversations) for switches that cannot be verified. Check the matching-seat recovery and no duplicate Receipt after reconnect.

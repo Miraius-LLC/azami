@@ -1,4 +1,8 @@
-## 1. Record the v0.0.3 decision and provider evidence
+The v0.0.3 [user guide](../../../docs/seated-run-commands.md#switching-claude-code-conversations)
+covers the stock workflow and its limitations. The following tasks apply
+only to a future release that qualifies and enables attachment fencing.
+
+## 1. Qualify provider evidence before enabling fencing
 
 - [ ] 1.4 Before enabling a fence, independently verify provider selection and the ordering through each protected effect on the exact build and launch mode. Include notification loss, timeout and abort, and positive controls for a Task read, Result and correctly correlated Delivery. Verify actual provider acceptance after a pause following Server admission.
 

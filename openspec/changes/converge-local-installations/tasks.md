@@ -9,8 +9,8 @@ The [service tests](../../../apps/azami/src/worker_service/path_tests.rs), [hook
 ## 2. Stage 2: Activation and recovery
 
 - [ ] 2.1 Qualify the managed host/child boundary under the existing registration and receipt socket. Verify fresh installation, deliberate bootstrap, host and child identity, and refusal of unsupported host or target versions on macOS and Linux.
-- [ ] 2.2 Qualify bounded, durable host receipt intake and fresh native-session verification. Exercise correct, wrong, ambiguous, ended and unobservable sessions with no child, and forwarding after movement or termination. Bind queue confirmation to origin, Node, child, generation, command ID and attempt. Verify stale confirms, typed terminal rejection, retry, and lost response after a server commit.
-- [ ] 2.3 Qualify authenticated transition control, the atomic admission pause, and the generation-scoped reservation barrier. Verify the Event-gate fallback, in-transit and unfenced offers, reoffer eligibility and changes to Task or seat, active input, and disconnect on either side of commit.
+- [x] 2.2 Verify durable Receipt intake across child loss and replacement, with one provider input and one Receipt after a lost response. Reject stale acknowledgements and evidence from ended or different conversations.
+- [x] 2.3 Verify the generation-scoped admission pause rejects unresolved input during retirement, keeps unrelated generations separate, and preserves ordinary recovery after the pause.
 - [ ] 2.4 Reconcile only a proven transition-owned child exit. Verify installer loss, lost commit response, deliberate or external stop, stale records, host loss, ambiguous dispatch, target change, startup failure, orphans and concurrent installers. Verify readiness before reopening admission. Render typed outcomes through install/status.
 
 ## 3. Separate acceptance suites

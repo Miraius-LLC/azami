@@ -89,6 +89,12 @@ to the new conversation. A late start Receipt still belongs to the original
 conversation. Let in-flight Member commands finish before changing
 conversations.
 
+In v0.0.3, stock Claude Code can return to the same conversation ID after
+a switch. Azami cannot always detect the intervening change. Input that
+was already offered may be missed or arrive later than expected. After
+`/clear` or `/resume`, check the seat and outstanding work before sending
+or acting on the same item again.
+
 - **From the intended Member pane**, run `azami member show` to see the seat
   Azami observes and `azami --json task list --team TEAM --all` to inspect
   your Tasks. When the Worker cannot verify the switch, the saved seat
