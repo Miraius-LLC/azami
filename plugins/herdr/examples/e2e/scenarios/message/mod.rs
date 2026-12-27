@@ -29,6 +29,33 @@ pub(super) async fn run(binary: &Path, peer: &Path, herdr: &Path, action: &str) 
         mode,
         std::env::var("AZAMI_E2E_REAL_DELIVERY").as_deref(),
     ) {
+        (crate::CODEX_CHILD_MESSAGE, azami_e2e::world::AgentMode::Real, _) => {
+            async {
+                world.start_worker().await?;
+                message::write::real_delivery::child_thread(&world, async || {
+                    let panes = host.invoke(&["pane", "list"]).await?;
+                    let pane = panes["result"]["panes"]
+                        .as_array()
+                        .and_then(|panes| panes.iter().find(|pane| pane["label"] == "child-root"))
+                        .and_then(|pane| pane["pane_id"].as_str())
+                        .ok_or_else(|| std::io::Error::other("The Codex pane is missing"))?;
+                    host.invoke(&[
+                        "pane",
+                        "wait-output",
+                        pane,
+                        "--match",
+                        "Fixture side-chat ready.",
+                        "--timeout",
+                        "8000",
+                    ])
+                    .await?;
+                    host.invoke(&["pane", "send-keys", pane, "ctrl+/"]).await?;
+                    Ok(())
+                })
+                .await
+            }
+            .await
+        }
         ("message/write", azami_e2e::world::AgentMode::Real, Ok(event)) => {
             write::real_delivery(&mut world, &host, event).await
         }

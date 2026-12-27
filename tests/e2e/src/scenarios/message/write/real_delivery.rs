@@ -173,6 +173,154 @@ pub async fn run(
     Ok(())
 }
 
+/// Keep the seated conversation usable after its dedicated App Server spawns a child.
+pub async fn child_thread(
+    world: &World,
+    focus_parent: impl AsyncFnOnce() -> Result<()>,
+) -> Result<()> {
+    use crate::providers::{CHILD_WORK, CODEX_CHILD_PROMPT, WAIT_CHILD, WAIT_CHILD_PROMPT};
+    use serde_json::Value;
+
+    let providers = crate::providers::available(world.agents())?;
+    let [lead, member] = providers.as_slice() else {
+        return Err(io::Error::other("The child-thread scene needs two real agents").into());
+    };
+    let mut lead = lead.start(world, "child-coordinator").await?;
+    let mut recipient = member.start(world, "child-root").await?;
+    if recipient.provider() != Some("codex") {
+        return Err(io::Error::other("Select Codex as the second agent").into());
+    }
+    let mut witness = member.start(world, "child-witness").await?;
+    let seats = seat_team(world, &mut lead, &mut recipient, &mut witness).await?;
+    let hold = recipient
+        .hold_model_response(CODEX_CHILD_PROMPT, CHILD_WORK)
+        .await?;
+    recipient.await_turn_after(CODEX_CHILD_PROMPT).await?;
+
+    let root = recipient
+        .real_inputs()?
+        .into_iter()
+        .find(|input| input.text == CODEX_CHILD_PROMPT)
+        .ok_or_else(|| {
+            io::Error::other("The parent Codex conversation did not receive the prompt")
+        })?
+        .conversation;
+    let busy = child_round_trip(
+        &seats,
+        (&mut lead, &mut recipient, &witness),
+        &root,
+        (
+            "Message to the Codex parent while its child works.",
+            "Task for the parent while its child works.",
+            "Result while the Codex child works.",
+        ),
+    )
+    .await;
+    hold.release.notify_one();
+    busy?;
+    println!("One started Message and one Result while the real Codex child was working");
+    let wait = recipient
+        .hold_model_response(WAIT_CHILD_PROMPT, WAIT_CHILD_PROMPT)
+        .await?;
+    wait.release.notify_one();
+    recipient.await_turn_after(WAIT_CHILD_PROMPT).await?;
+    let rollout = std::fs::read_to_string(&root)?;
+    let completed_children = crate::real::completed_lines(&rollout)
+        .collect::<io::Result<Vec<_>>>()?
+        .iter()
+        .map(|entry| &entry["payload"])
+        .filter(|item| item["type"] == "function_call_output" && item["call_id"] == WAIT_CHILD)
+        .filter_map(|item| serde_json::from_str::<Value>(item["output"].as_str()?).ok())
+        .filter_map(|reply| reply["status"].as_object().cloned())
+        .flat_map(|status| status.into_values())
+        .filter(|status| status.get("completed").is_some())
+        .count();
+    assert_eq!(completed_children, 1, "one actual Codex child must finish");
+
+    child_round_trip(
+        &seats,
+        (&mut lead, &mut recipient, &witness),
+        &root,
+        (
+            "Message to the Codex parent after its child finished.",
+            "Task for the parent after its child finished.",
+            "Result after the Codex child finished.",
+        ),
+    )
+    .await?;
+    println!("One started Message and one Result after the real Codex child completed");
+    let side = recipient
+        .hold_model_response(
+            "/side Fixture side-chat prompt.",
+            "Fixture side-chat prompt.",
+        )
+        .await?;
+    side.release.notify_one();
+    focus_parent().await?;
+    child_round_trip(
+        &seats,
+        (&mut lead, &mut recipient, &witness),
+        &root,
+        (
+            "Message to the Codex parent with a side chat open.",
+            "Task for the parent with a side chat open.",
+            "Result with a side chat open.",
+        ),
+    )
+    .await?;
+    println!("One started Message and one Result while the Codex side chat remained open");
+    Ok(())
+}
+
+async fn child_round_trip(
+    seats: &crate::scenarios::message::Seating,
+    (lead, recipient, witness): (&mut Member, &mut Member, &Member),
+    root: &std::path::Path,
+    (message_body, summary, result_body): (&'static str, &'static str, &'static str),
+) -> Result<()> {
+    let envelope = Envelope {
+        team: &seats.team,
+        sender: &seats.lead_id,
+        recipient: &seats.reviewer_id,
+        body: message_body,
+    };
+    let message = send(lead, &envelope, Destination::Member(envelope.recipient)).await?;
+    await_message_input(recipient, envelope.body).await?;
+    input_once(envelope.body, recipient, &[lead, witness])?;
+    assert!(recipient.real_inputs()?.iter().any(|input| {
+        input.conversation == root
+            && message_payload(crate::providers::input_body(recipient, &input.text))
+                .is_some_and(|(body, _)| body == envelope.body)
+    }));
+    list::started(lead, &seats.team, &[&message.id]).await?;
+
+    let (task, summary) = issue(lead, &seats.team, &seats.reviewer_id, summary).await?;
+    crate::team::await_task_delivery(lead, recipient, &seats.team, &task, summary).await?;
+    recipient
+        .invoke(&["member", "show", "--team", &seats.team], None)
+        .await?;
+    let body = result_body;
+    let report = crate::scenarios::task::write::report(recipient, &task, "result", body).await?;
+    let history = lead
+        .invoke(
+            &["task", "read", &task, "--team", &seats.team, "--history"],
+            None,
+        )
+        .await?;
+    let reports = super::super::rows(&history, "/result/reports")?;
+    assert_eq!(
+        reports.iter().filter(|row| row["kind"] == "result").count(),
+        1
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|row| row["report_id"] == report && row["body"] == body)
+    );
+
+    Ok(())
+}
+
 async fn issue(
     sender: &mut Member,
     team: &str,

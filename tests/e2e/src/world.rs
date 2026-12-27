@@ -2046,21 +2046,25 @@ impl Member {
         Ok(())
     }
 
-    pub(crate) fn inputs(&self) -> Result<Vec<String>> {
+    pub(crate) fn real_inputs(&self) -> Result<Vec<crate::real::ConversationInput>> {
         match &self.window {
-            MemberWindow::Substitute(window) => conversation_inputs(&window.transcript),
-            MemberWindow::Real(window) => Ok(window
-                .conversation
-                .inputs()?
-                .into_iter()
-                .map(|input| input.text)
-                .collect()),
-            MemberWindow::ExternalReal(window, _) => Ok(window
-                .inputs()?
-                .into_iter()
-                .map(|input| input.text)
-                .collect()),
+            MemberWindow::Real(window) => Ok(window.conversation.inputs()?),
+            MemberWindow::ExternalReal(window, _) => Ok(window.inputs()?),
+            MemberWindow::Substitute(_) => {
+                Err(io::Error::other("Expected a real conversation").into())
+            }
         }
+    }
+
+    pub(crate) fn inputs(&self) -> Result<Vec<String>> {
+        if let MemberWindow::Substitute(window) = &self.window {
+            return conversation_inputs(&window.transcript);
+        }
+        Ok(self
+            .real_inputs()?
+            .into_iter()
+            .map(|input| input.text)
+            .collect())
     }
 
     fn check_input(&self, matches: impl Fn(&str) -> usize) -> Result<bool> {

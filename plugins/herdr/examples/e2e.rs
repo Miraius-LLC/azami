@@ -78,6 +78,7 @@ const SERVER_AUTO_RESUME: &str = "server/restart-auto-resume";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
 const WORKER_START: &str = "worker/start";
+const CODEX_CHILD_MESSAGE: &str = "message/codex-child-thread";
 const MESSAGE_ACTIONS: [&str; 3] = ["message/write", "message/read", "message/list"];
 const TASK_ACTIONS: [&str; 7] = [
     "task/cancel",
@@ -127,6 +128,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | SERVER_AUTO_RESUME
                     | WORKER_RESTART
                     | WORKER_START
+                    | CODEX_CHILD_MESSAGE
             ) || MESSAGE_ACTIONS.contains(&scenario)
                 || TASK_ACTIONS.contains(&scenario) =>
         {
@@ -226,7 +228,7 @@ async fn main() -> azami_e2e::Result<()> {
                 TASK_CREATE if mode == AgentMode::Real => {
                     task_create::first_real_task(binary, &peer, &herdr, &providers).await
                 }
-                _ if MESSAGE_ACTIONS.contains(&scenario) => {
+                _ if scenario == CODEX_CHILD_MESSAGE || MESSAGE_ACTIONS.contains(&scenario) => {
                     message::run(binary, &peer, &herdr, scenario).await
                 }
                 _ => {
@@ -288,6 +290,7 @@ fn list_scenarios() {
             println!("{scenario}\t@substitute\t@members");
         }
     }
+    println!("{CODEX_CHILD_MESSAGE}\t@real");
     for scenario in MESSAGE_ACTIONS {
         print!("{scenario}");
         if matches!(scenario, "message/list" | "message/write") {

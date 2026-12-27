@@ -21,6 +21,13 @@ use std::{
 use tokio::process::Command;
 
 pub const COMPACT_PROMPT: &str = "fixture-compact-summary";
+pub(crate) const CHILD_PROMPT: &str = "Fixture: start one Codex child.";
+pub(crate) const CHILD_WORK: &str = "Return the child fixture result and finish.";
+pub(crate) const WAIT_CHILD_PROMPT: &str = "Fixture: wait for the Codex child.";
+pub(crate) const WAIT_CHILD: &str = "fixture-wait-child";
+const SPAWN_CHILD: &str = "fixture-spawn-child";
+const SIDE_PROMPT: &str = "Fixture side-chat prompt.";
+const SIDE_REPLY: &str = "Fixture side-chat ready.";
 
 pub fn router(state: Arc<ModelState>) -> Router {
     Router::new()
@@ -64,9 +71,40 @@ async fn respond(
             }
             item
         }
-        None => responses::text(&id, "Fixture complete."),
+        None if user_text.last() == Some(&SIDE_PROMPT) => responses::text(&id, SIDE_REPLY),
+        None => child_tool(&body, &user_text)
+            .unwrap_or_else(|| responses::text(&id, "Fixture complete.")),
     };
     responses::response(&id, "fixture", item)
+}
+
+fn child_tool(body: &Value, user_text: &[&str]) -> Option<Value> {
+    let output = |call| {
+        body["input"].as_array()?.iter().find(|item| {
+            item["type"] == "function_call_output" && item["call_id"] == call
+        })
+    };
+    let (name, call_id, arguments) = match user_text.last().copied()? {
+        CHILD_PROMPT if output(SPAWN_CHILD).is_none() => (
+            "spawn_agent",
+            SPAWN_CHILD,
+            json!({"message": CHILD_WORK}),
+        ),
+        WAIT_CHILD_PROMPT if output(WAIT_CHILD).is_none() => {
+            let result: Value =
+                serde_json::from_str(output(SPAWN_CHILD)?["output"].as_str()?).ok()?;
+            (
+                "wait_agent",
+                WAIT_CHILD,
+                json!({"targets": [result["agent_id"].as_str()?]}),
+            )
+        }
+        _ => return None,
+    };
+    Some(json!({
+        "type": "function_call", "namespace": "multi_agent_v1", "name": name,
+        "call_id": call_id, "arguments": arguments.to_string(),
+    }))
 }
 
 fn trace_tool(item: &Value, marker: Option<&str>, rollout_timestamp: Option<&Value>) {
@@ -339,20 +377,23 @@ mod tests {
         let state = Arc::new(ModelState::default());
         let marker = "Run the fixture CLI tool";
         state.command(marker.into(), "fixture-command".into());
-        let user = |text| {
-            json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
-        };
+        let user = |text| json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]});
         let mut input = vec![user("Task"), user(marker)];
         let first = reply(&state, &input).await;
         assert_eq!(first["type"], "function_call");
         input.push(user("Seat notice"));
 
         let repeated = reply(&state, &input).await;
-        assert_eq!(repeated, first, "the same tool call must survive the notice");
+        assert_eq!(
+            repeated, first,
+            "the same tool call must survive the notice"
+        );
 
         input.push(json!({"type":"function_call_output", "call_id":"unrelated", "output":marker}));
         assert_eq!(reply(&state, &input).await, first);
-        input.push(json!({"type":"function_call_output", "call_id":first["call_id"], "output":"done"}));
+        input.push(
+            json!({"type":"function_call_output", "call_id":first["call_id"], "output":"done"}),
+        );
         assert_eq!(reply(&state, &input).await["type"], "message");
         input.pop();
         assert_eq!(reply(&state, &input).await["type"], "message");

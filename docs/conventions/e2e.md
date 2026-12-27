@@ -221,6 +221,7 @@ real agents or PostgreSQL work.
 | --- | --- | --- | --- |
 | While developing | Built from the checkout | Substitute | SQLite |
 | Before integrating a foundation change | The one to be installed | Substitute and real | SQLite and PostgreSQL 19 |
+| Herdr `message/codex-child-thread`: one parent Message and Result during child work, after child completion, and with a side chat open | Candidate | Real Claude Code and Codex with a local model | SQLite |
 
 - Print the executable's version, the agents, the Ledger, the host and the
   platform with every result. Never report a substitute run as a real one.
