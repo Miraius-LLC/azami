@@ -108,6 +108,8 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
                 .ok_or_else(|| std::io::Error::other("Missing Formation Message body"))?,
         )
         .await?;
+        // A steer is reconciled from history after its active turn ends.
+        turn.finish_active_turn().await?;
         // Transcript input can precede the Server's confirmation of the notice.
         tokio::time::timeout(std::time::Duration::from_secs(8), async {
             loop {
@@ -133,6 +135,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
                 "Formation input was visible but its confirmation did not clear the hint",
             )
         })??;
+        turn.begin_held_turn().await?;
         waiting.push(
             read_during_held_turn(&mut reviewer, &mut lead, &team, &lead_id, turn.as_ref()).await?,
         );
