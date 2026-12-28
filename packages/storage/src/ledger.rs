@@ -4486,6 +4486,7 @@ async fn append_in_transaction(
                     check_delivery_route,
                 )?;
                 if let Some(process) = socket_process
+                    && !projection.is_cancellation_delivery(delivery)
                     && let Some((task, _)) = projection.delivery_binding(delivery)
                     && let Some(coordinator) =
                         projection.occupant(&projection.start_facts().definition.coordinator)

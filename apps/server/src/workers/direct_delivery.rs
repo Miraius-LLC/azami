@@ -29,6 +29,42 @@ pub(super) enum DirectOfferOutcome {
 }
 
 impl WorkerTransport {
+    pub(crate) async fn sweep_socket_starts(
+        &self,
+        after: &mut String,
+    ) -> Result<(), azami_storage::messages::MessageError> {
+        let rows = self.storage.socket_start_page(after).await?;
+        let last_page = rows.len() < 64;
+        for (id, proof, route, team, member) in rows {
+            *after = id;
+            if route.is_none() {
+                self.wake_direct(MessageEndpoint {
+                    team: RunId(team),
+                    member: MemberId(member),
+                });
+            } else if let Some((node, process)) = proof.split_once('/')
+                && let Some((generation, _)) = self.connections.direct_gate(node)
+            {
+                self.connections.send_direct_check(
+                    node,
+                    &generation,
+                    Delivery {
+                        delivery_id: after
+                            [azami_storage::messages::SOCKET_START_NOTICE_PREFIX.len()..]
+                            .into(),
+                        action: DeliveryAction::Reconcile.into(),
+                        socket_process: Some(process.into()),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if last_page {
+            after.clear();
+        }
+        Ok(())
+    }
+
     pub(crate) async fn sweep_disconnected_messages(&self, now: Instant) {
         let Some(protected) = self.connections.workers_with_direct_lease(now) else {
             return;
@@ -206,6 +242,8 @@ impl WorkerTransport {
         self.connections
             .withdraw_direct_where(true, |id, _, _, _, _, _| {
                 (withdraw_original && id == delivery)
+                    || id.strip_prefix(azami_storage::messages::SOCKET_START_NOTICE_PREFIX)
+                        == Some(delivery)
                     || (delivery.starts_with("delivery:message:")
                         && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
                             == Some(delivery))
@@ -1388,7 +1426,12 @@ impl DirectDispatcher {
                         .as_ref()
                         .is_some_and(|report| report.unscoped_session.as_deref() == Some(session));
                 message.pane_id.clone_from(pane);
-                let action = if retransmission && task_body.is_some() {
+                let action = if retransmission
+                    && (task_body.is_some()
+                        || message
+                            .delivery_id
+                            .starts_with(azami_storage::messages::SOCKET_START_NOTICE_PREFIX))
+                {
                     // Older Workers already treat a Reconcile offer as read-only.
                     DeliveryAction::Reconcile
                 } else {

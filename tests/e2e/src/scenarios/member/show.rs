@@ -1,7 +1,12 @@
 use std::{io, path::Path};
 
 use crate::world::{departure::*, formation::SeatedTeam};
-use crate::{Member, Result, World, counts, providers::Provider};
+use crate::{
+    Member, Result, World, counts,
+    providers::{HeldTurn, Provider},
+};
+
+const HELD_BEFORE_EXIT: &str = "Input held before exit";
 
 /// Verify the saved Member, its published pane and the original waiting Message.
 pub async fn verify_reopened_member(
@@ -53,6 +58,9 @@ pub(crate) async fn end_agent(
     sender: &Provider,
     receiver: &Provider,
 ) -> Result<()> {
+    if receiver.holds_socket_input(crate::world::AgentMode::selected()?) {
+        resume(binary, peer, sender, receiver, true, true).await?;
+    }
     lose_conversation(binary, peer, sender, receiver, true).await
 }
 
@@ -118,7 +126,7 @@ pub(crate) async fn resume_in_same_window(
     sender: &Provider,
     receiver: &Provider,
 ) -> Result<()> {
-    resume(binary, peer, sender, receiver, true).await
+    resume(binary, peer, sender, receiver, true, false).await
 }
 
 pub(crate) async fn resume_in_new_window(
@@ -127,7 +135,7 @@ pub(crate) async fn resume_in_new_window(
     sender: &Provider,
     receiver: &Provider,
 ) -> Result<()> {
-    resume(binary, peer, sender, receiver, false).await
+    resume(binary, peer, sender, receiver, false, false).await
 }
 
 async fn resume(
@@ -136,15 +144,44 @@ async fn resume(
     sender: &Provider,
     receiver: &Provider,
     same_window: bool,
+    notice_only: bool,
 ) -> Result<()> {
-    let (world, [mut lead, mut subject, verifier], team) =
-        working_team(binary, peer, sender, receiver).await?;
+    let (world, [mut lead, mut subject, verifier], team, held) =
+        working_team(binary, peer, sender, receiver, notice_only || !same_window).await?;
     let session = subject
         .session_id()
         .ok_or_else(|| io::Error::other("the original conversation has no saved ID"))?
         .to_owned();
     let mut target = own_pane(&mut subject, &team.id, &team.reviewer_id).await?;
     let mut delivery = Ok(());
+    let mut lost_ids = Vec::new();
+    if let Some(held) = held {
+        let body = format!("{HELD_BEFORE_EXIT}: Message.");
+        let summary = format!("{HELD_BEFORE_EXIT}: Task.");
+        let message = send(&mut lead, &team.id, &team.reviewer_id, &body).await?;
+        assert!(held.wait_for_queue().await?.contains(&body));
+        confirm_delivery(&mut lead, &team.id, &team.reviewer_id, &message).await?;
+        let target = format!("id={}", team.reviewer_id);
+        let task = crate::scenarios::task::create::issue(&mut lead, &target, &summary).await?;
+        assert!(held.wait_for_queue().await?.contains(&summary));
+        let receipt = crate::team::wait_for_task_receipt(
+            &mut lead,
+            &team.id,
+            &task,
+            &mut world.deadline.at(),
+            crate::team::TaskReceipt::RECEIVED,
+        )
+        .await?;
+        let handoff = receipt["delivery_receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["stage_code"] == "received")
+            .unwrap();
+        lost_ids.push(format!("delivery:{message}"));
+        lost_ids.push(handoff["delivery_id"].as_str().unwrap().to_owned());
+        assert!(!subject.check_input_count(HELD_BEFORE_EXIT)?);
+    }
     for round in 1..=counts::RESTART_ROUNDS {
         let terminal = subject.end_agent().await?;
         let terminal = if same_window {
@@ -154,6 +191,21 @@ async fn resume(
             None
         };
         wait_for_departure(&mut lead, world.deadline.at(), &target).await?;
+        let notice_deadline = world
+            .deadline
+            .at()
+            .min(tokio::time::Instant::now() + std::time::Duration::from_secs(20));
+        for id in lost_ids.drain(..) {
+            let text = format!("Delivery {id}: start could not be confirmed");
+            lead.await_input_before(|| lead.check_input_count(&text), &text, notice_deadline)
+                .await?;
+        }
+        if notice_only {
+            drop(terminal);
+            lead.stop().await?;
+            verifier.stop().await?;
+            return world.finish().await;
+        }
         let body = format!("Message {round} sent while the saved conversation was offline.");
         let message = send(&mut lead, &team.id, &team.reviewer_id, &body).await?;
         if !same_window {
@@ -175,6 +227,7 @@ async fn resume(
             .into());
         }
         target = resumed_target;
+        assert!(!subject.check_input_count(HELD_BEFORE_EXIT)?);
         println!("OBSERVED reopening {round}: saved conversation is public at {target}");
         delivery = if same_window {
             observe_waiting(&mut lead, &subject, &team, &message, &body).await
@@ -204,8 +257,8 @@ pub(crate) async fn clear_conversation(
     sender: &Provider,
     receiver: &Provider,
 ) -> Result<()> {
-    let (world, [mut lead, mut subject, verifier], team) =
-        working_team(binary, peer, sender, receiver).await?;
+    let (world, [mut lead, mut subject, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
     receiver.reset_conversation(&mut subject).await?;
     // Submit after the provider reports the new session, independently of Worker publication.
     let body = "Message sent after the foreground conversation was cleared.";
@@ -224,19 +277,30 @@ async fn working_team(
     peer: &Path,
     sender: &Provider,
     receiver: &Provider,
-) -> Result<(World, [Member; counts::TEAM_WINDOWS], SeatedTeam)> {
+    hold_before_exit: bool,
+) -> Result<(
+    World,
+    [Member; counts::TEAM_WINDOWS],
+    SeatedTeam,
+    Option<Box<dyn HeldTurn>>,
+)> {
     let mut world = match crate::world::AgentMode::selected()? {
         crate::world::AgentMode::Substitute => World::start(binary, peer).await?,
         crate::world::AgentMode::Real => World::start_real(binary, peer).await?,
     };
     world.start_worker().await?;
-    let mut windows = [
-        sender.start(&world, "lead").await?,
-        receiver.start(&world, "original").await?,
-        receiver.start(&world, "verifier").await?,
-    ];
+    let lead = sender.start(&world, "lead").await?;
+    let (subject, held) = if hold_before_exit && receiver.holds_socket_input(world.agents()) {
+        let (subject, held) = receiver
+            .start_with_held_input(&world, "original", HELD_BEFORE_EXIT)
+            .await?;
+        (subject, Some(held))
+    } else {
+        (receiver.start(&world, "original").await?, None)
+    };
+    let mut windows = [lead, subject, receiver.start(&world, "verifier").await?];
     let team = SeatedTeam::create(&world, &mut windows, "reopening").await?;
-    Ok((world, windows, team))
+    Ok((world, windows, team, held))
 }
 
 async fn observe_waiting(

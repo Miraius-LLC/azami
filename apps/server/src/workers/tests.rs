@@ -3634,6 +3634,26 @@ async fn task_handoff_survives_expiry_without_becoming_a_start_receipt() {
     sqlite_expiry(ExpiryProbe::Handoff).await;
 }
 
+#[tokio::test]
+async fn sqlite_socket_handoff_start_unconfirmed() {
+    for start_first in [false, true] {
+        sqlite_expiry(ExpiryProbe::SocketHandoff(start_first)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_socket_handoff_start_unconfirmed() {
+    for start_first in [false, true] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        delivery_worker_rpc(
+            DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::SocketHandoff(start_first)),
+            database.url(),
+        )
+        .await;
+    }
+}
+
 async fn sqlite_expiry(probe: ExpiryProbe) {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -3651,6 +3671,7 @@ enum ExpiryProbe {
     Result,
     ClosedWindow,
     Handoff,
+    SocketHandoff(bool),
 }
 
 enum DeliveryWorkerRpcCase {
@@ -3700,7 +3721,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         window_id: None,
         node_id: node.clone(),
         pane_id: "pane".into(),
-        session_id: "session".into(),
+        session_id: if matches!(
+            case,
+            DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::SocketHandoff(_))
+        ) {
+            "claude:tty:42:1:fixture-conversation".into()
+        } else {
+            "session".into()
+        },
     };
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
@@ -3862,7 +3890,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 },
                 DeliveryBindEvidence::native(
                     DeliveryHookEvidence {
-                        session_id: "session".into(),
+                        session_id: binding.session_id.clone(),
                         token_digest,
                     },
                     Some("native-session".into()),
@@ -3951,7 +3979,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     && summary.state == "confirming_input"
                     && summary.reason_code == "awaiting_input_confirmation")
         );
-        if probe == ExpiryProbe::Handoff {
+        let socket_process = format!("42:1:{}", "a".repeat(64));
+        if matches!(probe, ExpiryProbe::Handoff | ExpiryProbe::SocketHandoff(_)) {
             transport
                 .lifecycle
                 .record_delivery_receipt(
@@ -3962,7 +3991,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                         occurred_at: task_time,
                     },
                     None,
-                    DeliveryReceiptEvidence::PaneHandoff,
+                    if matches!(probe, ExpiryProbe::SocketHandoff(_)) {
+                        DeliveryReceiptEvidence::SocketHandoff(&socket_process)
+                    } else {
+                        DeliveryReceiptEvidence::PaneHandoff
+                    },
                 )
                 .await
                 .unwrap();
@@ -4126,7 +4159,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         let still_waiting = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
         assert_eq!(
             still_waiting.has_unresolved_delivery_input(&automatic),
-            probe != ExpiryProbe::Handoff
+            !matches!(probe, ExpiryProbe::Handoff | ExpiryProbe::SocketHandoff(_))
         );
 
         let mut competing = super::InputExpirySweep::default();
@@ -4139,7 +4172,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             competing.sweep(&restarted, due)
         );
         let settled = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
-        if probe == ExpiryProbe::Handoff {
+        if matches!(probe, ExpiryProbe::Handoff | ExpiryProbe::SocketHandoff(_)) {
             let receipts = settled.delivery_receipts(&automatic);
             assert_eq!(
                 receipts.len(),
@@ -4151,6 +4184,49 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 azami_formation::DeliveryReceiptStage::Received
             );
             assert!(!settled.delivery_is_pending(&automatic));
+            if let ExpiryProbe::SocketHandoff(start_first) = probe {
+                let count = async || {
+                    reopened
+                        .waiting_direct_messages(&node, Some(&successor_seat.pane_id))
+                        .await
+                        .unwrap()
+                        .iter()
+                        .filter(|row| row.body.contains("start could not be confirmed"))
+                        .count()
+                };
+                reopened
+                    .remember_direct_window(
+                        &node,
+                        &successor_seat.pane_id,
+                        &successor_seat.session_id,
+                        "successor-window",
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(count().await, 0);
+                if start_first {
+                    receipt(&automatic, "socket-start-first", [9; 32]).await;
+                }
+                for _ in 0..2 {
+                    reopened
+                        .confirm_socket_exit(
+                            &automatic.0,
+                            &node,
+                            &socket_process,
+                            (&origin, &digest(credential)),
+                        )
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(count().await, usize::from(!start_first));
+                if !start_first {
+                    receipt(&automatic, "socket-start-late", [9; 32]).await;
+                    assert_eq!(count().await, 0);
+                }
+            } else {
+                // A receipt from a Worker that does not send the new field keeps its existing behavior.
+                assert!(reopened.socket_start_page("").await.unwrap().is_empty());
+            }
             return;
         }
         assert!(settled.delivery_recovery_summaries().iter().any(|summary| {

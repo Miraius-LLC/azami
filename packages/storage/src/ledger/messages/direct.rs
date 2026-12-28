@@ -333,6 +333,24 @@ impl WaitingRow {
                     }),
                 ))
             }
+            "non_delivery"
+                if let Some(delivery) = self.delivery_id.strip_prefix(socket_start::PREFIX) =>
+            {
+                let body = if self
+                    .communication_language()
+                    .as_deref()
+                    .is_some_and(|lang| lang.starts_with("ja"))
+                {
+                    format!(
+                        "配送 {delivery} の開始を確認できません。受け付けたプロセスが終了しました。送り直す前に元の会話を再開し、本文が入っているか確認してください。"
+                    )
+                } else {
+                    format!(
+                        "Delivery {delivery}: start could not be confirmed. The receiving process exited. Resume the original conversation and check for the input before resending."
+                    )
+                };
+                Ok((body, None))
+            }
             "non_delivery" => Ok((self.notice_body.take().ok_or(MissingBody)?, None)),
             _ => {
                 let body = String::from_utf8(self.body.take().ok_or(MissingBody)?)
@@ -1284,7 +1302,7 @@ impl Storage {
             let placement = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
                     "UPDATE azami_direct_deliveries
-                     SET offer_route = 'direct', outcome_ms = NULL,
+                     SET offer_route = 'direct', outcome_ms = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN outcome_ms END,
                          reason = CASE WHEN input_unknown = 2 AND reason IS DISTINCT FROM $11
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
@@ -1317,6 +1335,7 @@ impl Storage {
                                AND r.direct_reference IS NOT NULL))
                        AND (EXISTS (SELECT 1 FROM azami_messages m
                            WHERE m.sequence = azami_direct_deliveries.message_sequence AND m.expires_ms > $4)
+                         OR (kind = 'non_delivery' AND delivery_id LIKE 'start-unconfirmed:%' AND outcome_ms > $13)
                          OR EXISTS (SELECT 1 FROM azami_report_content r
                            JOIN azami_ledger_events e ON e.sequence = r.event_sequence
                            WHERE r.event_sequence = azami_direct_deliveries.event_sequence AND e.occurred_at > $7)
@@ -2625,11 +2644,11 @@ fn waiting_statement(postgres: bool) -> String {
     let original = if postgres {
         "LATERAL (SELECT delivery_id, team_id, member_id, kind, input_unknown, state, started_ms, offer_route, reason, outcome_ms
                 FROM azami_direct_deliveries WHERE delivery_id =
-                    CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
+                    CASE WHEN d.kind = 'non_delivery' AND d.delivery_id NOT LIKE 'start-unconfirmed:%' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
     } else {
         "azami_direct_deliveries original ON original.delivery_id =
-                CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END"
+                CASE WHEN d.kind = 'non_delivery' AND d.delivery_id NOT LIKE 'start-unconfirmed:%' THEN substr(d.delivery_id, $6) END"
     };
     let direct_waiting = direct_waiting_after_legacy_expiry(postgres, "original");
     let retention_ms = crate::ledger::report_content::REPORT_RETENTION_MS;
@@ -2683,6 +2702,8 @@ fn waiting_statement(postgres: bool) -> String {
                         CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms
+                             WHEN d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%'
+                                 THEN d.outcome_ms + {retention_ms}
                              WHEN d.kind = 'non_delivery' AND original.kind = 'report'
                                  THEN e.occurred_at + (2 * {retention_ms})
                              WHEN d.kind = 'non_delivery' AND original.kind = 'message'
@@ -2724,6 +2745,7 @@ fn waiting_statement(postgres: bool) -> String {
                                  WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
                      OR (d.kind = 'non_delivery' AND original.kind = 'report'
                          AND e.occurred_at > $5 - {retention_ms})
+                     OR (d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%' AND d.outcome_ms > $5)
                      OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')

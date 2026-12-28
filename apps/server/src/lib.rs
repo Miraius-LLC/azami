@@ -457,8 +457,19 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
     let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut input_expiries = workers::InputExpirySweep::default();
+    let mut socket_checks = tokio::time::interval(Duration::from_secs(5));
+    socket_checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut socket_cursor = String::new();
     loop {
-        interval.tick().await;
+        tokio::select! {
+            _ = interval.tick() => {}
+            _ = socket_checks.tick() => {
+                if let Ok(Err(error)) = timeout(REPORT_PURGE_BUDGET, workers.sweep_socket_starts(&mut socket_cursor)).await {
+                    tracing::warn!(%error, "Could not check socket handoffs");
+                }
+                continue;
+            }
+        }
         let sweep = storage.sweep_messages_dispatching(|senders| {
             for sender in senders {
                 workers.wake_direct(sender);

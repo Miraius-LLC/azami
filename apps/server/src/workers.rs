@@ -2217,6 +2217,11 @@ impl WorkerService for WorkerTransport {
                 )) => ConnectError::failed_precondition("delivery_receipt_evidence_invalid"),
                 error => delivery_receipt_error(error),
             })?;
+        if receipt.stage.as_known() == Some(ReceiptStage::TurnStarted) {
+            drop(_admission);
+            self.withdraw_confirmed_direct_offer(&delivery.0, false)
+                .await;
+        }
         self.connections.forget_input_admission(&delivery);
         self.connections
             .delivery_capacity_progress(&node, generation, &delivery, false);

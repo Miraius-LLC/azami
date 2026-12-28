@@ -5759,7 +5759,7 @@ async fn expired_direct_bodies_notify_the_connected_sender_once() {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    expiry_notifies_connected_sender(database.url()).await;
+    expiry_notifies_connected_sender(database.url(), None).await;
     database.close().expect("remove the closed SQLite fixture");
 }
 
@@ -5767,10 +5767,29 @@ async fn expired_direct_bodies_notify_the_connected_sender_once() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_expired_direct_bodies_notify_the_connected_sender_once() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    expiry_notifies_connected_sender(database.url()).await;
+    expiry_notifies_connected_sender(database.url(), None).await;
 }
 
-async fn expiry_notifies_connected_sender(url: &str) {
+#[tokio::test]
+async fn sqlite_message_socket_handoff_start_unconfirmed() {
+    for start_first in [true, false] {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        expiry_notifies_connected_sender(database.url(), Some(start_first)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_message_socket_handoff_start_unconfirmed() {
+    for start_first in [true, false] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        expiry_notifies_connected_sender(database.url(), Some(start_first)).await;
+    }
+}
+
+async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) {
     use azami_application::RunCommand;
     use azami_formation::{ReportId, ReportKind, Task, TaskId, message::MessageRoute};
     use azami_storage::messages::MessageScope;
@@ -5929,6 +5948,44 @@ async fn expiry_notifies_connected_sender(url: &str) {
         .await
         .unwrap();
     let delivery = format!("delivery:{}", written.receipt.id);
+    if let Some(start_first) = start_first {
+        use azami_storage::messages::{DirectMessageOutcome, DirectWindowKind};
+        storage.remember_direct_window("node", "lead", "lead", "lead-window").await.unwrap();
+        assert!(storage.claim_direct_offer_with_body(
+            &delivery, "node", (Some("lead"), "lead-window", "lead"),
+            (&MemberId("lead".into()), DirectWindowKind::Adapter), "start-fixture",
+        ).await.unwrap().is_some());
+        let process = format!("41:1:{}", "a".repeat(64));
+        let worker = digest("directory-worker");
+        let credential = (fixture.origin.as_str(), &worker);
+        assert!(storage.record_direct_message_outcome(
+            &delivery, "node", ("lead-window", None), credential,
+            DirectMessageOutcome::SocketHandoff(&process),
+        ).await.unwrap().0);
+        let notices = async || {
+            storage.waiting_direct_messages("node", Some(&author.pane_id)).await.unwrap()
+                .into_iter().filter(|row| row.body.contains("start could not be confirmed")).count()
+        };
+        assert_eq!(notices().await, 0);
+        storage.confirm_socket_exit(&delivery, "node", &process.replace("41:", "42:"), credential).await.unwrap();
+        assert_eq!(notices().await, 0);
+        let started = async || storage.record_direct_start(&digest("start-fixture"), "node", "lead", credential, |_| None).await.unwrap();
+        if start_first {
+            started().await;
+        } else {
+            storage.lose_next_prepared_commit_acknowledgement();
+            assert_eq!(storage.confirm_socket_exit(&delivery, "node", &process, credential).await,
+                Err(azami_storage::messages::MessageError::CommitUnknown));
+        }
+        storage.confirm_socket_exit(&delivery, "node", &process, credential).await.unwrap();
+        assert_eq!(notices().await, usize::from(!start_first));
+        let rediscovered = storage.socket_start_page("").await.unwrap();
+        assert_eq!(rediscovered.len(), usize::from(!start_first));
+        started().await;
+        assert_eq!(notices().await, 0);
+        return;
+    }
+
     azami_storage::test_fixtures::expire_fixture_message(storage, &delivery)
         .await
         .unwrap();

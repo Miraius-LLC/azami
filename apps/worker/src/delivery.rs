@@ -3226,11 +3226,6 @@ pub mod native_input {
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                let outcome = match &self.endpoint {
-                    Endpoint::Claude(socket) => with_socket_process(outcome, socket),
-                    _ => outcome,
-                };
                 if outcome
                     == SubmissionOutcome::DefinitiveNonSubmission(
                         NonSubmissionReason::DeadlineExpired,
@@ -4218,7 +4213,8 @@ pub mod native_input {
                 NonSubmissionReason::DeadlineExpired,
             );
         }
-        finish_claude_write(stream, payload.as_bytes(), input_deadline, false).await
+        let outcome = finish_claude_write(stream, payload.as_bytes(), input_deadline, false).await;
+        with_socket_process(outcome, socket)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4305,7 +4301,7 @@ pub mod native_input {
         };
 
         *stage = DeadlineStage::BeforeWrite;
-        write_verified_macos_claude(
+        let outcome = write_verified_macos_claude(
             offer,
             stream,
             rustix::process::geteuid().as_raw(),
@@ -4314,7 +4310,8 @@ pub mod native_input {
             payload.as_bytes(),
             input_deadline,
         )
-        .await
+        .await;
+        with_socket_process(outcome, expected)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

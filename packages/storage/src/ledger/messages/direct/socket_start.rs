@@ -47,11 +47,13 @@ impl Storage {
             .database_time_ms()
             .await?
             .saturating_sub(crate::ledger::report_content::REPORT_RETENTION_MS);
+        // Alphabetical bounds work under both SQLite and PostgreSQL collations.
         const PAGE: &str =
             "SELECT delivery_id, reason, offer_route, team_id, member_id
              FROM azami_direct_deliveries
-             WHERE delivery_id > $1 AND delivery_id < 'start-unconfirmed;'
-               AND delivery_id >= 'start-unconfirmed:' AND state = 'waiting'
+             WHERE delivery_id > $1 AND delivery_id < 'start-unconfirmee'
+               AND delivery_id >= 'start-unconfirmed' AND delivery_id LIKE 'start-unconfirmed:%'
+               AND state = 'waiting'
                AND (offer_route = 'socket_start_pending' OR (offer_route IS NULL AND outcome_ms > $2))
              ORDER BY delivery_id LIMIT 64";
         let rows = query!(&mut read, |conn| sqlx::query_as(PAGE)

@@ -2040,7 +2040,20 @@ impl Member {
             MemberWindow::ExternalReal(window, _) => window.input_timeout(),
             _ => crate::team::DEFAULT_INPUT_TIMEOUT,
         };
-        let deadline = self.deadline.at().min(Instant::now() + input_timeout);
+        self.await_input_before(
+            matches,
+            body,
+            self.deadline.at().min(Instant::now() + input_timeout),
+        )
+        .await
+    }
+
+    pub(crate) async fn await_input_before(
+        &self,
+        matches: impl Fn() -> Result<bool>,
+        body: &str,
+        deadline: Instant,
+    ) -> Result<()> {
         let mut flush = tokio::time::interval(Duration::from_millis(20));
         crate::team::wait_for_conversation_input(
             deadline,

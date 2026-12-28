@@ -209,6 +209,10 @@ impl Provider {
         launch(world, name, prefix, reply, launcher).await
     }
 
+    pub(crate) fn holds_socket_input(&self, mode: AgentMode) -> bool {
+        mode == AgentMode::Substitute && self.held_input_launch.is_some()
+    }
+
     /// Keep matching input in the substitute receiver until the gate is released.
     pub async fn start_with_held_input(
         &self,
