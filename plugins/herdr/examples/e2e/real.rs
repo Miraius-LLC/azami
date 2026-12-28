@@ -255,7 +255,7 @@ impl Session {
     ) -> Result<Member> {
         let launch = |mut command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
             if self.foreground_helpers && provider.terminal_agent() == "claude" && name.starts_with("main-a-") {
-                command.env("AZAMI_E2E_FOREGROUND_HELPERS", world.root().join(name));
+                command.env("AZAMI_E2E_FOREGROUND_HELPER", world.root().join(name).join("caffeinate"));
             }
             Box::pin(self.launch_substitute(pane, command))
         };

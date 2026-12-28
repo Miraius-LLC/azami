@@ -26,7 +26,6 @@ pub async fn run() -> io::Result<()> {
         }
         "terminal-owner" => terminal_owner(&args[2]).await,
         "foreground-helper" => {
-            // The parent's pipe keeps this process in its foreground group.
             io::copy(&mut io::stdin(), &mut io::sink())?;
             Ok(())
         }

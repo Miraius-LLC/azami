@@ -1,12 +1,9 @@
 //! Keep working Teams through an Azami Server restart or a Herdr restart.
 
-use std::{collections::BTreeMap, io, path::Path, time::Duration};
+use std::{io, path::Path, time::Duration};
 
 use azami_e2e::{
-    Result, World,
-    counts::RESTART_ROUNDS,
-    providers::{FOREGROUND_HELPERS, Provider},
-    team::Conversation,
+    Result, World, counts::RESTART_ROUNDS, providers::Provider, team::Conversation,
     world::AgentMode,
 };
 use serde_json::Value;
@@ -176,20 +173,16 @@ async fn check_with_foreground_helpers(
 ) -> Result<()> {
     let mut interval = tokio::time::interval(Duration::from_millis(100));
     let labels = main.labels().map(str::to_owned);
-    let mut view = "unavailable";
-    let mut helpers = BTreeMap::new();
-    let result = timeout_at(restarted_at + Duration::from_secs(30), async {
+    timeout_at(restarted_at + Duration::from_secs(8), async {
+        let helper = loop {
+            interval.tick().await;
+            if let Some(pid) = foreground_helper_pid(host, &main.lead.pane).await? {
+                break pid;
+            }
+        };
+        println!("Foreground rebind: observed helper PID {helper}");
         loop {
             interval.tick().await;
-            let observed = foreground_helpers(host, &main.lead.pane).await?;
-            if helpers.is_empty() && observed.len() == FOREGROUND_HELPERS.len() {
-                helpers = observed.clone();
-            }
-            if !helpers.is_empty() && observed != helpers {
-                return Err(
-                    io::Error::other("the foreground helpers changed during restoration").into(),
-                );
-            }
             let output = main
                 .lead
                 .member
@@ -199,10 +192,11 @@ async fn check_with_foreground_helpers(
                 continue;
             }
             let body: Value = serde_json::from_str(output["stdout"].as_str().unwrap_or_default())?;
-            let contexts = body["result"]["contexts"].as_array();
-            view = if contexts.is_some() { "Member" } else { "Node" };
-            if !helpers.is_empty()
-                && contexts.into_iter().flatten().any(|context| {
+            if body["result"]["contexts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|context| {
                     context["actor"]["team_id"] == team.id
                         && context["actor"]["member_id"] == "lead"
                         && labels.iter().all(|label| {
@@ -214,29 +208,28 @@ async fn check_with_foreground_helpers(
                         })
                 })
             {
-                return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(restarted_at.elapsed());
+                if foreground_helper_pid(host, &main.lead.pane).await? != Some(helper) {
+                    return Err(io::Error::other(
+                        "the foreground helper changed during restoration",
+                    )
+                    .into());
+                }
+                return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(());
             }
         }
     })
-    .await;
-    match result {
-        Ok(Ok(elapsed)) => {
-            println!("Foreground rebind: Member inventory after {} ms, with {} persistent helpers", elapsed.as_millis(), helpers.len());
-            if elapsed <= Duration::from_secs(8) {
-                Ok(())
-            } else {
-                Err(io::Error::other("foreground rebind exceeded 8 seconds").into())
-            }
-        }
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err(io::Error::other(format!(
-            "foreground rebind: no Member inventory by 30 seconds (last view: {view}, persistent helpers: {})",
-            helpers.len()
-        )).into()),
-    }
+    .await
+    .map_err(|_| {
+        io::Error::other("foreground rebind: no verified Member inventory within 8 seconds")
+    })??;
+    println!(
+        "Foreground rebind: Member inventory verified with the same helper after {} ms",
+        restarted_at.elapsed().as_millis()
+    );
+    Ok(())
 }
 
-async fn foreground_helpers(host: &Session, pane: &str) -> Result<BTreeMap<String, u64>> {
+async fn foreground_helper_pid(host: &Session, pane: &str) -> Result<Option<u64>> {
     let info = host
         .invoke(&["pane", "process-info", "--pane", pane])
         .await?;
@@ -244,13 +237,12 @@ async fn foreground_helpers(host: &Session, pane: &str) -> Result<BTreeMap<Strin
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|process| {
+        .find_map(|process| {
             let name = process["name"].as_str()?.rsplit('/').next()?;
-            FOREGROUND_HELPERS
-                .contains(&name)
-                .then_some((name.to_owned(), process["pid"].as_u64()?))
-        })
-        .collect())
+            (name == "caffeinate")
+                .then(|| process["pid"].as_u64())
+                .flatten()
+        }))
 }
 
 async fn write_around_restart(

@@ -5,7 +5,8 @@ Claude windows can have persistent helper processes in their foreground group. C
 ## What Changes
 
 - Verify the already qualified foreground owner during background observation of a restored window.
-- Preserve the current rejection rules for conflicting agents and unverified, changed, or ambiguous owners.
+- Reject additional foreground entries named `claude` or `codex` in the Herdr process list.
+- Preserve the existing owner checks and separate delivery verification.
 
 ## Capabilities
 
