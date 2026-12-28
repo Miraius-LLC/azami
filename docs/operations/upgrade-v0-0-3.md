@@ -66,7 +66,10 @@ database before installing the new build.
 For a direct SQLite deployment, in the server's working directory, set
 `ledger_file` to the file selected by the existing database configuration.
 Use a new backup directory. If `mkdir` fails, choose another name before
-continuing. These commands require the SQLite CLI:
+continuing. Backup and verification require SQLite CLI 3.38.0 or later with
+JSON support. Check the version with `sqlite3 --version`. If your system
+CLI is older, install a newer SQLite CLI separately and use it for both
+steps.
 
 ```sh
 ledger_file='[absolute path to the existing SQLite ledger]'

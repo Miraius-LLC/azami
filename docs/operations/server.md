@@ -17,8 +17,9 @@ writable directory on a local filesystem. Run one Server per SQLite Ledger.
 Server startup enables
 write-ahead logging (WAL) after verifying or initializing the Ledger.
 Keep the Ledger and its `-wal` and `-shm` sidecar files in the same directory.
-For a consistent backup, use SQLite's backup command as described in the
-[upgrade procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
+Follow the
+[backup and verification procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement),
+including its SQLite CLI requirement.
 Azami requires PostgreSQL 19 for its PostgreSQL backend and will consider
 Supabase support once Supabase offers PostgreSQL 19. Keep database credentials
 in protected configuration.

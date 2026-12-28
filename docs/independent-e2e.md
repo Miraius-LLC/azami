@@ -59,8 +59,10 @@ before treating other failures as product defects.
 ### Ledger restore rehearsal
 
 Run the restore scene against one staged candidate. Leave `--ledger` unset
-to run both backends. The SQLite scene needs `sqlite3`. The PostgreSQL 19
-installation must include `createdb`, `pg_dump`, `pg_restore`, and `psql`.
+to run both backends. The SQLite scene needs the
+[required SQLite CLI](operations/upgrade-v0-0-3.md#create-the-backup-artifact).
+The PostgreSQL 19 installation must include `createdb`, `pg_dump`,
+`pg_restore`, and `psql`.
 
 ```sh
 cargo xtask e2e server/restore --azami /path/to/azami --substitute --runs 1

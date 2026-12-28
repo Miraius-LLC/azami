@@ -318,9 +318,10 @@ the base before the changes that modify it. See the
 
 Set `AZAMI_TEST_PRE_BASELINE_BINARY` to the absolute path of a pinned
 Azami executable from before the baseline switch. Run these opt-in tests
-from the candidate checkout with `sqlite3` and PostgreSQL 19's
-`pg_dump` and `pg_restore` on PATH. For PostgreSQL, use the disposable
-cluster configuration from [Continuous integration](#continuous-integration)
+from the candidate checkout with the
+[required SQLite CLI](operations/upgrade-v0-0-3.md#create-the-backup-artifact)
+and PostgreSQL 19's `pg_dump` and `pg_restore` on PATH. For PostgreSQL, use
+the disposable cluster configuration from [Continuous integration](#continuous-integration)
 so each build gets separate source and restore databases.
 
 ```sh
