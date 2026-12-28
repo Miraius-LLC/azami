@@ -148,7 +148,7 @@ impl Storage {
         read.finish(outcome).await
     }
 
-    /// Settle the original admission and register its sender notice atomically.
+    /// Settle the original admission and register any Message sender notice atomically.
     ///
     /// # Errors
     /// Returns a reader gate, lease, or storage failure without changing the outcome.
@@ -183,14 +183,6 @@ impl Storage {
                 }
                 Err(error) => return Err(error),
             }
-            let task = current
-                .is_task_work_delivery(delivery)
-                .then(|| {
-                    current
-                        .delivery_binding(delivery)
-                        .map(|(task, _)| task.clone())
-                })
-                .flatten();
             let is_message_notice = current.is_message_notice(delivery);
             let entry = NewLedgerEvent {
                 event_id: event_id(delivery),
@@ -217,13 +209,8 @@ impl Storage {
                 SERVER_INPUT_ABANDONMENT_VERSION,
             )
             .await?;
-            let sequence = append_worker_event_in_write(&mut tx, &entry).await?;
-            let notice = if let Some(task) = task {
-                messages::direct::register_expired_task_input(
-                    &mut tx, run, &task, delivery, sequence,
-                )
-                .await?
-            } else if is_message_notice {
+            append_worker_event_in_write(&mut tx, &entry).await?;
+            let notice = if is_message_notice {
                 messages::direct::record_expired_message_input(&mut tx, delivery)
                     .await
                     .map_err(|_| LedgerError::Write)?
