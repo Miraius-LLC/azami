@@ -1163,6 +1163,17 @@ impl Session {
         Ok(provider.external_conversation(conversation, pid, name.to_owned(), world))
     }
 
+    pub(super) async fn await_reported_agent(&self, pane: &str, agent: &str) -> io::Result<()> {
+        await_agent_detection(
+            &self.root,
+            &self.executable,
+            &self.socket,
+            pane,
+            Some(agent),
+        )
+        .await
+    }
+
     pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {
         send_prompt(
             &self.root,
@@ -1186,7 +1197,7 @@ async fn send_prompt(
 ) -> Result<()> {
     timeout_at(
         deadline.at(),
-        await_agent_detection(root, executable, socket, pane),
+        await_agent_detection(root, executable, socket, pane, None),
     )
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Herdr agent detection timed out"))??;
@@ -1213,6 +1224,7 @@ async fn await_agent_detection(
     executable: &Path,
     socket: &Path,
     pane: &str,
+    expected: Option<&str>,
 ) -> io::Result<()> {
     // Subscribe before the first read so detection between the read and wait is retained.
     let mut events = UnixStream::connect(socket).await?;
@@ -1241,13 +1253,20 @@ async fn await_agent_detection(
             .output()
             .await?;
         if status.status.success() {
-            return Ok(());
-        }
-        let failure = String::from_utf8_lossy(&status.stderr);
-        let error: Value = serde_json::from_str(&failure)
-            .map_err(|_| io::Error::other(format!("Herdr agent get failed: {failure}")))?;
-        if error["error"]["code"] != "agent_not_found" {
-            return Err(io::Error::other(format!("Herdr agent get failed: {error}")));
+            let Some(expected) = expected else {
+                return Ok(());
+            };
+            let reply: Value = serde_json::from_slice(&status.stdout).map_err(io::Error::other)?;
+            if reply["result"]["agent"]["agent"] == expected {
+                return Ok(());
+            }
+        } else {
+            let failure = String::from_utf8_lossy(&status.stderr);
+            let error: Value = serde_json::from_str(&failure)
+                .map_err(|_| io::Error::other(format!("Herdr agent get failed: {failure}")))?;
+            if error["error"]["code"] != "agent_not_found" {
+                return Err(io::Error::other(format!("Herdr agent get failed: {error}")));
+            }
         }
         loop {
             let frame = next_frame(events.next_line().await?)?;

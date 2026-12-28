@@ -6,8 +6,8 @@ use azami_e2e::{
 };
 
 use super::{
-    Provider, Result, Seat, Session, TeamCheck, Window, World, assert_team_alive, init_repository,
-    open_picker_in, screen,
+    PICKER_WAIT_MS, Provider, Result, Seat, Session, TeamCheck, Window, World, assert_team_alive,
+    init_repository, open_picker_in, screen,
     seats::{create_from_shell, identity, keys},
     select_candidate, split, visible,
 };
@@ -183,15 +183,8 @@ async fn exercise(
             keys(host, &picker, &["c"]).await?;
             visible(host, &picker, "--regex", r"ready-lead[^\n]*→ 司令塔").await?;
         }
-        for (label, _, _) in &members {
-            select_candidate(host, &picker, label).await?;
-            visible(
-                host,
-                &picker,
-                "--regex",
-                &format!(r"❯[^\n]*{label}[^\n]*未選択"),
-            )
-            .await?;
+        for (label, pane, _) in &members {
+            select_unassigned(host, &picker, pane, label, cold.terminal_agent()).await?;
             keys(host, &picker, &["space"]).await?;
             visible(
                 host,
@@ -626,4 +619,30 @@ async fn answer_confirmation(
         _ => return Err(io::Error::other(format!("unknown confirmation {modal}")).into()),
     }
     Ok(tokio::time::Instant::now())
+}
+
+async fn select_unassigned(
+    host: &Session,
+    picker: &str,
+    pane: &str,
+    label: &str,
+    agent: &str,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_millis(PICKER_WAIT_MS), async {
+        host.await_reported_agent(pane, agent).await?;
+        select_candidate(host, picker, label).await?;
+        visible(
+            host,
+            picker,
+            "--regex",
+            &format!(r"❯[^\n]*{label}[^\n]*未選択"),
+        )
+        .await
+    })
+    .await
+    .map_err(|_| {
+        io::Error::other(format!(
+            "Picker did not show {label} as an unassigned {agent}"
+        ))
+    })?
 }
