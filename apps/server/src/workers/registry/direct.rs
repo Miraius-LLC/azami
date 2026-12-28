@@ -1,7 +1,7 @@
 //! Direct delivery uses the existing subscription without the legacy reservation queue.
 use super::*;
 use crate::workers::direct_delivery::{DirectOfferOutcome, DirectRetry};
-use azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
+use azami_protocol::{WORKER_DIRECT_DELIVERY_CAPABILITY, azami::v1::DeliveryAction};
 
 pub(super) struct DirectSubscription {
     sender: mpsc::UnboundedSender<Delivery>,
@@ -409,6 +409,26 @@ impl WorkerConnections {
         expiry: Option<DirectOfferExpiry>,
     ) -> bool {
         let mut nodes = self.nodes();
+        // Check the projection and enqueue under the same lock as observation reports.
+        if offer.action == DeliveryAction::FirstInput
+            && !nodes.get(node_id).is_some_and(|node| {
+                let PaneView::Current(pane) = node.projection.pane(&offer.pane_id) else {
+                    return false;
+                };
+                let target = &pane.observation;
+                offer.window_id.is_some()
+                    && target.window_id == offer.window_id
+                    && target.target_kind == azami_protocol::azami::v1::ObservedTargetKind::Adapter
+                    && target.session.is_none()
+                    && target.owned_launch.is_none()
+                    && !node.projection.panes().any(|pane| {
+                        let other = &pane.observation;
+                        other.pane_id != offer.pane_id && other.window_id == offer.window_id
+                    })
+            })
+        {
+            return false;
+        }
         if let Ok(connection) = current(&mut nodes, node_id, generation)
             && (!offer.retransmission || connection.supports_direct_reconciliation())
             && let Some(direct) = &mut connection.direct

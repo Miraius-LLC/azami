@@ -129,6 +129,34 @@ async fn sqlite_first_input_disconnect_keeps_task_receipt_only() {
 }
 
 #[tokio::test]
+async fn sqlite_withdrawn_unattached_window_does_not_receive_first_input() {
+    for message_first in [false, true] {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(
+            database.url(),
+            Arrival::WithdrawnFirstInput { message_first },
+        )
+        .await;
+        database.close().unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_withdrawn_unattached_window_does_not_receive_first_input() {
+    for message_first in [false, true] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        exercise(
+            database.url(),
+            Arrival::WithdrawnFirstInput { message_first },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
@@ -3757,6 +3785,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Immediate,
+    WithdrawnFirstInput { message_first: bool },
     FirstInputDisconnected,
     FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
@@ -3785,7 +3814,9 @@ async fn exercise(url: &str, arrival: Arrival) {
                 ];
                 if matches!(
                     arrival,
-                    Arrival::FirstInputDisconnected | Arrival::FirstInputReformed { .. }
+                    Arrival::FirstInputDisconnected
+                        | Arrival::FirstInputReformed { .. }
+                        | Arrival::WithdrawnFirstInput { .. }
                 ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
                 }
@@ -4264,6 +4295,48 @@ async fn exercise(url: &str, arrival: Arrival) {
             let seats = store.direct_seats_for_team(&run).await.unwrap();
             assert_eq!(seats["tester-member"].2.as_deref(), Some("w-tester"));
 
+            let finish_stale_pass =
+                async |resume: tokio::sync::oneshot::Sender<()>,
+                       stream: &mut ServiceStream<Delivery>| {
+                    resume.send(()).unwrap();
+                    let (_, gate) = connections.direct_gate("node").unwrap();
+                    let _finished = gate.lock().await;
+                    if let Some(Some(offer)) = stream.next().now_or_never() {
+                        let offer = offer.unwrap();
+                        panic!(
+                            "withdrawn window received {:?} for {}",
+                            offer.action, offer.delivery_id
+                        );
+                    }
+                };
+            let mut stale_pass = None;
+            let mut early_message = None;
+            if let Arrival::WithdrawnFirstInput { message_first } = arrival {
+                let (reached, mut waiting) = tokio::sync::oneshot::channel();
+                *fixture
+                    .transport
+                    .direct_dispatch
+                    .before_waiting_direct_read
+                    .lock()
+                    .unwrap() = Some(reached);
+                let resume = tokio::select! {
+                    reached = &mut waiting => reached.unwrap(),
+                    () = heartbeat() => waiting.await.unwrap(),
+                };
+                observe(6, Observation::PaneRemovedId("reader".into())).await;
+                assert!(
+                    !connections
+                        .direct_windows("node")
+                        .unwrap()
+                        .contains_key("reader")
+                );
+                if message_first {
+                    early_message = Some(waiting_message(fixture, &run, &original_reader).await);
+                    finish_stale_pass(resume, &mut subscription).await;
+                } else {
+                    stale_pass = Some(resume);
+                }
+            }
             let request = CreateAssignmentRequest {
                 command_id: "waiting-task".into(),
                 run_id: run.0.clone(),
@@ -4299,6 +4372,39 @@ async fn exercise(url: &str, arrival: Arrival) {
                 task.delivery_deferral_reason.as_known(),
                 Some(WireDeferralReason::AwaitingFirstTurn)
             );
+            if matches!(arrival, Arrival::WithdrawnFirstInput { .. }) {
+                if let Some(resume) = stale_pass {
+                    finish_stale_pass(resume, &mut subscription).await;
+                }
+                let message = match early_message {
+                    Some(message) => message,
+                    None => waiting_message(fixture, &run, &original_reader).await,
+                };
+                let mut panes = fresh();
+                panes[1] = pane("reader", "w-reader", Some("attached-conversation"));
+                observe(7, snapshot(panes)).await;
+                let mut pending = std::collections::HashSet::from([
+                    "delivery:waiting-task".to_owned(),
+                    format!("delivery:{message}"),
+                ]);
+                while !pending.is_empty() {
+                    let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(offer.expected_session_id, "attached-conversation");
+                    assert_ne!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
+                    assert!(
+                        pending.remove(&offer.delivery_id),
+                        "unexpected or duplicate offer"
+                    );
+                }
+                let (_, gate) = connections.direct_gate("node").unwrap();
+                let _finished = gate.lock().await;
+                assert!(subscription.next().now_or_never().is_none());
+                return;
+            }
             if arrival == Arrival::FirstInputDisconnected {
                 let offered = tokio::time::timeout(Duration::from_secs(2), subscription.next())
                     .await
