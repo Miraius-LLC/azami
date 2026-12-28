@@ -2004,11 +2004,16 @@ impl WorkerConnections {
                 && to_native
                 && pane.observation.target_kind
                     == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal;
+            let adapter_pair = !from_native
+                && !to_native
+                && pane.observation.target_kind
+                    == azami_protocol::azami::v1::ObservedTargetKind::Adapter;
             let unique = (native_pair && &ended.session_id != binding)
                 || !view.panes().any(|candidate| {
                     let old = &candidate.observation;
                     let window = old.window_id.as_ref();
                     let unreadable_source = !native_pair
+                        && !adapter_pair
                         && !old.can_seat_or_deliver()
                         && (window == Some(&ended.window_id)
                             || window.is_none() && old.pane_id == ended.pane_id);

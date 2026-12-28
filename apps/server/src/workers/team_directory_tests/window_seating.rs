@@ -637,28 +637,30 @@ async fn follow_race(replacement: Vec<ObservedPane>, restore: bool) {
 
 #[tokio::test]
 async fn sqlite_window_follow_accepts_the_exact_native_pane_without_a_window_column() {
-    follow_fixture_with_window(false, async |test| test.moves_once(1).await).await;
+    follow_fixture_with_session(FOLLOW_SESSION, false, async |test| test.moves_once(1).await).await;
 }
 
 async fn follow_fixture(case: impl for<'a> AsyncFn(WindowFollow<'a>)) {
-    follow_fixture_with_window(true, case).await;
+    follow_fixture_with_session(FOLLOW_SESSION, true, case).await;
 }
 
-async fn follow_fixture_with_window(remember: bool, case: impl for<'a> AsyncFn(WindowFollow<'a>)) {
+async fn follow_fixture_with_session(
+    session: &str,
+    remember: bool,
+    case: impl for<'a> AsyncFn(WindowFollow<'a>),
+) {
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
     Fixture::with_database(database.url())
         .await
         .run(async |fixture| {
-            fixture
-                .seed_at_session(FOLLOW_OLD, "owner", FOLLOW_SESSION)
-                .await;
+            fixture.seed_at_session(FOLLOW_OLD, "owner", session).await;
             if remember {
                 fixture
                     .transport
                     .storage
-                    .remember_direct_window("node", FOLLOW_OLD, FOLLOW_SESSION, FOLLOW_OLD)
+                    .remember_direct_window("node", FOLLOW_OLD, session, FOLLOW_OLD)
                     .await
                     .unwrap();
             }
@@ -671,6 +673,65 @@ async fn follow_fixture_with_window(remember: bool, case: impl for<'a> AsyncFn(W
             case(test).await;
         })
         .await;
+}
+
+#[tokio::test]
+async fn sqlite_codex_rebinds_after_shell_replaces_the_source() {
+    follows_after_shell_replaces_source("codex", r#"["herdr:codex","codex","conversation"]"#).await;
+}
+
+#[tokio::test]
+async fn sqlite_claude_rebinds_after_shell_replaces_the_source() {
+    follows_after_shell_replaces_source(
+        "claude-code",
+        r#"["herdr:claude","claude","conversation"]"#,
+    )
+    .await;
+}
+
+async fn follows_after_shell_replaces_source(runtime: &str, binding: &str) {
+    follow_fixture_with_session(binding, true, async |test| {
+        let session = ObservedSession {
+            session_id: binding.into(),
+            agent_runtime_id: Some(runtime.into()),
+            window_rebind_verified: true,
+            ..Default::default()
+        };
+        let shell = ObservedPane {
+            pane_id: FOLLOW_OLD.into(),
+            window_id: Some(FOLLOW_OLD.into()),
+            target_kind: ObservedTargetKind::Adapter.into(),
+            ..Default::default()
+        };
+        let original = ObservedPane {
+            session: session.clone().into(),
+            ..shell.clone()
+        };
+        test.view(1, vec![original]).await;
+        let mut resumed = ObservedPane {
+            pane_id: FOLLOW_NEW.into(),
+            window_id: Some(FOLLOW_NEW.into()),
+            target_kind: ObservedTargetKind::Adapter.into(),
+            session: session.into(),
+            ..Default::default()
+        };
+        test.view(2, vec![shell.clone(), resumed.clone()]).await;
+        test.stays().await;
+        resumed.session.as_option_mut().unwrap().ended_predecessor = Some(ContinuationBinding {
+            pane_id: FOLLOW_OLD.into(),
+            session_id: binding.into(),
+            window_id: FOLLOW_OLD.into(),
+            ..Default::default()
+        })
+        .into();
+        test.view(3, vec![shell.clone(), resumed.clone()]).await;
+        let moved = test.placement().await;
+        assert_eq!(moved.0, FOLLOW_NEW);
+        assert_ne!(moved.1, test.original.1);
+        test.view(4, vec![shell, resumed]).await;
+        assert_eq!(test.placement().await, moved);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1036,6 +1097,11 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                 "mixed-reverse",
             ];
             let mut old_unreadable = reverse.clone();
+            old_unreadable[6]
+                .session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor = Default::default();
             let mut old = original[6].clone();
             old.session = Default::default();
             old_unreadable.push(old);

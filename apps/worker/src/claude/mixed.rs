@@ -801,13 +801,20 @@ impl Windows {
                     session.ended_predecessor = None;
                     continue;
                 }
-                session.ended_predecessor =
-                    plain.follow_published(&conversation, process, || EndedWindow {
-                        destination_alias: None,
-                        pane_id: pane.observation.target.0.clone(),
-                        session_id: session.id.0.clone(),
-                        window_id: window.clone(),
-                    });
+                let ended = plain.follow_published(&conversation, process, || EndedWindow {
+                    destination_alias: None,
+                    pane_id: pane.observation.target.0.clone(),
+                    session_id: session.id.0.clone(),
+                    window_id: window.clone(),
+                });
+                // Same-format adapter recovery needs the observer's own source proof.
+                if PlainClaudeSession::parse(&session.id.0).is_some()
+                    || ended
+                        .as_ref()
+                        .is_some_and(|old| PlainClaudeSession::parse(&old.session_id).is_some())
+                {
+                    session.ended_predecessor = ended;
+                }
                 if let Some(ended) = session.ended_predecessor.as_deref_mut()
                     && let Some(adapter) = pane.observation.alternate_target_id.as_ref()
                     && let Some(adapter) = plugin.get(&TargetId(adapter.clone()))
@@ -1152,7 +1159,7 @@ mod tests {
                             plain: Some(PlainClaude::default()),
                             ..Windows::default()
                         };
-                        let mut expected = None;
+                        let mut expected: Option<(String, String, String)> = None;
                         for (generation, native_first) in
                             [starts_native, !starts_native, returns_native]
                                 .into_iter()
@@ -1190,6 +1197,23 @@ mod tests {
                                 SessionId(format!(r#"["fixture","claude","{conversation}"]"#));
                             adapter_session.window_rebind_verified =
                                 !(generation == 2 && duplicate);
+                            let can_follow = generation != 2
+                                || !(other_conversation
+                                    || duplicate
+                                    || old_alive
+                                    || (replace_worker && starts_native));
+                            if can_follow
+                                && !native_first
+                                && let Some((pane_id, session_id, window_id)) = &expected
+                                && session_id == &adapter_session.id.0
+                            {
+                                adapter_session.ended_predecessor = Some(Box::new(EndedWindow {
+                                    destination_alias: None,
+                                    pane_id: pane_id.clone(),
+                                    session_id: session_id.clone(),
+                                    window_id: window_id.clone(),
+                                }));
+                            }
                             let native = Panes::from([(tty_id.clone(), native)]);
                             let mut adapter = Panes::from([(adapter_id.clone(), adapter)]);
                             if generation == 2 && duplicate {
@@ -1255,11 +1279,6 @@ mod tests {
                                     || ended.session_id.starts_with(PlainClaudeSession::PREFIX)
                                     || ended.destination_alias.is_some()
                             });
-                            let can_follow = generation != 2
-                                || !(other_conversation
-                                    || duplicate
-                                    || old_alive
-                                    || (replace_worker && starts_native));
                             let source = previous.map(|ended| {
                                 (
                                     ended.pane_id.clone(),
@@ -1349,9 +1368,29 @@ mod tests {
         assert_eq!(original.len(), 1);
         assert!(original.contains_key(&old_adapter_id));
         windows.forget_closed_terminal(&old_native_id);
+        windows.merge(
+            &Panes::new(),
+            &Panes::new(),
+            Some(pins),
+            evidence(old_generation),
+        );
         let (new_native_id, new_native) = native_pane("tty:new", new_generation);
         let adapter_id = if reopened_adapter { "pane-a" } else { "pane-b" };
-        let (new_adapter_id, new_adapter) = adapter_pane(adapter_id, "window-b", new_generation);
+        let (new_adapter_id, mut new_adapter) =
+            adapter_pane(adapter_id, "window-b", new_generation);
+        if !reopened_adapter {
+            new_adapter
+                .observation
+                .session
+                .as_mut()
+                .unwrap()
+                .ended_predecessor = Some(Box::new(EndedWindow {
+                destination_alias: None,
+                pane_id: old_adapter_id.0,
+                session_id: old_adapter.observation.session.unwrap().id.0,
+                window_id: old_adapter.observation.window_id.unwrap(),
+            }));
+        }
         let native = Panes::from([(new_native_id.clone(), new_native)]);
         let mut adapter = Panes::from([(new_adapter_id.clone(), new_adapter)]);
         adjust_adapter(&mut adapter);
@@ -1371,13 +1410,9 @@ mod tests {
         } else {
             new_adapter_id
         };
-        assert_eq!(first.len(), 1);
+        assert_eq!(first.len(), first_adapter_view.len().max(1));
         assert!(first.contains_key(&first_id));
         let session = first[&first_id].observation.session.as_ref().unwrap();
-        assert_eq!(
-            session.ended_predecessor.is_some(),
-            session.window_rebind_verified
-        );
         assert!(
             session
                 .ended_predecessor
@@ -1415,6 +1450,30 @@ mod tests {
         assert_eq!(
             (ended.pane_id.as_str(), ended.window_id.as_str()),
             ("pane-a", "window-a")
+        );
+    }
+
+    #[test]
+    fn a_reconnected_adapter_cannot_borrow_a_missing_predecessor_proof() {
+        let (ended, published) = recovery_predecessor(false, false, |adapter| {
+            let (_, mut old) = pane("pane-a", "window-a", SYNTHETIC_PID);
+            old.process = None;
+            old.conversation = None;
+            old.observation.session = None;
+            adapter
+                .get_mut(&TargetId("pane-b".into()))
+                .unwrap()
+                .observation
+                .session
+                .as_mut()
+                .unwrap()
+                .ended_predecessor = None;
+            adapter.insert(old.observation.target.clone(), old);
+        });
+        assert_eq!(published, "pane-b");
+        assert!(
+            ended.is_none(),
+            "the old pane is still visible without a source proof"
         );
     }
 
