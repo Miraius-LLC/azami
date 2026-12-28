@@ -2354,13 +2354,78 @@ mod held_receipt_control {
 
 mod admission_race {
     use super::*;
-    use axum::{Router, body::Body, http::header, routing::post};
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        http::{Response, StatusCode, header},
+        routing::post,
+    };
     use azami_protocol::{
-        WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+        WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
+        WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+        WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
         azami::v1::{
-            HandshakeResponse, PeerCompatibility, WorkerConnection, handshake_response::Outcome,
+            Delivery, DeliveryAction, DeliveryPurpose, HandshakeResponse,
+            Message as DeliveryMessage, PeerCompatibility, ReportObservationsRequest,
+            ReportObservationsResponse, WorkerConnection, WorkerHeartbeatRequest,
+            WorkerHeartbeatResponse, handshake_response::Outcome, report_observations_response,
         },
     };
+    use futures_util::{StreamExt as _, stream};
+    use std::sync::atomic::AtomicUsize;
+
+    struct FixtureObservations;
+
+    impl WorkerHost for FixtureObservations {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(ObservationSubscription {
+                initial: azami_plugin::ObservationSnapshot { panes: Vec::new() },
+                updates: Box::new(Self),
+            })))
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            unreachable!("the test records the managed delivery callback")
+        }
+    }
+
+    impl azami_plugin::ObservationUpdates for FixtureObservations {
+        fn next(
+            &mut self,
+        ) -> HostFuture<'_, Result<azami_plugin::ObservationChange, azami_plugin::ContinuityLost>>
+        {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn response(content_type: &str, body: Body) -> Response<Body> {
+        Response::builder()
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body)
+            .unwrap()
+    }
+
+    fn handshake(generation: usize, capabilities: &[&str]) -> Response<Body> {
+        let body = connectrpc::codec::encode_proto(&HandshakeResponse {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: capabilities.iter().map(|name| (*name).to_owned()).collect(),
+                ..Default::default()
+            }
+            .into(),
+            worker: WorkerConnection {
+                node_id: "test-node".into(),
+                generation: format!("fixture-{generation}"),
+                ..Default::default()
+            }
+            .into(),
+            outcome: Some(Outcome::NegotiatedVersion(1)),
+            ..Default::default()
+        })
+        .unwrap();
+        response("application/proto", Body::from(body))
+    }
 
     #[tokio::test]
     async fn reconnects_when_admission_loses_the_open_receiver() {
@@ -2375,6 +2440,193 @@ mod admission_race {
     #[tokio::test]
     async fn child_rejects_open_for_another_generation() {
         exercise(Fault::WrongGeneration).await;
+    }
+
+    #[tokio::test]
+    async fn managed_delivery_resumes_once_after_nine_interrupted_opens() {
+        tokio::task::LocalSet::new()
+            .run_until(timeout(Duration::from_secs(10), deliver_after_reconnects()))
+            .await
+            .expect("the final generation did not deliver");
+    }
+
+    async fn deliver_after_reconnects() {
+        const LOSSES: usize = 9;
+        const DELIVERY: &str = "fixture-delivery";
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/azami.v1.HandshakeService/Handshake",
+                post({
+                    let attempts = Arc::clone(&attempts);
+                    move || {
+                        let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+                        async move {
+                            assert!(attempt <= LOSSES, "unexpected extra reconnect");
+                            handshake(
+                                attempt,
+                                &[
+                                    WORKER_CONNECTION_CAPABILITY,
+                                    WORKER_OBSERVATIONS_CAPABILITY,
+                                    WORKER_DELIVERY_OFFERS_CAPABILITY,
+                                    WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                                    WORKER_DELIVERY_INPUT_CAPABILITY,
+                                    WORKER_DELIVERY_REOFFER_CAPABILITY,
+                                ],
+                            )
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/ReportObservations",
+                post(|body: Bytes| async move {
+                    let request: ReportObservationsRequest =
+                        connectrpc::codec::decode_proto(&body).unwrap();
+                    let body = connectrpc::codec::encode_proto(&ReportObservationsResponse {
+                        outcome: Some(report_observations_response::Outcome::AcceptedSequence(
+                            request.sequence,
+                        )),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                    response("application/proto", Body::from(body))
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/WorkerHeartbeat",
+                post(|body: Bytes| async move {
+                    let request: WorkerHeartbeatRequest =
+                        connectrpc::codec::decode_proto(&body).unwrap();
+                    if request.connection_generation == format!("fixture-{LOSSES}") {
+                        let body =
+                            connectrpc::codec::encode_proto(&WorkerHeartbeatResponse::default())
+                                .unwrap();
+                        response("application/proto", Body::from(body))
+                    } else {
+                        // The initial heartbeat occurs after Open, before the
+                        // connection confirms admission or reads any offer.
+                        Response::builder()
+                            .status(StatusCode::SERVICE_UNAVAILABLE)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(r#"{"code":"unavailable"}"#))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/SubscribeDeliveries",
+                post(|| async {
+                    let body = connectrpc::codec::encode_proto(&Delivery {
+                        action: DeliveryAction::FencedHandOff.into(),
+                        purpose: DeliveryPurpose::Work.into(),
+                        delivery_id: DELIVERY.into(),
+                        run_id: "run:fixture".into(),
+                        assignment_id: "task:fixture".into(),
+                        member_id: "fixture-member".into(),
+                        pane_id: "fixture-pane".into(),
+                        expected_session_id: "fixture-session".into(),
+                        message: DeliveryMessage::default().into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                    let mut frame = vec![0];
+                    frame.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+                    frame.extend(body);
+                    let offers = stream::once(async { Ok::<_, io::Error>(Bytes::from(frame)) })
+                        .chain(stream::pending());
+                    response("application/connect+proto", Body::from_stream(offers))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new(
+            &origin,
+            2_000,
+            azami_client::Credential::Worker("fixture-token".into()),
+        )
+        .unwrap()
+        .with_delivery_offers();
+        let fixture = Fixture::for_origin(&origin);
+        let activation = fixture.activation();
+        let (mut host, stream) = fixture.child();
+        let (ready, readiness) = mpsc::channel(1);
+        let (retirements, requests) = mpsc::channel(1);
+        let (active, _activity) = watch::channel(None);
+        let (stop, stopping) = oneshot::channel::<()>();
+        let (delivered, mut deliveries) = mpsc::unbounded_channel();
+        let provider = Arc::new(azami_worker::claude::ClaudeHost::new(None));
+        let timing = WorkerTiming {
+            heartbeat_interval_ms: std::num::NonZeroU64::new(5_000).unwrap(),
+            reconnect_initial_delay: Duration::ZERO,
+            reconnect_max_delay: Duration::ZERO,
+        };
+        let connection = azami_worker::run_managed_connection(
+            &client,
+            timing,
+            Box::new(FixtureObservations),
+            (
+                async {
+                    let _ = stopping.await;
+                },
+                |_| {},
+            ),
+            async |worker, _, offer| {
+                delivered
+                    .send((worker.generation().to_owned(), offer.delivery_id))
+                    .unwrap();
+                Ok(())
+            },
+            ManagedConnection {
+                ready,
+                retirements: requests,
+                admission: None,
+                receipt_data_directory: fixture.plan.state.clone(),
+            },
+        );
+        let child = child_bridge(
+            Link::new(stream),
+            readiness,
+            retirements,
+            origin,
+            None,
+            (
+                false,
+                AdapterSource {
+                    endpoint: None,
+                    observations: None,
+                },
+            ),
+            (provider, &active),
+        );
+        let drive_host = async {
+            for attempt in 0..=LOSSES {
+                let message = host.link.next(Duration::from_secs(2)).await.unwrap();
+                assert!(
+                    matches!(&message, FromChild::Ready { generation, .. } if generation == &format!("fixture-{attempt}"))
+                );
+                let outcome = host.ready(&activation, message, false).await.unwrap();
+                if attempt < LOSSES {
+                    assert_eq!(outcome, OpenOutcome::Interrupted);
+                    assert!(deliveries.try_recv().is_err());
+                } else {
+                    assert_eq!(outcome, OpenOutcome::Opened);
+                }
+            }
+            assert_eq!(
+                deliveries.recv().await.unwrap(),
+                (format!("fixture-{LOSSES}"), DELIVERY.into())
+            );
+            host.link.send(&ToChild::Stop).await.unwrap();
+            stop.send(()).unwrap();
+        };
+        let (connection, child, ()) = tokio::join!(connection, child, drive_host);
+        connection.unwrap();
+        child.unwrap();
+        assert!(deliveries.try_recv().is_err());
+        assert_eq!(attempts.load(Ordering::Relaxed), LOSSES + 1);
+        server.abort();
     }
 
     #[derive(Clone, Copy)]
@@ -2413,39 +2665,19 @@ mod admission_race {
     }
 
     async fn sequence(fault: Fault) {
-        let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let generation = Arc::new(AtomicUsize::new(0));
         let app = Router::new().route(
             "/azami.v1.HandshakeService/Handshake",
             post(move || {
                 let next = generation.fetch_add(1, Ordering::Relaxed);
                 async move {
-                    let body = connectrpc::codec::encode_proto(&HandshakeResponse {
-                        peer: PeerCompatibility {
-                            version: 1,
-                            minimum_supported_version: 1,
-                            capabilities: [
-                                WORKER_CONNECTION_CAPABILITY,
-                                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
-                            ]
-                            .map(str::to_owned)
-                            .to_vec(),
-                            ..Default::default()
-                        }
-                        .into(),
-                        worker: WorkerConnection {
-                            node_id: "test-node".into(),
-                            generation: format!("fixture-{next}"),
-                            ..Default::default()
-                        }
-                        .into(),
-                        outcome: Some(Outcome::NegotiatedVersion(1)),
-                        ..Default::default()
-                    })
-                    .unwrap();
-                    axum::http::Response::builder()
-                        .header(header::CONTENT_TYPE, "application/proto")
-                        .body(Body::from(body))
-                        .unwrap()
+                    handshake(
+                        next,
+                        &[
+                            WORKER_CONNECTION_CAPABILITY,
+                            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                        ],
+                    )
                 }
             }),
         );
