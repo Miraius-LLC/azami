@@ -151,14 +151,12 @@ pub struct RebindOutcome {
 #[derive(Default)]
 pub struct ObservedWindowRebind {
     pub retired_placements: HashSet<String>,
-    pub moved_teams: HashSet<RunId>,
     pub notices: Vec<azami_formation::message::MessageEndpoint>,
 }
 
 impl ObservedWindowRebind {
     pub fn extend(&mut self, other: Self) {
         self.retired_placements.extend(other.retired_placements);
-        self.moved_teams.extend(other.moved_teams);
         self.notices.extend(other.notices);
     }
 }
@@ -239,6 +237,7 @@ impl Storage {
             };
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
+            let mut moved_teams = HashSet::new();
             let mut restored_window = false;
             for seat in seats {
                 // An ordinary terminal can use its exact window identity as the pane ID.
@@ -375,7 +374,15 @@ impl Storage {
                     .await?;
                 }
                 outcome.retired_placements.insert(seat.placement_event_id);
-                outcome.moved_teams.insert(team);
+                moved_teams.insert(team);
+            }
+            // Include older waiting notices and withheld Reports in the committed wake.
+            for team in moved_teams {
+                outcome.notices.extend(
+                    messages::direct::moved_message_senders(&mut tx.0, &team)
+                        .await
+                        .map_err(|_| LedgerError::Read)?,
+                );
             }
             guard = confirm(restored_window).await;
             if guard.is_none() {
@@ -950,10 +957,10 @@ fn recorded_rebind(
     rebind_outcome(rows, index, range.last_sequence)
 }
 
-pub(super) fn finish_observed<G: Send + 'static>(
+pub(super) fn finish_observed<G: Send + 'static, T: Send + 'static>(
     guard: G,
-    complete: impl Future<Output = Result<(), LedgerError>> + Send + 'static,
-) -> tokio::task::JoinHandle<Result<(), LedgerError>> {
+    complete: impl Future<Output = T> + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
     tokio::spawn(async move {
         let result = complete.await;
         drop(guard);

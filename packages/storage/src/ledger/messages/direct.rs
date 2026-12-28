@@ -587,6 +587,35 @@ fn task_failure_body(
     )
 }
 
+pub(in crate::ledger) async fn moved_message_senders(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+) -> Result<Vec<MessageEndpoint>, MessageError> {
+    let rows = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT DISTINCT n.team_id, n.member_id
+                 FROM azami_direct_deliveries d
+                 JOIN azami_direct_deliveries n ON n.delivery_id = $2 || d.delivery_id
+                 WHERE d.team_id = $1 AND d.state = 'waiting' AND n.state = 'waiting'
+                   AND ((d.kind = 'message'
+                     AND (d.reason = $3 OR (d.reason = $4 AND n.notice_body LIKE '%' || $3)))
+                     OR (d.kind = 'report' AND d.offer_route = 'direct' AND d.input_unknown <> 2))",
+        )
+        .bind(&team.0)
+        .bind(NON_DELIVERY_PREFIX)
+        .bind(MOVED_SEAT_REASON)
+        .bind(CODEX_THREAD_MISSING)
+        .fetch_all(conn)
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|(team, member)| MessageEndpoint {
+            team: RunId(team),
+            member: MemberId(member),
+        })
+        .collect())
+}
+
 /// Move eligible Reports and Task failure notices under the coordinator's placement fence.
 pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     tx: &mut LedgerWriteTx,
@@ -1499,22 +1528,22 @@ impl Storage {
             pane,
             session,
             window,
-            std::future::ready(Some(())),
+            None::<std::future::Ready<Option<()>>>,
         )
         .await
     }
 
-    /// Only mark an unmarked seat while the caller's window proof still holds.
+    /// When provided, confirm the window in the writer and keep the guard through commit.
     ///
     /// # Errors
     /// Returns a storage error if the seat cannot be read or marked.
-    pub async fn remember_verified_direct_window<G: Send>(
+    pub async fn remember_verified_direct_window<G: Send + 'static>(
         &self,
         node: &str,
         pane: &str,
         session: &str,
         window: &str,
-        confirm: impl Future<Output = Option<G>> + Send,
+        confirm: Option<impl Future<Output = Option<G>> + Send>,
     ) -> Result<(), MessageError> {
         const UNMARKED: &str =
             "node_id = $1 AND pane_id = $2 AND session_id = $3 AND window_id IS NULL";
@@ -1533,8 +1562,13 @@ impl Storage {
             return Ok(());
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
-        let Some(_guard) = confirm.await else {
-            return finish(tx, Ok(()), true).await;
+        let guard = if let Some(confirm) = confirm {
+            let Some(guard) = confirm.await else {
+                return finish(tx, Ok(()), true).await;
+            };
+            Some(guard)
+        } else {
+            None
         };
         let result = execute!(&mut tx, |conn| {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1547,7 +1581,13 @@ impl Storage {
             .execute(conn)
         })
         .map(|_| ());
-        finish(tx, result, true).await
+        let completion = finish(tx, result, true);
+        match guard {
+            Some(guard) => crate::ledger::rebind::finish_observed(guard, completion)
+                .await
+                .unwrap_or(Err(MessageError::CommitUnknown)),
+            None => completion.await,
+        }
     }
 
     /// Restore the legacy path for Messages recorded while this older Worker
@@ -1772,30 +1812,9 @@ impl Storage {
             return Err(MessageError::Storage);
         }
         let mut tx = self.begin_ledger_read().await?;
-        let rows = query!(&mut tx.0, |conn| {
-            sqlx::query_as::<_, (String, String)>(
-                "SELECT DISTINCT n.team_id, n.member_id
-                 FROM azami_direct_deliveries d
-                 JOIN azami_direct_deliveries n ON n.delivery_id = $2 || d.delivery_id
-                 WHERE d.team_id = $1 AND d.state = 'waiting' AND n.state = 'waiting'
-                   AND ((d.kind = 'message'
-                     AND (d.reason = $3 OR (d.reason = $4 AND n.notice_body LIKE '%' || $3)))
-                     OR (d.kind = 'report' AND d.offer_route = 'direct' AND d.input_unknown <> 2))",
-            )
-            .bind(&team.0)
-            .bind(NON_DELIVERY_PREFIX)
-            .bind(MOVED_SEAT_REASON)
-            .bind(CODEX_THREAD_MISSING)
-            .fetch_all(conn)
-        })?;
+        let recipients = moved_message_senders(&mut tx.0, team).await?;
         tx.finish(Ok(())).await?;
-        Ok(rows
-            .into_iter()
-            .map(|(team, member)| MessageEndpoint {
-                team: RunId(team),
-                member: MemberId(member),
-            })
-            .collect())
+        Ok(recipients)
     }
 
     /// Read identities only for unexpired Messages held after a definitive unloaded response.

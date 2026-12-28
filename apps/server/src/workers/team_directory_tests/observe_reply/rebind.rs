@@ -143,6 +143,15 @@ async fn exercise_rebind_reply(fixture: &mut Fixture, fail_sender_read: bool) {
             .unwrap()
             .unwrap();
         assert_eq!(offer.delivery_id, notice);
+        assert!(
+            matches!(
+                storage
+                    .pending_moved_message_senders(&RunId(PANE.into()))
+                    .await,
+                Err(azami_storage::messages::MessageError::Storage)
+            ),
+            "the standalone read failure must still be armed"
+        );
         return;
     }
     // The previous offer must be withdrawn before the next input is offered.

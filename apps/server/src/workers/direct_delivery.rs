@@ -153,15 +153,6 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
-        for recipient in self.withdraw_moved_direct_and_find_senders(team).await {
-            self.push_direct_to(&recipient).await;
-        }
-    }
-
-    pub(super) async fn withdraw_moved_direct_and_find_senders(
-        &self,
-        team: &RunId,
-    ) -> Vec<MessageEndpoint> {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
         let gates = self.connections.direct_dispatch_gates();
@@ -195,10 +186,13 @@ impl WorkerTransport {
         }
         drop(dispatch);
         match self.storage.pending_moved_message_senders(team).await {
-            Ok(recipients) => recipients,
+            Ok(recipients) => {
+                for recipient in recipients {
+                    self.push_direct_to(&recipient).await;
+                }
+            }
             Err(error) => {
-                tracing::warn!(%error, "Could not read committed delivery notices for changed seats");
-                Vec::new()
+                tracing::warn!(%error, "Could not read committed delivery notices for changed seats")
             }
         }
     }
@@ -405,7 +399,9 @@ impl WorkerTransport {
             window_id: Some(window_id.clone()),
         };
         let confirm = || async {
-            let guard = self.connections.create_observations.read().await;
+            let guard = Arc::clone(&self.connections.create_observations)
+                .read_owned()
+                .await;
             self.connections
                 .window_session_is_current(&binding, generation, session)
                 .then_some(guard)
@@ -413,7 +409,7 @@ impl WorkerTransport {
         // Close can use the recorded window immediately after the observation reply.
         if let Err(error) = self
             .storage
-            .remember_verified_direct_window(node, pane, session, window_id, confirm())
+            .remember_verified_direct_window(node, pane, session, window_id, Some(confirm()))
             .await
         {
             tracing::debug!(%error, "Could not bind the direct delivery window");
@@ -515,7 +511,9 @@ impl WorkerTransport {
         rebinds: ObservedWindowRebind,
     ) {
         let pane = match (recover_node, panes.len()) {
-            (false, 0) => return,
+            (false, 0) if rebinds.retired_placements.is_empty() && rebinds.notices.is_empty() => {
+                return;
+            }
             (false, 1) => panes.iter().next().map(String::as_str),
             _ => None,
         };
@@ -947,7 +945,7 @@ impl DirectDispatcher {
                 state.seating_change = None;
             }
         }
-        let mut rebind = std::mem::take(
+        let rebind = std::mem::take(
             &mut retry
                 .lock()
                 .expect("direct subscription retry")
@@ -964,14 +962,6 @@ impl DirectDispatcher {
 
         // A committed rebind retires placements on this Node. Offer its notices
         // locally before redispatch, and wake remote recipients on their own Node.
-        for team in rebind.moved_teams {
-            match self.storage.pending_moved_message_senders(&team).await {
-                Ok(recipients) => rebind.notices.extend(recipients),
-                Err(error) => {
-                    tracing::warn!(%error, "Could not read committed delivery notices for changed seats")
-                }
-            }
-        }
         let mut notice_panes = HashSet::new();
         for recipient in rebind.notices {
             match self.recipient_seat(&recipient).await {
