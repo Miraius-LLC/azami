@@ -1468,7 +1468,7 @@ pub(super) async fn submit_report_with_authority(
     if let Some(transport) = extensions.get::<Arc<crate::workers::WorkerTransport>>()
         && let Some(member) = projection.occupant(&projection.start_facts().definition.coordinator)
     {
-        transport.wake_admitted_direct(
+        let _dispatch = transport.wake_admitted_direct(
             azami_formation::message::MessageEndpoint {
                 team: run.clone(),
                 member: member.clone(),

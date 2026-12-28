@@ -2889,7 +2889,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     if !failures {
         let generation = "offer-retention";
         let mut subscription = connect(generation);
-        observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+        fixture
+            .observe_and_wait_for_direct_dispatch(observe(
+                generation, 1, "run:b", "run:b", "recipient-window",
+            ))
+            .await;
         let transport = &fixture.transport;
         let confirmed = "delivery:report:retention-fixture";
         let expired = "delivery:message:expired-retention-fixture";
@@ -8029,8 +8033,14 @@ async fn message_write_with_held_dispatch(fixture: &mut Fixture) {
     }
 
     let (unknown_id, unknown) = prepare_message_write(fixture, "Commit acknowledgement lost").await;
+    let (_, gate) = fixture.transport.connections.direct_gate("node").unwrap();
+    let held = gate.lock().await;
     storage.lose_next_prepared_commit_acknowledgement();
-    let response = unknown.send().await.unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(2), unknown.send()).await;
+    drop(held);
+    let response = response
+        .expect("unknown commit must not wait for the destination gate")
+        .unwrap();
     assert!(!response.status().is_success());
     assert!(
         response
@@ -8126,5 +8136,296 @@ async fn sample_message_dispatch_reply(fixture: &mut Fixture) {
         if sample >= 0 {
             println!("DISPATCH\t{sample}\t{elapsed_us}\twaiting\tpending\thanded_off");
         }
+    }
+}
+
+#[tokio::test]
+async fn sqlite_blocked_message_dispatch_preserves_other_team_writes() {
+    Fixture::sqlite(blocked_message_dispatch_preserves_other_team_writes).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_blocked_message_dispatch_preserves_other_team_writes() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(blocked_message_dispatch_preserves_other_team_writes)
+        .await;
+}
+
+async fn blocked_message_dispatch_preserves_other_team_writes(fixture: &mut Fixture) {
+    use azami_application::{RunCommand, RunPrincipal};
+    use azami_formation::{Task, TaskId};
+    use azami_protocol::azami::v1::{CreateAssignmentRequest, ReportKind, SubmitReportRequest};
+
+    const CAPACITY: usize = 4;
+    const TEAM: &str = "run:independent";
+    const AUTHOR: &str = "independent-author";
+    const BEARER: &str = "independent-worker";
+    const SUMMARY: &str = "Work on the independent Team";
+    const REPORT: &str = "Progress on the independent Team";
+    const MESSAGE: &str = "An independent Message";
+
+    let mut blocked_offers = message_reply_nodes(fixture, true).await;
+    let transport = &fixture.transport;
+    *transport.formation_preparations.lock().unwrap() =
+        crate::workers::formation_entry::FormationPreparations::new(CAPACITY);
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &transport.storage,
+        "independent-node",
+        &fixture.origin,
+        &digest(BEARER),
+    )
+    .await
+    .unwrap();
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand {
+            run: &RunId(TEAM.into()), command_id: "start-independent", occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: "owner".into() },
+        },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'author'\n").unwrap(),
+                definition_digest: "independent".into(), azami_version: "test".into(),
+                policy_version: "1".into(), enrolled_create: None,
+            },
+            operator_id: "owner".into(), communication_tag: None, source_run: None,
+            seats: [("lead", "leader", TEAM), ("author", "author", AUTHOR)].into_iter()
+                .map(|(role, member, pane)| SeatingChange::Add {
+                    role: RoleId(role.into()), member: MemberId(member.into()),
+                    binding: SeatBinding { node_id: "independent-node".into(), pane_id: pane.into(),
+                        session_id: pane.into(), window_id: None },
+                }).collect(),
+        },
+        |_| true,
+    ).await.unwrap();
+    let connections = &transport.connections;
+    connections.connect(
+        "independent-node",
+        "independent-generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let _independent_offers = connections
+        .subscribe("independent-node", "independent-generation")
+        .unwrap();
+    connections
+        .report_observations(
+            "independent-node",
+            ReportObservationsRequest {
+                connection_generation: "independent-generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: [TEAM, AUTHOR]
+                            .into_iter()
+                            .map(|pane| ObservedPane {
+                                pane_id: pane.into(),
+                                window_id: Some(format!("window-{pane}")),
+                                session: ObservedSession {
+                                    session_id: pane.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let prepare = async |pane: &str,
+                         intent: Intent<'_>,
+                         command: &str,
+                         targets: Vec<String>,
+                         draft: Option<PrepareTeamMessage>| {
+        let prepared = fixture
+            .rpc("WorkerService/PrepareFormationEntry", BEARER)
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: TEAM.into(),
+                    pane_id: pane.into(),
+                    session_id: pane.into(),
+                    command_id: command.into(),
+                    target_ids: targets,
+                    message_write: draft.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        if !prepared.status().is_success() {
+            panic!(
+                "independent prepare for {command}: {}",
+                prepared.text().await.unwrap()
+            );
+        }
+        let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let response: PrepareFormationEntryResponse =
+            decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+        (proof, response)
+    };
+    let execute = async |proof, command| {
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", BEARER)
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(command),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let create = async |id: &str| {
+        let acceptance = vec!["Record progress".into()];
+        let (proof, _) = prepare(
+            TEAM,
+            Intent::TaskCreate {
+                recipient: "author",
+                summary: SUMMARY,
+                editable_paths: &[],
+                acceptance: &acceptance,
+            },
+            id,
+            vec!["author".into()],
+            None,
+        )
+        .await;
+        execute(
+            proof,
+            Command::CreateTask(Box::new(CreateAssignmentRequest {
+                command_id: id.into(),
+                run_id: TEAM.into(),
+                member_id: "author".into(),
+                summary: SUMMARY.into(),
+                acceptance_criteria: acceptance,
+                ..Default::default()
+            })),
+        )
+        .await
+    };
+    let team = RunId(TEAM.into());
+    let task = "task:independent-existing";
+    transport
+        .lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: "independent-existing",
+                occurred_at: 2,
+            },
+            &RunPrincipal::Member {
+                run: team.clone(),
+                member: MemberId("leader".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    node_id: "independent-node".into(),
+                    pane_id: TEAM.into(),
+                    session_id: TEAM.into(),
+                    window_id: None,
+                },
+                placement_event: None,
+            },
+            Task {
+                id: TaskId(task.into()),
+                member: MemberId("author".into()),
+                summary: SUMMARY.into(),
+                touching: vec![],
+                acceptance: vec!["Record progress".into()],
+            },
+        )
+        .await
+        .unwrap();
+
+    let (_, gate) = connections.direct_gate("node").unwrap();
+    let held = gate.lock().await;
+    let mut ids = Vec::new();
+    for n in 0..CAPACITY {
+        let (id, request) = prepare_message_write(fixture, &format!("Blocked Message {n}")).await;
+        let receipt = recorded_message_reply(request.send().await.unwrap()).await;
+        assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
+        ids.push(format!("delivery:message:{id}"));
+    }
+    let blocked_attempts = transport
+        .direct_dispatch
+        .node_dispatches
+        .load(std::sync::atomic::Ordering::Relaxed);
+
+    let body_sha256: [u8; 32] = Sha256::digest(MESSAGE.as_bytes()).into();
+    let (proof, response) = prepare(
+        TEAM,
+        Intent::MessageWrite(body_sha256),
+        "",
+        vec![],
+        Some(PrepareTeamMessage {
+            destination: Some(Destination::OwnCoordinator(true)),
+            body_sha256: body_sha256.to_vec(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let message = execute(
+        proof,
+        Command::SubmitMessage(Box::new(SubmitTeamMessage {
+            command_id: response.message_command_id,
+            body: MESSAGE.as_bytes().to_vec(),
+            ..Default::default()
+        })),
+    )
+    .await;
+    let new_task = create("independent-new").await;
+    let (proof, _) = prepare(
+        AUTHOR,
+        Intent::TaskWrite {
+            task: Some(task),
+            kind: ReportKind::Progress,
+            body: REPORT.as_bytes(),
+        },
+        "independent-report",
+        vec![task.into()],
+        None,
+    )
+    .await;
+    let report = execute(
+        proof,
+        Command::WriteTask(Box::new(SubmitReportRequest {
+            command_id: "independent-report".into(),
+            assignment_id: task.into(),
+            kind: ReportKind::Progress.into(),
+            body: REPORT.into(),
+            ..Default::default()
+        })),
+    )
+    .await;
+    drop(held);
+
+    assert_eq!(
+        [message.status(), new_task.status(), report.status()],
+        [reqwest::StatusCode::OK; 3],
+        "Message write, Task create, and Task write on an independent Team",
+    );
+    assert_eq!(
+        blocked_attempts, 1,
+        "only one dispatch can wait on the held gate"
+    );
+    for id in ids {
+        assert_eq!(next(&mut blocked_offers).await.delivery_id, id);
     }
 }

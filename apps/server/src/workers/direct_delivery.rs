@@ -492,28 +492,34 @@ impl WorkerTransport {
     }
 
     pub(crate) fn wake_direct(&self, recipient: MessageEndpoint) {
-        self.wake_admitted_direct(recipient, None);
+        drop(self.wake_admitted_direct(recipient, None));
     }
 
     pub(crate) fn wake_admitted_direct(
         &self,
         recipient: MessageEndpoint,
-        admission: Option<crate::AdmittedRequest>,
-    ) {
-        drop(self.start_admitted_direct(recipient, admission));
-    }
-
-    pub(super) fn start_admitted_direct(
-        &self,
-        recipient: MessageEndpoint,
-        admission: Option<crate::AdmittedRequest>,
-    ) -> tokio::task::JoinHandle<Option<String>> {
-        use tracing::Instrument as _;
-
+        mut admission: Option<crate::AdmittedRequest>,
+    ) -> impl Future<Output = Option<String>> + use<> {
+        drop(admission.as_mut().and_then(|request| request._slot.take()));
         let dispatcher = self.direct_dispatcher();
-        tokio::spawn(
-            async move { dispatcher.push_to(&recipient, admission, None).await }.in_current_span(),
-        )
+        let queued = tokio::spawn(async move {
+            let seat = dispatcher.recipient_seat(&recipient).await;
+            if let Err(error) = seat {
+                tracing::debug!(%error, "Could not read the direct delivery seat");
+                dispatcher.retry_recipient(&recipient, admission);
+                return None;
+            }
+            let (node, pane) = seat.ok()??;
+            let completion = dispatcher.queue_notice(&node, &pane, admission);
+            Some((node, completion))
+        });
+        async move {
+            let (node, completion) = queued.await.ok()??;
+            if let Some(mut completion) = completion {
+                let _ = completion.changed().await;
+            }
+            Some(node)
+        }
     }
 
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
@@ -650,6 +656,7 @@ pub(super) struct DirectRetry {
     seating_change: Option<i64>,
     observed_rebind: ObservedWindowRebind,
     admission: Option<crate::AdmittedRequest>,
+    completion: Option<watch::Sender<()>>,
     due: Option<tokio::time::Instant>,
     changed: Arc<tokio::sync::Notify>,
 }
@@ -700,16 +707,22 @@ impl DirectDispatcher {
         })
     }
 
-    fn queue_notice(&self, node: &str, pane: &str, admission: Option<crate::AdmittedRequest>) {
+    fn queue_notice(
+        &self,
+        node: &str,
+        pane: &str,
+        admission: Option<crate::AdmittedRequest>,
+    ) -> Option<watch::Receiver<()>> {
         let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
-            return;
+            return None;
         };
         let Some(retry) =
             self.connections
                 .direct_retry_for_dispatch(node, &generation, Some(&dispatch))
         else {
-            return;
+            return None;
         };
+        let mut completion = None;
         self.request_retry(
             node,
             &generation,
@@ -720,8 +733,11 @@ impl DirectDispatcher {
                     state.admission = admission;
                 }
                 state.request_dispatch(Some(pane));
+                let signal = state.completion.get_or_insert_with(|| watch::channel(()).0);
+                completion = Some(signal.subscribe());
             },
         );
+        completion
     }
 
     async fn recipient_seat(
@@ -771,7 +787,7 @@ impl DirectDispatcher {
                 .remove(&key)
                 .flatten();
             match seat {
-                Ok(Some((node, pane))) => dispatcher.push_node(&node, Some(&pane), admission).await,
+                Ok(Some((node, pane))) => drop(dispatcher.queue_notice(&node, &pane, admission)),
                 Ok(None) => {}
                 Err(_) => {
                     // A failed seat read gives us no Node to associate with the
@@ -883,7 +899,7 @@ impl DirectDispatcher {
                 if current != generation || !dispatcher.current_retry(&node, &generation, &retry) {
                     break;
                 }
-                let (requested, pane, wake_notices, address, admission) = {
+                let (requested, pane, wake_notices, address, admission, completion) = {
                     let mut state = retry.lock().expect("direct subscription retry");
                     state.due = None;
                     (
@@ -892,6 +908,7 @@ impl DirectDispatcher {
                         std::mem::take(&mut state.wake_window_notices),
                         state.window_notices,
                         state.admission.clone(),
+                        state.completion.take(),
                     )
                 };
                 let (dispatch_failed, held_until) = if requested {
@@ -907,6 +924,7 @@ impl DirectDispatcher {
                 } else {
                     (false, None)
                 };
+                drop(completion);
                 if wake_notices {
                     dispatcher.clone().wake_window_notices(
                         &node,
@@ -1011,7 +1029,9 @@ impl DirectDispatcher {
                 Ok(Some((target, pane))) if target == node => {
                     notice_panes.insert(pane);
                 }
-                Ok(Some((target, pane))) => self.queue_notice(&target, &pane, admission.cloned()),
+                Ok(Some((target, pane))) => {
+                    drop(self.queue_notice(&target, &pane, admission.cloned()))
+                }
                 Ok(None) => {}
                 Err(_) => self.retry_recipient(&recipient, admission.cloned()),
             }

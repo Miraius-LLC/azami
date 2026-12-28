@@ -23,8 +23,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::{formation_entry::PreparedEntry, *};
 
-const MESSAGE_DISPATCH_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
-
 pub(super) fn message_destination(
     destination: Option<Destination>,
 ) -> Result<MessageDestination, ConnectError> {
@@ -273,24 +271,20 @@ impl WorkerTransport {
         receipt: Result<MessageWriteReceipt, MessageError>,
         admission: Option<&crate::AdmittedRequest>,
     ) -> Result<WireResult, ConnectError> {
-        let receipt =
-            match receipt {
-                Err(MessageError::DeliveryCommitUnknown(recipients)) => {
-                    futures_util::future::join_all(recipients.iter().map(|recipient| {
-                        self.push_admitted_direct_to(recipient, admission.cloned())
-                    }))
-                    .await;
-                    return Err(message_error(MessageError::CommitUnknown));
+        let receipt = receipt.map_err(|error| match error {
+            MessageError::DeliveryCommitUnknown(recipients) => {
+                for recipient in recipients {
+                    drop(self.wake_admitted_direct(recipient, admission.cloned()));
                 }
-                other => other.map_err(message_error)?,
-            };
+                message_error(MessageError::CommitUnknown)
+            }
+            error => message_error(error),
+        })?;
         let dispatch =
-            self.start_admitted_direct(receipt.receipt.recipient.clone(), admission.cloned());
-        // Timing out drops only the join handle. The dispatch still owns its drain admission.
-        let node = match tokio::time::timeout(MESSAGE_DISPATCH_REPLY_BUDGET, dispatch).await {
-            Ok(Ok(node)) => node,
-            _ => None,
-        };
+            self.wake_admitted_direct(receipt.receipt.recipient.clone(), admission.cloned());
+        let node = tokio::time::timeout(Duration::from_millis(250), dispatch)
+            .await
+            .unwrap_or(None);
         Ok(WireResult::Recorded(Box::new(
             self.wire_write_receipt(receipt, node.as_deref()),
         )))
