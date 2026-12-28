@@ -661,6 +661,18 @@ struct DedicatedCodexSession {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+impl DedicatedCodexSession {
+    fn matches_live_window(&self, window: &str, reported: Option<&SessionId>) -> bool {
+        self.window == window
+            && reported.is_none_or(|id| id == &self.id)
+            && process_info(self.process.0).is_some_and(|process| {
+                let same_user = worker_effective_uid() == Some(process.uid);
+                !process.exited && process.generation == self.process.1 && same_user
+            })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct DedicatedSessions {
     next_probe: Option<String>,
@@ -888,16 +900,9 @@ fn update_dedicated_session(
     };
     let proof = old.get();
     // The same live App Server preserves continuity without authorizing delivery.
-    let (pid, generation) = proof.process;
     if let Err(DedicatedProbeFailure::Unavailable(answer)) = probe
         && answer.is_none_or(|(process, id)| process == proof.process && id == proof.id)
-        && proof.window == window
-        && reported.is_none_or(|id| id == &proof.id)
-        && worker_effective_uid()
-            .zip(process_info(pid))
-            .is_some_and(|(uid, process)| {
-                process.uid == uid && process.generation == generation && !process.exited
-            })
+        && proof.matches_live_window(window, reported)
     {
         continuity_only.insert(old.key().clone());
         return Some(proof.id.clone());
@@ -1081,11 +1086,16 @@ impl Updates {
             {
                 self.reconcile_at = end.min(now + QUIET_RECONCILIATION_INTERVAL);
                 let (claude, owned) = (&self.reported_claude, &self.reported_owned);
+                let dedicated = &self.dedicated_codex.sessions;
                 let removed = self.current.extract_if(.., |id, pane| {
-                    pane.window_id.is_none()
-                        || owned.contains_key(id)
-                        || pane.session.is_none()
-                        || claude.get(id).is_none_or(|seen| seen.continuity_only)
+                    let (Some(window), Some(session)) = (&pane.window_id, &pane.session) else {
+                        return true;
+                    };
+                    owned.contains_key(id)
+                        || (claude.get(id).is_none_or(|seen| seen.continuity_only)
+                            && !dedicated.get(id).is_some_and(|proof| {
+                                proof.matches_live_window(window, Some(&session.id))
+                            }))
                 });
                 self.pending = removed.map(|(_, pane)| PaneRemoved(pane.target)).collect();
                 self.window_layout_changed = !self.pending.is_empty();
@@ -1095,7 +1105,7 @@ impl Updates {
                     }
                     for (id, pane) in &mut self.current {
                         pane.kind = azami_plugin::worker::TargetKind::Adapter;
-                        let session = pane.session.as_mut().expect("retained Claude session");
+                        let session = pane.session.as_mut().expect("retained session");
                         session.window_rebind_verified = false;
                         session.ended_predecessor = None;
                         self.continuity_only.insert(id.clone());
@@ -4799,6 +4809,107 @@ mod tests {
             }
             server.abort();
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn quiet_snapshot_timeouts_keep_only_live_managed_codex_proof() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(socket.as_ref()).unwrap();
+        let child = || {
+            tokio::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let mut app = child();
+        let pid = app.id().unwrap();
+        let process = (pid, process_info(pid).unwrap().generation);
+        let ids = [
+            "managed",
+            "stock",
+            "old-process",
+            "other-window",
+            "other-session",
+        ];
+        let panes = ids
+            .map(|id| {
+                json!({
+                    "pane_id": id, "terminal_id": id, "agent": "codex",
+                    "agent_session": {
+                        "agent": "codex", "source": "herdr:codex", "kind": "id", "value": id
+                    }
+                })
+            })
+            .to_vec();
+        let (exited, exit_app) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let _subscription = accept_subscription(&listener).await;
+            let (mut initial, request) = accept_snapshot(&listener).await;
+            reply_snapshot(&mut initial, &request, panes.clone()).await;
+            let (slow, _) = accept_snapshot(&listener).await;
+            exit_app.await.unwrap();
+            app.kill().await.unwrap();
+            let (retry, _) = accept_snapshot(&listener).await;
+            let (mut recovered, request) = accept_snapshot(&listener).await;
+            reply_snapshot(&mut recovered, &request, panes).await;
+            drop((slow, retry));
+            std::future::pending::<()>().await;
+        });
+        let mut observation =
+            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
+                .await
+                .unwrap();
+        for id in ids.into_iter().filter(|id| *id != "stock") {
+            let pane = observation.current.get(id).unwrap();
+            let mut entry = DedicatedCodexSession {
+                window: pane.window_id.clone().unwrap(),
+                id: pane.session.as_ref().unwrap().id.clone(),
+                process,
+            };
+            match id {
+                "old-process" => entry.process.1 = NonZeroU64::MIN,
+                "other-window" => entry.window.clear(),
+                "other-session" => entry.id = session_binding("herdr:codex", "codex", "another"),
+                _ => {}
+            }
+            observation
+                .dedicated_codex
+                .sessions
+                .insert(id.into(), entry);
+        }
+        for id in ["old-process", "other-session", "other-window", "stock"] {
+            assert_eq!(
+                observation.next().await,
+                Ok(ObservationChange::PaneRemoved(TargetId(id.into())))
+            );
+        }
+        let Ok(ObservationChange::PaneUpdated(held)) = observation.next().await else {
+            panic!("expected managed Codex to be held");
+        };
+        assert_eq!(held.target.0, "managed");
+        assert_eq!(held.kind, azami_plugin::worker::TargetKind::Adapter);
+        assert_eq!(
+            held.session.as_ref().unwrap().id,
+            session_binding("herdr:codex", "codex", "managed")
+        );
+        assert!(observation.continuity_only(&held.target));
+
+        exited.send(()).unwrap();
+        assert_eq!(
+            observation.next().await,
+            Ok(ObservationChange::PaneRemoved(held.target.clone()))
+        );
+        assert!(!observation.continuity_only(&held.target));
+        let Ok(ObservationChange::PaneUpdated(restored)) = observation.next().await else {
+            panic!("expected refreshed managed Codex address");
+        };
+        assert_eq!(restored.target, held.target);
+        assert!(!observation.continuity_only(&restored.target));
+        server.abort();
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

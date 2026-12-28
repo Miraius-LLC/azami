@@ -167,10 +167,19 @@ async fn sqlite_snapshot_timeout_withdraws_unattached_window_before_delivery() {
 
 #[tokio::test]
 async fn remote_coordinator_cannot_seat_snapshot_timeout_rows() {
-    use azami_formation::Run;
+    check_remote_coordinator_cannot_seat_snapshot_timeout_rows("claude", "claude-code").await;
+}
+
+#[tokio::test]
+async fn managed_codex_timeout_preserves_commands_without_seating_or_delivery() {
+    check_remote_coordinator_cannot_seat_snapshot_timeout_rows("codex", "codex").await;
+}
+
+async fn check_remote_coordinator_cannot_seat_snapshot_timeout_rows(provider: &str, runtime: &str) {
+    use azami_formation::{Run, Task, TaskId};
     use azami_protocol::azami::v1::{
-        DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
-        seating_change::Action,
+        DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, ReportKind,
+        SubmitReportRequest, seating_change::Action,
     };
     use azami_protocol::formation_entry::Route;
     use futures_util::{FutureExt as _, StreamExt as _};
@@ -205,10 +214,13 @@ async fn remote_coordinator_cannot_seat_snapshot_timeout_rows() {
         let run = RunId("run:retained-window".into());
         let member = MemberId("existing-member".into());
         let lead_session = "lead-session";
-        let existing = r#"["herdr:claude","claude","existing"]"#;
-        let closed = r#"["herdr:claude","claude","closed"]"#;
-        let switched = r#"["herdr:claude","claude","old"]"#;
-        let recovered = r#"["herdr:claude","claude","new"]"#;
+        let binding = |conversation: &str| {
+            serde_json::json!([format!("herdr:{provider}"), provider, conversation]).to_string()
+        };
+        let existing = &binding("existing");
+        let closed = &binding("closed");
+        let switched = &binding("old");
+        let recovered = &binding("new");
         let seat =
             |role: &str, member: &str, node: &str, pane: &str, session: &str| SeatingChange::Add {
                 role: RoleId(role.into()),
@@ -261,7 +273,7 @@ async fn remote_coordinator_cannot_seat_snapshot_timeout_rows() {
             window_id: Some(format!("{id}-window")),
             session: ObservedSession {
                 session_id: session.into(),
-                agent_runtime_id: Some("claude-code".into()),
+                agent_runtime_id: Some(runtime.into()),
                 continuity_only,
                 ..Default::default()
             }
@@ -376,31 +388,127 @@ async fn remote_coordinator_cannot_seat_snapshot_timeout_rows() {
             );
         }
 
+        let task = TaskId("task:retained-result".into());
+        transport
+            .lifecycle
+            .create_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: "retained-result",
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Member {
+                    run: run.clone(),
+                    member: MemberId("lead-member".into()),
+                    role: RoleId("lead".into()),
+                    binding: SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: "lead".into(),
+                        window_id: None,
+                        session_id: lead_session.into(),
+                    },
+                    placement_event: None,
+                },
+                Task {
+                    id: task.clone(),
+                    member: member.clone(),
+                    summary: "Report completion".into(),
+                    touching: Vec::new(),
+                    acceptance: vec!["Write the Result".into()],
+                },
+            )
+            .await
+            .unwrap();
+
         let body = "Wait for a confirmed conversation";
         let hash = digest(body);
-        for route in [Route::MemberShow, Route::MessageWrite] {
+        for route in [Route::MemberShow, Route::MessageWrite, Route::TaskWrite] {
             let write = route == Route::MessageWrite;
-            let prepared = fixture
-                .rpc("WorkerService/PrepareFormationEntry", "other-worker")
+            let report = route == Route::TaskWrite;
+            let command = "result-during-timeout";
+            let intent = Intent::TaskWrite {
+                task: Some(&task.0),
+                kind: ReportKind::Result,
+                body: body.as_bytes(),
+            };
+            let request = |session: &str| PrepareFormationEntryRequest {
+                version: 1,
+                team_id: run.0.clone(),
+                pane_id: "existing".into(),
+                session_id: session.into(),
+                route: i32::from(route as u8).into(),
+                command_id: if report {
+                    command.into()
+                } else {
+                    String::new()
+                },
+                target_ids: if report {
+                    vec![task.0.clone()]
+                } else {
+                    Vec::new()
+                },
+                payload_digest: if write {
+                    Intent::MessageWrite(hash).payload_digest().to_vec()
+                } else if report {
+                    intent.payload_digest().to_vec()
+                } else {
+                    vec![0; 32]
+                },
+                message_write: write
+                    .then(|| PrepareTeamMessage {
+                        destination: Some(Destination::OwnMemberId("lead-member".into())),
+                        body_sha256: hash.to_vec(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            };
+            let prepare = |request| {
+                fixture
+                    .rpc("WorkerService/PrepareFormationEntry", "other-worker")
+                    .body(encode_proto(&request).unwrap())
+                    .send()
+            };
+            if runtime == "codex" {
+                let rejected = prepare(request(&binding("replacement-caller")))
+                    .await
+                    .unwrap();
+                assert_eq!(rejected.status(), reqwest::StatusCode::FORBIDDEN);
+            }
+            let prepared = prepare(request(existing))
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+            let command = if write {
+                let prepared: PrepareFormationEntryResponse =
+                    decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+                Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                    command_id: prepared.message_command_id,
+                    body: body.as_bytes().to_vec(),
+                    ..Default::default()
+                }))
+            } else if report {
+                Command::WriteTask(Box::new(SubmitReportRequest {
+                    command_id: command.into(),
+                    assignment_id: task.0.clone(),
+                    kind: ReportKind::Result.into(),
+                    body: body.into(),
+                    ..Default::default()
+                }))
+            } else {
+                Command::Show(Box::new(azami_protocol::azami::v1::ReadRunStatusRequest {
+                    run_id: run.0.clone(),
+                    ..Default::default()
+                }))
+            };
+            fixture
+                .rpc("WorkerService/ExecuteFormationEntry", "other-worker")
+                .header(FORMATION_PREPARATION_HEADER, proof)
                 .body(
-                    encode_proto(&PrepareFormationEntryRequest {
-                        version: 1,
-                        team_id: run.0.clone(),
-                        pane_id: "existing".into(),
-                        session_id: existing.into(),
-                        route: i32::from(route as u8).into(),
-                        payload_digest: if write {
-                            Intent::MessageWrite(hash).payload_digest().to_vec()
-                        } else {
-                            vec![0; 32]
-                        },
-                        message_write: write
-                            .then(|| PrepareTeamMessage {
-                                destination: Some(Destination::OwnMemberId("lead-member".into())),
-                                body_sha256: hash.to_vec(),
-                                ..Default::default()
-                            })
-                            .into(),
+                    encode_proto(&ExecuteFormationEntryRequest {
+                        command: Some(command),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -410,30 +518,6 @@ async fn remote_coordinator_cannot_seat_snapshot_timeout_rows() {
                 .unwrap()
                 .error_for_status()
                 .unwrap();
-            if write {
-                let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
-                let prepared: PrepareFormationEntryResponse =
-                    decode_proto(&prepared.bytes().await.unwrap()).unwrap();
-                fixture
-                    .rpc("WorkerService/ExecuteFormationEntry", "other-worker")
-                    .header(FORMATION_PREPARATION_HEADER, proof)
-                    .body(
-                        encode_proto(&ExecuteFormationEntryRequest {
-                            command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
-                                command_id: prepared.message_command_id,
-                                body: body.as_bytes().to_vec(),
-                                ..Default::default()
-                            }))),
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap();
-            }
         }
         let queued =
             write_window_message(fixture, &run, &member, ("lead", lead_session), body).await;

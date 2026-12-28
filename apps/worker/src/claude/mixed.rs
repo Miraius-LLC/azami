@@ -2143,6 +2143,27 @@ mod tests {
     }
 
     #[test]
+    fn native_codex_does_not_restore_authority_to_a_held_managed_adapter() {
+        let windows = Windows::default();
+        let (target, mut managed) = pane("pane", "plugin-id", SYNTHETIC_PID);
+        let (tty, mut local) = pane("tty:plain", "tty:plain", OTHER_SYNTHETIC_PID);
+        local.observation.kind = azami_plugin::worker::TargetKind::NativeTerminal;
+        for row in [&mut managed, &mut local] {
+            row.observation.session.as_mut().unwrap().agent_label = Some("codex".into());
+        }
+        managed.process = None;
+        managed.conversation = None;
+        managed.continuity_only = true;
+        let session = managed.observation.session.clone();
+        let native = Panes::from([(tty.clone(), local)]);
+        let plugin = Panes::from([(target.clone(), managed)]);
+        let held = windows.merge(&native, &plugin, None, observed_terminal);
+        assert!(held[&target].continuity_only);
+        assert_eq!(held[&target].observation.session, session);
+        assert!(!held[&tty].continuity_only);
+    }
+
+    #[test]
     fn a_native_alias_keeps_the_held_adapter_window_continuity_only() {
         let windows = Windows::default();
         let (target, mut adapter) = pane("pane", "plugin-id", SYNTHETIC_PID);
