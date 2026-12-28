@@ -2386,7 +2386,8 @@ pub(super) async fn notice_expired_messages(
             });
         }
     }
-    execute!(tx, |conn| sqlx::query(
+    execute!(tx, |conn| {
+        sqlx::query(
         "UPDATE azami_direct_deliveries SET state = 'handed_off', offer_route = 'suppressed'
          WHERE delivery_id IN (
              SELECT delivery_id FROM azami_direct_deliveries WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
@@ -2395,7 +2396,8 @@ pub(super) async fn notice_expired_messages(
     )
     .bind(now.saturating_sub(crate::ledger::report_content::REPORT_RETENTION_MS))
     .bind(limit)
-    .execute(conn))?;
+    .execute(conn)
+    })?;
     Ok(())
 }
 

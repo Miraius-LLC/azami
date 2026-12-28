@@ -13,7 +13,7 @@ The Server SHALL preserve the original native socket handoff and notify the Mess
 
 - **WHEN** the exact process generation that accepted the handoff has verifiably exited
 - **THEN** a matching start Receipt during the Hook retry grace period prevents the notice
-- **AND** if the Worker still has unforwarded Receipts, it defers reporting the exit until they drain
+- **AND** if the Worker still has pending Receipts, the exit check waits up to another 60 seconds for them to drain
 - **AND** without a matching start Receipt the Server preserves the handoff and records one start-unconfirmed notice
 - **AND** a restart or uncertain commit response does not duplicate the notice
 - **AND** a valid late Receipt still settles the original Delivery and suppresses any notice that has not been offered

@@ -30,6 +30,7 @@ use crate::MigrationFailure;
 // reopen the ledger once v2 is active.
 // Socket start observations reuse notice rows and preserve prior handoffs.
 // Mixed versions may omit notices. Old Servers do not persist the evidence.
+// Downgrading the Server against the same Ledger can discard existing socket-start evidence.
 // No schema migration or backfill is required.
 // Keep PostgreSQL's pre-cutover fresh-plan bound for admission of the baseline.
 pub(super) const POSTGRES_BASELINE_BOUND: Duration = Duration::from_millis(7_675);

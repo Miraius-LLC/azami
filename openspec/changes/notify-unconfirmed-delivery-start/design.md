@@ -24,11 +24,12 @@ scanner, or an elapsed-time fallback for an unobservable process.
 - Give a matching start Receipt the existing short Hook forwarding retry
   budget after verified exit. Use five seconds, the existing maximum Worker
   Hook forwarding retry delay. A valid Receipt may still arrive after that
-  interval. If the Worker still holds unforwarded Receipts after the grace
-  period, defer the exit report until they drain. Register a hidden candidate
-  with the handoff under the same Ledger writer. After the grace period, make
-  it deliverable only if a start Receipt has not suppressed it. Reuse its stable ID after a lost
-  commit acknowledgement. Acknowledge a valid late Receipt and withdraw
+  interval. If the Worker still has pending Receipts, the exit check can wait
+  up to another 60 seconds for them to drain. The existing forwarding backoff
+  is capped at five seconds, allowing multiple attempts before the exit report.
+  Register a hidden candidate with the handoff under the same Ledger writer.
+  Make it deliverable only if a start Receipt has not suppressed it. Reuse its
+  stable ID after a lost commit acknowledgement. Acknowledge a valid late Receipt and withdraw
   the notice if it can still be stopped. Wake the recipient through normal
   delivery when the exit is recorded. Normal dispatch after reconnect also
   picks up a committed notice.

@@ -230,10 +230,13 @@ pub(super) async fn submit(
         .await
         {
             sleep(super::READER_GATE_MAX_DELAY).await;
-            if let Some(receipt) = &tracking.receipt
-                && receipt.found().await != Some(false)
-            {
-                return Ok(AttemptOutcome::Complete);
+            if let Some(receipt) = &tracking.receipt {
+                let _ = tokio::time::timeout(Duration::from_secs(60), async {
+                    while receipt.found().await != Some(false) {
+                        sleep(super::READER_GATE_MAX_DELAY).await;
+                    }
+                })
+                .await;
             }
             worker
                 .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
@@ -1038,7 +1041,7 @@ struct ActiveOffer {
 }
 
 enum Event {
-    CodexChecked(Result<AttemptOutcome, ClientError>),
+    CodexChecked(Option<String>, Result<AttemptOutcome, ClientError>),
     OfferEnded(Result<(), ClientError>),
     Attempted {
         attempt: Attempt,
@@ -1055,6 +1058,7 @@ pub(super) struct DirectDeliveries {
     offers: HashMap<String, ActiveOffer>,
     waiting: HashMap<String, VecDeque<Attempt>>,
     events: JoinSet<Event>,
+    socket_checks: HashSet<String>,
     heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
     waiting_for_codex: HashMap<String, Attempt>,
     worker: Option<ConnectedWorker>,
@@ -1107,9 +1111,14 @@ impl DirectDeliveries {
         if offer.socket_process.is_some() || crate::delivery::is_codex_delivery_check(&offer) {
             // A read-only check can arrive after the fresh body offer. It has
             // no input slot or cancellation relationship with that offer.
+            let id = offer.socket_process.as_ref().map(|_| &offer.delivery_id);
+            if id.is_some_and(|id| !self.socket_checks.insert(id.clone())) {
+                return;
+            }
+            let socket = id.cloned();
             let check = submit(offer, false, DirectTracking::default());
             self.events
-                .spawn(async move { Event::CodexChecked(check.await) });
+                .spawn(async move { Event::CodexChecked(socket, check.await) });
             return;
         }
         let window = self
@@ -1238,23 +1247,20 @@ impl DirectDeliveries {
             }
         };
         match event {
-            Event::CodexChecked(Err(error))
-                if error.code() == "worker_delivery_connection_expired" =>
-            {
-                return Err(error);
+            Event::CodexChecked(socket, outcome) => {
+                if let Some(id) = socket {
+                    self.socket_checks.remove(&id);
+                }
+                if let Err(error) = outcome {
+                    if error.code() == "worker_delivery_connection_expired" {
+                        return Err(error);
+                    }
+                    emit(
+                        Priority::Routine,
+                        format_args!("Delivery check could not be reported: {}", error.code()),
+                    );
+                }
             }
-            Event::CodexChecked(Err(error)) => {
-                // The next heartbeat can repeat the check. The subscription and
-                // its lease renewal supervise actual connection loss.
-                emit(
-                    Priority::Routine,
-                    format_args!(
-                        "Codex delivery state could not be reported: {}",
-                        error.code()
-                    ),
-                );
-            }
-            Event::CodexChecked(Ok(_)) => {}
             Event::OfferEnded(result) => result?,
             Event::Attempted {
                 mut attempt,
@@ -1513,9 +1519,9 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_queued_receipt_postpones_the_exit_report() {
-        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_reply_gate(
             vec![(
                 "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
                 "200 OK",
@@ -1527,6 +1533,11 @@ mod tests {
                 &[azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY],
             ]
             .concat(),
+            |_| Duration::ZERO,
+            "generation",
+            |_| async {},
+            // The loopback RPC also uses a real-time deadline.
+            90_000,
         )
         .await;
         let offer = Delivery {
@@ -1534,14 +1545,116 @@ mod tests {
             socket_process: Some(format!("{}:1:{}", std::process::id(), "a".repeat(64))),
             ..Default::default()
         };
+        let checked = Arc::new(Notify::new());
+        let queued = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let tracking = DirectTracking {
-            receipt: Some(ReceiptProbe::new(|| async { Some(true) })),
+            receipt: Some(ReceiptProbe::new({
+                let checked = Arc::clone(&checked);
+                let queued = Arc::clone(&queued);
+                move || {
+                    checked.notify_one();
+                    std::future::ready(Some(queued.load(std::sync::atomic::Ordering::Relaxed)))
+                }
+            })),
             ..Default::default()
         };
-        submit(&worker, None, offer, false, tracking).await.unwrap();
+        tokio::time::pause();
+        let report =
+            tokio::spawn(async move { submit(&worker, None, offer, false, tracking).await });
+        checked.notified().await;
         tokio::task::yield_now().await;
         assert!(!server.is_finished());
-        server.abort();
+        queued.store(false, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(3), report)
+            .await
+            .expect("clearing the queue lets the next check report the exit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_persistent_receipt_only_delays_an_exit_report_for_sixty_seconds() {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_reply_gate(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &[
+                crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+                &[azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY],
+            ]
+            .concat(),
+            |_| Duration::ZERO,
+            "generation",
+            |_| async {},
+            // The loopback RPC also uses a real-time deadline.
+            90_000,
+        )
+        .await;
+        let pending_receipt = Arc::new(Notify::new());
+        let tracking = DirectTracking {
+            receipt: Some(ReceiptProbe::new({
+                let pending_receipt = Arc::clone(&pending_receipt);
+                move || {
+                    pending_receipt.notify_one();
+                    std::future::ready(Some(true))
+                }
+            })),
+            ..Default::default()
+        };
+        let offer = Delivery {
+            delivery_id: "delivery:unrelated".into(),
+            socket_process: Some(format!("{}:1:{}", std::process::id(), "a".repeat(64))),
+            ..Default::default()
+        };
+        tokio::time::pause();
+        let report =
+            tokio::spawn(async move { submit(&worker, None, offer, false, tracking).await });
+        pending_receipt.notified().await;
+        tokio::time::advance(Duration::from_secs(59)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !report.is_finished(),
+            "keep checking the Receipt until the grace period ends"
+        );
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(3), report)
+            .await
+            .expect("the grace period expires with the Receipt still pending")
+            .unwrap()
+            .unwrap();
+        let requests = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("the unrelated process exit reaches the Server")
+            .unwrap();
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn repeated_exit_report_checks_share_one_pending_check() {
+        let mut deliveries = DirectDeliveries::default();
+        let attempts = std::cell::Cell::new(0);
+        let submit = |_, _, _| {
+            attempts.set(attempts.get() + 1);
+            std::future::ready(Ok(AttemptOutcome::Complete))
+        };
+        let offer = Delivery {
+            delivery_id: "delivery:original".into(),
+            socket_process: Some("process".into()),
+            ..Default::default()
+        };
+        deliveries.push(offer.clone(), &submit);
+        deliveries.push(offer.clone(), &submit);
+        assert_eq!(attempts.get(), 1);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.push(offer, &submit);
+        assert_eq!(attempts.get(), 2);
     }
 
     use tokio::sync::{Notify, mpsc};
@@ -3273,6 +3386,7 @@ mod tests {
                     }
                 }
             },
+            3_000,
         )
         .await;
         let (_heartbeat, ticks) = tokio::sync::watch::channel(false);

@@ -9925,6 +9925,7 @@ pub(super) mod tests {
             reply_delay,
             generation,
             |_| async {},
+            3_000,
         )
         .await
     }
@@ -9937,6 +9938,7 @@ pub(super) mod tests {
         reply_delay: impl Fn(&str) -> Duration + Send + 'static,
         generation: &str,
         before_reply: impl Fn(usize) -> F + Send + 'static,
+        unary_deadline_ms: u64,
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
@@ -10024,7 +10026,7 @@ pub(super) mod tests {
 
         let client = azami_client::Client::new(
             &origin,
-            3_000,
+            unary_deadline_ms,
             azami_client::Credential::Worker("fixture-worker".into()),
         )
         .unwrap()
