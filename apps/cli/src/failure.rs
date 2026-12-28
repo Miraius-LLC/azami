@@ -150,7 +150,8 @@ pub enum Failure {
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,
-        open: Option<(Option<bool>, String)>,
+        open: Option<Option<bool>>,
+        task_list: String,
     },
     TaskWaitInterrupted,
     OpenTaskWaitCoordinator,
@@ -575,7 +576,25 @@ impl Failure {
         Self::TaskWaitTimeout {
             command,
             open: None,
+            task_list: "azami task list".into(),
         }
+    }
+
+    pub fn with_task_wait_list(mut self, list: String) -> Self {
+        let mut failure = &mut self;
+        while let Self::SelectedMember { error, .. } | Self::TaskWaitContext { error, .. } = failure
+        {
+            failure = error;
+        }
+        if let Self::TaskWaitTimeout {
+            open: None,
+            task_list,
+            ..
+        } = failure
+        {
+            *task_list = list;
+        }
+        self
     }
 
     /// Preserve the unknown-outcome classification while supplying an exact repeat.
@@ -816,13 +835,7 @@ impl Failure {
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
-                Self::TaskWaitTimeout {
-                    open: Some((_, list)),
-                    ..
-                } => vec![next_command, list],
-                Self::TaskWaitTimeout { open: None, .. } => {
-                    vec![next_command, "azami task list"]
-                }
+                Self::TaskWaitTimeout { task_list, .. } => vec![next_command, task_list],
                 Self::ManagedCodexProfile => Vec::new(),
                 Self::Message(_) | Self::Skills(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerSavedCredentialRejected => {
@@ -988,7 +1001,7 @@ impl Failure {
         }
         match self {
             Self::TaskWaitTimeout {
-                open: Some((has_open, _)),
+                open: Some(has_open),
                 ..
             } => match has_open {
                 Some(false) => "cli-task-wait-timeout-empty",

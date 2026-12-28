@@ -59,20 +59,24 @@ impl TaskWaitArgs {
         command
     }
 
-    pub fn open_wait_timeout(&self, has_open: Option<bool>, json: bool) -> Failure {
+    pub fn task_list_command(&self, json: bool) -> String {
         let list = if json {
             "azami --json task list"
         } else {
             "azami task list"
         };
-        let list = if self.actor.run.is_empty() {
+        if self.actor.run.is_empty() {
             list.to_owned()
         } else {
             format!("{list} --team={}", quote_shell_word(&self.actor.run))
-        };
+        }
+    }
+
+    pub fn open_wait_timeout(&self, has_open: Option<bool>, json: bool) -> Failure {
         self.open_wait_failure(Failure::TaskWaitTimeout {
             command: self.open_wait_command(self.after.as_deref(), json),
-            open: Some((has_open, list)),
+            open: Some(has_open),
+            task_list: self.task_list_command(json),
         })
     }
 

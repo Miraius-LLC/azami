@@ -670,6 +670,13 @@ async fn run(
         reject_task_create_input()?;
     }
     let deadline = formation_invocation_deadline(&command)?;
+    // Keep the caller's Team selector before Member resolution fills it in.
+    let task_list = match &command {
+        Command::Task(TaskCommand::Wait(args)) if !args.tasks.is_empty() => {
+            Some(args.task_list_command(json))
+        }
+        _ => None,
+    };
     let work = Box::pin(run_with_context(
         command,
         json,
@@ -677,10 +684,15 @@ async fn run(
         language_option,
         worker_output,
     ));
-    if let Some(deadline) = deadline {
+    let result = if let Some(deadline) = deadline {
         azami_client::formation_entry::with_invocation_deadline(deadline, work).await
     } else {
         work.await
+    };
+    if let Some(list) = task_list {
+        result.map_err(|failure| failure.with_task_wait_list(list))
+    } else {
+        result
     }
 }
 
