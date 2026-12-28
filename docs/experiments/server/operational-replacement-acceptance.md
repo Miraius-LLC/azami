@@ -445,17 +445,40 @@ the original logs were retained.
 
 ### Linux follow-up
 
-The Linux follow-up on `b49b7d963` confirmed one original Receipt and no
-new permits from the old generation during replacement, and matched the
-original Command IDs and Receipt across a same-build SQLite restore.
-It also verified separate-Node TLS Server replacement and Worker
-child-only replacement on PostgreSQL 19 with SCRAM.
+The Linux follow-up on `b49b7d963` matched the original Command IDs and
+Receipt across a same-build SQLite restore. It also verified separate-Node
+TLS Server replacement and Worker child-only replacement on PostgreSQL 19
+with SCRAM.
 
 The loopback HTTP Server and Worker child-only swaps on `e6013402c`
 both passed with live CLI and hook traffic on PostgreSQL 19 with SCRAM.
 Each swap preserved the original Report and start Receipt, delivered
 one Task and one Message to the intended conversation, and recorded
 zero failed commands, duplicate or missing effects, or manual repairs.
+
+Each interruption produced a local hook acknowledgement and one matching
+Ledger Receipt. The restricted permit transcripts record the following
+counts for input admission during recovery.
+
+| Build | Replacement | Old generation | New generation | SHA-256 |
+| --- | --- | ---: | ---: | --- |
+| `b49b7d963` | Server | 0 | 1 | `668a3173678a9c8a3dc716b25bc23e69d8e0314a9879eb8d327298280407f554` |
+| `b49b7d963` | Worker child | 0 | 1 | `64273dc60bb7229dc07d4718162a7a87a6f7b659dd42d0625d881e816cdb038b` |
+| `e6013402c` | HTTP Server | 0 | 1 | `3a1b957a2c27bc6c6675b5b177095fe0c91986071b9b5b2fed6c144dad993ec1` |
+| `e6013402c` | HTTP Worker child | 0 | 1 | `fcc3931d747e338eae2cf5584cc603c930315e43073fc4722760acc4c6af4bf3` |
+
+In a separate Linux run on `b49b7d963`, the authorized write reached the
+recipient once. A different user without a seat received
+`member_selection_no_match` (exit 2). The original seat received
+`client_authentication_failed` (exit 12) after credential revocation.
+Both failures reported `retry_safe=false` and resulted in zero recipient
+inputs, Command results, or Events for the refused writes. The Windows
+same-logon control remains open.
+
+| Restricted record | SHA-256 |
+| --- | --- |
+| Linux refusal trial results | `45ce0301a1893561de503822c1345bf202f23f1c631080164686a2a2a59d231e` |
+| Rejected-write counts | `52f96c26a39ed25108a6db43d6e11c6051eba8a498a5baab1891adfa7ac7c262` |
 
 ## Decision
 

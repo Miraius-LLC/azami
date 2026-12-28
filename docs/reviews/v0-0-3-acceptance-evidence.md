@@ -39,12 +39,11 @@ exact release build.
 
 | Disposition | Rows |
 | --- | ---: |
-| Closed | 38 |
-| Wait for candidate checks | 5 |
+| Closed | 39 |
+| Wait for candidate checks | 4 |
 | Close with the Windows overnight checks alone | 0 |
 | Wait for the isolated Mac installed run | 15 |
-| Wait for the standard-user Windows GUI run | 12 |
-| Wait for Linux and standard-user Windows GUI runs | 1 |
+| Wait for the standard-user Windows GUI run | 13 |
 | Close at publication | 3 |
 | Next release | 31 |
 | **Total** | **105** |
@@ -58,9 +57,9 @@ runs still have login, provider, and
 deployment conditions beyond those trials. The overnight Windows
 verification qualifies the candidate. Standard-user GUI rows still
 require an interactive login, installation evidence, or both.
-Cross-platform rows are counted once. The Linux rehearsal covered
-enrollment and cleanup. Candidate deployment, replacement, Linux refusal,
-and installed Mac and Windows GUI checks remain before publication.
+Cross-platform rows are counted once. The Linux rehearsal and follow-up
+covered enrollment, cleanup, and the rejected writes. Candidate deployment,
+replacement, and installed Mac and Windows GUI checks remain before publication.
 
 | Original task row | Disposition | Evidence or remaining check |
 | --- | --- | --- |
@@ -144,7 +143,7 @@ and installed Mac and Windows GUI checks remain before publication.
 | `recover-commands-during-server-replacement:17` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:18` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:19` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
-| `recover-commands-during-server-replacement:11` | Candidate checks | The [isolated rehearsal](../experiments/server/operational-replacement-acceptance.md#december-28-acceptance-check) recorded durable local hook acceptance and one matching Receipt at each interruption boundary. The [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up) also recorded zero new permits from the old generation. Confirm that the new generation grants exactly one permit after snapshot and seat re-verification. |
+| `recover-commands-during-server-replacement:11` | Closed | The [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up) records a local hook acknowledgement and one matching Ledger Receipt at each interruption boundary. All four Server and Worker child swaps recorded zero permits from the old generation and one from the new generation. |
 | `recover-commands-during-server-replacement:20` | Closed | The Linux follow-up restored the SQLite copy using SQLite CLI 3.38.0. Three original Command IDs and one start Receipt matched with zero repeat input, complementing the same-build PostgreSQL restore. |
 | `seated-run-commands:5` | Closed | Previously accepted in the evidence table above. |
 | `seated-run-commands:20` | Closed | Previously accepted in the evidence table above. |
@@ -166,6 +165,6 @@ and installed Mac and Windows GUI checks remain before publication.
 | `use-enrolled-nodes-for-daily-operations:8` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:14` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:16` | Closed | Previously accepted in the evidence table above. |
-| `use-enrolled-nodes-for-daily-operations:6` | Linux and Windows GUI runs | The [Linux rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) covered enrollment and cleanup. Verify the Linux other-user and revoked-credential refusals with zero denied writes or input, and complete the Windows same-logon control. |
+| `use-enrolled-nodes-for-daily-operations:6` | Windows GUI run | The [Linux rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) covered enrollment and cleanup. The [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up) verified the other-user and revoked-credential refusals with zero writes or input. Complete the Windows same-logon control. |
 | `use-enrolled-nodes-for-daily-operations:15` | Closed | Linux rehearsal: all services stopped before backup. The matching build restored original PostgreSQL IDs, Report, and Receipt without rewriting. |
 | `use-enrolled-nodes-for-daily-operations:10` | Windows GUI run | Create a Team from an eligible unlabeled Herdr window and check refusal for foreign, occupied, and Member-only cases. |
