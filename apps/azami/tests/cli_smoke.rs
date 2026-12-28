@@ -11812,6 +11812,7 @@ mod worker_connection {
             .begin_delivery_input(delivery, session, &bind.event_id)
             .await
             .unwrap();
+        let admitted_at = tokio::time::Instant::now();
 
         // Model a Claude Code approval that may have expired after input
         // admission. There is no Receipt or provider evidence in the Ledger.
@@ -11989,37 +11990,54 @@ mod worker_connection {
             );
         }
 
-        let before = source_history().await;
-        let deadline = serde_json::from_slice::<serde_json::Value>(
-            &invoke("lead-pane", &cancel_args, None)
-                .await
-                .unwrap()
-                .stderr,
-        )
-        .unwrap()["abandon_after_unix_ms"]
-            .as_u64()
-            .unwrap();
-        let until_expiry = (std::time::UNIX_EPOCH + Duration::from_millis(deadline))
-            .duration_since(std::time::SystemTime::now())
-            .unwrap_or_default();
-        assert!(until_expiry <= Duration::from_millis(6_001));
-        tokio::time::sleep(until_expiry).await;
+        let (admitted_ms, deadline) = source_history()
+            .await
+            .iter()
+            .find_map(|row| match &row.entry.event.transition {
+                azami_formation::RunTransition::AdmitDeliveryInput {
+                    delivery: admitted,
+                    admission,
+                } if admitted.0 == delivery => {
+                    Some((row.entry.occurred_at, admission.abandon_after_ms))
+                }
+                _ => None,
+            })
+            .expect("expected the original input admission");
+        let lease = Duration::from_millis(u64::try_from(deadline - admitted_ms).unwrap());
+        assert!(lease <= Duration::from_millis(6_001));
         let (_, candidates) = source_ledger.scan_delivery_input_expiries(0).await.unwrap();
         let expiry = candidates
             .iter()
             .find(|candidate| candidate.delivery().0 == delivery)
             .unwrap();
-        // The Server tests exercise the maintenance tick's in-memory lease check.
-        let _ = source_ledger
-            .expire_delivery_input(expiry, |_, _, _| Ok(()))
-            .await
-            .unwrap();
-        let _ = source_ledger
-            .expire_delivery_input(expiry, |_, _, _| Ok(()))
-            .await
-            .unwrap();
+        // Use elapsed time for the initial wait and let the database decide when
+        // the admission has expired. Server tests cover the in-memory lease check.
+        tokio::time::sleep_until(admitted_at + lease).await;
+        timeout(Duration::from_secs(1), async {
+            let mut retries = tokio::time::interval(Duration::from_millis(25));
+            loop {
+                retries.tick().await;
+                if let azami_storage::InputExpiryOutcome::Finished(_) = source_ledger
+                    .expire_delivery_input(expiry, |_, _, _| Ok(()))
+                    .await
+                    .unwrap()
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("expected the expired admission to finish");
+        assert!(matches!(
+            source_ledger
+                .expire_delivery_input(expiry, |_, _, _| Ok(()))
+                .await
+                .unwrap(),
+            azami_storage::InputExpiryOutcome::Finished(None)
+        ));
         let after = source_history().await;
-        let settled = after[before.len()..]
+        // The maintenance sweep may have settled it before the fixture did.
+        let settled = after
             .iter()
             .filter(|record| {
                 matches!(&record.entry.event.transition,
@@ -12028,8 +12046,12 @@ mod worker_connection {
             })
             .collect::<Vec<_>>();
         let [event] = settled.as_slice() else {
-            panic!("expected one automatic input settlement");
+            panic!(
+                "expected one automatic input settlement, got {}",
+                settled.len()
+            );
         };
+        assert!(event.entry.occurred_at >= deadline);
         assert!(event.entry.command_id.is_none());
         assert!(event.entry.actor.member.is_none());
         let status = coordinator_status().await;
