@@ -64,6 +64,7 @@ enum QueueReply {
 
 pub trait HeldTurn {
     fn wait_for_queue(&self) -> ActionResult<'_, String>;
+    fn wait_for_queue_ack(&self) -> ActionResult<'_, String>;
     fn finish_without_pickup(&self) -> io::Result<()>;
     fn begin_held_turn(&self) -> ActionResult<'_>;
     fn release(&self) -> ActionResult<'_, Vec<String>>;
@@ -607,7 +608,7 @@ impl InputGate {
             ("AZAMI_E2E_HOLD_TURN_INPUT", prefix),
             ("AZAMI_E2E_QUEUED_SIGNAL", queued_path),
         ];
-        if matches!(self.reply, QueueReply::Drop | QueueReply::HiddenDrop) {
+        if matches!(self.reply, QueueReply::Drop) {
             environment.push(("AZAMI_E2E_DROP_QUEUE_REPLY", "1"));
         }
         match self.reply {
@@ -618,12 +619,12 @@ impl InputGate {
         Ok(environment)
     }
 
-    async fn wait_for_queue_signal(&self) -> Result<String> {
+    async fn wait_for_queue_signal(&self, reply: QueueReply) -> Result<String> {
         let [input] = timeout_at(
             self.deadline.min(Instant::now() + Duration::from_secs(8)),
             async {
                 let (socket, _) = self.queued.accept().await?;
-                read_turn_signal(socket, self.reply.signal()).await
+                read_turn_signal(socket, reply.signal()).await
             },
         )
         .await
@@ -646,7 +647,11 @@ impl InputGate {
 
 impl HeldTurn for InputGate {
     fn wait_for_queue(&self) -> ActionResult<'_, String> {
-        Box::pin(self.wait_for_queue_signal())
+        Box::pin(self.wait_for_queue_signal(self.reply))
+    }
+
+    fn wait_for_queue_ack(&self) -> ActionResult<'_, String> {
+        Box::pin(self.wait_for_queue_signal(QueueReply::Send))
     }
 
     fn finish_without_pickup(&self) -> io::Result<()> {

@@ -487,10 +487,10 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         lead_provider
     };
     let mut author = super::start_author_with_held_receipts(receipt_provider, world).await?;
-    let lost_reply_body = "Deliver this Message after the queue reply is lost.";
+    let lost_reply_body = "Compaction: Deliver this Message after the queue reply is lost.";
     let (mut spare, lost_reply) = if lead_provider.holds_turn() {
         let (member, gate) = lead_provider
-            .start_with_lost_pickup(world, "spare", lost_reply_body)
+            .start_with_lost_pickup(world, "spare", "Compaction:")
             .await?;
         (member, Some(gate))
     } else {
@@ -659,6 +659,50 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         return Ok(());
     };
     println!("EVENT BEGIN {lost}");
+    let accepted = Envelope {
+        team: &second,
+        sender: &other_reviewer,
+        recipient: &second_lead_id,
+        body: "Compaction: Deliver this Message after its queue acknowledgment.",
+    };
+    lost_reply.begin_held_turn().await?;
+    let queued = send(&mut reviewer, &accepted, Destination::Coordinator).await?;
+    let acknowledged = lost_reply.wait_for_queue_ack().await?;
+    assert_eq!(
+        message_payload(&acknowledged).map(|(body, _)| body),
+        Some(accepted.body)
+    );
+    let after_reconciliation = Instant::now() + RECONCILIATION_OBSERVATION;
+    list::awaiting_pickup(&mut reviewer, &second, &queued.id).await?;
+    received_once(
+        &mut reviewer,
+        &mut author,
+        &mut [&mut *second_lead],
+        &Seat {
+            team: &second,
+            member: &other_reviewer,
+        },
+        &other_author,
+        Destination::Member(&other_author),
+        "Another window can receive while the acknowledged queue is hidden.",
+    )
+    .await?;
+    sleep_until(after_reconciliation).await;
+    let waiting = list::waiting(&mut reviewer, &accepted, &queued.id).await?;
+    // A real Codex compaction acknowledges queued input before applying it in a later turn.
+    assert_eq!(
+        waiting["reason"],
+        providers::CODEX_QUEUED_REASON,
+        "{waiting}"
+    );
+    window_has_no_input(second_lead, accepted.body)?;
+    assert!(!reviewer.check_input_count(accepted.body)?);
+    lost_reply.release().await?;
+    list::started(&mut reviewer, &second, &[&queued.id]).await?;
+    check_delivery(second_lead, accepted.body, &[&lead, &reviewer, &author]).await?;
+    assert!(!reviewer.check_input_count(accepted.body)?);
+    println!("PASS D2 an acknowledged queue stayed waiting and released the original once");
+
     lost_reply.begin_held_turn().await?;
     let message = send(
         &mut reviewer,

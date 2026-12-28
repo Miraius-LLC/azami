@@ -115,13 +115,17 @@ pub(super) async fn sent_message(
     Ok(only_message(rows(&sent(sender, team, false).await?, "/messages")?, id)?.clone())
 }
 
-pub(super) async fn waiting(sender: &mut Member, envelope: &Envelope<'_>, id: &str) -> Result<()> {
+pub(super) async fn waiting(
+    sender: &mut Member,
+    envelope: &Envelope<'_>,
+    id: &str,
+) -> Result<serde_json::Value> {
     let response = sent(sender, envelope.team, true).await?;
     let row = only_message(rows(&response, "/messages")?, id)?;
     envelope.check(row);
     assert_eq!(row["preview"], envelope.body, "{row}");
     assert_eq!(row["delivery_stage"], "waiting", "{row}");
-    Ok(())
+    Ok(row.clone())
 }
 
 pub(super) async fn absent(sender: &mut Member, team: &str, body: &str) -> Result<()> {

@@ -9,10 +9,7 @@ use std::{
     io,
     path::PathBuf,
     process::Stdio,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -203,6 +200,15 @@ pub(crate) async fn start_with_held_steer(
     Ok((member, gate))
 }
 
+#[derive(Clone, Copy)]
+enum QueueReplies {
+    Normal,
+    DropOnce,
+    HideAcknowledged,
+    HideAndDrop,
+    HideAfterDrop,
+}
+
 struct ThreadInventory {
     path: PathBuf,
     loaded: watch::Sender<bool>,
@@ -238,15 +244,19 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
         let mut turns = turns.lock().await;
         begin_turn(&mut turns);
     }
-    let drop_queue_reply = Arc::new(AtomicBool::new(
-        env::var_os("AZAMI_E2E_DROP_QUEUE_REPLY").is_some(),
-    ));
+    let replies = Arc::new(Mutex::new(if env::var_os("AZAMI_E2E_HIDDEN_PICKUP").is_some() {
+        QueueReplies::HideAcknowledged
+    } else if env::var_os("AZAMI_E2E_DROP_QUEUE_REPLY").is_some() {
+        QueueReplies::DropOnce
+    } else {
+        QueueReplies::Normal
+    }));
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             result = listener.accept() => {
                 let (stream, _) = result?;
-                clients.spawn(respond(stream, session.clone(), inventory.clone(), turns.clone(), held.clone(), drop_queue_reply.clone(), first_input.clone()));
+                clients.spawn(respond(stream, session.clone(), inventory.clone(), turns.clone(), held.clone(), replies.clone(), first_input.clone()));
             },
             gate = release.accept() => {
                 let (mut reply, _) = gate?;
@@ -270,6 +280,11 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 if queue.is_empty() {
                     return Err(io::Error::other("No accepted Message held behind this turn"));
                 }
+                let mut mode = replies.lock().await;
+                if matches!(*mode, QueueReplies::HideAcknowledged) {
+                    *mode = QueueReplies::HideAndDrop;
+                }
+                drop(mode);
                 let session = session.clone();
                 let turns = turns.clone();
                 let first_input = first_input.clone();
@@ -369,7 +384,7 @@ async fn respond(
     inventory: Arc<ThreadInventory>,
     turns: Arc<Mutex<Vec<Value>>>,
     held: Arc<Mutex<Option<Vec<Value>>>>,
-    drop_queue_reply: Arc<AtomicBool>,
+    replies: Arc<Mutex<QueueReplies>>,
     first_input: Arc<OnceCell<()>>,
 ) -> io::Result<()> {
     let Ok(mut socket) = accept_async(stream).await else {
@@ -417,8 +432,8 @@ async fn respond(
         };
         let busy = active_turn.is_some();
         let method = request["method"].as_str().ok_or_else(invalid)?;
-        let hidden_pickup = env::var("AZAMI_E2E_HIDDEN_PICKUP").ok();
-        let hiding_input = hidden_pickup.is_some()
+        let mode = *replies.lock().await;
+        let hiding_input = matches!(mode, QueueReplies::HideAcknowledged | QueueReplies::HideAndDrop | QueueReplies::HideAfterDrop)
             && matches!(method, "thread/read" | "thread/turns/list" | "thread/queue/list")
             && held.lock().await.as_ref().is_some_and(|queue| queue.iter().any(|input| input.get("expectedTurnId").is_none()));
         let mut record_after_reply = None;
@@ -445,9 +460,8 @@ async fn respond(
                 // compacted summary is readable. Let the lost-reply case be
                 // observed active until the harness ends the compaction.
                 let observed_idle = hiding_input
-                    && variable("AZAMI_E2E_TRANSCRIPT")?
-                            .with_file_name("compaction-finished")
-                            .try_exists()?;
+                    && (matches!(mode, QueueReplies::HideAcknowledged)
+                        || variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("compaction-finished").try_exists()?);
                 let status = if busy && !observed_idle { "active" } else { "idle" };
                 json!({"thread":{"id":params["threadId"],"status":{"type":status},"turns": &*turns}})
             }
@@ -491,12 +505,24 @@ async fn respond(
                         drop(gate);
                         let signal =
                             UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
-                        if drop_queue_reply.swap(false, Ordering::Relaxed) {
-                            drop(socket);
-                            return write_turn_signal(signal, QueueReply::Drop.signal(), &[body])
-                                .await;
+                        let mut next = replies.lock().await;
+                        let drop_reply = matches!(*next, QueueReplies::DropOnce | QueueReplies::HideAndDrop);
+                        if drop_reply {
+                            *next = if matches!(*next, QueueReplies::DropOnce) {
+                                QueueReplies::Normal
+                            } else {
+                                QueueReplies::HideAfterDrop
+                            };
                         }
+                        drop(next);
+                        if drop_reply {
+                            drop(socket);
+                            return write_turn_signal(signal, QueueReply::Drop.signal(), &[body]).await;
+                        }
+                        socket.send(Message::Text(json!({"id":request["id"],"result":{}}).to_string().into()))
+                            .await.map_err(io::Error::other)?;
                         write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
+                        continue;
                     }
                 } else if (!busy || (gate.is_none() && matches)) && !discards_input(body) {
                     queued = Some(params.clone());

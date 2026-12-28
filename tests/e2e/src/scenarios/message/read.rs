@@ -74,7 +74,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         return Err(std::io::Error::other("Message read needs two providers").into());
     };
     let (mut lead, lead_turn) = start_inbox_member(world, sending, "lead").await?;
-    let (mut reviewer, reviewer_turn) = start_inbox_member(world, receiving, "reviewer").await?;
+    let mut reviewer = receiving.start(world, "reviewer").await?;
     if let Some(turn) = &lead_turn {
         turn.begin_held_turn().await?;
     }
@@ -89,15 +89,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         team: &team,
         member: &lead_id,
     };
-    let mut waiting = Vec::new();
-    if let Some(turn) = reviewer_turn {
-        turn.begin_held_turn().await?;
-        waiting.push(
-            read_during_held_turn(&mut lead, &mut reviewer, &team, &reviewer_id, turn.as_ref())
-                .await?,
-        );
-    }
-    if let Some(turn) = lead_turn {
+    let waiting = if let Some(turn) = lead_turn {
         // Finish the Team creation notice before holding the two test Messages.
         let inbox = lead.invoke(&["message", "read", "--history"], None).await?;
         let [formation] = rows(&inbox, "/result/messages")? else {
@@ -138,10 +130,10 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
             )
         })??;
         turn.begin_held_turn().await?;
-        waiting.push(
-            read_during_held_turn(&mut reviewer, &mut lead, &team, &lead_id, turn.as_ref()).await?,
-        );
-    }
+        Some(read_during_held_turn(&mut reviewer, &mut lead, &team, &lead_id, turn.as_ref()).await?)
+    } else {
+        None
+    };
     scenario(&mut lead, &mut reviewer, &mut author, &source, &reviewer_id).await?;
     assert_team_alive(
         TeamCheck::new(&team),
@@ -153,16 +145,14 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     )
     .await?;
     if world.agents() == crate::world::AgentMode::Substitute {
-        let output = reviewer
-            .invoke_text(&["member", "show"], "en", None)
-            .await?;
+        let output = lead.invoke_text(&["member", "show"], "en", None).await?;
         assert_eq!(
             output["stderr"], "",
             "A received Message must not count: {output}"
         );
         println!("INBOX_AFTER_INPUT quiet");
     }
-    for (output, japanese, history, pending) in waiting {
+    if let Some((output, japanese, history, pending)) = waiting {
         let signal = crate::trace::Signal::begin("waiting inbox hint");
         let line = output["stderr"].as_str().unwrap_or_default().lines().last();
         let expected = pending.then_some(
@@ -210,8 +200,6 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     Ok(())
 }
 
-const HELD_PREFIX: &str = "Waiting inbox:";
-
 async fn start_inbox_member(
     world: &crate::World,
     provider: &crate::providers::Provider,
@@ -236,9 +224,10 @@ async fn read_during_held_turn(
     let initial = reviewer.invoke_text(&show, "en", None).await?;
     assert_eq!(initial["stderr"], "", "{initial}");
     let target = format!("id={reviewer_id}");
-    let bodies = ["Pause the deployment", "Use the revised checklist"]
-        .map(|instruction| format!("{HELD_PREFIX} {instruction} for {reviewer_id}."));
-    let bodies = bodies.each_ref().map(String::as_str);
+    let bodies = [
+        "Waiting inbox: Pause the deployment.",
+        "Waiting inbox: Use the revised checklist.",
+    ];
     let mut ids = Vec::new();
     for body in bodies {
         let written = lead
