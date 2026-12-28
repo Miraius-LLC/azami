@@ -388,7 +388,7 @@ cli-error-service-stop-timeout = The Worker has not stopped within 30 seconds. N
 cli-error-service-operation-failed = The service operation failed. Inspect its status and retained files before retrying.
 cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami node add SERVER when it is ready.
 cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check node show before retrying.
-cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect node show before taking another action.
+cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Check azami node show before taking another action. If the running Worker and installed executable use different managed Worker protocols, the running Worker keeps serving. Use azami worker restart to switch builds.
 cli-error-service-activation-replacement-waiting = The previous Worker stopped sending messages. Delivery stays paused while the replacement checks that the server is ready.
 cli-error-service-activation-replacement-unsupported = The server does not support safe Worker replacement. Check Worker status with azami node show.
 

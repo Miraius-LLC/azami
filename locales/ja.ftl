@@ -388,7 +388,7 @@ cli-error-service-stop-timeout = Worker が 30 秒以内に停止しませんで
 cli-error-service-operation-failed = サービスの操作に失敗しました。再実行する前に状態と残ったファイルを確認してください。
 cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami node add SERVER を再実行してください。
 cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に node show を確認してください。
-cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に node show を確認してください。
+cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作の前に azami node show で状態を確認してください。稼働中の Worker とインストール済みの実行ファイルで管理プロトコルの版が異なる場合は、以前の Worker が配送を続けます。切り替えるには azami worker restart を実行してください。
 cli-error-service-activation-replacement-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認するまで配送受付を一時停止しています。
 cli-error-service-activation-replacement-unsupported = サーバーが Worker の安全な入れ替えに対応していません。azami node show で状態を確認してください。
 
