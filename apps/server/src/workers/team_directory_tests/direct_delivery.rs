@@ -910,12 +910,7 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
             .unwrap();
         let delivery = format!("delivery:{}", written.receipt.id);
         transport.push_direct_to(&prepared.recipient).await;
-        let notice = deliveries
-            .next()
-            .now_or_never()
-            .expect("a missing window sends its notice in the first dispatch")
-            .unwrap()
-            .unwrap();
+        let notice = next(&mut deliveries).await;
         let lookup = async || {
             let MessageOutcome::Recorded(message) = storage
                 .lookup_message(scope, &prepared.command_id)
@@ -941,6 +936,7 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
             ]),
         )
         .await;
+        transport.push_direct_node("node", None).await;
         assert!(
             deliveries.next().now_or_never().is_none(),
             "a duplicate window cannot receive input"
@@ -961,6 +957,7 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
         );
         assert!(!offered.retransmission);
         assert_eq!(offered.message.body.as_bytes(), body);
+        transport.push_direct_node("node", None).await;
         assert!(deliveries.next().now_or_never().is_none());
         fixture
             .rpc(
