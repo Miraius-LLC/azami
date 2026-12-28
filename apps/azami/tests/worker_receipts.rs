@@ -5,6 +5,10 @@ mod herdr_registration;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "worker_receipts/child_recovery.rs"]
+mod child_recovery;
+
 mod support;
 
 use std::{
@@ -2691,7 +2695,9 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
     };
     let original = identity(&worker, "first-child");
     let token = "b".repeat(64);
-    let storage = Storage::connect(&database_url).await.unwrap();
+    let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let delivery = DeliveryId(DELIVERY.into());
     storage
         .append_run_event(&NewLedgerEvent {
             event_id: "managed-test-offer".into(),
@@ -2723,6 +2729,17 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
         })
         .await
         .unwrap();
+
+    assert!(
+        lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_reoffer_target(&delivery)
+            .is_some(),
+        "a fenced offer without input admission must be eligible for reoffer"
+    );
 
     let provider = Provider {
         inputs: AtomicUsize::new(0),
@@ -2807,6 +2824,17 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
     let current_subscription = current.subscribe_deliveries().await.unwrap();
     let current_child = identity(&current, "current-child");
     assert_ne!(original.generation, current_child.generation);
+    assert!(
+        lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_reoffer_target_for(&delivery, &current_child.generation)
+            .is_none(),
+        "a new generation must not reoffer admitted input with no Receipt"
+    );
+    assert_eq!(provider.inputs.load(Ordering::SeqCst), 1);
 
     let codex_home = root.path().join("codex");
     std::fs::create_dir(&codex_home).unwrap();
@@ -3104,6 +3132,7 @@ async fn verify_managed_receipt_wait(postgres_url: Option<&str>) {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_receipt_socket() {
+    use child_recovery::owned_generation;
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
     use std::{
@@ -3302,25 +3331,6 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         let mut data = vec![0; size as usize];
         stream.read_exact(&mut data).await.unwrap();
         serde_json::from_slice(&data).unwrap()
-    }
-
-    async fn owned_generation(socket: &Path) -> std::io::Result<Vec<u8>> {
-        let mut stream = UnixStream::connect(socket).await?;
-        let request = br#"{"kind":"probe"}"#;
-        stream.write_u16(request.len().try_into().unwrap()).await?;
-        stream.write_all(request).await?;
-        if stream.read_u8().await? != 1 {
-            return Err(std::io::ErrorKind::NotConnected.into());
-        }
-        let length = stream.read_u16().await?;
-        assert!((1..=256).contains(&length));
-        let mut generation = vec![0; usize::from(length)];
-        stream.read_exact(&mut generation).await?;
-        assert!(!std::str::from_utf8(&generation).unwrap().is_empty());
-        let mut capabilities = [0; 3];
-        stream.read_exact(&mut capabilities).await?;
-        assert_eq!(capabilities[1], 1, "native Message capability");
-        Ok(generation)
     }
 
     tokio::time::timeout(Duration::from_secs(15), async {
