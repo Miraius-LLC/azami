@@ -4,7 +4,7 @@ use super::{
 };
 use azami_cli::{Language, service_message};
 use azami_worker::hook_receipts::{Listener, ReceiptStore};
-use managed_worker::tests::{RECOVERY_CHECKPOINT, RecoveryCheckpoint};
+use managed_worker::tests::{CheckpointSignal, RECOVERY_CHECKPOINT, RecoveryCheckpoint};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs,
@@ -35,7 +35,7 @@ impl Host {
     }
 
     async fn start_with_checkpoint(
-        checkpoint: Option<(RecoveryCheckpoint, oneshot::Sender<oneshot::Sender<()>>)>,
+        checkpoint: Option<(RecoveryCheckpoint, CheckpointSignal)>,
     ) -> Self {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = fs::canonicalize(directory.path()).unwrap();

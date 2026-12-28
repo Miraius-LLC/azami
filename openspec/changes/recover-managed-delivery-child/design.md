@@ -22,3 +22,6 @@ its existing authority for a committed replacement.
 
 A persistent failure still requires operator intervention. Limiting recovery to
 one attempt avoids a crash loop while covering an isolated child failure.
+
+As at normal startup, wait for Ready through a Server outage and keep the existing
+registration checks in order. The existing 12-second Hello wait fits the 30-second stop budget.

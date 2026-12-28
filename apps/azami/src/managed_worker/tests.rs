@@ -13,11 +13,11 @@ pub(crate) enum RecoveryCheckpoint {
     SecondExitReaped,
 }
 
-type ResumeRecovery = oneshot::Sender<()>;
+pub(crate) type CheckpointSignal = oneshot::Sender<oneshot::Sender<()>>;
 tokio::task_local! {
     pub(crate) static RECOVERY_CHECKPOINT: (
         RecoveryCheckpoint,
-        std::cell::Cell<Option<oneshot::Sender<ResumeRecovery>>>,
+        std::cell::Cell<Option<CheckpointSignal>>,
     );
 }
 
@@ -3070,7 +3070,7 @@ async fn recovered_child_cannot_change_the_receipt_queue_node() {
     };
     assert!(matches!(
         child.begin_open(&fixture.activation(), ready, false).await,
-        Err(Error::ChildNodeMismatch)
+        Err(Error::RecoveryNode(RecoveryNodeError::Mismatch))
     ));
     assert!(!child.opening);
     assert!(child.identity.is_none());
