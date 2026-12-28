@@ -3,6 +3,168 @@ use super::{
     *,
 };
 
+type ScanPause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+tokio::task_local! {
+    static SCAN_PAUSE: std::cell::RefCell<Option<ScanPause>>;
+}
+
+pub(super) async fn pause_candidate_page() {
+    let pause = SCAN_PAUSE
+        .try_with(|pause| pause.borrow_mut().take())
+        .ok()
+        .flatten();
+    if let Some((entered, resume)) = pause {
+        entered.send(()).unwrap();
+        let _ = resume.await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_delivery_scans_leave_capacity_for_foreground_history() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    delivery_scans_leave_capacity_for_foreground_history(sqlite.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_delivery_scans_leave_capacity_for_foreground_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    delivery_scans_leave_capacity_for_foreground_history(database.url()).await;
+}
+
+async fn delivery_scans_leave_capacity_for_foreground_history(url: &str) {
+    use crate::{MemberPlacement, MemberReadScope};
+    use std::{future::poll_fn, task::Poll, time::Duration};
+    use tokio::{
+        sync::oneshot,
+        time::{Instant, timeout_at},
+    };
+
+    let storage = scan_storage(url).await;
+    for node in ["first-scan", "second-scan"] {
+        let binding = scan_binding(node, node);
+        seed(&storage, node, &binding, false).await;
+        seed_scan_task(&storage, node, &binding, node, false).await;
+    }
+    let team = RunId("foreground".into());
+    let binding = scan_binding("foreground", "pane");
+    seed(&storage, &team.0, &binding, false).await;
+    seed_scan_task(&storage, &team.0, &binding, "foreground", false).await;
+    crate::test_fixtures::seed_enrolled_worker(&storage, &binding.node_id, ORIGIN, &WORKER_DIGEST)
+        .await
+        .unwrap();
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: team.clone(),
+            team_name: None,
+            member: MemberId("member".into()),
+            role: RoleId("lead".into()),
+        },
+        event_id: "foreground-1".into(),
+        ended: false,
+        inferred_task: None,
+    };
+    let scope = MemberReadScope {
+        placement: &placement,
+        binding: &binding,
+        credential: (ORIGIN, &WORKER_DIGEST),
+        confirm_live: &|| Ok(()),
+        proof_access: None,
+    };
+    let task = TaskId("task:foreground".into());
+    let member = || storage.with_member_read_history(&team, scope, |run, _| run.id().clone());
+    let wait =
+        || storage.with_member_wait_history(&team, scope, |run, _| run.task(&task).is_some());
+    assert_eq!(member().await.unwrap(), team);
+    assert!(wait().await.unwrap());
+
+    let paused_scan = |node: &'static str, pause| {
+        let storage = &storage;
+        SCAN_PAUSE.scope(std::cell::RefCell::new(Some(pause)), async move {
+            storage
+                .deferred_delivery_candidates(node, GENERATION, None, 0, &mut HashSet::new())
+                .await
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (entered_first, reached_first) = oneshot::channel();
+    let (_resume_first, stopped_first) = oneshot::channel();
+    let mut first = Box::pin(paused_scan("first-scan", (entered_first, stopped_first)));
+    tokio::select! {
+        result = &mut first => panic!("first scan did not pause: {result:?}"),
+        result = timeout_at(deadline, reached_first) => result.unwrap().unwrap(),
+    }
+
+    let (entered_second, mut reached_second) = oneshot::channel();
+    let (_resume_second, stopped_second) = oneshot::channel();
+    let mut second = Box::pin(paused_scan("second-scan", (entered_second, stopped_second)));
+    poll_fn(|context| {
+        assert!(second.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let foreground = async { tokio::join!(member(), wait()) };
+    let reads = tokio::select! {
+        biased;
+        result = &mut second => panic!("second scan did not pause: {result:?}"),
+        result = timeout_at(deadline, foreground) => result,
+    };
+    if reads.is_err() {
+        reached_second
+            .try_recv()
+            .expect("both scans reached their candidate pages");
+    }
+    let (selected, waiting) =
+        reads.expect("warm foreground reads must finish while scans are paused");
+    assert_eq!(selected.unwrap(), team);
+    assert!(waiting.unwrap());
+    assert_eq!(
+        reached_second.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+
+    // Cancelling the first scan lets the waiting scan enter its page.
+    drop(first);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    tokio::select! {
+        result = &mut second => panic!("second scan did not pause: {result:?}"),
+        result = timeout_at(deadline, &mut reached_second) => result.unwrap().unwrap(),
+    }
+    drop(second);
+    timeout_at(deadline, async {
+        let _first = storage
+            .writer_histories
+            .acquire_replay_slot()
+            .await
+            .unwrap();
+        let _second = storage
+            .writer_histories
+            .acquire_replay_slot()
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("cancelled scans must release both replay permits");
+    let (_, next) = timeout_at(
+        deadline,
+        storage.deferred_delivery_candidates(
+            "second-scan",
+            GENERATION,
+            None,
+            0,
+            &mut HashSet::new(),
+        ),
+    )
+    .await
+    .expect("cancelled scans must release the scan permit")
+    .unwrap();
+    assert_eq!(next.len(), 1);
+}
+
 #[tokio::test]
 async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();

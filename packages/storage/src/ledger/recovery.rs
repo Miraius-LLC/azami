@@ -309,6 +309,8 @@ impl Storage {
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
             for (registration_sequence, run, delivery) in rows {
+                #[cfg(test)]
+                super::delivery_scan_tests::pause_candidate_page().await;
                 let run = RunId(run);
                 let Some(projection) =
                     restore_delivery_scan_team(&mut teams, &mut tx.0, &run, skipped).await?
