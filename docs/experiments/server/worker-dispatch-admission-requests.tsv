@@ -1,0 +1,81 @@
+revision	probe_group	request	http_status	elapsed_ms	sql_count	sql_ms	first_sql_ms	over_5_seconds	over_10_seconds
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	low-load-member-show-prepare	200	47.849	5	11.153	1.203	false	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	low-load-member-show-execute	200	46.56	5	37.418	6.424	false	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	low-load-member-show-total		94.666	10	48.571		false	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	busy-member-show-prepare	200	251.873	5	158.454	1.094	false	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	busy-member-show-execute	200	75.896	5	8.997	2.228	false	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	busy-member-show-total		327.987	10	167.451		false	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	under-load-start-receipt	200	7940.254	8	12.886	1.408	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	low-load-heartbeat	200	8645.357	385	499.483	7920.180	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	low-load-observe	200	8788.289	55	99.840	7925.392	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	busy-heartbeat	200	15686.421	4107	5311.064	7922.740	true	true
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	busy-observe	200	16134.979	155	267.865	7928.420	true	true
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-handshakes	under-load-start-receipt	200	7561.268	8	12.434	1.257	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-handshakes	busy-handshake	200	7544.518	1	1.341	7542.246	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-handshakes	low-load-handshake	200	7546.831	1	1.099	7545.016	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-receipts	low-load-receipt	200	7733.771	8	13.932	1.403	true	false
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-receipts	busy-receipt	200	7754.377	8	14.312	7734.357	true	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	under-load-start-receipt	200	58.537	8	11.051	1.288	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	low-load-member-show-prepare	200	48.904	5	13.115	1.307	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	low-load-member-show-execute	200	36.452	5	28.830	5.037	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	low-load-member-show-total		85.595	10	41.944		false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	low-load-heartbeat	200	208.908	35	57.274	120.121	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	busy-heartbeat	200	228.071	66	114.724	41.017	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	busy-member-show-prepare	200	253.752	5	160.195	1.050	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	busy-member-show-execute	200	80.662	5	12.890	1.967	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	busy-member-show-total		334.607	10	173.085		false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	low-load-observe	200	398.422	56	92.768	47.372	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	busy-observe	200	638.817	154	274.828	126.300	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-handshakes	under-load-start-receipt	200	62.167	8	13.337	1.395	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-handshakes	busy-handshake	200	42.746	1	1.047	40.879	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-handshakes	low-load-handshake	200	45.931	1	2.176	43.136	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-receipts	busy-receipt	200	62.348	8	12.510	1.218	false	false
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-receipts	low-load-receipt	200	79.276	8	11.624	62.678	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	under-load-start-receipt	200	59.752	8	11.128	1.373	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	low-load-member-show-prepare	200	47.478	5	11.312	1.202	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	low-load-heartbeat	200	56.527	3	7.317	43.396	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	busy-heartbeat	200	57.517	3	6.083	46.403	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	low-load-member-show-execute	200	33.504	5	21.485	2.755	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	low-load-member-show-total		81.185	10	32.796		false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	low-load-observe	200	202.977	37	50.511	111.378	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	busy-member-show-prepare	200	254.368	5	160.350	0.938	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	busy-member-show-execute	200	80.993	5	11.224	2.594	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	busy-member-show-total		335.551	10	171.575		false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	busy-observe	200	417.124	104	195.644	105.011	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-handshakes	under-load-start-receipt	200	62.015	8	13.324	1.266	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-handshakes	busy-handshake	200	44.215	1	1.110	42.293	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-handshakes	low-load-handshake	200	47.31	1	2.195	44.538	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-receipts	busy-receipt	200	62.168	8	12.678	1.260	false	false
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-receipts	low-load-receipt	200	78.273	8	10.711	62.413	false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	low-load-member-show-prepare	200	51.358	5	14.404	1.200	false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	low-load-member-show-execute	200	55.502	5	48.482	4.238	false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	low-load-member-show-total		107.088	10	62.886		false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	busy-member-show-prepare	200	253.016	5	159.341	1.015	false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	busy-member-show-execute	200	77.688	5	10.541	2.145	false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	busy-member-show-total		330.927	10	169.882		false	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	under-load-start-receipt	200	7337.567	8	10.893	1.652	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	low-load-heartbeat	200	8027.364	385	486.339	7321.746	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	low-load-observe	200	8149.191	55	84.491	7324.290	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	busy-heartbeat	200	14623.147	4108	4975.538	7319.637	true	true
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	busy-observe	200	15023.44	154	239.681	7326.808	true	true
+e6013402c59cd669f01d6db4aec118197e040f7e	node-handshakes	under-load-start-receipt	200	7277.919	8	12.907	1.140	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	node-handshakes	busy-handshake	200	7260.765	1	1.170	7258.587	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	node-handshakes	low-load-handshake	200	7263.013	1	1.249	7261.060	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	node-receipts	busy-receipt	200	6747.461	8	15.587	1.365	true	false
+e6013402c59cd669f01d6db4aec118197e040f7e	node-receipts	low-load-receipt	200	6764.385	8	11.112	6747.660	true	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	under-load-start-receipt	200	60.629	9	15.410	1.350	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	busy-heartbeat	200	203.404	4	154.404	1.222	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	low-load-heartbeat	200	206.29	4	10.497	46.501	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	low-load-member-show-prepare	200	208.727	5	157.313	1.250	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	low-load-member-show-execute	200	20.384	5	10.828	7.168	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	low-load-member-show-total		229.308	10	168.141		false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	busy-member-show-prepare	200	262.745	5	154.781	43.701	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	busy-member-show-execute	200	81.159	5	13.873	2.225	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	busy-member-show-total		344.075	10	168.654		false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	low-load-observe	200	390.187	38	116.575	201.539	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	busy-observe	200	517.821	103	344.180	53.160	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-handshakes	busy-handshake	200	3.098	1	1.050	1.191	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-handshakes	low-load-handshake	200	5.304	1	1.174	3.457	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-handshakes	under-load-start-receipt	200	62.48	9	15.745	1.290	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-receipts	low-load-receipt	200	86.118	9	15.461	23.271	false	false
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-receipts	busy-receipt	200	86.406	9	16.041	1.540	false	false

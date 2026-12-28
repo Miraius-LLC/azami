@@ -1,0 +1,16 @@
+revision	probe_group	direct_median_ms	relay_median_ms	added_median_ms
+2a69f579c10719b6ab171dbd91291527d8d2aeea	receipt-first	0.507	1.001	0.494
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-handshakes	0.477	1.07	0.593
+2a69f579c10719b6ab171dbd91291527d8d2aeea	node-receipts	0.479	1.062	0.583
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	receipt-first	0.405	0.976	0.571
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-handshakes	0.504	1.057	0.553
+4cde0b3f6cdd526e8b5decd8c05fec9f90ea81be	node-receipts	0.482	1.058	0.576
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	receipt-first	0.403	0.979	0.576
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-handshakes	0.454	1.085	0.631
+14e97ba1e9ec5375f46a26e9c3f31e88d4fb7cf9	node-receipts	0.517	1.07	0.553
+e6013402c59cd669f01d6db4aec118197e040f7e	receipt-first	0.463	1.031	0.568
+e6013402c59cd669f01d6db4aec118197e040f7e	node-handshakes	0.505	1.221	0.716
+e6013402c59cd669f01d6db4aec118197e040f7e	node-receipts	0.41	0.99	0.580
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	receipt-first	0.444	0.987	0.543
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-handshakes	0.508	1.127	0.619
+dcca42fb7dde95f801f1225b4b7f2122810f0b5f	node-receipts	0.483	1.083	0.600

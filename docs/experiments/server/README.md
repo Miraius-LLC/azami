@@ -25,6 +25,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Exclude legacy Task input notices from delivery sweeps | Adopted | The high-load sweep went from 898 empty write transactions to zero and the narrow build had no requests above five seconds. | [Record](../server/worker-dispatch-admission.md#natural-dispatch) |
 | 2026-12-28 | Latency | Bound the recorded Message write reply wait | Adopted | With a 250 ms reply budget, uncontended dispatch peaked at 3.812 ms on SQLite and 12.530 ms on PostgreSQL 19. The blocked reply returned a recorded receipt and both committed bodies were offered once in order. | [Record](../server/message-dispatch-reply-budget.md) |
 | 2026-12-28 | Latency | Coalesce Message wakeups behind a held destination gate | Adopted | An unrelated Team could write while one Node gate was held, and an unknown COMMIT returned its existing error. Uncontended p95 rose to 2.489 ms on SQLite and 10.765 ms on PostgreSQL 19, within the 250 ms budget. | [Record](../server/message-dispatch-reply-budget.md#coalesced-dispatch-follow-up) |
 | 2026-12-27 | I/O | Measure direct Message writes during a prolonged endpoint outage | Adopted | Recorded 120 and 1200 committed writes in five minutes with one and ten pending destinations, using the existing Server claim and refusal paths. | [Record](../server/direct-message-heartbeat-write-cost.md#preregistration) |
@@ -65,6 +66,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute within 0.344 seconds and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
 | 2026-12-24 | Latency | Survey PostgreSQL statements and Server and Worker lifecycle costs | On hold | Qualified SQL plans stayed below 2 ms p95. The consecutive reconnect result has a separate decision. | [Record](../server/server-storage-latency.md) |
 | 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
@@ -122,11 +124,13 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Start the legacy notice fixture | Unmeasurable | Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately. | [Record](../server/worker-dispatch-admission.md#setup-attempts) |
 | 2026-12-12 | CPU | Initial six-second idle SQLite collection | Unmeasurable | An observation without a matched output marker could not enter the comparison. | [Record](../server/idle-delivery-recovery-cost.md#trial-initial-collection) |
 | 2026-12-12 | Latency | Initial macOS SQLite lost-reply collection | Unmeasurable | A successful CLI exit did not establish an observed timing boundary. | [Record](../server/report-recovery-deadline.md#trial-initial-lost-reply) |
 
 ## Revisit conditions
 
+- **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
 - **Measure the heartbeat recovery cutoff and concurrent Message input** — Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes. ([Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff))
 - **Return only placements needing heartbeat recovery** — Repeat the matched recovery-decision measurement at an order of magnitude more seats or if measured heartbeat recovery exceeds 100 ms. ([Record](../server/heartbeat-recovery-rows.md))
 - **Separate reoffer discovery from other recovery offers** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#scheduling))

@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep. | [Record](../herdr/dedicated-codex-refresh-order.md) |
+| 2026-12-29 | server | Exclude legacy Task input notices from delivery sweeps | Adopted | The high-load sweep went from 898 empty write transactions to zero and the narrow build had no requests above five seconds. | [Record](../server/worker-dispatch-admission.md#natural-dispatch) |
 | 2026-12-28 | check | Catch Windows Rust regressions during Unix workspace checks | Adopted | Caught the Windows-only type error from macOS and passed the MSVC check from Linux. | [Record](../check/windows-cross-clippy.md) |
 | 2026-12-28 | cli | Screen everyday CLI commands before release | Adopted | All 34 successful forms were below the 100 ms p95 threshold on the fixed release screen. | [Record](../cli/startup/everyday-release-latency.md) |
 | 2026-12-28 | cli | Screen everyday CLI latency with a PostgreSQL Server on another host | Adopted | All 35 command forms passed the warm latency gate, including Node status and ten forms checked across hosts with PostgreSQL 19. | [Record](../cli/startup/everyday-remote-latency.md) |
@@ -185,6 +186,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | server | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute within 0.344 seconds and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
 | 2026-12-28 | cli | Measure Formation write refusals during a caller observation gap | On hold | Persistent Prepare 503s reproduced 10-second refusals without Execute; restoring the same observation let both writes commit. The original incident lacks matching phase evidence. | [Record](../cli/formation-write-refusal-deadline.md) |
 | 2026-12-28 | cli | Attribute the installed read tail after the twenty-third landing | On hold | The quiet paired sweep found six post-connect and five connector tails; no instrumented tail was dominated by local Worker lookup. An isolated held Receipt separately reproduced a blocked lookup. | [Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing) |
 | 2026-12-28 | worker | Observe Task cancellation in ordinary agent terminals | On hold | All 11 trials observed one cancellation notice and one next Task to the original conversation. Codex reported abandoned while two native dialogs remained unanswered, then recorded a start for the same notice after the response. | [Record](../worker/cancellation-notice-pty.md) |
@@ -401,6 +403,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | server | Start the legacy notice fixture | Unmeasurable | Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately. | [Record](../server/worker-dispatch-admission.md#setup-attempts) |
 | 2026-12-27 | herdr | Selected-window measurement before fixture authentication was corrected | Unmeasurable | The fixture used an obsolete credential for the seating view and made no task-list calls. | [Record](../herdr/selected-window-read-budget.md#fixture-setup) |
 | 2026-12-12 | formation | PostgreSQL release survey seating trial without observations | Unmeasurable | The Worker connection event arrived before the fixture could resolve the seating labels, so the full trial did not complete. | [Record](../formation/release-latency-p2.md#trial-postgresql-seating) |
 | 2026-12-12 | server | Initial six-second idle SQLite collection | Unmeasurable | An observation without a matched output marker could not enter the comparison. | [Record](../server/idle-delivery-recovery-cost.md#trial-initial-collection) |
@@ -414,6 +417,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
 - **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
 - **Attribute the installed read tail after the twenty-third landing** — Match connector and response timing under the earlier load before assigning a cause or estimating a production gain. ([Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing))
 - **Measure terminal delivery page filtering on a long active Team** — Repeat the same 30,000-Event pages and both 2,501-registration sweeps. Keep unresolved-page medians within the larger of 5 percent and the p95 A/A paired difference, and verify that each unreadable Team leaves healthy candidates and cursor progression intact. ([Record](../storage/delivery-terminal-page-cost.md))
