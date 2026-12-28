@@ -86,7 +86,7 @@ impl Storage {
             FROM azami_ledger_events WHERE sequence > $1 AND sequence <= $2
             AND event_type = 'delivery_input_admitted'
             ORDER BY sequence LIMIT $3";
-        let mut read = self.begin_ledger_history_read().await?;
+        let mut read = self.begin_ledger_read().await?;
         let outcome = async {
             let high: i64 = match read.connection() {
                 LedgerConnection::Sqlite(conn) => sqlx::query_scalar(HIGH).fetch_one(conn).await,

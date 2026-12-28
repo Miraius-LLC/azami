@@ -103,7 +103,7 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<CancellationOffer>), LedgerError> {
-        let mut tx = self.begin_ledger_history_read().await?;
+        let mut tx = self.begin_ledger_delivery_scan().await?;
         let result = async {
             const SQL: &str = "SELECT sequence, run_id, event_id FROM azami_ledger_events WHERE node_id = $1 AND sequence > $2 AND event_type = 'cancellation_notice_registered' ORDER BY sequence LIMIT 32";
             let rows: Vec<(i64,String,String)> = match tx.connection() {

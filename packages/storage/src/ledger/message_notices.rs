@@ -1022,7 +1022,7 @@ impl Storage {
         direct_supported: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
-        let mut tx = self.begin_ledger_history_read().await?;
+        let mut tx = self.begin_ledger_delivery_scan().await?;
         let result = async {
             let rows = db!(
                 &mut tx,

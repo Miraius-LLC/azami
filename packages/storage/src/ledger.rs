@@ -105,7 +105,7 @@ struct LedgerTransaction {
     writer: Option<WriterHold>,
     writer_history: Option<writer_history::WriterHistory>,
     committed_histories: writer_history::WriterHistories,
-    replay_slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
+    replay_slot: Option<Arc<writer_history::ReplaySlot>>,
 }
 
 impl LedgerTransaction {
@@ -210,9 +210,14 @@ impl Storage {
         self.begin_ledger_read_with_slot(Some(slot)).await
     }
 
+    async fn begin_ledger_delivery_scan(&self) -> Result<LedgerReadTx, LedgerError> {
+        let slot = self.writer_histories.acquire_scan_replay_slot().await?;
+        self.begin_ledger_read_with_slot(Some(slot)).await
+    }
+
     async fn begin_ledger_read_with_slot(
         &self,
-        replay_slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
+        replay_slot: Option<Arc<writer_history::ReplaySlot>>,
     ) -> Result<LedgerReadTx, LedgerError> {
         let database = match &self.pool {
             Pool::Sqlite(pool) => {
@@ -2540,7 +2545,7 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
-        let mut transaction = self.begin_ledger_history_read().await?;
+        let mut transaction = self.begin_ledger_delivery_scan().await?;
         let result = async {
             // Writers allocate and commit sequences under the same lock.
             // Read the watermark and candidates in one snapshot.
